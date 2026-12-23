@@ -8,9 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use sebtype_core::{
-    fuzzy, keysym, modifier, Engine, Field, Key, Keys, Settings,
-};
+use sebtype_core::{fuzzy, keysym, modifier, Engine, Field, Key, Keys, Settings};
 use sebtype_pinyin::{
     crc32, initial_id_of, make_pinyin, pack_abbr_key, to_nine_key_digits, DecodedCandidate,
     LearnedEntry, PinyinDict, PinyinLattice, PinyinPaths, SylEntry, UserStore,
@@ -120,27 +118,27 @@ impl MiniDictBuilder {
             "a", "ai", "an", "ang", "ao", "ba", "bai", "ban", "bang", "bao", "bei", "ben", "beng",
             "bi", "bian", "bin", "bing", "bu", "ca", "cai", "can", "cang", "cha", "chai", "chan",
             "chang", "chao", "che", "chen", "cheng", "chi", "chong", "chu", "chun", "ci", "cun",
-            "da", "dai", "dan", "dang", "dao", "de", "di", "dian", "dou", "dong", "du", "duan", "duo",
-            "e", "en", "eng", "er", "fa", "fan", "fang", "fei", "fen", "feng", "fu", "ga", "gan",
-            "gang", "gao", "ge", "gei", "gen", "geng", "gong", "gou", "gu", "gua", "guan", "guang",
-            "guo", "ha", "hai", "han", "hang", "hao", "he", "hen", "heng", "hong", "hou", "hu",
-            "hua", "huan", "huang", "hui", "ji", "jia", "jian", "jiang", "jiao", "jie", "jin",
-            "jing", "jiu", "ju", "jue", "ka", "kai", "kan", "kang", "ke", "ken", "keng", "kong",
-            "ku", "kuai", "kuan", "kuang", "la", "lai", "lan", "lang", "lao", "le", "lei", "li",
-            "lian", "liang", "lin", "ling", "liu", "long", "lu", "luan", "lv", "lve", "m", "ma",
-            "mai", "man", "mang", "mao", "me", "mei", "men", "meng", "mi", "mian", "min", "ming",
-            "mo", "mu", "na", "nai", "nan", "nang", "ne", "nei", "nen", "neng", "ni", "nian",
-            "niang", "nin", "ning", "niu", "nu", "nuan", "nv", "nve", "o", "pa", "pan", "pang",
-            "pi", "pian", "pin", "ping", "po", "pu", "qi", "qian", "qiang", "qing", "qu", "quan",
-            "que", "ran", "rang", "re", "ren", "reng", "ri", "rong", "ru", "ruan", "sa", "san",
-            "sang", "se", "sen", "seng", "sha", "shan", "shang", "she", "shei", "shen", "sheng",
-            "shi", "shou", "shu", "shua", "shuan", "shuang", "shui", "shuo", "si", "song", "su",
-            "suan", "ta", "tai", "tan", "tang", "te", "teng", "ti", "tian", "ting", "tong", "tou",
-            "tu", "tuan", "wa", "wai", "wan", "wang", "wei", "wen", "weng", "wo", "wu", "xi",
-            "xia", "xian", "xiang", "xiao", "xie", "xin", "xing", "xiong", "xu", "xuan", "xue",
-            "xun", "ya", "yan", "yang", "yao", "ye", "yi", "yin", "ying", "yong", "you", "yu",
-            "yuan", "yue", "yun", "za", "zai", "zan", "zang", "zao", "ze", "zen", "zeng", "zha",
-            "zhan", "zhang", "zhao", "zhe", "zhen", "zheng", "zhi", "zhong", "zhou", "zhu",
+            "da", "dai", "dan", "dang", "dao", "de", "di", "dian", "dou", "dong", "du", "duan",
+            "duo", "e", "en", "eng", "er", "fa", "fan", "fang", "fei", "fen", "feng", "fu", "ga",
+            "gan", "gang", "gao", "ge", "gei", "gen", "geng", "gong", "gou", "gu", "gua", "guan",
+            "guang", "guo", "ha", "hai", "han", "hang", "hao", "he", "hen", "heng", "hong", "hou",
+            "hu", "hua", "huan", "huang", "hui", "ji", "jia", "jian", "jiang", "jiao", "jie",
+            "jin", "jing", "jiu", "ju", "jue", "ka", "kai", "kan", "kang", "ke", "ken", "keng",
+            "kong", "ku", "kuai", "kuan", "kuang", "la", "lai", "lan", "lang", "lao", "le", "lei",
+            "li", "lian", "liang", "lin", "ling", "liu", "long", "lu", "luan", "lv", "lve", "m",
+            "ma", "mai", "man", "mang", "mao", "me", "mei", "men", "meng", "mi", "mian", "min",
+            "ming", "mo", "mu", "na", "nai", "nan", "nang", "ne", "nei", "nen", "neng", "ni",
+            "nian", "niang", "nin", "ning", "niu", "nu", "nuan", "nv", "nve", "o", "pa", "pan",
+            "pang", "pi", "pian", "pin", "ping", "po", "pu", "qi", "qian", "qiang", "qing", "qu",
+            "quan", "que", "ran", "rang", "re", "ren", "reng", "ri", "rong", "ru", "ruan", "sa",
+            "san", "sang", "se", "sen", "seng", "sha", "shan", "shang", "she", "shei", "shen",
+            "sheng", "shi", "shou", "shu", "shua", "shuan", "shuang", "shui", "shuo", "si", "song",
+            "su", "suan", "ta", "tai", "tan", "tang", "te", "teng", "ti", "tian", "ting", "tong",
+            "tou", "tu", "tuan", "wa", "wai", "wan", "wang", "wei", "wen", "weng", "wo", "wu",
+            "xi", "xia", "xian", "xiang", "xiao", "xie", "xin", "xing", "xiong", "xu", "xuan",
+            "xue", "xun", "ya", "yan", "yang", "yao", "ye", "yi", "yin", "ying", "yong", "you",
+            "yu", "yuan", "yue", "yun", "za", "zai", "zan", "zang", "zao", "ze", "zen", "zeng",
+            "zha", "zhan", "zhang", "zhao", "zhe", "zhen", "zheng", "zhi", "zhong", "zhou", "zhu",
             "zhuan", "zhuang", "zi", "zong", "zou", "zu", "zuan", "zuo",
         ];
         let mut syls: Vec<String> = SYLS.iter().map(|s| s.to_string()).collect();
@@ -185,7 +183,10 @@ impl MiniDictBuilder {
         let cp = cps[0];
         let rlist = self.char_readings.entry(cp).or_default();
         for &r in readings {
-            let sid = *self.syl_to_id.get(r).unwrap_or_else(|| panic!("bad syl {r}"));
+            let sid = *self
+                .syl_to_id
+                .get(r)
+                .unwrap_or_else(|| panic!("bad syl {r}"));
             if !rlist.contains(&sid) {
                 rlist.push(sid);
             }
@@ -229,7 +230,10 @@ impl MiniDictBuilder {
 
     fn add_bigram(&mut self, prev_wid: u32, next_wid: u32, log_p: f32) {
         let q6 = ((-log_p * 64.0).round() as i32).clamp(0, 4095) as u16;
-        self.bigrams.entry(prev_wid).or_default().push((next_wid, q6));
+        self.bigrams
+            .entry(prev_wid)
+            .or_default()
+            .push((next_wid, q6));
     }
 
     fn add_s2t_char(&mut self, s: &str, t: &str) {
@@ -251,7 +255,8 @@ impl MiniDictBuilder {
     }
     fn add_latin(&mut self, key: &str, val: &str, score: f32, kind: u8) {
         let q8 = (score * 256.0).round() as i16;
-        self.latins.push((key.to_string(), val.to_string(), q8, kind));
+        self.latins
+            .push((key.to_string(), val.to_string(), q8, kind));
     }
 
     fn build(&self) -> Vec<u8> {
@@ -387,7 +392,9 @@ impl MiniDictBuilder {
         let mut old_to_new: BTreeMap<u32, u32> = BTreeMap::new();
         let mut kept: Vec<u32> = Vec::new();
         for i in 0..nodes.len() as u32 {
-            if i == 0 || !nodes[i as usize].children.is_empty() || clean_posts[i as usize].len() != 1
+            if i == 0
+                || !nodes[i as usize].children.is_empty()
+                || clean_posts[i as usize].len() != 1
             {
                 old_to_new.insert(i, kept.len() as u32);
                 kept.push(i);
@@ -869,10 +876,7 @@ fn dict_checksum_offset_mmap_and_lookup() {
     let n2 = dict.trie_step(n1, hao).unwrap();
     let posts = dict.postings_for(n2);
     assert!(!posts.is_empty());
-    let texts: Vec<String> = posts
-        .iter()
-        .map(|&p| dict.word_text(p & 0xFFFFF))
-        .collect();
+    let texts: Vec<String> = posts.iter().map(|&p| dict.word_text(p & 0xFFFFF)).collect();
     assert!(texts.iter().any(|t| t == "你好"));
 
     // Char readings
@@ -939,10 +943,19 @@ fn decoder_full_pinyin_abbr_partial_apostrophe_ge_split_and_long_coverage() {
     assert!(fg.iter().any(|x| x.text == "反感"));
 
     // ü aliases: lv/nv/lue/nue
-    assert_eq!(lat.decode("lvxing", None, 6, false, u32::MAX)[0].text, "旅行");
+    assert_eq!(
+        lat.decode("lvxing", None, 6, false, u32::MAX)[0].text,
+        "旅行"
+    );
     assert_eq!(lat.decode("nver", None, 6, false, u32::MAX)[0].text, "女儿");
-    assert_eq!(lat.decode("luewei", None, 6, false, u32::MAX)[0].text, "略微");
-    assert_eq!(lat.decode("nuedai", None, 6, false, u32::MAX)[0].text, "虐待");
+    assert_eq!(
+        lat.decode("luewei", None, 6, false, u32::MAX)[0].text,
+        "略微"
+    );
+    assert_eq!(
+        lat.decode("nuedai", None, 6, false, u32::MAX)[0].text,
+        "虐待"
+    );
 
     // Multi-word sentence
     let long = lat.decode("jintiantianqihenhao", None, 10, false, u32::MAX);
@@ -1240,8 +1253,16 @@ fn store_learn_abbrev_incognito_delete_forget_and_crdt_sync() {
     let dict_path = write_dict_file(&tmp.path, &make_standard_test_dict(), 0);
     let user_dir = tmp.path.join("user");
     fs::create_dir_all(&user_dir).unwrap();
-    fs::write(user_dir.join("zh_my_words.tsv"), "# My words\nsebword\tqqzz\t5000\n").unwrap();
-    fs::write(user_dir.join("zh_user_words.tsv"), "你好国\tni hao guo\t200\n").unwrap();
+    fs::write(
+        user_dir.join("zh_my_words.tsv"),
+        "# My words\nsebword\tqqzz\t5000\n",
+    )
+    .unwrap();
+    fs::write(
+        user_dir.join("zh_user_words.tsv"),
+        "你好国\tni hao guo\t200\n",
+    )
+    .unwrap();
 
     let mut eng = make_pinyin(&PinyinPaths {
         dict_file: dict_path,
@@ -1738,10 +1759,14 @@ fn store_consecutive_forgets_preserve_external_future_watermarks() {
     store.forget();
     assert!(store.forget_error().is_empty());
 
-    let persisted =
-        UserStore::parse_forgotten(&fs::read_to_string(user_dir.join("zh_learned.forgotten")).unwrap());
+    let persisted = UserStore::parse_forgotten(
+        &fs::read_to_string(user_dir.join("zh_learned.forgotten")).unwrap(),
+    );
     assert_eq!(persisted.here, 1765001010);
-    assert_eq!(persisted.devices.get("phone-future"), Some(&future_phone_ts));
+    assert_eq!(
+        persisted.devices.get("phone-future"),
+        Some(&future_phone_ts)
+    );
 
     let dev_dir = user_dir.join("sync/phone-future");
     fs::create_dir_all(&dev_dir).unwrap();
@@ -1952,7 +1977,10 @@ fn lattice_fuzzy_mask_gating_exact_retention_and_one_two_diversity() {
     let zw_on = lat.decode("zouwei", None, 6, false, u32::MAX);
     assert!(zw_on.iter().take(3).any(|c| c.text == "周围"));
     assert!(zw_on.iter().take(3).any(|c| c.text == "走位"));
-    assert_eq!(lat.decode("zidao", None, 6, false, u32::MAX)[0].text, "知道");
+    assert_eq!(
+        lat.decode("zidao", None, 6, false, u32::MAX)[0].text,
+        "知道"
+    );
 }
 
 #[test]
@@ -1990,7 +2018,11 @@ fn lattice_single_char_backoff_does_not_beat_real_multi_char_compounds() {
     assert_eq!(sxdxr[0].text, "蒜香大虾仁");
 
     let real_path = real_zh_dict_path();
-    assert!(real_path.exists(), "missing real zh.dict at {:?}", real_path);
+    assert!(
+        real_path.exists(),
+        "missing real zh.dict at {:?}",
+        real_path
+    );
     let mut rd = PinyinDict::new();
     assert!(rd.open_file(&real_path, 0, 0));
     let rd = Arc::new(rd);
@@ -2012,14 +2044,27 @@ fn lattice_single_char_backoff_does_not_beat_real_multi_char_compounds() {
     assert_eq!(dxr_l[0].text, "蒜香大虾仁");
 
     let cafz = rl.decode("changanfuzhi", None, 6, false, u32::MAX);
-    let changan_head = cafz.iter().take(4).filter(|c| c.text.starts_with("长安")).count();
+    let changan_head = cafz
+        .iter()
+        .take(4)
+        .filter(|c| c.text.starts_with("长安"))
+        .count();
     assert!(changan_head < 4);
 
-    assert_eq!(rl.decode("yangzhiganlu", None, 6, false, u32::MAX)[0].text, "杨枝甘露");
+    assert_eq!(
+        rl.decode("yangzhiganlu", None, 6, false, u32::MAX)[0].text,
+        "杨枝甘露"
+    );
     let tsg = rl.decode("tushuguanxinjinhenduoshu", None, 6, false, u32::MAX);
     assert!(tsg.iter().take(4).any(|c| c.text == "图书馆新进很多书"));
-    assert_eq!(rl.decode("zhanlue", None, 6, false, u32::MAX)[0].text, "战略");
-    assert_eq!(rl.decode("nuedai", None, 6, false, u32::MAX)[0].text, "虐待");
+    assert_eq!(
+        rl.decode("zhanlue", None, 6, false, u32::MAX)[0].text,
+        "战略"
+    );
+    assert_eq!(
+        rl.decode("nuedai", None, 6, false, u32::MAX)[0].text,
+        "虐待"
+    );
 
     // Multi-segment commit on real zh.dict
     let tmp = TempDir::new("multiseg-real");
@@ -2068,11 +2113,23 @@ fn engine_multi_segment_commit_learns_multi_char_spans_skips_single_char() {
     eng.apply_settings(&Settings::default(), true);
 
     type_str(&mut *eng, "shiqinghuayidechangjing");
-    let p1 = eng.candidates(20).iter().position(|c| c.text == "诗情画意").unwrap() as i32;
+    let p1 = eng
+        .candidates(20)
+        .iter()
+        .position(|c| c.text == "诗情画意")
+        .unwrap() as i32;
     eng.select_at(p1);
-    let p2 = eng.candidates(20).iter().position(|c| c.text == "得").unwrap() as i32;
+    let p2 = eng
+        .candidates(20)
+        .iter()
+        .position(|c| c.text == "得")
+        .unwrap() as i32;
     eng.select_at(p2);
-    let p3 = eng.candidates(20).iter().position(|c| c.text == "长景").unwrap() as i32;
+    let p3 = eng
+        .candidates(20)
+        .iter()
+        .position(|c| c.text == "长景")
+        .unwrap() as i32;
     eng.select_at(p3);
     assert!(!eng.composing());
     assert_eq!(eng.take_commit(), "诗情画意得长景");
@@ -2097,7 +2154,11 @@ fn engine_multi_segment_commit_learns_multi_char_spans_skips_single_char() {
     });
     eng2.apply_settings(&Settings::default(), true);
     type_str(&mut *eng2, "shiqinghuayidechangjing");
-    let idx2 = eng2.candidates(20).iter().position(|c| c.text == "诗情画意").unwrap() as i32;
+    let idx2 = eng2
+        .candidates(20)
+        .iter()
+        .position(|c| c.text == "诗情画意")
+        .unwrap() as i32;
     eng2.select_at(idx2);
     let rem2 = eng2.candidates(6);
     assert_eq!(rem2[0].text, "的场景");
@@ -2183,7 +2244,11 @@ fn engine_preceding_context_activates_word_bigrams_before_lm() {
 
     eng.set_context("", "", false);
     type_str(&mut *eng, "jianggushi");
-    let idx = eng.candidates(12).iter().position(|c| c.text == "讲").unwrap() as i32;
+    let idx = eng
+        .candidates(12)
+        .iter()
+        .position(|c| c.text == "讲")
+        .unwrap() as i32;
     eng.select_at(idx);
     assert_eq!(eng.candidates(4)[0].text, "故事");
     eng.clear();
@@ -2299,9 +2364,9 @@ fn lattice_monotonic_descending_length_order_across_pages() {
 fn lattice_deep_first_syllable_common_chars_reachable_on_exact_multi_syllable_877() {
     let mut b = MiniDictBuilder::new();
     let common_chars = [
-        "及", "即", "集", "级", "机", "记", "基", "计", "继", "技", "几", "己", "季", "极",
-        "既", "际", "吉", "急", "纪", "击", "积", "济", "籍", "辑", "暨", "激", "鸡", "挤",
-        "祭", "寄", "绩", "迹", "剂", "疾", "藉", "姬", "圾", "忌", "脊", "肌",
+        "及", "即", "集", "级", "机", "记", "基", "计", "继", "技", "几", "己", "季", "极", "既",
+        "际", "吉", "急", "纪", "击", "积", "济", "籍", "辑", "暨", "激", "鸡", "挤", "祭", "寄",
+        "绩", "迹", "剂", "疾", "藉", "姬", "圾", "忌", "脊", "肌",
     ];
     for (i, &ch) in common_chars.iter().enumerate() {
         b.add_char(ch, &["ji"], -7.0 - 0.15 * (i as f32));
@@ -2433,7 +2498,17 @@ fn lattice_real_dict_learned_prefix_single_char_surfacing_and_cnen_hybrids() {
     assert_eq!(ceshi[0].text, "测试");
     let mut prev_len = cp_count(&ceshi[0].text);
     for item in &ceshi {
-        for bad in ["从而", "差额", "尺蛾属", "从而使", "测是", "敇", "䇲", "㥽", "側"] {
+        for bad in [
+            "从而",
+            "差额",
+            "尺蛾属",
+            "从而使",
+            "测是",
+            "敇",
+            "䇲",
+            "㥽",
+            "側",
+        ] {
             assert_ne!(item.text, bad);
         }
         let len = cp_count(&item.text);
@@ -2507,7 +2582,13 @@ fn lattice_real_dict_learned_prefix_single_char_surfacing_and_cnen_hybrids() {
     // huahaole with learned fragments
     let mut hua_store = UserStore::new();
     hua_store.init("", Some(rd.clone()), None);
-    for (c, t) in [("hu", "糊"), ("a", "啊"), ("ha", "哈"), ("o", "哦"), ("a ha", "啊哈")] {
+    for (c, t) in [
+        ("hu", "糊"),
+        ("a", "啊"),
+        ("ha", "哈"),
+        ("o", "哦"),
+        ("a ha", "啊哈"),
+    ] {
         hua_store.learn(c, t, true);
     }
     let hhl = lat.decode("huahaole", Some(&hua_store), 12, false, u32::MAX);

@@ -5,13 +5,15 @@ mod sidebar;
 
 use std::collections::{HashSet, VecDeque};
 
-use crate::dict::{pack_abbr_key, posting_reading_penalty, posting_word_id, PinyinDict, TRIE_LEAF_BIT};
+use crate::dict::{
+    pack_abbr_key, posting_reading_penalty, posting_word_id, PinyinDict, TRIE_LEAF_BIT,
+};
 use crate::lattice::types::{
-    desc_f32, expand_abbr_init, initial_text_of, insert_emoji_candidates, join_preedit, push_unique,
-    skip_quotes, ArcKind, DecodedCandidate, LockedSyllable, NineKeyDecodeResult, SylArc, WordArc,
-    MAX_NINE_KEY_ABBR_EXPANSIONS, MAX_NINE_KEY_ABBR_LOOKUPS, MAX_NINE_KEY_FULL_BEST,
-    MAX_NINE_KEY_TRIE_EXPANSIONS, MAX_WORD_SYLS, NINE_KEY_ABBR2_PENALTY, NINE_KEY_ABBR3_PENALTY,
-    NINE_KEY_ABBR4_PENALTY,
+    desc_f32, expand_abbr_init, initial_text_of, insert_emoji_candidates, join_preedit,
+    push_unique, skip_quotes, ArcKind, DecodedCandidate, LockedSyllable, NineKeyDecodeResult,
+    SylArc, WordArc, MAX_NINE_KEY_ABBR_EXPANSIONS, MAX_NINE_KEY_ABBR_LOOKUPS,
+    MAX_NINE_KEY_FULL_BEST, MAX_NINE_KEY_TRIE_EXPANSIONS, MAX_WORD_SYLS, NINE_KEY_ABBR2_PENALTY,
+    NINE_KEY_ABBR3_PENALTY, NINE_KEY_ABBR4_PENALTY,
 };
 use crate::lattice::PinyinLattice;
 use crate::store::UserStore;
@@ -52,8 +54,13 @@ impl PinyinLattice {
         };
 
         let dag = self.parse_nine_key_syllables(active_input, locked_syls);
-        let lattice =
-            self.build_nine_key_word_lattice(active_input, &dag, locked_syls, store, unlocked_start);
+        let lattice = self.build_nine_key_word_lattice(
+            active_input,
+            &dag,
+            locked_syls,
+            store,
+            unlocked_start,
+        );
         let full = self.run_viterbi_n_best(
             active_input,
             &lattice,
@@ -110,15 +117,12 @@ impl PinyinLattice {
         }
 
         // 2. Emit full-span Viterbi/A* paths.
-        let top_syls = full
-            .first()
-            .filter(|f| f.sentence)
-            .map_or(0, |f| {
-                f.preedit
-                    .split([' ', '\''])
-                    .filter(|t| !t.is_empty())
-                    .count()
-            });
+        let top_syls = full.first().filter(|f| f.sentence).map_or(0, |f| {
+            f.preedit
+                .split([' ', '\''])
+                .filter(|t| !t.is_empty())
+                .count()
+        });
         let interleave_prefix = full.first().is_some_and(|f| f.sentence) && top_syls >= 5;
         let head_full = if interleave_prefix {
             full.len().min(4)
@@ -183,11 +187,7 @@ impl PinyinLattice {
         if !out.is_empty() && out.len() < max_cands {
             let mut top_ends: HashSet<usize> = HashSet::new();
             let mut cur_pos = start0;
-            for tok in out[0]
-                .preedit
-                .split([' ', '\''])
-                .filter(|t| !t.is_empty())
-            {
+            for tok in out[0].preedit.split([' ', '\'']).filter(|t| !t.is_empty()) {
                 cur_pos += tok.len();
                 if cur_pos < n {
                     top_ends.insert(cur_pos);

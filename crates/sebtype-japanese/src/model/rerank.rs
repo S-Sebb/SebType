@@ -57,9 +57,7 @@ fn diff_has_both_kanji(sa: &[BunsetsuSegment], sb: &[BunsetsuSegment]) -> bool {
     {
         s += 1;
     }
-    while s > 0
-        && (!da.is_char_boundary(da.len() - s) || !db.is_char_boundary(db.len() - s))
-    {
+    while s > 0 && (!da.is_char_boundary(da.len() - s) || !db.is_char_boundary(db.len() - s)) {
         s -= 1;
     }
     let ta = &da[p..da.len() - s];
@@ -317,9 +315,8 @@ pub(super) fn rank_conversion(
         model.plain(&score_ctx, &score_cands)?
     };
 
-    let session_weight_of = |text: &str| -> f32 {
-        job.session_weights.get(text).copied().unwrap_or(0.0)
-    };
+    let session_weight_of =
+        |text: &str| -> f32 { job.session_weights.get(text).copied().unwrap_or(0.0) };
 
     struct Scored {
         conv_idx: Option<usize>,
@@ -648,9 +645,8 @@ pub(super) fn rank_list(
         Vec::new()
     };
 
-    let session_weight_of = |text: &str| -> f32 {
-        job.session_weights.get(text).copied().unwrap_or(0.0)
-    };
+    let session_weight_of =
+        |text: &str| -> f32 { job.session_weights.get(text).copied().unwrap_or(0.0) };
 
     struct Scored {
         item: Item,

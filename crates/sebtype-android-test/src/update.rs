@@ -278,9 +278,7 @@ impl<'a> UpdateCtx<'a> {
     }
 
     fn resumed(&self) -> Result<String> {
-        let dump = self
-            .adb
-            .shell(&["dumpsys", "activity", "activities"])?;
+        let dump = self.adb.shell(&["dumpsys", "activity", "activities"])?;
         let re = Regex::new(r"(?:topResumedActivity|mResumedActivity)[=:].*? (\S+/\S+)").unwrap();
         Ok(re
             .captures(&dump)
@@ -294,8 +292,7 @@ impl<'a> UpdateCtx<'a> {
         let hook_cmd = format!(
             "'mkdir -p files && echo http://127.0.0.1:{DEVICE_PORT}/latest.json > files/update-test-url'"
         );
-        self.adb
-            .shell(&["run-as", PKG, "sh", "-c", &hook_cmd])?;
+        self.adb.shell(&["run-as", PKG, "sh", "-c", &hook_cmd])?;
         self.adb.reverse(
             &format!("tcp:{DEVICE_PORT}"),
             &format!("tcp:{}", self.server.port()),
@@ -430,9 +427,7 @@ impl<'a> UpdateCtx<'a> {
         wait_for(
             "the update notification",
             || {
-                let dump = self
-                    .adb
-                    .shell(&["dumpsys", "notification", "--noredact"])?;
+                let dump = self.adb.shell(&["dumpsys", "notification", "--noredact"])?;
                 Ok(AVAILABLE.iter().any(|t| dump.contains(t)).then_some(()))
             },
             60,
@@ -543,11 +538,8 @@ pub fn run(debug_apk: &Path, results_path: &Path, logdir: &Path) -> Result<()> {
             logdir,
             server: &server,
         };
-        let mut runner = SequentialRunner::new(
-            "update",
-            results_path.to_path_buf(),
-            logdir.to_path_buf(),
-        );
+        let mut runner =
+            SequentialRunner::new("update", results_path.to_path_buf(), logdir.to_path_buf());
         runner.run_check("install", Some(&adb), || ctx.install())?;
         runner.run_check("about-asks-to-notify", Some(&adb), || {
             ctx.about_asks_to_notify()

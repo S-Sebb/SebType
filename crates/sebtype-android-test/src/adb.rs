@@ -58,7 +58,11 @@ pub fn sh_quote(s: &str) -> String {
         return "''".to_string();
     }
     if s.bytes().all(|b| {
-        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-')
+        b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'_' | b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-'
+            )
     }) {
         return s.to_string();
     }
@@ -152,9 +156,7 @@ impl Adb {
                     .spawn()
                 {
                     Ok(c) => break c,
-                    Err(e)
-                        if e.kind() == io::ErrorKind::ExecutableFileBusy && attempts < 10 =>
-                    {
+                    Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy && attempts < 10 => {
                         attempts += 1;
                         thread::sleep(Duration::from_millis(10));
                     }
@@ -333,7 +335,11 @@ impl Adb {
     }
 
     pub fn screencap_exec_out(&self) -> Result<Vec<u8>> {
-        self.run_bytes(&["exec-out", "screencap", "-p"], Duration::from_secs(60), false)
+        self.run_bytes(
+            &["exec-out", "screencap", "-p"],
+            Duration::from_secs(60),
+            false,
+        )
     }
 
     /// Captures the raw uncompressed framebuffer via `adb exec-out screencap`.
@@ -361,7 +367,16 @@ impl Adb {
     }
 
     pub fn am_start(&self, component: &str, extra_args: &[&str]) -> Result<String> {
-        let mut args = vec!["shell", "am", "start", "-W", "-f", "0x10008000", "-n", component];
+        let mut args = vec![
+            "shell",
+            "am",
+            "start",
+            "-W",
+            "-f",
+            "0x10008000",
+            "-n",
+            component,
+        ];
         args.extend_from_slice(extra_args);
         self.adb(&args)
     }

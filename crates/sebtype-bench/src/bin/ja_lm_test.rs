@@ -220,7 +220,10 @@ fn main() {
         let diff = (together[t] - alone).abs();
         let tol = 2.0_f32.max(0.01 * alone.abs());
         if diff.is_nan() || diff >= tol {
-            eprintln!("text {t}: {:.3} in the tree, {:.3} alone", together[t], alone);
+            eprintln!(
+                "text {t}: {:.3} in the tree, {:.3} alone",
+                together[t], alone
+            );
             tree_failed += 1;
         }
     }
@@ -238,8 +241,8 @@ fn main() {
     }
     texts.push(reversed);
     let over = model.score(context, typed, &texts).expect("score over");
-    let left = over.last().copied().unwrap_or(0.0).is_infinite()
-        && (over[0] - together[0]).abs() < 1.0;
+    let left =
+        over.last().copied().unwrap_or(0.0).is_infinite() && (over[0] - together[0]).abs() < 1.0;
     println!(
         "{}: a text over the tree's room is left out",
         if left { "PASS" } else { "FAIL" }
@@ -276,7 +279,9 @@ fn main() {
     }
 
     // 4. generate() emits valid Japanese script pieces, matches score(), and releases beam branches.
-    let gen = model.generate("日本語を", "べんきょう", 4, 8).expect("generate");
+    let gen = model
+        .generate("日本語を", "べんきょう", 4, 8)
+        .expect("generate");
     let mut gen_ok = !gen.is_empty();
     for g in &gen {
         if !all_japanese_chars(&g.text) || !g.log_prob.is_finite() {
@@ -298,7 +303,9 @@ fn main() {
             if !gen_ok {
                 break;
             }
-            let again = model.generate("日本語を", "べんきょう", 4, 8).expect("gen again");
+            let again = model
+                .generate("日本語を", "べんきょう", 4, 8)
+                .expect("gen again");
             if again.is_empty() || again[0].text != gen[0].text {
                 gen_ok = false;
             }
@@ -387,7 +394,11 @@ fn main() {
         let b1: Vec<String> = vec!["橋".into(), "箸".into(), "端".into()];
         let ref_score = model.score(c1, t1, &b1).expect("ref score");
         let ref_gen = model.generate(c1, t1, 2, 6).expect("ref gen");
-        let _ = model.score_fast("音楽を", "きく", &["聴く".into(), "聞く".into(), "効く".into()]);
+        let _ = model.score_fast(
+            "音楽を",
+            "きく",
+            &["聴く".into(), "聞く".into(), "効く".into()],
+        );
         let _ = model.next_words_fast("今日は", &["天気".into(), "休み".into(), "仕事".into()], 3);
         let _ = model.plain("川に", &["橋".into(), "箸".into()]);
         let after_fast = model.score_fast(c1, t1, &b1).expect("after fast");
@@ -453,7 +464,8 @@ fn main() {
     {
         let norm_ok = model.window("今日はいい天気\n散歩しよう") == "今日はいい天気。散歩しよう"
             && model.window("今日はいい天気。\n散歩しよう") == "今日はいい天気。散歩しよう"
-            && model.window("今日はいい天気！\r\n\r\n散歩しよう\n") == "今日はいい天気！散歩しよう。"
+            && model.window("今日はいい天気！\r\n\r\n散歩しよう\n")
+                == "今日はいい天気！散歩しよう。"
             && model.window("今日はいい天気\n") == "今日はいい天気。";
         println!(
             "{}: multi-line normalization joins turns with 。 without doubling punctuation",

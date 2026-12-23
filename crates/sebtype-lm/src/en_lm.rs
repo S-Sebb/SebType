@@ -29,7 +29,10 @@ pub const SCORED_CANDIDATES_WITH_CONTEXT: usize = 8;
 
 #[inline]
 pub fn scored_limit(context: &str) -> usize {
-    if context.bytes().any(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n')) {
+    if context
+        .bytes()
+        .any(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+    {
         SCORED_CANDIDATES_WITH_CONTEXT
     } else {
         SCORED_CANDIDATES
@@ -114,10 +117,7 @@ fn normalize_en_context(context: &str) -> String {
                 out.pop();
             }
             if !out.is_empty() {
-                let has_punct = matches!(
-                    out.last(),
-                    Some(b'.' | b'!' | b'?' | b',' | b';' | b':')
-                );
+                let has_punct = matches!(out.last(), Some(b'.' | b'!' | b'?' | b',' | b';' | b':'));
                 if !has_punct {
                     out.push(b'.');
                 }
@@ -144,31 +144,200 @@ fn lower_ascii(s: &str) -> String {
 }
 
 const FOLDED: &[(u32, &str)] = &[
-    (0xa0, " "), (0xa8, " "), (0xaa, "a"), (0xaf, " "), (0xb2, "2"), (0xb3, "3"), (0xb4, " "), (0xb8, " "),
-    (0xb9, "1"), (0xba, "o"), (0xc0, "A"), (0xc1, "A"), (0xc2, "A"), (0xc3, "A"), (0xc4, "A"), (0xc5, "A"),
-    (0xc6, "AE"), (0xc7, "C"), (0xc8, "E"), (0xc9, "E"), (0xca, "E"), (0xcb, "E"), (0xcc, "I"), (0xcd, "I"),
-    (0xce, "I"), (0xcf, "I"), (0xd1, "N"), (0xd2, "O"), (0xd3, "O"), (0xd4, "O"), (0xd5, "O"), (0xd6, "O"),
-    (0xd8, "O"), (0xd9, "U"), (0xda, "U"), (0xdb, "U"), (0xdc, "U"), (0xdd, "Y"), (0xdf, "ss"), (0xe0, "a"),
-    (0xe1, "a"), (0xe2, "a"), (0xe3, "a"), (0xe4, "a"), (0xe5, "a"), (0xe6, "ae"), (0xe7, "c"), (0xe8, "e"),
-    (0xe9, "e"), (0xea, "e"), (0xeb, "e"), (0xec, "i"), (0xed, "i"), (0xee, "i"), (0xef, "i"), (0xf1, "n"),
-    (0xf2, "o"), (0xf3, "o"), (0xf4, "o"), (0xf5, "o"), (0xf6, "o"), (0xf8, "o"), (0xf9, "u"), (0xfa, "u"),
-    (0xfb, "u"), (0xfc, "u"), (0xfd, "y"), (0xff, "y"), (0x100, "A"), (0x101, "a"), (0x102, "A"), (0x103, "a"),
-    (0x104, "A"), (0x105, "a"), (0x106, "C"), (0x107, "c"), (0x108, "C"), (0x109, "c"), (0x10a, "C"), (0x10b, "c"),
-    (0x10c, "C"), (0x10d, "c"), (0x10e, "D"), (0x10f, "d"), (0x111, "d"), (0x112, "E"), (0x113, "e"), (0x114, "E"),
-    (0x115, "e"), (0x116, "E"), (0x117, "e"), (0x118, "E"), (0x119, "e"), (0x11a, "E"), (0x11b, "e"), (0x11c, "G"),
-    (0x11d, "g"), (0x11e, "G"), (0x11f, "g"), (0x120, "G"), (0x121, "g"), (0x122, "G"), (0x123, "g"), (0x124, "H"),
-    (0x125, "h"), (0x128, "I"), (0x129, "i"), (0x12a, "I"), (0x12b, "i"), (0x12c, "I"), (0x12d, "i"), (0x12e, "I"),
-    (0x12f, "i"), (0x130, "I"), (0x131, "i"), (0x132, "IJ"), (0x133, "ij"), (0x134, "J"), (0x135, "j"),
-    (0x136, "K"), (0x137, "k"), (0x139, "L"), (0x13a, "l"), (0x13b, "L"), (0x13c, "l"), (0x13d, "L"), (0x13e, "l"),
-    (0x141, "L"), (0x142, "l"), (0x143, "N"), (0x144, "n"), (0x145, "N"), (0x146, "n"), (0x147, "N"), (0x148, "n"),
-    (0x14c, "O"), (0x14d, "o"), (0x14e, "O"), (0x14f, "o"), (0x150, "O"), (0x151, "o"), (0x154, "R"), (0x155, "r"),
-    (0x156, "R"), (0x157, "r"), (0x158, "R"), (0x159, "r"), (0x15a, "S"), (0x15b, "s"), (0x15c, "S"), (0x15d, "s"),
-    (0x15e, "S"), (0x15f, "s"), (0x160, "S"), (0x161, "s"), (0x162, "T"), (0x163, "t"), (0x164, "T"), (0x165, "t"),
-    (0x168, "U"), (0x169, "u"), (0x16a, "U"), (0x16b, "u"), (0x16c, "U"), (0x16d, "u"), (0x16e, "U"), (0x16f, "u"),
-    (0x170, "U"), (0x171, "u"), (0x172, "U"), (0x173, "u"), (0x174, "W"), (0x175, "w"), (0x176, "Y"), (0x177, "y"),
-    (0x178, "Y"), (0x179, "Z"), (0x17a, "z"), (0x17b, "Z"), (0x17c, "z"), (0x17d, "Z"), (0x17e, "z"), (0x17f, "s"),
-    (0x2009, " "), (0x2013, "-"), (0x2014, "-"), (0x2018, "'"), (0x2019, "'"), (0x201a, "'"), (0x201c, "\""),
-    (0x201d, "\""), (0x201e, "\""), (0x2026, "..."), (0x202f, " "),
+    (0xa0, " "),
+    (0xa8, " "),
+    (0xaa, "a"),
+    (0xaf, " "),
+    (0xb2, "2"),
+    (0xb3, "3"),
+    (0xb4, " "),
+    (0xb8, " "),
+    (0xb9, "1"),
+    (0xba, "o"),
+    (0xc0, "A"),
+    (0xc1, "A"),
+    (0xc2, "A"),
+    (0xc3, "A"),
+    (0xc4, "A"),
+    (0xc5, "A"),
+    (0xc6, "AE"),
+    (0xc7, "C"),
+    (0xc8, "E"),
+    (0xc9, "E"),
+    (0xca, "E"),
+    (0xcb, "E"),
+    (0xcc, "I"),
+    (0xcd, "I"),
+    (0xce, "I"),
+    (0xcf, "I"),
+    (0xd1, "N"),
+    (0xd2, "O"),
+    (0xd3, "O"),
+    (0xd4, "O"),
+    (0xd5, "O"),
+    (0xd6, "O"),
+    (0xd8, "O"),
+    (0xd9, "U"),
+    (0xda, "U"),
+    (0xdb, "U"),
+    (0xdc, "U"),
+    (0xdd, "Y"),
+    (0xdf, "ss"),
+    (0xe0, "a"),
+    (0xe1, "a"),
+    (0xe2, "a"),
+    (0xe3, "a"),
+    (0xe4, "a"),
+    (0xe5, "a"),
+    (0xe6, "ae"),
+    (0xe7, "c"),
+    (0xe8, "e"),
+    (0xe9, "e"),
+    (0xea, "e"),
+    (0xeb, "e"),
+    (0xec, "i"),
+    (0xed, "i"),
+    (0xee, "i"),
+    (0xef, "i"),
+    (0xf1, "n"),
+    (0xf2, "o"),
+    (0xf3, "o"),
+    (0xf4, "o"),
+    (0xf5, "o"),
+    (0xf6, "o"),
+    (0xf8, "o"),
+    (0xf9, "u"),
+    (0xfa, "u"),
+    (0xfb, "u"),
+    (0xfc, "u"),
+    (0xfd, "y"),
+    (0xff, "y"),
+    (0x100, "A"),
+    (0x101, "a"),
+    (0x102, "A"),
+    (0x103, "a"),
+    (0x104, "A"),
+    (0x105, "a"),
+    (0x106, "C"),
+    (0x107, "c"),
+    (0x108, "C"),
+    (0x109, "c"),
+    (0x10a, "C"),
+    (0x10b, "c"),
+    (0x10c, "C"),
+    (0x10d, "c"),
+    (0x10e, "D"),
+    (0x10f, "d"),
+    (0x111, "d"),
+    (0x112, "E"),
+    (0x113, "e"),
+    (0x114, "E"),
+    (0x115, "e"),
+    (0x116, "E"),
+    (0x117, "e"),
+    (0x118, "E"),
+    (0x119, "e"),
+    (0x11a, "E"),
+    (0x11b, "e"),
+    (0x11c, "G"),
+    (0x11d, "g"),
+    (0x11e, "G"),
+    (0x11f, "g"),
+    (0x120, "G"),
+    (0x121, "g"),
+    (0x122, "G"),
+    (0x123, "g"),
+    (0x124, "H"),
+    (0x125, "h"),
+    (0x128, "I"),
+    (0x129, "i"),
+    (0x12a, "I"),
+    (0x12b, "i"),
+    (0x12c, "I"),
+    (0x12d, "i"),
+    (0x12e, "I"),
+    (0x12f, "i"),
+    (0x130, "I"),
+    (0x131, "i"),
+    (0x132, "IJ"),
+    (0x133, "ij"),
+    (0x134, "J"),
+    (0x135, "j"),
+    (0x136, "K"),
+    (0x137, "k"),
+    (0x139, "L"),
+    (0x13a, "l"),
+    (0x13b, "L"),
+    (0x13c, "l"),
+    (0x13d, "L"),
+    (0x13e, "l"),
+    (0x141, "L"),
+    (0x142, "l"),
+    (0x143, "N"),
+    (0x144, "n"),
+    (0x145, "N"),
+    (0x146, "n"),
+    (0x147, "N"),
+    (0x148, "n"),
+    (0x14c, "O"),
+    (0x14d, "o"),
+    (0x14e, "O"),
+    (0x14f, "o"),
+    (0x150, "O"),
+    (0x151, "o"),
+    (0x154, "R"),
+    (0x155, "r"),
+    (0x156, "R"),
+    (0x157, "r"),
+    (0x158, "R"),
+    (0x159, "r"),
+    (0x15a, "S"),
+    (0x15b, "s"),
+    (0x15c, "S"),
+    (0x15d, "s"),
+    (0x15e, "S"),
+    (0x15f, "s"),
+    (0x160, "S"),
+    (0x161, "s"),
+    (0x162, "T"),
+    (0x163, "t"),
+    (0x164, "T"),
+    (0x165, "t"),
+    (0x168, "U"),
+    (0x169, "u"),
+    (0x16a, "U"),
+    (0x16b, "u"),
+    (0x16c, "U"),
+    (0x16d, "u"),
+    (0x16e, "U"),
+    (0x16f, "u"),
+    (0x170, "U"),
+    (0x171, "u"),
+    (0x172, "U"),
+    (0x173, "u"),
+    (0x174, "W"),
+    (0x175, "w"),
+    (0x176, "Y"),
+    (0x177, "y"),
+    (0x178, "Y"),
+    (0x179, "Z"),
+    (0x17a, "z"),
+    (0x17b, "Z"),
+    (0x17c, "z"),
+    (0x17d, "Z"),
+    (0x17e, "z"),
+    (0x17f, "s"),
+    (0x2009, " "),
+    (0x2013, "-"),
+    (0x2014, "-"),
+    (0x2018, "'"),
+    (0x2019, "'"),
+    (0x201a, "'"),
+    (0x201c, "\""),
+    (0x201d, "\""),
+    (0x201e, "\""),
+    (0x2026, "..."),
+    (0x202f, " "),
 ];
 
 fn fold(text: &str) -> String {
@@ -216,7 +385,10 @@ fn hint_letters(word: &str) -> String {
 }
 
 fn stripped(s: &str) -> String {
-    s.bytes().filter(|&b| b != b'\'').map(|b| b as char).collect()
+    s.bytes()
+        .filter(|&b| b != b'\'')
+        .map(|b| b as char)
+        .collect()
 }
 
 fn common_contraction(own: &str) -> bool {
@@ -505,7 +677,11 @@ impl EnglishLm {
                 } else {
                     max_toks
                 };
-                let excess = if toks.len() > goal { toks.len() - goal } else { 1 };
+                let excess = if toks.len() > goal {
+                    toks.len() - goal
+                } else {
+                    1
+                };
                 let jump = (self.window_str.len() - 1).min((sp + 1).max(excess));
                 let cut = self.window_str[jump..]
                     .find(' ')
@@ -560,7 +736,11 @@ impl EnglishLm {
         self.cached_cells.truncate(keep);
 
         let mut batch = Vec::with_capacity(prefix.len() - keep);
-        let mut parent = if keep > 0 { self.cached_cells[keep - 1] } else { -1 };
+        let mut parent = if keep > 0 {
+            self.cached_cells[keep - 1]
+        } else {
+            -1
+        };
         for i in keep..prefix.len() {
             let c = self.session.alloc_cell(prefix[i], parent);
             if c < 0 {
@@ -609,7 +789,11 @@ impl EnglishLm {
             } else {
                 from[i]
             };
-            let mut prev_cell = if start > 0 { self.cached_cells[start - 1] } else { -1 };
+            let mut prev_cell = if start > 0 {
+                self.cached_cells[start - 1]
+            } else {
+                -1
+            };
             let mut path_toks = Vec::with_capacity(followers[i].len());
             for j in 0..followers[i].len() {
                 let t = followers[i][j];
@@ -751,7 +935,11 @@ impl EnglishLm {
         }
         let folded = fold(context);
         let shouted = shouted_text(&folded);
-        let ctx_str = if shouted { lower_ascii(&folded) } else { context.to_string() };
+        let ctx_str = if shouted {
+            lower_ascii(&folded)
+        } else {
+            context.to_string()
+        };
         let ctx_toks = self.context_tokens(&ctx_str);
         let root_logits = self.advance(&ctx_toks)?;
 
@@ -919,7 +1107,11 @@ impl EnglishLm {
                 w.word[..1].make_ascii_uppercase();
             }
             if shouted {
-                w.word = w.word.bytes().map(|b| b.to_ascii_uppercase() as char).collect();
+                w.word = w
+                    .word
+                    .bytes()
+                    .map(|b| b.to_ascii_uppercase() as char)
+                    .collect();
             }
             let wl = lower_ascii(&w.word);
             let seen = out.iter().any(|o| lower_ascii(&o.word) == wl);
@@ -957,10 +1149,7 @@ impl EnglishLm {
             } else {
                 w.to_string()
             };
-            if first
-                && capital
-                && s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-            {
+            if first && capital && s.as_bytes().first().is_some_and(u8::is_ascii_lowercase) {
                 s[..1].make_ascii_uppercase();
             }
             s
@@ -1028,7 +1217,8 @@ impl EnglishLm {
         }
 
         let typed_ends = !typed_kept || !contractions.is_empty();
-        let starts = |a: &[i32], b: &[i32]| !a.is_empty() && b.len() > a.len() && &b[..a.len()] == a;
+        let starts =
+            |a: &[i32], b: &[i32]| !a.is_empty() && b.len() > a.len() && &b[..a.len()] == a;
         let mut goes_on: Vec<BTreeSet<i32>> = vec![BTreeSet::new(); words.len()];
         for i in 0..words.len() {
             for o in &spelt {
@@ -1054,10 +1244,10 @@ impl EnglishLm {
         }
 
         let in_text = |w: &str,
-                           followers: &mut Vec<Vec<i32>>,
-                           from: &mut Vec<usize>,
-                           terms: &mut Vec<Vec<Term>>,
-                           out: &mut Vec<f32>|
+                       followers: &mut Vec<Vec<i32>>,
+                       from: &mut Vec<usize>,
+                       terms: &mut Vec<Vec<Term>>,
+                       out: &mut Vec<f32>|
          -> usize {
             let mut f = vec![prefix[hint_start - 2]];
             let mut t_vec = Vec::new();
@@ -1245,7 +1435,11 @@ impl EnglishLm {
                 out[c] = out[c].min(both + out[text_idx] - all);
             }
             let rh: Vec<f32> = share.raised.iter().map(|&(t, _)| hinted[t]).collect();
-            let rt: Vec<f32> = share.raised.iter().map(|&(_, text_idx)| out[text_idx]).collect();
+            let rt: Vec<f32> = share
+                .raised
+                .iter()
+                .map(|&(_, text_idx)| out[text_idx])
+                .collect();
             let rhl = log_sum(&rh);
             let rtl = log_sum(&rt);
             if !rhl.is_finite() || !rtl.is_finite() {
@@ -1265,14 +1459,22 @@ impl EnglishLm {
         Ok(out)
     }
 
-    pub fn score_in_context(&mut self, context: &str, words: &[String]) -> Result<Vec<f32>, String> {
+    pub fn score_in_context(
+        &mut self,
+        context: &str,
+        words: &[String],
+    ) -> Result<Vec<f32>, String> {
         let mut out = vec![0.0f32; words.len()];
         if words.is_empty() {
             return Ok(out);
         }
         let folded = fold(context);
         let shouted = shouted_text(&folded);
-        let ctx_src = if shouted { lower_ascii(&folded) } else { context.to_string() };
+        let ctx_src = if shouted {
+            lower_ascii(&folded)
+        } else {
+            context.to_string()
+        };
         let prefix = self.context_tokens(&ctx_src);
         let root_logits = self.advance(&prefix)?;
         let start = self.row(&root_logits);
@@ -1372,7 +1574,11 @@ pub fn decide(
         }
         d.max(MIN_DECODER_SCORE)
     };
-    let cap = if typed_is_word { MAX_DECODER_SCORE } else { f32::INFINITY };
+    let cap = if typed_is_word {
+        MAX_DECODER_SCORE
+    } else {
+        f32::INFINITY
+    };
     let typed_decoder = decoder(typed).min(cap);
     let last_idx = words.len() - 1;
     let mut score = vec![0.0f32; words.len()];
@@ -1398,7 +1604,10 @@ pub fn decide(
     for i in 0..last_idx {
         let own_letters = stripped(&hint_letters(&fold(&words[i]))) == stripped_letters;
         score[i] = log_probs[i]
-            + DECODER_WEIGHT * decoder(&words[i]).min(if own_letters { cap } else { MAX_DECODER_SCORE }).ln();
+            + DECODER_WEIGHT
+                * decoder(&words[i])
+                    .min(if own_letters { cap } else { MAX_DECODER_SCORE })
+                    .ln();
         if !typed_is_word || !contraction(i) {
             if typed_is_word || !contractions || contraction(i) {
                 commit[i] = score[i];
@@ -1453,7 +1662,10 @@ pub fn decide(
         } else {
             MARGIN_NON_WORD
         };
-        if !typed_is_learned && (!one_letter || same_word) && commit[best] - score[last_idx] > margin {
+        if !typed_is_learned
+            && (!one_letter || same_word)
+            && commit[best] - score[last_idx] > margin
+        {
             out.committed = words[best].clone();
         }
     }

@@ -885,7 +885,11 @@ impl Engine for WubiEngine {
     }
 
     fn set_context(&mut self, before: &str, _after: &str, _selection: bool) {
-        if before.as_bytes().last().is_none_or(|&b| !b.is_ascii_digit()) {
+        if before
+            .as_bytes()
+            .last()
+            .is_none_or(|&b| !b.is_ascii_digit())
+        {
             self.reset_digit_separator();
         }
         self.context_before = if self.field == Field::Password {

@@ -63,9 +63,7 @@ fn read_text(path: &str) -> String {
 
 pub fn run(args: &[String]) -> i32 {
     if args.len() < 2 {
-        eprintln!(
-            "Usage: sebtype-tools test-forget <out> <configurator-tests-exe> [configurator]"
-        );
+        eprintln!("Usage: sebtype-tools test-forget <out> <configurator-tests-exe> [configurator]");
         return 2;
     }
     let out = &args[0];
@@ -164,7 +162,8 @@ pub fn run(args: &[String]) -> i32 {
         let f_txt = d.type_keys(top).unwrap_or_default();
         let p_txt = d.type_keys(fourth).unwrap_or_default();
         let again = d.type_keys(top).unwrap_or_default();
-        let ok = ready && !f_txt.is_empty() && !p_txt.is_empty() && p_txt != f_txt && again == p_txt;
+        let ok =
+            ready && !f_txt.is_empty() && !p_txt.is_empty() && p_txt != f_txt && again == p_txt;
         result(
             &format!("{lang}-learns"),
             ok,
@@ -181,7 +180,10 @@ pub fn run(args: &[String]) -> i32 {
     result(
         "ja-learns-prediction",
         predicted != picked["ja"] && now == picked["ja"],
-        &format!("きし predicted '{predicted}', after '{}' '{now}'", picked["ja"]),
+        &format!(
+            "きし predicted '{predicted}', after '{}' '{now}'",
+            picked["ja"]
+        ),
     );
 
     let synced = sync_daemon(&d);
@@ -257,7 +259,11 @@ pub fn run(args: &[String]) -> i32 {
 
     let own = format!("{ja_dir}/ja_learned.tsv");
     let record = || -> String {
-        format!("{}{}", read_text(&own), read_text(&format!("{ja_dir}/ja_learned.wal")))
+        format!(
+            "{}{}",
+            read_text(&own),
+            read_text(&format!("{ja_dir}/ja_learned.wal"))
+        )
     };
     let recorded = record().contains(&format!("\t{}\t", picked["ja"]));
 
@@ -436,5 +442,9 @@ pub fn run(args: &[String]) -> i32 {
     );
     d.stop();
 
-    if failed > 0 { 1 } else { 0 }
+    if failed > 0 {
+        1
+    } else {
+        0
+    }
 }

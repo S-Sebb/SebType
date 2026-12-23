@@ -123,9 +123,7 @@ pub fn find_sebtype_im_bin() -> PathBuf {
     if installed.is_file() {
         return installed;
     }
-    panic!(
-        "could not locate sebtype-im binary; set SEBTYPE_IM_BIN or build the sebtype-im target"
-    );
+    panic!("could not locate sebtype-im binary; set SEBTYPE_IM_BIN or build the sebtype-im target");
 }
 
 pub struct ScopedTempDir {
@@ -163,7 +161,11 @@ impl Drop for ScopedTempDir {
     }
 }
 
-pub fn setup_test_assets(tmp: &Path, root: &Path, include_logo: bool) -> (PathBuf, PathBuf, PathBuf) {
+pub fn setup_test_assets(
+    tmp: &Path,
+    root: &Path,
+    include_logo: bool,
+) -> (PathBuf, PathBuf, PathBuf) {
     let cfg_dir = tmp.join("config");
     let data_dir = tmp.join("data");
     let share_dir = tmp.join("share");
@@ -188,11 +190,7 @@ pub fn setup_test_assets(tmp: &Path, root: &Path, include_logo: bool) -> (PathBu
         let src = root.join(rel);
         let dst = assets_dir.join(name);
         symlink(&src, &dst).unwrap_or_else(|e| {
-            panic!(
-                "symlink {} -> {} failed: {e}",
-                src.display(),
-                dst.display()
-            )
+            panic!("symlink {} -> {} failed: {e}", src.display(), dst.display())
         });
     }
     (cfg_dir, data_dir, share_dir)
@@ -324,7 +322,10 @@ pub fn spawn_daemon(
         .arg(cfg_dir)
         .arg("--data-dir")
         .arg(data_dir)
-        .env("XDG_DATA_DIRS", format!("{}:/usr/share", share_dir.display()))
+        .env(
+            "XDG_DATA_DIRS",
+            format!("{}:/usr/share", share_dir.display()),
+        )
         .stderr(Stdio::piped());
     for (k, v) in extra_env {
         cmd.env(k, v);
@@ -527,7 +528,10 @@ impl BusMessage {
             sd_bus_message_append_basic(self.raw, b's' as c_char, cs.as_ptr() as *const c_void)
         };
         if r < 0 {
-            return Err(format!("append_str failed: {}", libc_sys::strerror_string(-r)));
+            return Err(format!(
+                "append_str failed: {}",
+                libc_sys::strerror_string(-r)
+            ));
         }
         Ok(())
     }
@@ -543,7 +547,10 @@ impl BusMessage {
             )
         };
         if r < 0 {
-            return Err(format!("append_bool failed: {}", libc_sys::strerror_string(-r)));
+            return Err(format!(
+                "append_bool failed: {}",
+                libc_sys::strerror_string(-r)
+            ));
         }
         Ok(())
     }
@@ -558,7 +565,10 @@ impl BusMessage {
             )
         };
         if r < 0 {
-            return Err(format!("append_i32 failed: {}", libc_sys::strerror_string(-r)));
+            return Err(format!(
+                "append_i32 failed: {}",
+                libc_sys::strerror_string(-r)
+            ));
         }
         Ok(())
     }
@@ -573,7 +583,10 @@ impl BusMessage {
             )
         };
         if r < 0 {
-            return Err(format!("append_u32 failed: {}", libc_sys::strerror_string(-r)));
+            return Err(format!(
+                "append_u32 failed: {}",
+                libc_sys::strerror_string(-r)
+            ));
         }
         Ok(())
     }
@@ -626,12 +639,13 @@ pub unsafe fn cstr_opt(p: *const c_char) -> String {
 
 pub unsafe fn read_basic_string(m: *mut sd_bus_message, ty: u8) -> Result<String, String> {
     let mut p: *const c_char = ptr::null();
-    let r = sd_bus_message_read_basic(m, ty as c_char, (&mut p as *mut *const c_char) as *mut c_void);
+    let r = sd_bus_message_read_basic(
+        m,
+        ty as c_char,
+        (&mut p as *mut *const c_char) as *mut c_void,
+    );
     if r <= 0 {
-        return Err(format!(
-            "read_basic({}) failed: r={r}",
-            ty as char
-        ));
+        return Err(format!("read_basic({}) failed: r={r}", ty as char));
     }
     Ok(cstr_opt(p))
 }

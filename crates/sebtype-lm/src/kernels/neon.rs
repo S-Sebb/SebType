@@ -90,8 +90,20 @@ unsafe fn quantize_row_q8_neon(x: *const f32, out: *mut ActQ8, cols: usize) {
         let mut sum: i32 = 0;
         let mut j = 0usize;
         while j < QUANT_GROUP {
-            let i0 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(xb.add(j)), v_inv)), c_min), c_max);
-            let i1 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(xb.add(j + 4)), v_inv)), c_min), c_max);
+            let i0 = vminq_s32(
+                vmaxq_s32(
+                    vcvtnq_s32_f32(vmulq_f32(vld1q_f32(xb.add(j)), v_inv)),
+                    c_min,
+                ),
+                c_max,
+            );
+            let i1 = vminq_s32(
+                vmaxq_s32(
+                    vcvtnq_s32_f32(vmulq_f32(vld1q_f32(xb.add(j + 4)), v_inv)),
+                    c_min,
+                ),
+                c_max,
+            );
             sum += vaddvq_s32(i0) + vaddvq_s32(i1);
             let p16 = vcombine_s16(vmovn_s32(i0), vmovn_s32(i1));
             vst1_s8(dst.qs.as_mut_ptr().add(j), vmovn_s16(p16));
@@ -247,8 +259,14 @@ unsafe fn dequant_q8_0_row_neon(w: *const BlockQ8_0, out: *mut f32, nb: usize) {
         let mut k = 0usize;
         while k < 32 {
             let q16 = vmovl_s8(vld1_s8(wb.qs.as_ptr().add(k)));
-            vst1q_f32(dst.add(k), vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(q16))), vd));
-            vst1q_f32(dst.add(k + 4), vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(q16))), vd));
+            vst1q_f32(
+                dst.add(k),
+                vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(q16))), vd),
+            );
+            vst1q_f32(
+                dst.add(k + 4),
+                vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(q16))), vd),
+            );
             k += 8;
         }
     }
@@ -267,10 +285,22 @@ unsafe fn dequant_q4_0_row_neon(w: *const BlockQ4_0, out: *mut f32, nb: usize) {
         let store16 = |q: int8x16_t, p: *mut f32| {
             let q_lo = vmovl_s8(vget_low_s8(q));
             let q_hi = vmovl_s8(vget_high_s8(q));
-            vst1q_f32(p.add(0), vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(q_lo))), vd));
-            vst1q_f32(p.add(4), vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(q_lo))), vd));
-            vst1q_f32(p.add(8), vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(q_hi))), vd));
-            vst1q_f32(p.add(12), vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(q_hi))), vd));
+            vst1q_f32(
+                p.add(0),
+                vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(q_lo))), vd),
+            );
+            vst1q_f32(
+                p.add(4),
+                vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(q_lo))), vd),
+            );
+            vst1q_f32(
+                p.add(8),
+                vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(q_hi))), vd),
+            );
+            vst1q_f32(
+                p.add(12),
+                vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(q_hi))), vd),
+            );
         };
         store16(lo, dst);
         store16(hi, dst.add(16));
@@ -503,7 +533,12 @@ unsafe fn matvec_f32_neon(w: *const f32, x: *const f32, y: *mut f32, rows: usize
 
 #[inline]
 #[target_feature(enable = "neon,dotprod")]
-unsafe fn sdot32_vec(w_lo: int8x16_t, w_hi: int8x16_t, x_lo: int8x16_t, x_hi: int8x16_t) -> int32x4_t {
+unsafe fn sdot32_vec(
+    w_lo: int8x16_t,
+    w_hi: int8x16_t,
+    x_lo: int8x16_t,
+    x_hi: int8x16_t,
+) -> int32x4_t {
     let acc = vdotq_s32(vdupq_n_s32(0), w_lo, x_lo);
     vdotq_s32(acc, w_hi, x_hi)
 }
@@ -570,7 +605,11 @@ unsafe fn gemm_q4_0_4x8_dotprod(
                         vpaddq_s32(vpaddq_s32(d0, d1), vpaddq_s32(d2, d3)),
                         vdupq_n_s32(xb.neg8_sum),
                     );
-                    acc[k] = vfmaq_f32(acc[k], vcvtq_f32_s32(sum4), vmulq_f32(vwd, vdupq_n_f32(xb.d)));
+                    acc[k] = vfmaq_f32(
+                        acc[k],
+                        vcvtq_f32_s32(sum4),
+                        vmulq_f32(vwd, vdupq_n_f32(xb.d)),
+                    );
                 }
             }
             for (k, &a) in acc.iter().enumerate() {
@@ -669,7 +708,11 @@ unsafe fn gemm_q8_0_dotprod(
                     let d2 = sdot32_vec(w2_lo, w2_hi, x_lo, x_hi);
                     let d3 = sdot32_vec(w3_lo, w3_hi, x_lo, x_hi);
                     let sum4 = vpaddq_s32(vpaddq_s32(d0, d1), vpaddq_s32(d2, d3));
-                    acc[k] = vfmaq_f32(acc[k], vcvtq_f32_s32(sum4), vmulq_f32(vwd, vdupq_n_f32(xb.d)));
+                    acc[k] = vfmaq_f32(
+                        acc[k],
+                        vcvtq_f32_s32(sum4),
+                        vmulq_f32(vwd, vdupq_n_f32(xb.d)),
+                    );
                 }
             }
             for (k, &a) in acc.iter().enumerate() {
@@ -695,10 +738,30 @@ unsafe fn gemm_q8_0_dotprod(
                 let vwd = cvt_f16_to_f32_x4(vld1_u16(raw_d.as_ptr()));
                 let x_lo = vld1q_s8(xb.qs.as_ptr());
                 let x_hi = vld1q_s8(xb.qs.as_ptr().add(16));
-                let d0 = sdot32_vec(vld1q_s8(wb0.qs.as_ptr()), vld1q_s8(wb0.qs.as_ptr().add(16)), x_lo, x_hi);
-                let d1 = sdot32_vec(vld1q_s8(wb1.qs.as_ptr()), vld1q_s8(wb1.qs.as_ptr().add(16)), x_lo, x_hi);
-                let d2 = sdot32_vec(vld1q_s8(wb2.qs.as_ptr()), vld1q_s8(wb2.qs.as_ptr().add(16)), x_lo, x_hi);
-                let d3 = sdot32_vec(vld1q_s8(wb3.qs.as_ptr()), vld1q_s8(wb3.qs.as_ptr().add(16)), x_lo, x_hi);
+                let d0 = sdot32_vec(
+                    vld1q_s8(wb0.qs.as_ptr()),
+                    vld1q_s8(wb0.qs.as_ptr().add(16)),
+                    x_lo,
+                    x_hi,
+                );
+                let d1 = sdot32_vec(
+                    vld1q_s8(wb1.qs.as_ptr()),
+                    vld1q_s8(wb1.qs.as_ptr().add(16)),
+                    x_lo,
+                    x_hi,
+                );
+                let d2 = sdot32_vec(
+                    vld1q_s8(wb2.qs.as_ptr()),
+                    vld1q_s8(wb2.qs.as_ptr().add(16)),
+                    x_lo,
+                    x_hi,
+                );
+                let d3 = sdot32_vec(
+                    vld1q_s8(wb3.qs.as_ptr()),
+                    vld1q_s8(wb3.qs.as_ptr().add(16)),
+                    x_lo,
+                    x_hi,
+                );
                 let sum4 = vpaddq_s32(vpaddq_s32(d0, d1), vpaddq_s32(d2, d3));
                 acc = vfmaq_f32(acc, vcvtq_f32_s32(sum4), vmulq_f32(vwd, vdupq_n_f32(xb.d)));
             }

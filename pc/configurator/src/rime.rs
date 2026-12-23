@@ -343,7 +343,10 @@ enum YamlValue {
 /// Parses a YAML single-quoted scalar starting at the opening `'`.
 /// Returns `(decoded, rest_after_closing_quote)`.
 fn parse_yaml_single_quoted(s: &str) -> Result<(String, &str), String> {
-    let mut chars = s.strip_prefix('\'').ok_or("expected single quote")?.char_indices();
+    let mut chars = s
+        .strip_prefix('\'')
+        .ok_or("expected single quote")?
+        .char_indices();
     let mut out = String::new();
     while let Some((i, ch)) = chars.next() {
         if ch == '\'' {
@@ -407,8 +410,8 @@ fn parse_yaml_double_quoted(s: &str) -> Result<(String, &str), String> {
                         }
                         let code = u32::from_str_radix(&hex, 16)
                             .map_err(|_| "invalid hex escape".to_string())?;
-                        let decoded =
-                            char::from_u32(code).ok_or_else(|| "invalid unicode scalar".to_string())?;
+                        let decoded = char::from_u32(code)
+                            .ok_or_else(|| "invalid unicode scalar".to_string())?;
                         out.push(decoded);
                     }
                     other => return Err(format!("unknown escape \\{other}")),
@@ -520,7 +523,11 @@ fn is_doc_marker(line: &str, marker: &str) -> bool {
 }
 
 /// Parses a YAML block scalar (`|` or `>`, with optional chomp `-`/`+` and indent `1`..=`9`).
-fn parse_yaml_block_scalar(header: &str, lines: &[&str], idx: &mut usize) -> Result<String, String> {
+fn parse_yaml_block_scalar(
+    header: &str,
+    lines: &[&str],
+    idx: &mut usize,
+) -> Result<String, String> {
     #[derive(Clone, Copy)]
     enum Chomp {
         Clip,
@@ -529,9 +536,7 @@ fn parse_yaml_block_scalar(header: &str, lines: &[&str], idx: &mut usize) -> Res
     }
     let folded = header.starts_with('>');
     let rest = &header[1..];
-    let indicator_end = rest
-        .find([' ', '\t'])
-        .unwrap_or(rest.len());
+    let indicator_end = rest.find([' ', '\t']).unwrap_or(rest.len());
     let indicators = &rest[..indicator_end];
     if !trailing_comment_or_empty(&rest[indicator_end..]) {
         return Err("invalid block scalar header".into());
@@ -542,7 +547,9 @@ fn parse_yaml_block_scalar(header: &str, lines: &[&str], idx: &mut usize) -> Res
         match ch {
             '-' if chomp.is_none() => chomp = Some(Chomp::Strip),
             '+' if chomp.is_none() => chomp = Some(Chomp::Keep),
-            '1'..='9' if explicit_indent.is_none() => explicit_indent = Some((ch as u8 - b'0') as usize),
+            '1'..='9' if explicit_indent.is_none() => {
+                explicit_indent = Some((ch as u8 - b'0') as usize)
+            }
             _ => return Err("invalid block scalar indicator".into()),
         }
     }
@@ -582,7 +589,11 @@ fn parse_yaml_block_scalar(header: &str, lines: &[&str], idx: &mut usize) -> Res
         .map(|l| {
             let spaces = l.bytes().take_while(|&b| b == b' ').count();
             if spaces == l.len() {
-                if spaces > indent { &l[indent..] } else { "" }
+                if spaces > indent {
+                    &l[indent..]
+                } else {
+                    ""
+                }
             } else {
                 &l[indent..]
             }
@@ -686,7 +697,10 @@ fn parse_installation_yaml(text: &str) -> Result<HashMap<String, YamlValue>, Str
             seen_doc_start = true;
             let rest = raw[3..].trim_start_matches([' ', '\t']);
             if !rest.is_empty() && !rest.starts_with('#') {
-                if matches!(strip_plain_comment(rest), "~" | "null" | "Null" | "NULL" | "{}") {
+                if matches!(
+                    strip_plain_comment(rest),
+                    "~" | "null" | "Null" | "NULL" | "{}"
+                ) {
                     seen_null_root = true;
                     seen_content = true;
                 } else {
@@ -709,7 +723,10 @@ fn parse_installation_yaml(text: &str) -> Result<HashMap<String, YamlValue>, Str
             return Err("not one YAML mapping".into());
         }
         if !seen_content
-            && matches!(strip_plain_comment(raw), "~" | "null" | "Null" | "NULL" | "{}")
+            && matches!(
+                strip_plain_comment(raw),
+                "~" | "null" | "Null" | "NULL" | "{}"
+            )
         {
             seen_null_root = true;
             seen_content = true;
@@ -738,9 +755,7 @@ fn parse_installation_yaml(text: &str) -> Result<HashMap<String, YamlValue>, Str
             let colon = (0..bytes.len())
                 .find(|&i| {
                     bytes[i] == b':'
-                        && (i + 1 == bytes.len()
-                            || bytes[i + 1] == b' '
-                            || bytes[i + 1] == b'\t')
+                        && (i + 1 == bytes.len() || bytes[i + 1] == b' ' || bytes[i + 1] == b'\t')
                 })
                 .ok_or_else(|| "not one YAML mapping".to_string())?;
             let k = raw[..colon].trim_end_matches([' ', '\t']);
@@ -761,18 +776,14 @@ fn parse_installation_yaml(text: &str) -> Result<HashMap<String, YamlValue>, Str
         let mut anchor: Option<&str> = None;
         loop {
             if val.starts_with('!') && tag.is_none() {
-                let end = val
-                    .find([' ', '\t'])
-                    .unwrap_or(val.len());
+                let end = val.find([' ', '\t']).unwrap_or(val.len());
                 tag = Some(&val[..end]);
                 val = val[end..].trim_start_matches([' ', '\t']);
             } else if let Some(rest) = val.strip_prefix('&') {
                 if anchor.is_some() {
                     return Err("duplicate anchor on node".into());
                 }
-                let end = rest
-                    .find([' ', '\t'])
-                    .unwrap_or(rest.len());
+                let end = rest.find([' ', '\t']).unwrap_or(rest.len());
                 let name = &rest[..end];
                 if name.is_empty() || name.contains(['[', ']', '{', '}', ',']) {
                     return Err("invalid anchor name".into());
@@ -791,9 +802,7 @@ fn parse_installation_yaml(text: &str) -> Result<HashMap<String, YamlValue>, Str
             if tag.is_some() || anchor.is_some() {
                 return Err("alias node cannot carry tag or anchor properties".into());
             }
-            let end = rest
-                .find([' ', '\t'])
-                .unwrap_or(rest.len());
+            let end = rest.find([' ', '\t']).unwrap_or(rest.len());
             let name = &rest[..end];
             if name.is_empty()
                 || name.contains(['[', ']', '{', '}', ','])
@@ -961,7 +970,8 @@ pub fn prepare_sync_bridge(
         .or_else(|| installation_id(legacy_rime_dir))
         .unwrap_or_else(generate_device_id);
     if legacy_rime_dir.is_dir() {
-        let rime_sync = sync_folder(legacy_rime_dir).unwrap_or_else(|_| legacy_rime_dir.join("sync"));
+        let rime_sync =
+            sync_folder(legacy_rime_dir).unwrap_or_else(|_| legacy_rime_dir.join("sync"));
         let zh_forgotten = zh_dir.join(LEARNED_FORGOTTEN).is_file();
         if rime_sync.is_dir() {
             for dev in fs::read_dir(&rime_sync)? {
@@ -1053,16 +1063,41 @@ pub fn store_words(dir: &Path) -> Vec<Word> {
 /// Bundled rime-ice default phrases in `custom_phrase.txt` (above `# SebType: My words`), filtered out
 /// during migration so only user-added phrases above and below the marker are migrated.
 const RIME_ICE_DEFAULT_PHRASES: &[(&str, &str)] = &[
-    ("噷", "hm"), ("呣", "m"), ("呒", "m"),
-    ("有", "u"), ("又", "u"), ("由", "u"),
-    ("一", "i"), ("以", "i"), ("已", "i"), ("亦", "i"),
-    ("一个", "ig"), ("有个", "ug"), ("是一个", "sig"), ("有一个", "uig"),
-    ("有一个", "uyig"), ("有一个", "uyige"), ("有没有", "umu"), ("有没有", "umeiu"),
-    ("又有", "uu"), ("又又又", "uuu"), ("又双叒叕", "uuuu"),
-    ("go", "go"), ("Golang", "golang"), ("Hugo", "hugo"), ("goto", "goto"),
-    ("domain", "domain"), ("TODO", "todo"), ("Dota", "dota"), ("main", "main"),
-    ("Amazon", "amazon"), ("NASA", "nasa"), ("gone", "gone"), ("Go程", "gocheng"),
-    ("code", "code"), ("SOHO", "soho"),
+    ("噷", "hm"),
+    ("呣", "m"),
+    ("呒", "m"),
+    ("有", "u"),
+    ("又", "u"),
+    ("由", "u"),
+    ("一", "i"),
+    ("以", "i"),
+    ("已", "i"),
+    ("亦", "i"),
+    ("一个", "ig"),
+    ("有个", "ug"),
+    ("是一个", "sig"),
+    ("有一个", "uig"),
+    ("有一个", "uyig"),
+    ("有一个", "uyige"),
+    ("有没有", "umu"),
+    ("有没有", "umeiu"),
+    ("又有", "uu"),
+    ("又又又", "uuu"),
+    ("又双叒叕", "uuuu"),
+    ("go", "go"),
+    ("Golang", "golang"),
+    ("Hugo", "hugo"),
+    ("goto", "goto"),
+    ("domain", "domain"),
+    ("TODO", "todo"),
+    ("Dota", "dota"),
+    ("main", "main"),
+    ("Amazon", "amazon"),
+    ("NASA", "nasa"),
+    ("gone", "gone"),
+    ("Go程", "gocheng"),
+    ("code", "code"),
+    ("SOHO", "soho"),
 ];
 
 /// All user-added phrases in `custom_phrase.txt` for migration: valid entries above `# SebType: My words`
@@ -1402,10 +1437,7 @@ pub fn parse_rime_userdb_entry(key: &str, value: &str) -> Option<LearnedEntry> {
         return None;
     }
     let (raw_code, raw_text) = key.split_once('\t')?;
-    let code: String = raw_code
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let code: String = raw_code.split_whitespace().collect::<Vec<_>>().join(" ");
     let text = raw_text.trim_end_matches('\r');
     if code.is_empty() || text.is_empty() || text.contains(['\t', '\n', '\r']) {
         return None;
@@ -1430,7 +1462,11 @@ pub fn parse_rime_userdb_entry(key: &str, value: &str) -> Option<LearnedEntry> {
     Some(LearnedEntry {
         code,
         text: text.to_string(),
-        commits: if deleted { 0 } else { c.clamp(1, i32::MAX as i64) },
+        commits: if deleted {
+            0
+        } else {
+            c.clamp(1, i32::MAX as i64)
+        },
         last_time: normalize_rime_time(t),
         deleted,
     })
@@ -1663,7 +1699,9 @@ mod tests {
         assert_eq!(installation_id(&d).as_deref(), Some("sebtype-pc-1"));
         assert_eq!(sync_folder(&d).unwrap(), home);
         assert_eq!(
-            parse_installation_yaml("a: 'it''s here'\n").unwrap().get("a"),
+            parse_installation_yaml("a: 'it''s here'\n")
+                .unwrap()
+                .get("a"),
             Some(&YamlValue::Str("it's here".into()))
         );
         assert!(parse_installation_yaml("a: 'unterminated\n").is_err());
@@ -1690,7 +1728,9 @@ mod tests {
             Some(&YamlValue::Str("hello world".into()))
         );
         assert_eq!(
-            parse_installation_yaml("k: |+\n  hi\n\n\n").unwrap().get("k"),
+            parse_installation_yaml("k: |+\n  hi\n\n\n")
+                .unwrap()
+                .get("k"),
             Some(&YamlValue::Str("hi\n\n\n".into()))
         );
         assert_eq!(
@@ -1711,7 +1751,9 @@ mod tests {
         assert_eq!(installation_id(&d).as_deref(), Some("desktop"));
         assert_eq!(sync_folder(&d).unwrap(), home);
         assert_eq!(
-            parse_installation_yaml(&with_anchors).unwrap().get("alias_id"),
+            parse_installation_yaml(&with_anchors)
+                .unwrap()
+                .get("alias_id"),
             Some(&YamlValue::Str("desktop".into()))
         );
         assert!(parse_installation_yaml("sync_dir: *unknown\n").is_err());

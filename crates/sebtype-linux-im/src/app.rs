@@ -12,12 +12,12 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(has_system_libs)]
+use sebtype_core::LIST_WAIT;
 use sebtype_core::{
     chinese_scheme_id, lang_id, system_language, types_text, ChineseScheme, Chore, Core, Engine,
     Key, Lang, MenuItem, Page, Preedit, RecentContext, Settings,
 };
-#[cfg(has_system_libs)]
-use sebtype_core::LIST_WAIT;
 use sebtype_japanese::{
     make_japanese, with_japanese_model, JapaneseModelBase, JapaneseModelPaths, JapanesePaths,
 };
@@ -217,7 +217,8 @@ fn make_wubi_with_lm(
                         }
                     }
                     Err(e) => {
-                        let _ = writeln!(std::io::stderr(), "sebtype-im: Wubi zh_lm load failed: {e}");
+                        let _ =
+                            writeln!(std::io::stderr(), "sebtype-im: Wubi zh_lm load failed: {e}");
                     }
                 }
                 bg.ready.store(true, Ordering::Release);
@@ -227,27 +228,32 @@ fn make_wubi_with_lm(
             shared.ready.store(true, Ordering::Release);
         }
         let handle = WubiLmHandle { shared, loader };
-        Some(Box::new(move |context: &str, texts: &[String]| -> Vec<f32> {
-            if context.is_empty() || texts.len() < 2 {
-                return Vec::new();
-            }
-            if !handle.shared.ready.load(Ordering::Acquire) {
-                return Vec::new();
-            }
-            let Ok(mut guard) = handle.shared.model.lock() else {
-                return Vec::new();
-            };
-            let Some(model) = guard.as_mut() else {
-                return Vec::new();
-            };
-            match model.plain(context, texts) {
-                Ok(scores) => scores,
-                Err(e) => {
-                    let _ = writeln!(std::io::stderr(), "sebtype-im: Wubi zh_lm score failed: {e}");
-                    Vec::new()
+        Some(
+            Box::new(move |context: &str, texts: &[String]| -> Vec<f32> {
+                if context.is_empty() || texts.len() < 2 {
+                    return Vec::new();
                 }
-            }
-        }) as sebtype_wubi::LmScorer)
+                if !handle.shared.ready.load(Ordering::Acquire) {
+                    return Vec::new();
+                }
+                let Ok(mut guard) = handle.shared.model.lock() else {
+                    return Vec::new();
+                };
+                let Some(model) = guard.as_mut() else {
+                    return Vec::new();
+                };
+                match model.plain(context, texts) {
+                    Ok(scores) => scores,
+                    Err(e) => {
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "sebtype-im: Wubi zh_lm score failed: {e}"
+                        );
+                        Vec::new()
+                    }
+                }
+            }) as sebtype_wubi::LmScorer,
+        )
     } else {
         None
     };
@@ -454,7 +460,8 @@ impl AppSharedConfig {
                             libc_sys::kill(pid, libc_sys::SIGKILL);
                             while libc_sys::waitpid(pid, &mut status, 0) < 0
                                 && libc_sys::last_errno() == libc_sys::EINTR
-                            {}
+                            {
+                            }
                         }
                     }
                 } else {
@@ -497,7 +504,9 @@ impl AppSharedConfig {
             let _ = fs::create_dir_all(&zh_dir);
             self.maybe_migrate_legacy();
             let model = self.locate_asset("chinese.sblm");
-            let cpus = thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+            let cpus = thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1);
             let threads = if cpus >= 16 {
                 4
             } else if cpus >= 4 {
@@ -869,21 +878,19 @@ impl SebTypeApp {
 
     pub fn update(&self, sink: Option<&Rc<dyn FrontendSink>>, show_current: bool) {
         let target = sink.cloned().or_else(|| self.active_frontend());
-        let (notice, delete_before, commit, list_coming, lang, pinyin_row) = self.with_core_mut(|c| {
-            if show_current {
-                c.announce();
-            }
-            let notice = c.take_notice(true);
-            let delete_before = c.take_edit().delete_before;
-            let commit = c.take_commit();
-            let lang = c.language();
-            let pinyin_row = c.settings().pinyin_row;
-            let list_coming = c
-                .running(lang)
-                .map(|e| e.list_coming())
-                .unwrap_or(false);
-            (notice, delete_before, commit, list_coming, lang, pinyin_row)
-        });
+        let (notice, delete_before, commit, list_coming, lang, pinyin_row) =
+            self.with_core_mut(|c| {
+                if show_current {
+                    c.announce();
+                }
+                let notice = c.take_notice(true);
+                let delete_before = c.take_edit().delete_before;
+                let commit = c.take_commit();
+                let lang = c.language();
+                let pinyin_row = c.settings().pinyin_row;
+                let list_coming = c.running(lang).map(|e| e.list_coming()).unwrap_or(false);
+                (notice, delete_before, commit, list_coming, lang, pinyin_row)
+            });
 
         let immediate = delete_before != 0 || !commit.is_empty() || !notice.is_empty();
         let wait_over = self.state.borrow().wait_over;
@@ -903,7 +910,8 @@ impl SebTypeApp {
             }
             if let Some(t) = &target {
                 if !t.wants_preedit_in_panel(lang, pinyin_row) {
-                    let (preedit, unfinished) = self.with_core_mut(|c| (c.preedit(), c.unfinished()));
+                    let (preedit, unfinished) =
+                        self.with_core_mut(|c| (c.preedit(), c.unfinished()));
                     let u = PanelUpdate {
                         preedit,
                         unfinished,
@@ -1010,10 +1018,7 @@ impl SebTypeApp {
             if langs.len() <= 1 {
                 return None;
             }
-            let cur = langs
-                .iter()
-                .position(|&l| l == c.language())
-                .unwrap_or(0) as isize;
+            let cur = langs.iter().position(|&l| l == c.language()).unwrap_or(0) as isize;
             let n = langs.len() as isize;
             let next = ((cur + steps as isize) % n + n) % n;
             Some(langs[next as usize])
@@ -1222,12 +1227,20 @@ impl SebTypeApp {
         let _ = writeln!(
             out,
             "headless={}",
-            if self.shared.options.headless { "true" } else { "false" }
+            if self.shared.options.headless {
+                "true"
+            } else {
+                "false"
+            }
         );
         let _ = writeln!(
             out,
             "kwin_managed={}",
-            if self.shared.options.kwin_managed { "true" } else { "false" }
+            if self.shared.options.kwin_managed {
+                "true"
+            } else {
+                "false"
+            }
         );
         let _ = writeln!(out, "language={}", lang_id(lang));
         let _ = writeln!(out, "scheme={}", chinese_scheme_id(scheme));

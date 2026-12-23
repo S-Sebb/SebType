@@ -7,7 +7,7 @@ use sebtype_core::{Core, Field, KeyRect, Keys, Lang, Layout, PersonalWord};
 
 use crate::env::{vm_handles, LocalRef, VmHandles};
 use crate::jni_sys::{
-    Jboolean, Jclass, Jint, JintArray, JniEnv, Jobject, JobjectArray, Jsize, Jstring, JValue,
+    JValue, Jboolean, Jclass, Jint, JintArray, JniEnv, Jobject, JobjectArray, Jsize, Jstring,
     JNI_FALSE, JNI_TRUE,
 };
 use crate::state::INITIAL_CANDIDATES;
@@ -94,7 +94,11 @@ pub(crate) unsafe fn from_jstring(env: *mut JniEnv, s: Jstring) -> Option<String
 ///
 /// # Safety
 /// `env` must be a valid `JNIEnv*` for the current thread and `js` must be null or a valid `jstring`.
-pub(crate) unsafe fn jstring_matches(env: *mut JniEnv, js: Jstring, expected: &str) -> Option<bool> {
+pub(crate) unsafe fn jstring_matches(
+    env: *mut JniEnv,
+    js: Jstring,
+    expected: &str,
+) -> Option<bool> {
     if js.is_null() {
         return Some(false);
     }
@@ -296,7 +300,10 @@ pub(crate) unsafe fn extract_english_options(
             if jni_has_exception(env) {
                 return None;
             }
-            let word = from_jstring(env, w_ref.as_ref().map_or(ptr::null_mut(), LocalRef::as_raw))?;
+            let word = from_jstring(
+                env,
+                w_ref.as_ref().map_or(ptr::null_mut(), LocalRef::as_raw),
+            )?;
             drop(w_ref);
 
             let shortcut = if i < sc_len {

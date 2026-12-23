@@ -578,7 +578,8 @@ extern "system" {
 
 #[link(name = "user32")]
 extern "system" {
-    pub fn SetThreadDpiAwarenessContext(dpiContext: DPI_AWARENESS_CONTEXT) -> DPI_AWARENESS_CONTEXT;
+    pub fn SetThreadDpiAwarenessContext(dpiContext: DPI_AWARENESS_CONTEXT)
+        -> DPI_AWARENESS_CONTEXT;
     pub fn FindWindowW(lpClassName: *const u16, lpWindowName: *const u16) -> HWND;
     pub fn GetDpiForWindow(hwnd: HWND) -> UINT;
     pub fn GetDpiForSystem() -> UINT;
@@ -675,8 +676,12 @@ extern "system" {
     pub fn UnhookWindowsHookEx(hhk: HHOOK) -> BOOL;
     pub fn CallNextHookEx(hhk: HHOOK, nCode: i32, wParam: WPARAM, lParam: LPARAM) -> LRESULT;
     pub fn GetGUIThreadInfo(idThread: DWORD, pgui: *mut GuiThreadInfo) -> BOOL;
-    pub fn MapWindowPoints(hWndFrom: HWND, hWndTo: HWND, lpPoints: *mut Point, cPoints: UINT)
-        -> i32;
+    pub fn MapWindowPoints(
+        hWndFrom: HWND,
+        hWndTo: HWND,
+        lpPoints: *mut Point,
+        cPoints: UINT,
+    ) -> i32;
     pub fn LogicalToPhysicalPointForPerMonitorDPI(hWnd: HWND, lpPoint: *mut Point) -> BOOL;
     pub fn MonitorFromPoint(pt: Point, dwFlags: DWORD) -> HMONITOR;
     pub fn MonitorFromRect(lprc: *const Rect, dwFlags: DWORD) -> HMONITOR;

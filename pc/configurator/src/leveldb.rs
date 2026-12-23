@@ -40,8 +40,8 @@ fn decode_varint(buf: &[u8]) -> Option<(u64, usize)> {
 pub fn snappy_decompress(src: &[u8]) -> io::Result<Vec<u8>> {
     let (uncompressed_len, mut pos) =
         decode_varint(src).ok_or_else(|| err("snappy: truncated length"))?;
-    let uncompressed_len = usize::try_from(uncompressed_len)
-        .map_err(|_| err("snappy: length overflow"))?;
+    let uncompressed_len =
+        usize::try_from(uncompressed_len).map_err(|_| err("snappy: length overflow"))?;
     if uncompressed_len > MAX_DECOMPRESSED_BLOCK {
         return Err(err("snappy: block too large"));
     }
@@ -302,8 +302,8 @@ fn read_block(file: &[u8], offset: usize, size: usize) -> io::Result<Vec<u8>> {
     }
     let raw = &file[offset..offset + size];
     match file[offset + size] {
-        0 => Ok(raw.to_vec()),         // kNoCompression
-        1 => snappy_decompress(raw),   // kSnappyCompression
+        0 => Ok(raw.to_vec()),       // kNoCompression
+        1 => snappy_decompress(raw), // kSnappyCompression
         c => Err(err(format!("sstable: unsupported compression {c}"))),
     }
 }
@@ -326,16 +326,17 @@ fn parse_block(block: &[u8]) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
     let mut key = Vec::new();
     let mut pos = 0usize;
     while pos < limit {
-        let (shared, n1) = decode_varint(&block[pos..limit])
-            .ok_or_else(|| err("sstable: truncated shared"))?;
+        let (shared, n1) =
+            decode_varint(&block[pos..limit]).ok_or_else(|| err("sstable: truncated shared"))?;
         pos += n1;
         let (non_shared, n2) = decode_varint(&block[pos..limit])
             .ok_or_else(|| err("sstable: truncated non_shared"))?;
         pos += n2;
-        let (val_len, n3) = decode_varint(&block[pos..limit])
-            .ok_or_else(|| err("sstable: truncated val_len"))?;
+        let (val_len, n3) =
+            decode_varint(&block[pos..limit]).ok_or_else(|| err("sstable: truncated val_len"))?;
         pos += n3;
-        let (shared, non_shared, val_len) = (shared as usize, non_shared as usize, val_len as usize);
+        let (shared, non_shared, val_len) =
+            (shared as usize, non_shared as usize, val_len as usize);
         if shared > key.len() || pos + non_shared + val_len > limit {
             return Err(err("sstable: entry out of bounds"));
         }
@@ -352,7 +353,11 @@ fn parse_block(block: &[u8]) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
 fn decode_block_handle(buf: &[u8]) -> Option<(usize, usize, usize)> {
     let (off, n1) = decode_varint(buf)?;
     let (size, n2) = decode_varint(&buf[n1..])?;
-    Some((usize::try_from(off).ok()?, usize::try_from(size).ok()?, n1 + n2))
+    Some((
+        usize::try_from(off).ok()?,
+        usize::try_from(size).ok()?,
+        n1 + n2,
+    ))
 }
 
 /// Inserts an entry keyed by `user_key` keeping the record with the highest LevelDB sequence number.
@@ -389,8 +394,8 @@ fn read_sstable(
     }
     let (_, _, meta_len) =
         decode_block_handle(footer).ok_or_else(|| err("sstable: bad metaindex handle"))?;
-    let (idx_off, idx_size, _) = decode_block_handle(&footer[meta_len..])
-        .ok_or_else(|| err("sstable: bad index handle"))?;
+    let (idx_off, idx_size, _) =
+        decode_block_handle(&footer[meta_len..]).ok_or_else(|| err("sstable: bad index handle"))?;
     let index_block = read_block(&file, idx_off, idx_size)?;
     for (_, handle_bytes) in parse_block(&index_block)? {
         let Some((off, size, _)) = decode_block_handle(&handle_bytes) else {
@@ -415,10 +420,7 @@ fn read_sstable(
     Ok(())
 }
 
-fn read_wal(
-    path: &Path,
-    out: &mut BTreeMap<Vec<u8>, (u64, Option<Vec<u8>>)>,
-) -> io::Result<()> {
+fn read_wal(path: &Path, out: &mut BTreeMap<Vec<u8>, (u64, Option<Vec<u8>>)>) -> io::Result<()> {
     let data = fs::read(path)?;
     for rec in read_wal_records(&data) {
         if rec.len() < 12 {
@@ -671,11 +673,13 @@ mod tests {
         let got = read_db(&d).unwrap();
         assert_eq!(got.len(), 3);
         assert_eq!(
-            got.get(b"ce shi \t\xe6\xb5\x8b\xe8\xaf\x95".as_slice()).unwrap(),
+            got.get(b"ce shi \t\xe6\xb5\x8b\xe8\xaf\x95".as_slice())
+                .unwrap(),
             b"c=2 d=2 t=5"
         );
         assert_eq!(
-            got.get(b"ni hao \t\xe4\xbd\xa0\xe5\xa5\xbd".as_slice()).unwrap(),
+            got.get(b"ni hao \t\xe4\xbd\xa0\xe5\xa5\xbd".as_slice())
+                .unwrap(),
             b"c=5 d=5 t=9"
         );
         assert_eq!(

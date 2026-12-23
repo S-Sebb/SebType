@@ -55,8 +55,8 @@ fn http_request(
         None => (stripped, String::new()),
     };
     let full_path = format!("{base_path}{path}");
-    let mut stream = TcpStream::connect(host_port)
-        .map_err(|e| format!("connect {host_port}: {e}"))?;
+    let mut stream =
+        TcpStream::connect(host_port).map_err(|e| format!("connect {host_port}: {e}"))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
 
@@ -467,17 +467,14 @@ pub fn run(args: &[String]) -> i32 {
     );
 
     let forgot = configurator(&["--forget", "ja"]);
-    let emptied = own_entries().is_empty()
-        && Path::new(&format!("{ja_dir}/ja_learned.forgotten")).is_file();
+    let emptied =
+        own_entries().is_empty() && Path::new(&format!("{ja_dir}/ja_learned.forgotten")).is_file();
     let check_words = [kisha, kanji, touki];
     let back: BTreeMap<&str, String> = check_words
         .iter()
         .map(|&w| (w, f.type_keys(&format!("{w} \n")).unwrap_or_default()))
         .collect();
-    let want: BTreeMap<&str, String> = check_words
-        .iter()
-        .map(|&w| (w, first[w].clone()))
-        .collect();
+    let want: BTreeMap<&str, String> = check_words.iter().map(|&w| (w, first[w].clone())).collect();
     result(
         "forget-clears-record",
         on && forgot && emptied && back == want,
@@ -514,7 +511,11 @@ pub fn run(args: &[String]) -> i32 {
     );
 
     f.stop();
-    if failed > 0 { 1 } else { 0 }
+    if failed > 0 {
+        1
+    } else {
+        0
+    }
 }
 
 #[cfg(test)]

@@ -9,8 +9,7 @@
 //! Apache-2.0, SebType.
 
 use crate::format::{
-    f32_to_fp16_scalar, fp16_to_f32_scalar, ActQ8, BlockQ4_0, BlockQ4_0_4x8, BlockQ8_0,
-    QUANT_GROUP,
+    f32_to_fp16_scalar, fp16_to_f32_scalar, ActQ8, BlockQ4_0, BlockQ4_0_4x8, BlockQ8_0, QUANT_GROUP,
 };
 use crate::kernels::{canon_pow2_scale, KernelOps};
 

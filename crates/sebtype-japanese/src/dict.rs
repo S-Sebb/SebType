@@ -767,7 +767,8 @@ impl JaDict {
         if section_count > 64 {
             return None;
         }
-        let table_end = HEADER_SIZE.checked_add((section_count as usize).checked_mul(SECTION_DESC_SIZE)?)?;
+        let table_end =
+            HEADER_SIZE.checked_add((section_count as usize).checked_mul(SECTION_DESC_SIZE)?)?;
         if table_end > size {
             return None;
         }
@@ -910,7 +911,11 @@ impl JaDict {
                     let bigram_count = read_u32(s, 4);
                     let idx_bytes = (prev_key_count as usize).checked_mul(BIGR_PREV_SIZE)?;
                     let tgt_bytes = (bigram_count as usize).checked_mul(BIGR_TARGET_SIZE)?;
-                    if BIGR_HEADER_SIZE.checked_add(idx_bytes)?.checked_add(tgt_bytes)? > sec_size {
+                    if BIGR_HEADER_SIZE
+                        .checked_add(idx_bytes)?
+                        .checked_add(tgt_bytes)?
+                        > sec_size
+                    {
                         return None;
                     }
                     sec.bigr_prev_count = prev_key_count;
@@ -1257,7 +1262,8 @@ impl JaDict {
             let mask = (1u64 << bit_idx) - 1u64;
             rank += (w & mask).count_ones();
         }
-        let val_start = read_u32(data, self.sec.conn_row_val_start_off + (rid_u as usize) * 4) as usize;
+        let val_start =
+            read_u32(data, self.sec.conn_row_val_start_off + (rid_u as usize) * 4) as usize;
         let val_idx = val_start + rank as usize;
         if val_idx >= self.sec.conn_non_mode_count as usize {
             return CONN_INVALID_COST;
@@ -1318,14 +1324,20 @@ impl JaDict {
         if !self.valid || (lid as u32) >= self.sec.bnds_pos_count {
             return 0;
         }
-        read_u16(self.bytes(), self.sec.bnds_prefix_pen_off + (lid as usize) * 2) as i32
+        read_u16(
+            self.bytes(),
+            self.sec.bnds_prefix_pen_off + (lid as usize) * 2,
+        ) as i32
     }
 
     pub fn suffix_penalty(&self, rid: u16) -> i32 {
         if !self.valid || (rid as u32) >= self.sec.bnds_pos_count {
             return 0;
         }
-        read_u16(self.bytes(), self.sec.bnds_suffix_pen_off + (rid as usize) * 2) as i32
+        read_u16(
+            self.bytes(),
+            self.sec.bnds_suffix_pen_off + (rid as usize) * 2,
+        ) as i32
     }
 
     pub fn is_bunsetsu_boundary(&self, rid: u16, lid: u16) -> bool {

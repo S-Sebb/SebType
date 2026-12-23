@@ -59,13 +59,15 @@ pub struct KernelOps {
     ),
     pub(crate) dequant_q8_0_row: unsafe fn(w: *const BlockQ8_0, out: *mut f32, nb: usize),
     pub(crate) dequant_q4_0_row: unsafe fn(w: *const BlockQ4_0, out: *mut f32, nb: usize),
-    pub(crate) rms_norm: unsafe fn(x: *const f32, weight: *const f32, out: *mut f32, n: usize, eps: f32),
+    pub(crate) rms_norm:
+        unsafe fn(x: *const f32, weight: *const f32, out: *mut f32, n: usize, eps: f32),
     pub(crate) dot_f32_f16: unsafe fn(a: *const f32, b: *const u16, n: usize) -> f32,
     pub(crate) axpy_f32_f16: unsafe fn(out: *mut f32, v: *const u16, scale: f32, n: usize),
     pub(crate) f32_to_fp16: unsafe fn(src: *const f32, dst: *mut u16, n: usize),
     pub(crate) f32_to_scaled_fp16: unsafe fn(src: *const f32, dst: *mut u16, n: usize) -> f32,
     pub(crate) canon_conv_add: CanonConvAddFn,
-    pub(crate) matvec_f32: unsafe fn(w: *const f32, x: *const f32, y: *mut f32, rows: usize, cols: usize),
+    pub(crate) matvec_f32:
+        unsafe fn(w: *const f32, x: *const f32, y: *mut f32, rows: usize, cols: usize),
 }
 
 impl KernelOps {
@@ -99,7 +101,9 @@ impl KernelOps {
         assert!(g_end.checked_mul(4).is_some_and(|rows| rows <= total_rows));
         assert!(g_end.checked_mul(nb).is_some_and(|n| w.len() >= n));
         assert!(m_count.checked_mul(nb).is_some_and(|n| x.len() >= n));
-        assert!(m_count.checked_mul(total_rows).is_some_and(|n| y.len() >= n));
+        assert!(m_count
+            .checked_mul(total_rows)
+            .is_some_and(|n| y.len() >= n));
         // SAFETY: Slice lengths satisfy all `w`, `x`, and `y` bounds asserted above, and `self`
         // matches the detected CPU feature set.
         unsafe {
@@ -131,7 +135,9 @@ impl KernelOps {
         assert!(r_begin <= r_end && r_end <= total_rows);
         assert!(r_end.checked_mul(nb).is_some_and(|n| w.len() >= n));
         assert!(m_count.checked_mul(nb).is_some_and(|n| x.len() >= n));
-        assert!(m_count.checked_mul(total_rows).is_some_and(|n| y.len() >= n));
+        assert!(m_count
+            .checked_mul(total_rows)
+            .is_some_and(|n| y.len() >= n));
         // SAFETY: Slice lengths satisfy all `w`, `x`, and `y` bounds asserted above, and `self`
         // matches the detected CPU feature set.
         unsafe {
@@ -149,13 +155,19 @@ impl KernelOps {
     }
 
     pub fn dequant_q8_0_row(&self, w: &[BlockQ8_0], out: &mut [f32]) {
-        assert!(w.len().checked_mul(QUANT_GROUP).is_some_and(|n| out.len() >= n));
+        assert!(w
+            .len()
+            .checked_mul(QUANT_GROUP)
+            .is_some_and(|n| out.len() >= n));
         // SAFETY: `out` has at least `w.len() * QUANT_GROUP` elements and CPU features are verified.
         unsafe { (self.dequant_q8_0_row)(w.as_ptr(), out.as_mut_ptr(), w.len()) };
     }
 
     pub fn dequant_q4_0_row(&self, w: &[BlockQ4_0], out: &mut [f32]) {
-        assert!(w.len().checked_mul(QUANT_GROUP).is_some_and(|n| out.len() >= n));
+        assert!(w
+            .len()
+            .checked_mul(QUANT_GROUP)
+            .is_some_and(|n| out.len() >= n));
         // SAFETY: `out` has at least `w.len() * QUANT_GROUP` elements and CPU features are verified.
         unsafe { (self.dequant_q4_0_row)(w.as_ptr(), out.as_mut_ptr(), w.len()) };
     }

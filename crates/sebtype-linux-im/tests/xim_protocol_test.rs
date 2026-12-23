@@ -22,10 +22,8 @@ struct ScopedTempDir {
 impl ScopedTempDir {
     fn new() -> Self {
         let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "sebtype-xim-test-{}-{seq}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("sebtype-xim-test-{}-{seq}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).expect("create temp dir");
         Self { path }
@@ -56,8 +54,14 @@ fn test_app_opts(dir: &Path) -> AppOptions {
     let data_dir = dir.join("data");
     fs::create_dir_all(&data_dir).unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    link_or_copy(&root.join("../../data/chinese/zh.dict"), &data_dir.join("zh.dict"));
-    link_or_copy(&root.join("../../data/japanese/ja.dict"), &data_dir.join("ja.dict"));
+    link_or_copy(
+        &root.join("../../data/chinese/zh.dict"),
+        &data_dir.join("zh.dict"),
+    );
+    link_or_copy(
+        &root.join("../../data/japanese/ja.dict"),
+        &data_dir.join("ja.dict"),
+    );
     AppOptions {
         headless: true,
         config_dir: dir.join("cfg").to_string_lossy().into_owned(),
@@ -438,8 +442,14 @@ fn compound_text_utf8_encoding() {
         "hello world\t\n"
     );
     assert_eq!(xim::encode_compound_text_utf8("你好"), "\x1b%G你好\x1b%@");
-    assert_eq!(xim::encode_compound_text_utf8("日本語"), "\x1b%G日本語\x1b%@");
-    assert_eq!(xim::encode_compound_text_utf8("hi世界"), "\x1b%Ghi世界\x1b%@");
+    assert_eq!(
+        xim::encode_compound_text_utf8("日本語"),
+        "\x1b%G日本語\x1b%@"
+    );
+    assert_eq!(
+        xim::encode_compound_text_utf8("hi世界"),
+        "\x1b%Ghi世界\x1b%@"
+    );
     assert_eq!(
         xim::encode_text("你好", xim::TextEncoding::Utf8String),
         "你好"
@@ -484,17 +494,38 @@ fn wm_class_and_xkb_rules_and_locales_and_button_mask() {
         0,
         0,
     ];
-    assert_eq!(xim::lookup_core_keysym(&table, 10, 11, 4, 10, 0x0000), b'a' as u32);
-    assert_eq!(xim::lookup_core_keysym(&table, 10, 11, 4, 10, 0x0001), b'A' as u32);
-    assert_eq!(xim::lookup_core_keysym(&table, 10, 11, 4, 10, 0x0002), b'A' as u32);
-    assert_eq!(xim::lookup_core_keysym(&table, 10, 11, 4, 10, 1u16 << 13), b'q' as u32);
+    assert_eq!(
+        xim::lookup_core_keysym(&table, 10, 11, 4, 10, 0x0000),
+        b'a' as u32
+    );
+    assert_eq!(
+        xim::lookup_core_keysym(&table, 10, 11, 4, 10, 0x0001),
+        b'A' as u32
+    );
+    assert_eq!(
+        xim::lookup_core_keysym(&table, 10, 11, 4, 10, 0x0002),
+        b'A' as u32
+    );
+    assert_eq!(
+        xim::lookup_core_keysym(&table, 10, 11, 4, 10, 1u16 << 13),
+        b'q' as u32
+    );
     assert_eq!(
         xim::lookup_core_keysym(&table, 10, 11, 4, 10, (1u16 << 13) | 0x0001),
         b'Q' as u32
     );
-    assert_eq!(xim::lookup_core_keysym(&table, 10, 11, 4, 11, 0x0000), KP_END);
-    assert_eq!(xim::lookup_core_keysym(&table, 10, 11, 4, 11, 0x0010), keysym::KP_1);
-    assert_eq!(xim::lookup_core_keysym(&table, 10, 11, 4, 11, 0x0011), KP_END);
+    assert_eq!(
+        xim::lookup_core_keysym(&table, 10, 11, 4, 11, 0x0000),
+        KP_END
+    );
+    assert_eq!(
+        xim::lookup_core_keysym(&table, 10, 11, 4, 11, 0x0010),
+        keysym::KP_1
+    );
+    assert_eq!(
+        xim::lookup_core_keysym(&table, 10, 11, 4, 11, 0x0011),
+        KP_END
+    );
     assert_eq!(xim::lookup_core_keysym(&table, 10, 11, 4, 99, 0x0000), 0);
 
     assert_eq!(xim::key_mods_from_x11_state(0x0001), modifier::SHIFT);
@@ -616,7 +647,10 @@ fn full_handshake_and_typing_both_endiannesses() {
 
         // 6. XIM_CREATE_IC -> XIM_CREATE_IC_REPLY + XIM_SET_EVENT_MASK
         sink.st.borrow_mut().sent.clear();
-        proto.handle_packet(cid, &make_create_ic(order, imid, 0x1001, 0x1001, true, 40, 80));
+        proto.handle_packet(
+            cid,
+            &make_create_ic(order, imid, 0x1001, 0x1001, true, 40, 80),
+        );
         let icid = {
             let st = sink.st.borrow();
             assert_eq!(st.sent.len(), 2);
@@ -664,7 +698,10 @@ fn full_handshake_and_typing_both_endiannesses() {
         }
 
         // 8. Focus IC and verify WM_CLASS app focus + XNSpotLocation reposition
-        proto.handle_packet(cid, &make_simple_ic_packet(order, xim::OP_SET_IC_FOCUS, imid, icid));
+        proto.handle_packet(
+            cid,
+            &make_simple_ic_packet(order, xim::OP_SET_IC_FOCUS, imid, icid),
+        );
         assert_eq!(app.active_app_id(), "TestApp");
 
         sink.st.borrow_mut().repositions.clear();
@@ -688,7 +725,16 @@ fn full_handshake_and_typing_both_endiannesses() {
             sink.st.borrow_mut().sent.clear();
             proto.handle_packet(
                 cid,
-                &make_forward_key(order, imid, icid, kc, 0, false, xim::FORWARD_FLAG_SYNCHRONOUS, 1),
+                &make_forward_key(
+                    order,
+                    imid,
+                    icid,
+                    kc,
+                    0,
+                    false,
+                    xim::FORWARD_FLAG_SYNCHRONOUS,
+                    1,
+                ),
             );
             {
                 let st = sink.st.borrow();
@@ -716,7 +762,16 @@ fn full_handshake_and_typing_both_endiannesses() {
             sink.st.borrow_mut().sent.clear();
             proto.handle_packet(
                 cid,
-                &make_forward_key(order, imid, icid, kc, 0, true, xim::FORWARD_FLAG_SYNCHRONOUS, 1),
+                &make_forward_key(
+                    order,
+                    imid,
+                    icid,
+                    kc,
+                    0,
+                    true,
+                    xim::FORWARD_FLAG_SYNCHRONOUS,
+                    1,
+                ),
             );
             let st = sink.st.borrow();
             assert_eq!(st.sent.len(), 1);
@@ -726,7 +781,10 @@ fn full_handshake_and_typing_both_endiannesses() {
 
         // 10. Clean teardown: DESTROY_IC, CLOSE, DISCONNECT
         sink.st.borrow_mut().sent.clear();
-        proto.handle_packet(cid, &make_simple_ic_packet(order, xim::OP_DESTROY_IC, imid, icid));
+        proto.handle_packet(
+            cid,
+            &make_simple_ic_packet(order, xim::OP_DESTROY_IC, imid, icid),
+        );
         assert_eq!(sink.st.borrow().sent.len(), 1);
         assert_eq!(sink.st.borrow().sent[0].opcode(), xim::OP_DESTROY_IC_REPLY);
         assert_eq!(proto.ic_count(), 0);
@@ -764,7 +822,10 @@ fn sync_reply_raii_guard_invariant_every_branch() {
     proto.handle_packet(cid, &make_connect(order));
     proto.handle_packet(cid, &make_open(order, "en_US"));
     let imid = 1;
-    proto.handle_packet(cid, &make_create_ic(order, imid, 0x2001, 0x2001, true, 10, 20));
+    proto.handle_packet(
+        cid,
+        &make_create_ic(order, imid, 0x2001, 0x2001, true, 10, 20),
+    );
     let icid = 1;
 
     // Branch 1: Unconsumed key in English -> XIM_FORWARD_EVENT(flag=0) + XIM_SYNC_REPLY.
@@ -924,13 +985,25 @@ fn sync_reply_raii_guard_invariant_every_branch() {
     );
 
     // Branch 7: Asynchronous XIM_FORWARD_EVENT (flag = 0) -> no spurious XIM_SYNC_REPLY.
-    proto.handle_packet(cid, &make_create_ic(order, imid, 0x2002, 0x2002, false, 0, 0));
+    proto.handle_packet(
+        cid,
+        &make_create_ic(order, imid, 0x2002, 0x2002, false, 0, 0),
+    );
     let icid2 = 2;
     app.select_language(Lang::English);
     sink.st.borrow_mut().sent.clear();
     proto.handle_packet(
         cid,
-        &make_forward_key(order, imid, icid2, MockXimSink::code_for_char('x'), 0, false, 0, 1),
+        &make_forward_key(
+            order,
+            imid,
+            icid2,
+            MockXimSink::code_for_char('x'),
+            0,
+            false,
+            0,
+            1,
+        ),
     );
     assert_eq!(sink.st.borrow().sent.len(), 1);
     assert_eq!(sink.st.borrow().sent[0].opcode(), xim::OP_FORWARD_EVENT);
@@ -953,18 +1026,39 @@ fn shift_tap_balanced_forward_and_button_mask_disarms_tap() {
     proto.handle_packet(cid, &make_connect(order));
     proto.handle_packet(cid, &make_open(order, "en_US"));
     proto.handle_packet(cid, &make_create_ic(order, 1, 0x3001, 0x3001, true, 10, 10));
-    proto.handle_packet(cid, &make_simple_ic_packet(order, xim::OP_SET_IC_FOCUS, 1, 1));
+    proto.handle_packet(
+        cid,
+        &make_simple_ic_packet(order, xim::OP_SET_IC_FOCUS, 1, 1),
+    );
     app.select_language(Lang::Chinese);
     assert!(!app.with_core_mut(|c| c.latin()));
 
     // Mouse button held + Shift tap (Button1Mask = 0x0100 -> mod::NoTap) must NOT toggle Latin mode.
     proto.handle_packet(
         cid,
-        &make_forward_key(order, 1, 1, 50, 0x0100, false, xim::FORWARD_FLAG_SYNCHRONOUS, 1),
+        &make_forward_key(
+            order,
+            1,
+            1,
+            50,
+            0x0100,
+            false,
+            xim::FORWARD_FLAG_SYNCHRONOUS,
+            1,
+        ),
     );
     proto.handle_packet(
         cid,
-        &make_forward_key(order, 1, 1, 50, 0x0101, true, xim::FORWARD_FLAG_SYNCHRONOUS, 1),
+        &make_forward_key(
+            order,
+            1,
+            1,
+            50,
+            0x0101,
+            true,
+            xim::FORWARD_FLAG_SYNCHRONOUS,
+            1,
+        ),
     );
     assert!(!app.with_core_mut(|c| c.latin()));
 
@@ -972,7 +1066,16 @@ fn shift_tap_balanced_forward_and_button_mask_disarms_tap() {
     sink.st.borrow_mut().sent.clear();
     proto.handle_packet(
         cid,
-        &make_forward_key(order, 1, 1, 50, 0x0000, false, xim::FORWARD_FLAG_SYNCHRONOUS, 1),
+        &make_forward_key(
+            order,
+            1,
+            1,
+            50,
+            0x0000,
+            false,
+            xim::FORWARD_FLAG_SYNCHRONOUS,
+            1,
+        ),
     );
     assert_eq!(sink.st.borrow().sent.len(), 2);
     assert_eq!(sink.st.borrow().sent[0].opcode(), xim::OP_FORWARD_EVENT);
@@ -981,7 +1084,16 @@ fn shift_tap_balanced_forward_and_button_mask_disarms_tap() {
     sink.st.borrow_mut().sent.clear();
     proto.handle_packet(
         cid,
-        &make_forward_key(order, 1, 1, 50, 0x0001, true, xim::FORWARD_FLAG_SYNCHRONOUS, 1),
+        &make_forward_key(
+            order,
+            1,
+            1,
+            50,
+            0x0001,
+            true,
+            xim::FORWARD_FLAG_SYNCHRONOUS,
+            1,
+        ),
     );
     assert!(app.with_core_mut(|c| c.latin()));
     assert_eq!(sink.st.borrow().sent.len(), 2);
@@ -1029,7 +1141,10 @@ fn reset_ic_and_per_app_language_memory_and_malformed_packets() {
     proto.handle_packet(cid, &make_create_ic(order, 1, 0x4002, 0x4002, false, 0, 0)); // ic 2 = GameApp
 
     // ChatApp in Chinese, type "ni", then ResetIC commits "ni".
-    proto.handle_packet(cid, &make_simple_ic_packet(order, xim::OP_SET_IC_FOCUS, 1, 1));
+    proto.handle_packet(
+        cid,
+        &make_simple_ic_packet(order, xim::OP_SET_IC_FOCUS, 1, 1),
+    );
     assert_eq!(app.active_app_id(), "ChatApp");
     app.select_language(Lang::Chinese);
     proto.handle_packet(
@@ -1073,12 +1188,18 @@ fn reset_ic_and_per_app_language_memory_and_malformed_packets() {
     }
 
     // Switch focus to GameApp -> starts in home language (English). Switch back to ChatApp -> restores Chinese.
-    proto.handle_packet(cid, &make_simple_ic_packet(order, xim::OP_SET_IC_FOCUS, 1, 2));
+    proto.handle_packet(
+        cid,
+        &make_simple_ic_packet(order, xim::OP_SET_IC_FOCUS, 1, 2),
+    );
     assert_eq!(app.active_app_id(), "GameApp");
     assert_eq!(app.with_core(|c| c.active_scope().to_string()), "GameApp");
     assert_eq!(app.with_core(|c| c.language()), Lang::English);
 
-    proto.handle_packet(cid, &make_simple_ic_packet(order, xim::OP_SET_IC_FOCUS, 1, 1));
+    proto.handle_packet(
+        cid,
+        &make_simple_ic_packet(order, xim::OP_SET_IC_FOCUS, 1, 1),
+    );
     assert_eq!(app.active_app_id(), "ChatApp");
     assert_eq!(app.with_core(|c| c.active_scope().to_string()), "ChatApp");
     assert_eq!(app.with_core(|c| c.language()), Lang::Chinese);
@@ -1086,19 +1207,31 @@ fn reset_ic_and_per_app_language_memory_and_malformed_packets() {
     // Unnamed window: repeated XNSpotLocation updates must NOT trigger repeated resolveClientApp walks.
     proto.handle_packet(cid, &make_create_ic(order, 1, 0x9999, 0x9999, true, 10, 10)); // ic 3 = unnamed
     let calls_after_create = sink.st.borrow().resolve_client_app_calls;
-    proto.handle_packet(cid, &make_simple_ic_packet(order, xim::OP_SET_IC_FOCUS, 1, 3));
+    proto.handle_packet(
+        cid,
+        &make_simple_ic_packet(order, xim::OP_SET_IC_FOCUS, 1, 3),
+    );
     assert!(app.with_core(|c| c.active_scope().is_empty()));
     let calls_after_first_focus = sink.st.borrow().resolve_client_app_calls;
     assert_eq!(calls_after_first_focus, calls_after_create + 1);
     for i in 0..5i16 {
         proto.handle_packet(cid, &make_set_spot(order, 1, 3, 20 + i * 5, 40));
     }
-    assert_eq!(sink.st.borrow().resolve_client_app_calls, calls_after_first_focus);
+    assert_eq!(
+        sink.st.borrow().resolve_client_app_calls,
+        calls_after_first_focus
+    );
 
     // Unfocus clears trusted scope.
-    proto.handle_packet(cid, &make_simple_ic_packet(order, xim::OP_SET_IC_FOCUS, 1, 1));
+    proto.handle_packet(
+        cid,
+        &make_simple_ic_packet(order, xim::OP_SET_IC_FOCUS, 1, 1),
+    );
     assert_eq!(app.with_core(|c| c.active_scope().to_string()), "ChatApp");
-    proto.handle_packet(cid, &make_simple_ic_packet(order, xim::OP_UNSET_IC_FOCUS, 1, 1));
+    proto.handle_packet(
+        cid,
+        &make_simple_ic_packet(order, xim::OP_UNSET_IC_FOCUS, 1, 1),
+    );
     assert!(app.with_core(|c| c.active_scope().is_empty()));
 
     // Malformed / truncated packets must never crash or read out of bounds.

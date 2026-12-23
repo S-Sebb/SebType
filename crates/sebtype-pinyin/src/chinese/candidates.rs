@@ -83,8 +83,7 @@ impl Chinese {
             }
         }
         let cps: Vec<char> = simplified.chars().collect();
-        if letters.is_empty() || cps.is_empty() || cps.len() > 16 || !cps.iter().copied().all(han)
-        {
+        if letters.is_empty() || cps.is_empty() || cps.len() > 16 || !cps.iter().copied().all(han) {
             return base;
         }
         let mut rds: Vec<Vec<String>> = Vec::with_capacity(cps.len());
@@ -162,11 +161,7 @@ impl Chinese {
     pub(super) fn catch_up(&mut self, name: &CStr) {
         {
             let _trace = TraceSection::new(name);
-            let mut st = self
-                .shared
-                .mutex
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut st = self.shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
             let outcome = if st.result_rev == self.rev {
                 c"ready"
             } else if !st.holding(self.rev) {
@@ -208,11 +203,7 @@ impl Chinese {
     pub(super) fn list(&mut self, max: i32, allow_hold: bool) {
         let model: Option<Vec<Item>>;
         {
-            let mut st = self
-                .shared
-                .mutex
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut st = self.shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
             self.shown_result = self.shared.results.load(AtomicOrdering::SeqCst);
             if st.result_rev == self.rev {
                 model = Some(st.result.clone());
@@ -264,9 +255,8 @@ impl Chinese {
         // Cap the base-engine presence check to a fixed head window (at most 32) so list(33)
         // and list(128) always produce identical candidate ordering in the 32-candidate prefix.
         let rime_presence_len = rime.len().min(misread_after.max(32));
-        let in_rime_head = |text: &str| -> bool {
-            rime[..rime_presence_len].iter().any(|c| c.text == text)
-        };
+        let in_rime_head =
+            |text: &str| -> bool { rime[..rime_presence_len].iter().any(|c| c.text == text) };
         let has_kept_rime = model.as_ref().is_some_and(|m| {
             m.iter()
                 .any(|it| it.rime.is_some() && !it.deferred && !it.misread && !it.after_page1)
@@ -609,8 +599,7 @@ impl Chinese {
         self.model_shown = false;
         self.highlight = 0;
 
-        let want_dump =
-            self.on_dump.is_some() && self.dump_active.as_ref().is_none_or(|f| f());
+        let want_dump = self.on_dump.is_some() && self.dump_active.as_ref().is_none_or(|f| f());
 
         let (composing, latin, traditional) = {
             let mut rime = self.rime.lock().unwrap_or_else(|e| e.into_inner());
@@ -895,11 +884,7 @@ impl Chinese {
     }
 
     pub(super) fn want(&mut self, job: Option<Job>) {
-        let mut st = self
-            .shared
-            .mutex
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut st = self.shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
         let asked = job.is_some();
         st.wanted = job;
         self.shared.rev_now.store(self.rev, AtomicOrdering::SeqCst);
@@ -918,11 +903,7 @@ impl Chinese {
                 && self.shared.results.load(AtomicOrdering::SeqCst) != before)
                 || (!st.loading && !st.model))
             {
-                st = self
-                    .shared
-                    .done
-                    .wait(st)
-                    .unwrap_or_else(|e| e.into_inner());
+                st = self.shared.done.wait(st).unwrap_or_else(|e| e.into_inner());
             }
         }
     }

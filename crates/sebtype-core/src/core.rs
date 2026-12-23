@@ -344,7 +344,10 @@ impl Core {
     pub fn engine(&mut self, lang: Lang) -> Option<&mut (dyn Engine + 'static)> {
         if !self.engines.contains_key(&lang) {
             let mut e = (self.factory)(lang)?;
-            e.apply_settings(&self.settings, self.settings.learning && self.field_learning);
+            e.apply_settings(
+                &self.settings,
+                self.settings.learning && self.field_learning,
+            );
             e.set_field(self.field);
             e.set_keys(self.keys, self.landscape);
             let eff = self.effective_scope();
@@ -435,7 +438,8 @@ impl Core {
         }
         if self.can_record_recent() {
             let now = (self.clock)();
-            self.recent.record_turn_at(&self.scope, &self.pending_turn, now);
+            self.recent
+                .record_turn_at(&self.scope, &self.pending_turn, now);
         }
         self.pending_turn.clear();
     }
@@ -786,7 +790,9 @@ impl Core {
 
     pub fn candidates(&mut self, max: i32) -> Vec<Candidate> {
         let lang = self.lang;
-        self.engine(lang).map(|e| e.candidates(max)).unwrap_or_default()
+        self.engine(lang)
+            .map(|e| e.candidates(max))
+            .unwrap_or_default()
     }
 
     pub fn candidate_window(&mut self, offset: i32, max_count: i32) -> (Vec<Candidate>, bool) {
@@ -820,7 +826,11 @@ impl Core {
             .engine(lang)
             .map(|e| e.page_size())
             .unwrap_or(self.settings.page_size);
-        if ps > 0 { ps } else { self.settings.page_size }
+        if ps > 0 {
+            ps
+        } else {
+            self.settings.page_size
+        }
     }
 
     pub fn settle(&mut self) -> bool {
@@ -949,7 +959,11 @@ impl Core {
         }
         {
             let e = self.engines.get_mut(&lang).unwrap();
-            if before.as_bytes().last().is_none_or(|&b| !b.is_ascii_digit()) {
+            if before
+                .as_bytes()
+                .last()
+                .is_none_or(|&b| !b.is_ascii_digit())
+            {
                 e.reset_digit_separator();
             }
             e.set_context(before, after, selection);
@@ -1102,7 +1116,8 @@ impl Core {
                 if armed == k.sym
                     && has_engine
                     && (k.mods & CANCEL_SHIFT_MODS) == 0
-                    && !(lang == Lang::Chinese && (self.caps_lock || (k.mods & modifier::LOCK) != 0))
+                    && !(lang == Lang::Chinese
+                        && (self.caps_lock || (k.mods & modifier::LOCK) != 0))
                     && elapsed <= SHIFT_TAP_LIMIT
                 {
                     let switches = self
@@ -1435,7 +1450,11 @@ impl Core {
             }
             Lang::Japanese => {
                 if e_latin {
-                    if self.caps_lock { "ja-caps" } else { "ja-a" }
+                    if self.caps_lock {
+                        "ja-caps"
+                    } else {
+                        "ja-a"
+                    }
                 } else if e_alt {
                     "kata"
                 } else {

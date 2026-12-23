@@ -100,7 +100,10 @@ impl Keys {
     }
 
     fn pick(&self, ctx: &ScreenCtx<'_>, language: &str) -> Result<()> {
-        let at = ((self.left as f64 + 3.0 * self.w) as i32, self.row(3.0) as i32);
+        let at = (
+            (self.left as f64 + 3.0 * self.w) as i32,
+            self.row(3.0) as i32,
+        );
         ctx.adb.input_motionevent("DOWN", at.0, at.1, false)?;
         thread::sleep(Duration::from_secs(1));
         let ns = ctx.nodes()?;
@@ -172,10 +175,7 @@ impl<'a> ScreenCtx<'a> {
         shown.sort();
         shown.dedup();
         shown.truncate(40);
-        Err(Error::fail(format!(
-            "no {} among {shown:?}",
-            labels[0]
-        )))
+        Err(Error::fail(format!("no {} among {shown:?}", labels[0])))
     }
 
     fn open_field(&self, app: AppSpec<'_>, clip: Option<&str>) -> Result<Keys> {
@@ -559,9 +559,7 @@ pub fn run(today_apk: &str, new_apk: &str, field_apk: &str, outdir: &Path) -> Re
             let _ = ctx.adb.shell_unchecked(&["ime", "enable", &full_ime]);
             for mode in &modes {
                 let night = if mode == "dark" { "yes" } else { "no" };
-                let _ = ctx
-                    .adb
-                    .shell_unchecked(&["cmd", "uimode", "night", night]);
+                let _ = ctx.adb.shell_unchecked(&["cmd", "uimode", "night", night]);
                 thread::sleep(Duration::from_secs(2));
                 ctx.run_app_mode(app, mode)?;
             }

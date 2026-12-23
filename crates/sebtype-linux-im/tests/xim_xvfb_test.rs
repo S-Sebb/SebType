@@ -665,8 +665,12 @@ unsafe fn run_x11_client(mode: &str) {
 
     // 2. Super+Space switches language from en -> zh.
     st.reset_counts();
-    send_x11_key(&x11, dpy, root, chat_win, chat_ic, XK_SPACE, MOD4_MASK, false, &mut st);
-    send_x11_key(&x11, dpy, root, chat_win, chat_ic, XK_SPACE, MOD4_MASK, true, &mut st);
+    send_x11_key(
+        &x11, dpy, root, chat_win, chat_ic, XK_SPACE, MOD4_MASK, false, &mut st,
+    );
+    send_x11_key(
+        &x11, dpy, root, chat_win, chat_ic, XK_SPACE, MOD4_MASK, true, &mut st,
+    );
     assert!(
         st.fwd_presses == 0 && st.fwd_releases == 0,
         "Super+Space should be swallowed completely (fwd_p={}, fwd_r={})",
@@ -726,17 +730,11 @@ unsafe fn run_x11_client(mode: &str) {
 
     // 5. Bare Shift_L tap toggles Latin mode AND balances press/release (no stuck Shift).
     st.reset_counts();
-    send_x11_key(&x11, dpy, root, chat_win, chat_ic, XK_SHIFT_L, 0, false, &mut st);
     send_x11_key(
-        &x11,
-        dpy,
-        root,
-        chat_win,
-        chat_ic,
-        XK_SHIFT_L,
-        SHIFT_MASK,
-        true,
-        &mut st,
+        &x11, dpy, root, chat_win, chat_ic, XK_SHIFT_L, 0, false, &mut st,
+    );
+    send_x11_key(
+        &x11, dpy, root, chat_win, chat_ic, XK_SHIFT_L, SHIFT_MASK, true, &mut st,
     );
     assert!(
         st.fwd_presses == 1 && st.fwd_releases == 1,
@@ -754,17 +752,11 @@ unsafe fn run_x11_client(mode: &str) {
         st.fwd_releases
     );
     // Tap Shift_L again to return to Chinese.
-    send_x11_key(&x11, dpy, root, chat_win, chat_ic, XK_SHIFT_L, 0, false, &mut st);
     send_x11_key(
-        &x11,
-        dpy,
-        root,
-        chat_win,
-        chat_ic,
-        XK_SHIFT_L,
-        SHIFT_MASK,
-        true,
-        &mut st,
+        &x11, dpy, root, chat_win, chat_ic, XK_SHIFT_L, 0, false, &mut st,
+    );
+    send_x11_key(
+        &x11, dpy, root, chat_win, chat_ic, XK_SHIFT_L, SHIFT_MASK, true, &mut st,
     );
     println!("PASS_SHIFT_TAP");
     let _ = io::stdout().flush();
@@ -834,7 +826,9 @@ unsafe fn run_x11_client(mode: &str) {
     let _ = io::stdout().flush();
 
     let mut line = String::new();
-    let nread = io::stdin().read_line(&mut line).expect("read stdin for JA step");
+    let nread = io::stdin()
+        .read_line(&mut line)
+        .expect("read stdin for JA step");
     assert!(nread > 0, "parent closed stdin before JA step");
 
     st.commit_buf.clear();
@@ -1015,10 +1009,7 @@ fn xim_xvfb_end_to_end() {
             seen.push(trimmed.clone());
             if trimmed == "READY_FOR_JA" {
                 let st = ctrl_state(&bus);
-                assert_eq!(
-                    st.lang, "zh",
-                    "expected restored zh on chatIc, got {st:?}"
-                );
+                assert_eq!(st.lang, "zh", "expected restored zh on chatIc, got {st:?}");
                 ctrl_set_language(&bus, "ja");
                 stdin.write_all(b"go\n").expect("write go to client stdin");
                 stdin.flush().expect("flush client stdin");

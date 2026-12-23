@@ -701,11 +701,7 @@ impl WaylandIm {
     pub(super) fn remove_plasma_window(&self, tw_ptr: *const TrackedWindow) {
         let removed = {
             let mut st = self.state.borrow_mut();
-            if let Some(pos) = st
-                .windows
-                .iter()
-                .position(|w| std::ptr::eq(&**w, tw_ptr))
-            {
+            if let Some(pos) = st.windows.iter().position(|w| std::ptr::eq(&**w, tw_ptr)) {
                 let w = st.windows.remove(pos);
                 if !w.proxy.is_null() {
                     // SAFETY: `w.proxy` is owned by `w` and destroyed before `w` drops.

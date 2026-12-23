@@ -163,12 +163,8 @@ impl LangBarButton {
                 svc.refresh_menu();
                 let menu_items = svc.reply_menu();
                 let entries = build_lang_bar_menu(&menu_items, can_launch_configurator());
-                let id = show_tray_popup_menu(
-                    dll_instance(),
-                    pt,
-                    &entries,
-                    MENU_ID_OPEN_CONFIGURATOR,
-                );
+                let id =
+                    show_tray_popup_menu(dll_instance(), pt, &entries, MENU_ID_OPEN_CONFIGURATOR);
                 if id != 0 && (id == MENU_ID_OPEN_CONFIGURATOR || svc.is_activated()) {
                     Self::handle_command(id, Some(&svc));
                 }
@@ -215,10 +211,7 @@ unsafe extern "system" fn lb_addref(this: *mut c_void) -> ULONG {
 unsafe extern "system" fn lb_release(this: *mut c_void) -> ULONG {
     LangBarButton::from_button(this).release()
 }
-unsafe extern "system" fn lb_get_info(
-    this: *mut c_void,
-    info: *mut TfLangBarItemInfo,
-) -> HRESULT {
+unsafe extern "system" fn lb_get_info(this: *mut c_void, info: *mut TfLangBarItemInfo) -> HRESULT {
     if info.is_null() {
         return E_INVALIDARG;
     }
@@ -226,8 +219,7 @@ unsafe extern "system" fn lb_get_info(
     let (lang, icon) = btn.state_snapshot();
     (*info).clsid_service = K_CLSID;
     (*info).guid_item = K_LBI_INPUT_MODE;
-    (*info).dw_style =
-        TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_BTN_MENU | TF_LBI_STYLE_SHOWNINTRAY;
+    (*info).dw_style = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_BTN_MENU | TF_LBI_STYLE_SHOWNINTRAY;
     (*info).ul_sort = 0;
     copy_wide_trunc(&mut (*info).sz_description, mode_label(lang, &icon));
     S_OK

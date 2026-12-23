@@ -175,10 +175,9 @@ impl Readings {
                 let mut sb = ab_b.to_vec();
                 sb.swap(i, i + 1);
                 if let Ok(s) = std::str::from_utf8(&sb) {
-                    if (1..s.len())
-                        .filter(|&k| k != a.len())
-                        .any(|k| self.syllables.contains(&s[..k]) && self.syllables.contains(&s[k..]))
-                    {
+                    if (1..s.len()).filter(|&k| k != a.len()).any(|k| {
+                        self.syllables.contains(&s[..k]) && self.syllables.contains(&s[k..])
+                    }) {
                         return true;
                     }
                 }
@@ -245,9 +244,13 @@ impl Readings {
                 return false;
             };
             let whole = self.syllables.contains(&syl[i]);
-            let exact = rd
-                .iter()
-                .any(|r| if whole { r == &syl[i] } else { r.starts_with(&syl[i]) });
+            let exact = rd.iter().any(|r| {
+                if whole {
+                    r == &syl[i]
+                } else {
+                    r.starts_with(&syl[i])
+                }
+            });
             if exact {
                 continue;
             }
@@ -281,7 +284,11 @@ impl Readings {
         const INF: u64 = 1u64 << 56;
 
         let slip = |aimed: u8, j: usize| -> u64 {
-            if near_key(aimed, tb[j - 1]) { 1 } else { 2 }
+            if near_key(aimed, tb[j - 1]) {
+                1
+            } else {
+                2
+            }
         };
         let extra = |j: usize| -> u64 {
             let left = if j >= 2 { slip(tb[j - 2], j) } else { 2 };
@@ -382,7 +389,11 @@ impl Readings {
                         }
                     }
 
-                    let cut_delta = if block_trailing_ng { 1u64 << CUT_SHIFT } else { 0 };
+                    let cut_delta = if block_trailing_ng {
+                        1u64 << CUT_SHIFT
+                    } else {
+                        0
+                    };
                     for r in &rd {
                         let rb = r.as_bytes();
                         for len in 1..rb.len() {
@@ -483,26 +494,27 @@ impl Readings {
                 disabled_fuzzy: 0,
                 disabled_double_fuzzy: 0,
             }];
-            let mut try_swap_prefix = |from: &str, to: &str, enabled: bool, allow_disabled: bool| {
-                if !enabled && !allow_disabled {
-                    return;
-                }
-                if let Some(rest) = r.strip_prefix(from) {
-                    if from.len() == 1
-                        && matches!(from.as_bytes()[0], b'z' | b'c' | b's')
-                        && r.as_bytes().get(1) == Some(&b'h')
-                    {
+            let mut try_swap_prefix =
+                |from: &str, to: &str, enabled: bool, allow_disabled: bool| {
+                    if !enabled && !allow_disabled {
                         return;
                     }
-                    init_vars.push(Variant {
-                        text: format!("{to}{rest}"),
-                        enabled_fuzzy: i32::from(enabled),
-                        double_fuzzy: 0,
-                        disabled_fuzzy: i32::from(!enabled),
-                        disabled_double_fuzzy: 0,
-                    });
-                }
-            };
+                    if let Some(rest) = r.strip_prefix(from) {
+                        if from.len() == 1
+                            && matches!(from.as_bytes()[0], b'z' | b'c' | b's')
+                            && r.as_bytes().get(1) == Some(&b'h')
+                        {
+                            return;
+                        }
+                        init_vars.push(Variant {
+                            text: format!("{to}{rest}"),
+                            enabled_fuzzy: i32::from(enabled),
+                            double_fuzzy: 0,
+                            disabled_fuzzy: i32::from(!enabled),
+                            disabled_double_fuzzy: 0,
+                        });
+                    }
+                };
             for &(flag, a, b, allow_disabled) in &INITIAL_RULES {
                 let enabled = (fuzzy_mask & flag) != 0;
                 try_swap_prefix(a, b, enabled, allow_disabled);

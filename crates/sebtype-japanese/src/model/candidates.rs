@@ -272,9 +272,7 @@ impl JapaneseModel {
                 b.commit_lm_candidate(&read, &item.candidate.text, record_learn);
             } else {
                 if record_learn && !read.is_empty() {
-                    self.base
-                        .as_engine_mut()
-                        .learn(&read, &item.candidate.text);
+                    self.base.as_engine_mut().learn(&read, &item.candidate.text);
                 }
                 self.base.as_engine_mut().clear();
                 self.commit.push_str(&item.candidate.text);
@@ -304,8 +302,8 @@ impl JapaneseModel {
         let allow_lm = self.field == Field::Text
             && !latin
             && (!self.base.as_bridge().is_some_and(|b| b.is_touch()) || self.keys == Keys::Kana);
-        let want_dump = self.paths.on_dump.is_some()
-            && self.paths.dump_active.as_ref().is_none_or(|f| f());
+        let want_dump =
+            self.paths.on_dump.is_some() && self.paths.dump_active.as_ref().is_none_or(|f| f());
 
         if !allow_lm {
             self.want(None);
@@ -649,9 +647,7 @@ impl JapaneseModel {
         }
 
         // 3. Empty composition: zero-query next words or KV-cache prime
-        if self.paths.next_words
-            && !self.lm_context.is_empty()
-            && !self.lm_context.ends_with('\n')
+        if self.paths.next_words && !self.lm_context.is_empty() && !self.lm_context.ends_with('\n')
         {
             let base_list = self.base.as_engine_mut().candidates(12);
             let base_texts: Vec<String> = base_list

@@ -116,14 +116,34 @@ pub struct ITfKeyEventSinkVtbl {
     // Slot order matches msctf.h:
     // OnSetFocus, OnTestKeyDown, OnTestKeyUp, OnKeyDown, OnKeyUp, OnPreservedKey.
     pub OnSetFocus: unsafe extern "system" fn(*mut c_void, BOOL) -> HRESULT,
-    pub OnTestKeyDown:
-        unsafe extern "system" fn(*mut c_void, *mut ITfContext, WPARAM, LPARAM, *mut BOOL) -> HRESULT,
-    pub OnTestKeyUp:
-        unsafe extern "system" fn(*mut c_void, *mut ITfContext, WPARAM, LPARAM, *mut BOOL) -> HRESULT,
-    pub OnKeyDown:
-        unsafe extern "system" fn(*mut c_void, *mut ITfContext, WPARAM, LPARAM, *mut BOOL) -> HRESULT,
-    pub OnKeyUp:
-        unsafe extern "system" fn(*mut c_void, *mut ITfContext, WPARAM, LPARAM, *mut BOOL) -> HRESULT,
+    pub OnTestKeyDown: unsafe extern "system" fn(
+        *mut c_void,
+        *mut ITfContext,
+        WPARAM,
+        LPARAM,
+        *mut BOOL,
+    ) -> HRESULT,
+    pub OnTestKeyUp: unsafe extern "system" fn(
+        *mut c_void,
+        *mut ITfContext,
+        WPARAM,
+        LPARAM,
+        *mut BOOL,
+    ) -> HRESULT,
+    pub OnKeyDown: unsafe extern "system" fn(
+        *mut c_void,
+        *mut ITfContext,
+        WPARAM,
+        LPARAM,
+        *mut BOOL,
+    ) -> HRESULT,
+    pub OnKeyUp: unsafe extern "system" fn(
+        *mut c_void,
+        *mut ITfContext,
+        WPARAM,
+        LPARAM,
+        *mut BOOL,
+    ) -> HRESULT,
     pub OnPreservedKey:
         unsafe extern "system" fn(*mut c_void, *mut ITfContext, *const Guid, *mut BOOL) -> HRESULT,
 }
@@ -149,7 +169,8 @@ pub struct ITfDisplayAttributeInfoVtbl {
     pub base: IUnknownVtbl,
     pub GetGUID: unsafe extern "system" fn(*mut c_void, *mut Guid) -> HRESULT,
     pub GetDescription: unsafe extern "system" fn(*mut c_void, *mut BSTR) -> HRESULT,
-    pub GetAttributeInfo: unsafe extern "system" fn(*mut c_void, *mut TfDisplayAttribute) -> HRESULT,
+    pub GetAttributeInfo:
+        unsafe extern "system" fn(*mut c_void, *mut TfDisplayAttribute) -> HRESULT,
     pub SetAttributeInfo:
         unsafe extern "system" fn(*mut c_void, *const TfDisplayAttribute) -> HRESULT,
     pub Reset: unsafe extern "system" fn(*mut c_void) -> HRESULT,
@@ -159,7 +180,8 @@ pub struct ITfDisplayAttributeInfoVtbl {
 pub struct IEnumTfDisplayAttributeInfoVtbl {
     pub base: IUnknownVtbl,
     pub Clone: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
-    pub Next: unsafe extern "system" fn(*mut c_void, ULONG, *mut *mut c_void, *mut ULONG) -> HRESULT,
+    pub Next:
+        unsafe extern "system" fn(*mut c_void, ULONG, *mut *mut c_void, *mut ULONG) -> HRESULT,
     pub Reset: unsafe extern "system" fn(*mut c_void) -> HRESULT,
     pub Skip: unsafe extern "system" fn(*mut c_void, ULONG) -> HRESULT,
 }

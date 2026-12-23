@@ -50,9 +50,9 @@ pub fn pack_code(code: &str) -> u32 {
     if !is_valid_wubi_code(code) {
         return 0;
     }
-    code.bytes()
-        .enumerate()
-        .fold(0u32, |key, (i, b)| key | (((b - b'a' + 1) as u32) << ((3 - i) * 5)))
+    code.bytes().enumerate().fold(0u32, |key, (i, b)| {
+        key | (((b - b'a' + 1) as u32) << ((3 - i) * 5))
+    })
 }
 
 /// Returns the character length (`0..=4`) of a packed 20-bit Wubi key.
@@ -637,7 +637,8 @@ impl WubiDict {
                 format!("{}{}", &k0[..2], &k1[..2])
             }
             [c0, c1, c2] => {
-                let (Some(k0), Some(k1), Some(k2)) = (char_full(*c0), char_full(*c1), char_full(*c2))
+                let (Some(k0), Some(k1), Some(k2)) =
+                    (char_full(*c0), char_full(*c1), char_full(*c2))
                 else {
                     return String::new();
                 };

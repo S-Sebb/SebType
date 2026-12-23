@@ -25,10 +25,7 @@ use super::{EnglishEngine, AUTOCORRECT_THRESHOLD};
 
 impl EnglishEngine {
     pub(super) fn after_at(&self) -> &str {
-        let start = self
-            .context
-            .rfind([' ', '\t', '\n'])
-            .map_or(0, |i| i + 1);
+        let start = self.context.rfind([' ', '\t', '\n']).map_or(0, |i| i + 1);
         let word = &self.context[start..];
         match word.rfind('@') {
             Some(at) => &word[at + 1..],
@@ -37,10 +34,7 @@ impl EnglishEngine {
     }
 
     pub(super) fn at_email(&self) -> bool {
-        let start = self
-            .context
-            .rfind([' ', '\t', '\n'])
-            .map_or(0, |i| i + 1);
+        let start = self.context.rfind([' ', '\t', '\n']).map_or(0, |i| i + 1);
         self.context[start..].contains('@')
     }
 
@@ -58,7 +52,12 @@ impl EnglishEngine {
             self.shown = self.current_list();
             self.shown_correction = self.correction;
             self.shown_composing = self.composing_now();
-            self.shown_gen = self.shared.mutex.lock().unwrap_or_else(|e| e.into_inner()).gen;
+            self.shown_gen = self
+                .shared
+                .mutex
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .gen;
         }
         self.shown.clone()
     }
@@ -186,17 +185,15 @@ impl EnglishEngine {
         let context = ngram_context(&ascii_apostrophes_str(&self.context));
         let now = now_unix_sec();
         let has_hist_ctx = self.history.has_context(&context);
-        let session_boosts: HashMap<String, f32> = if self.field == Field::Text
-            && self.learning
-            && !self.recent_scope.is_empty()
-        {
-            self.recent
-                .as_ref()
-                .map(|r| r.session_weights(&self.recent_scope, Some(Lang::English)))
-                .unwrap_or_default()
-        } else {
-            HashMap::new()
-        };
+        let session_boosts: HashMap<String, f32> =
+            if self.field == Field::Text && self.learning && !self.recent_scope.is_empty() {
+                self.recent
+                    .as_ref()
+                    .map(|r| r.session_weights(&self.recent_scope, Some(Lang::English)))
+                    .unwrap_or_default()
+            } else {
+                HashMap::new()
+            };
 
         let mut personal_hits: Vec<DecoderWord> = Vec::new();
         let mut history_hits: Vec<DecoderWord> = Vec::new();

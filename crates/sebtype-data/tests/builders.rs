@@ -39,7 +39,11 @@ fn v202_exact_byte_for_byte_roundtrip_on_checked_in_en_us_dict() {
     let path = repo_root().join("data/en-dict/en_US.dict");
     let original = fs::read(&path).expect("read data/en-dict/en_US.dict");
     let (attrs, words) = v202::decode(&original).expect("v202::decode");
-    assert!(words.len() > 150_000, "unexpectedly small dict: {}", words.len());
+    assert!(
+        words.len() > 150_000,
+        "unexpectedly small dict: {}",
+        words.len()
+    );
     assert!(words.contains_key("GitHub"));
     assert!(words.contains_key("lol"));
     assert!(!words.contains_key("WOR"));
@@ -347,13 +351,21 @@ fn japanese_builder_roundtrip_with_sebtype_japanese_and_checked_in_header() {
     .unwrap();
     fs::write(tmp.join("preedit/qwerty_mobile-hiragana.tsv"), "a\tあ\t\n").unwrap();
     fs::write(tmp.join("single_kanji/single_kanji.tsv"), "ねこ\t猫\n").unwrap();
-    fs::write(tmp.join("single_kanji/variant_rule.txt"), "旧字体\n國\t国\n").unwrap();
+    fs::write(
+        tmp.join("single_kanji/variant_rule.txt"),
+        "旧字体\n國\t国\n",
+    )
+    .unwrap();
     fs::write(
         tmp.join("symbol/symbol.tsv"),
         "POS\tVALUE\tREADING\tDESC\n記号\t「」\tかっこ\t鍵括弧\n",
     )
     .unwrap();
-    fs::write(tmp.join("emoticon/emoticon.tsv"), "VALUE\tREADING\n(^_^)\tにこ\n").unwrap();
+    fs::write(
+        tmp.join("emoticon/emoticon.tsv"),
+        "VALUE\tREADING\n(^_^)\tにこ\n",
+    )
+    .unwrap();
     fs::write(tmp.join("emoji/emoji_data.tsv"), "0\t😀\tえがお\t\t笑顔\n").unwrap();
 
     let features = japanese::load_id_def(&tmp.join("dictionary_oss/id.def")).unwrap();
@@ -419,7 +431,12 @@ fn japanese_builder_roundtrip_with_sebtype_japanese_and_checked_in_header() {
     bigr_bytes.extend_from_slice(&0u16.to_le_bytes());
 
     let mut bnds_bytes = Vec::new();
-    for v in [pos_count as u32, seg_rc as u32, seg_lc as u32, seg_bits.len() as u32] {
+    for v in [
+        pos_count as u32,
+        seg_rc as u32,
+        seg_lc as u32,
+        seg_bits.len() as u32,
+    ] {
         bnds_bytes.extend_from_slice(&v.to_le_bytes());
     }
     for &x in &prefix_pen {
@@ -440,7 +457,8 @@ fn japanese_builder_roundtrip_with_sebtype_japanese_and_checked_in_header() {
     let rcor_bytes = japanese::build_rcor_section(&tmp).unwrap();
     let roma_bytes = japanese::build_roma_section(&tmp).unwrap();
     let sknj_bytes = japanese::build_sknj_section(&tmp).unwrap();
-    let symb_bytes = japanese::build_symb_section(&tmp, &tmp.join("nonexistent-emoji.txt")).unwrap();
+    let symb_bytes =
+        japanese::build_symb_section(&tmp, &tmp.join("nonexistent-emoji.txt")).unwrap();
     let mut usrp_bytes = Vec::new();
     for v in [user_pos.len() as u32, 0, 0, 0] {
         usrp_bytes.extend_from_slice(&v.to_le_bytes());
@@ -498,7 +516,10 @@ fn japanese_builder_roundtrip_with_sebtype_japanese_and_checked_in_header() {
     let checked_in = fs::read(repo_root().join("data/japanese/ja.dict")).unwrap();
     assert_eq!(&checked_in[0..4], b"SBJA");
     assert_eq!(u32::from_le_bytes(checked_in[4..8].try_into().unwrap()), 1);
-    assert_eq!(u32::from_le_bytes(checked_in[20..24].try_into().unwrap()), 13);
+    assert_eq!(
+        u32::from_le_bytes(checked_in[20..24].try_into().unwrap()),
+        13
+    );
     let mut prod = JaDict::new();
     assert!(prod.open_buffer(checked_in));
     assert!(prod.verify_checksum());
@@ -528,10 +549,10 @@ fn chinese_builder_roundtrip_with_sebtype_pinyin_and_checked_in_header() {
     ];
     // chars_sorted order: 中(0x4E2D)=0, 人(0x4EBA)=1, 国(0x56FD)=2
     let words = vec![
-        (vec![0u16], -512),        // 0: 中
-        (vec![2u16], -768),        // 1: 国
-        (vec![1u16], -640),        // 2: 人
-        (vec![0u16, 2u16], -256),  // 3: 中国
+        (vec![0u16], -512),       // 0: 中
+        (vec![2u16], -768),       // 1: 国
+        (vec![1u16], -640),       // 2: 人
+        (vec![0u16, 2u16], -256), // 3: 中国
     ];
     let postings = vec![
         (vec![sid_zhong], 0u32, 0),
@@ -594,7 +615,10 @@ fn chinese_builder_roundtrip_with_sebtype_pinyin_and_checked_in_header() {
         u32::from_le_bytes(checked_in[16..20].try_into().unwrap()),
         util::crc32(&checked_in[24..])
     );
-    assert_eq!(u32::from_le_bytes(checked_in[20..24].try_into().unwrap()), 10);
+    assert_eq!(
+        u32::from_le_bytes(checked_in[20..24].try_into().unwrap()),
+        10
+    );
     let mut prod = PinyinDict::new();
     assert!(prod.open_buffer(checked_in));
     assert!(prod.verify_checksum());

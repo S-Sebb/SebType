@@ -59,8 +59,14 @@ unsafe fn quantize_row_q8_avx2(x: *const f32, out: *mut ActQ8, cols: usize) {
         let v2 = _mm256_loadu_ps(xb.add(16));
         let v3 = _mm256_loadu_ps(xb.add(24));
 
-        let m01 = _mm256_max_ps(_mm256_andnot_ps(sign_mask, v0), _mm256_andnot_ps(sign_mask, v1));
-        let m23 = _mm256_max_ps(_mm256_andnot_ps(sign_mask, v2), _mm256_andnot_ps(sign_mask, v3));
+        let m01 = _mm256_max_ps(
+            _mm256_andnot_ps(sign_mask, v0),
+            _mm256_andnot_ps(sign_mask, v1),
+        );
+        let m23 = _mm256_max_ps(
+            _mm256_andnot_ps(sign_mask, v2),
+            _mm256_andnot_ps(sign_mask, v3),
+        );
         let m = _mm256_max_ps(m01, m23);
         let m128 = _mm_max_ps(_mm256_castps256_ps128(m), _mm256_extractf128_ps::<1>(m));
         let m128 = _mm_max_ps(m128, _mm_movehl_ps(m128, m128));
@@ -73,15 +79,39 @@ unsafe fn quantize_row_q8_avx2(x: *const f32, out: *mut ActQ8, cols: usize) {
         dst.d = d;
 
         let v_inv = _mm256_set1_ps(inv_d);
-        let i0 = _mm256_cvtps_epi32(_mm256_min_ps(_mm256_max_ps(_mm256_mul_ps(v0, v_inv), c_min), c_max));
-        let i1 = _mm256_cvtps_epi32(_mm256_min_ps(_mm256_max_ps(_mm256_mul_ps(v1, v_inv), c_min), c_max));
-        let i2 = _mm256_cvtps_epi32(_mm256_min_ps(_mm256_max_ps(_mm256_mul_ps(v2, v_inv), c_min), c_max));
-        let i3 = _mm256_cvtps_epi32(_mm256_min_ps(_mm256_max_ps(_mm256_mul_ps(v3, v_inv), c_min), c_max));
+        let i0 = _mm256_cvtps_epi32(_mm256_min_ps(
+            _mm256_max_ps(_mm256_mul_ps(v0, v_inv), c_min),
+            c_max,
+        ));
+        let i1 = _mm256_cvtps_epi32(_mm256_min_ps(
+            _mm256_max_ps(_mm256_mul_ps(v1, v_inv), c_min),
+            c_max,
+        ));
+        let i2 = _mm256_cvtps_epi32(_mm256_min_ps(
+            _mm256_max_ps(_mm256_mul_ps(v2, v_inv), c_min),
+            c_max,
+        ));
+        let i3 = _mm256_cvtps_epi32(_mm256_min_ps(
+            _mm256_max_ps(_mm256_mul_ps(v3, v_inv), c_min),
+            c_max,
+        ));
 
-        let p0 = _mm_packs_epi32(_mm256_castsi256_si128(i0), _mm256_extracti128_si256::<1>(i0));
-        let p1 = _mm_packs_epi32(_mm256_castsi256_si128(i1), _mm256_extracti128_si256::<1>(i1));
-        let p2 = _mm_packs_epi32(_mm256_castsi256_si128(i2), _mm256_extracti128_si256::<1>(i2));
-        let p3 = _mm_packs_epi32(_mm256_castsi256_si128(i3), _mm256_extracti128_si256::<1>(i3));
+        let p0 = _mm_packs_epi32(
+            _mm256_castsi256_si128(i0),
+            _mm256_extracti128_si256::<1>(i0),
+        );
+        let p1 = _mm_packs_epi32(
+            _mm256_castsi256_si128(i1),
+            _mm256_extracti128_si256::<1>(i1),
+        );
+        let p2 = _mm_packs_epi32(
+            _mm256_castsi256_si128(i2),
+            _mm256_extracti128_si256::<1>(i2),
+        );
+        let p3 = _mm_packs_epi32(
+            _mm256_castsi256_si128(i3),
+            _mm256_extracti128_si256::<1>(i3),
+        );
 
         let q_lo = _mm_packs_epi16(p0, p1);
         let q_hi = _mm_packs_epi16(p2, p3);
@@ -90,7 +120,10 @@ unsafe fn quantize_row_q8_avx2(x: *const f32, out: *mut ActQ8, cols: usize) {
 
         let s16 = _mm256_maddubs_epi16(ones_u8, q_all);
         let s32 = _mm256_madd_epi16(s16, ones_16);
-        let s128 = _mm_add_epi32(_mm256_castsi256_si128(s32), _mm256_extracti128_si256::<1>(s32));
+        let s128 = _mm_add_epi32(
+            _mm256_castsi256_si128(s32),
+            _mm256_extracti128_si256::<1>(s32),
+        );
         let s64 = _mm_add_epi32(s128, _mm_shuffle_epi32::<0b01_00_11_10>(s128));
         let s_final = _mm_add_epi32(s64, _mm_shuffle_epi32::<0b10_11_00_01>(s64));
         dst.neg8_sum = -8 * _mm_cvtsi128_si32(s_final);
@@ -168,21 +201,77 @@ unsafe fn gemm_q4_0_4x8_avx2(
                     let wd = fp16_to_f32_hw(blk.scale_bits(r));
 
                     let b0 = &*x0.add(b);
-                    a0 = fma_q4_block(u, _mm256_load_si256(b0.qs.as_ptr() as *const __m256i), bias_lane0(b0.neg8_sum), ones_16, wd * b0.d, a0);
+                    a0 = fma_q4_block(
+                        u,
+                        _mm256_load_si256(b0.qs.as_ptr() as *const __m256i),
+                        bias_lane0(b0.neg8_sum),
+                        ones_16,
+                        wd * b0.d,
+                        a0,
+                    );
                     let b1 = &*x1.add(b);
-                    a1 = fma_q4_block(u, _mm256_load_si256(b1.qs.as_ptr() as *const __m256i), bias_lane0(b1.neg8_sum), ones_16, wd * b1.d, a1);
+                    a1 = fma_q4_block(
+                        u,
+                        _mm256_load_si256(b1.qs.as_ptr() as *const __m256i),
+                        bias_lane0(b1.neg8_sum),
+                        ones_16,
+                        wd * b1.d,
+                        a1,
+                    );
                     let b2 = &*x2.add(b);
-                    a2 = fma_q4_block(u, _mm256_load_si256(b2.qs.as_ptr() as *const __m256i), bias_lane0(b2.neg8_sum), ones_16, wd * b2.d, a2);
+                    a2 = fma_q4_block(
+                        u,
+                        _mm256_load_si256(b2.qs.as_ptr() as *const __m256i),
+                        bias_lane0(b2.neg8_sum),
+                        ones_16,
+                        wd * b2.d,
+                        a2,
+                    );
                     let b3 = &*x3.add(b);
-                    a3 = fma_q4_block(u, _mm256_load_si256(b3.qs.as_ptr() as *const __m256i), bias_lane0(b3.neg8_sum), ones_16, wd * b3.d, a3);
+                    a3 = fma_q4_block(
+                        u,
+                        _mm256_load_si256(b3.qs.as_ptr() as *const __m256i),
+                        bias_lane0(b3.neg8_sum),
+                        ones_16,
+                        wd * b3.d,
+                        a3,
+                    );
                     let b4 = &*x4.add(b);
-                    a4 = fma_q4_block(u, _mm256_load_si256(b4.qs.as_ptr() as *const __m256i), bias_lane0(b4.neg8_sum), ones_16, wd * b4.d, a4);
+                    a4 = fma_q4_block(
+                        u,
+                        _mm256_load_si256(b4.qs.as_ptr() as *const __m256i),
+                        bias_lane0(b4.neg8_sum),
+                        ones_16,
+                        wd * b4.d,
+                        a4,
+                    );
                     let b5 = &*x5.add(b);
-                    a5 = fma_q4_block(u, _mm256_load_si256(b5.qs.as_ptr() as *const __m256i), bias_lane0(b5.neg8_sum), ones_16, wd * b5.d, a5);
+                    a5 = fma_q4_block(
+                        u,
+                        _mm256_load_si256(b5.qs.as_ptr() as *const __m256i),
+                        bias_lane0(b5.neg8_sum),
+                        ones_16,
+                        wd * b5.d,
+                        a5,
+                    );
                     let b6 = &*x6.add(b);
-                    a6 = fma_q4_block(u, _mm256_load_si256(b6.qs.as_ptr() as *const __m256i), bias_lane0(b6.neg8_sum), ones_16, wd * b6.d, a6);
+                    a6 = fma_q4_block(
+                        u,
+                        _mm256_load_si256(b6.qs.as_ptr() as *const __m256i),
+                        bias_lane0(b6.neg8_sum),
+                        ones_16,
+                        wd * b6.d,
+                        a6,
+                    );
                     let b7 = &*x7.add(b);
-                    a7 = fma_q4_block(u, _mm256_load_si256(b7.qs.as_ptr() as *const __m256i), bias_lane0(b7.neg8_sum), ones_16, wd * b7.d, a7);
+                    a7 = fma_q4_block(
+                        u,
+                        _mm256_load_si256(b7.qs.as_ptr() as *const __m256i),
+                        bias_lane0(b7.neg8_sum),
+                        ones_16,
+                        wd * b7.d,
+                        a7,
+                    );
                 }
 
                 let row = r_base + r;
@@ -331,10 +420,38 @@ unsafe fn gemm_q4_0_4x8_avx2(
                 let b0 = bias_lane0(xb.neg8_sum);
                 let xd = xb.d;
 
-                a0 = fma_q4_block(unpack_q4_unsigned(blk.qs[0].as_ptr(), mask_lo), xq, b0, ones_16, fp16_to_f32_hw(blk.scale_bits(0)) * xd, a0);
-                a1 = fma_q4_block(unpack_q4_unsigned(blk.qs[1].as_ptr(), mask_lo), xq, b0, ones_16, fp16_to_f32_hw(blk.scale_bits(1)) * xd, a1);
-                a2 = fma_q4_block(unpack_q4_unsigned(blk.qs[2].as_ptr(), mask_lo), xq, b0, ones_16, fp16_to_f32_hw(blk.scale_bits(2)) * xd, a2);
-                a3 = fma_q4_block(unpack_q4_unsigned(blk.qs[3].as_ptr(), mask_lo), xq, b0, ones_16, fp16_to_f32_hw(blk.scale_bits(3)) * xd, a3);
+                a0 = fma_q4_block(
+                    unpack_q4_unsigned(blk.qs[0].as_ptr(), mask_lo),
+                    xq,
+                    b0,
+                    ones_16,
+                    fp16_to_f32_hw(blk.scale_bits(0)) * xd,
+                    a0,
+                );
+                a1 = fma_q4_block(
+                    unpack_q4_unsigned(blk.qs[1].as_ptr(), mask_lo),
+                    xq,
+                    b0,
+                    ones_16,
+                    fp16_to_f32_hw(blk.scale_bits(1)) * xd,
+                    a1,
+                );
+                a2 = fma_q4_block(
+                    unpack_q4_unsigned(blk.qs[2].as_ptr(), mask_lo),
+                    xq,
+                    b0,
+                    ones_16,
+                    fp16_to_f32_hw(blk.scale_bits(2)) * xd,
+                    a2,
+                );
+                a3 = fma_q4_block(
+                    unpack_q4_unsigned(blk.qs[3].as_ptr(), mask_lo),
+                    xq,
+                    b0,
+                    ones_16,
+                    fp16_to_f32_hw(blk.scale_bits(3)) * xd,
+                    a3,
+                );
             }
 
             let y0 = y.add(m * total_rows + r_base);
@@ -411,21 +528,77 @@ unsafe fn gemm_q8_0_avx2(
                     let wd = fp16_to_f32_hw(wb.scale_bits());
 
                     let b0 = &*xm[0].add(b);
-                    a0 = fma_q8_block(wq, aw, _mm256_load_si256(b0.qs.as_ptr() as *const __m256i), ones_16, wd * b0.d, a0);
+                    a0 = fma_q8_block(
+                        wq,
+                        aw,
+                        _mm256_load_si256(b0.qs.as_ptr() as *const __m256i),
+                        ones_16,
+                        wd * b0.d,
+                        a0,
+                    );
                     let b1 = &*xm[1].add(b);
-                    a1 = fma_q8_block(wq, aw, _mm256_load_si256(b1.qs.as_ptr() as *const __m256i), ones_16, wd * b1.d, a1);
+                    a1 = fma_q8_block(
+                        wq,
+                        aw,
+                        _mm256_load_si256(b1.qs.as_ptr() as *const __m256i),
+                        ones_16,
+                        wd * b1.d,
+                        a1,
+                    );
                     let b2 = &*xm[2].add(b);
-                    a2 = fma_q8_block(wq, aw, _mm256_load_si256(b2.qs.as_ptr() as *const __m256i), ones_16, wd * b2.d, a2);
+                    a2 = fma_q8_block(
+                        wq,
+                        aw,
+                        _mm256_load_si256(b2.qs.as_ptr() as *const __m256i),
+                        ones_16,
+                        wd * b2.d,
+                        a2,
+                    );
                     let b3 = &*xm[3].add(b);
-                    a3 = fma_q8_block(wq, aw, _mm256_load_si256(b3.qs.as_ptr() as *const __m256i), ones_16, wd * b3.d, a3);
+                    a3 = fma_q8_block(
+                        wq,
+                        aw,
+                        _mm256_load_si256(b3.qs.as_ptr() as *const __m256i),
+                        ones_16,
+                        wd * b3.d,
+                        a3,
+                    );
                     let b4 = &*xm[4].add(b);
-                    a4 = fma_q8_block(wq, aw, _mm256_load_si256(b4.qs.as_ptr() as *const __m256i), ones_16, wd * b4.d, a4);
+                    a4 = fma_q8_block(
+                        wq,
+                        aw,
+                        _mm256_load_si256(b4.qs.as_ptr() as *const __m256i),
+                        ones_16,
+                        wd * b4.d,
+                        a4,
+                    );
                     let b5 = &*xm[5].add(b);
-                    a5 = fma_q8_block(wq, aw, _mm256_load_si256(b5.qs.as_ptr() as *const __m256i), ones_16, wd * b5.d, a5);
+                    a5 = fma_q8_block(
+                        wq,
+                        aw,
+                        _mm256_load_si256(b5.qs.as_ptr() as *const __m256i),
+                        ones_16,
+                        wd * b5.d,
+                        a5,
+                    );
                     let b6 = &*xm[6].add(b);
-                    a6 = fma_q8_block(wq, aw, _mm256_load_si256(b6.qs.as_ptr() as *const __m256i), ones_16, wd * b6.d, a6);
+                    a6 = fma_q8_block(
+                        wq,
+                        aw,
+                        _mm256_load_si256(b6.qs.as_ptr() as *const __m256i),
+                        ones_16,
+                        wd * b6.d,
+                        a6,
+                    );
                     let b7 = &*xm[7].add(b);
-                    a7 = fma_q8_block(wq, aw, _mm256_load_si256(b7.qs.as_ptr() as *const __m256i), ones_16, wd * b7.d, a7);
+                    a7 = fma_q8_block(
+                        wq,
+                        aw,
+                        _mm256_load_si256(b7.qs.as_ptr() as *const __m256i),
+                        ones_16,
+                        wd * b7.d,
+                        a7,
+                    );
                 }
                 let row = r + rr;
                 *y.add(m * total_rows + row) = hsum256(a0);
@@ -507,11 +680,25 @@ unsafe fn gemm_q8_0_avx2(
 
                 let wb0 = &*w0.add(b);
                 let wq0 = _mm256_loadu_si256(wb0.qs.as_ptr() as *const __m256i);
-                a0 = fma_q8_block(wq0, _mm256_sign_epi8(wq0, wq0), xq, ones_16, fp16_to_f32_hw(wb0.scale_bits()) * xd, a0);
+                a0 = fma_q8_block(
+                    wq0,
+                    _mm256_sign_epi8(wq0, wq0),
+                    xq,
+                    ones_16,
+                    fp16_to_f32_hw(wb0.scale_bits()) * xd,
+                    a0,
+                );
 
                 let wb1 = &*w1.add(b);
                 let wq1 = _mm256_loadu_si256(wb1.qs.as_ptr() as *const __m256i);
-                a1 = fma_q8_block(wq1, _mm256_sign_epi8(wq1, wq1), xq, ones_16, fp16_to_f32_hw(wb1.scale_bits()) * xd, a1);
+                a1 = fma_q8_block(
+                    wq1,
+                    _mm256_sign_epi8(wq1, wq1),
+                    xq,
+                    ones_16,
+                    fp16_to_f32_hw(wb1.scale_bits()) * xd,
+                    a1,
+                );
             }
             *y.add(m * total_rows + r) = hsum256(a0);
             *y.add(m * total_rows + r + 1) = hsum256(a1);
@@ -531,7 +718,14 @@ unsafe fn gemm_q8_0_avx2(
                 let xb = &*x0.add(b);
                 let wq0 = _mm256_loadu_si256(wb0.qs.as_ptr() as *const __m256i);
                 let xq = _mm256_load_si256(xb.qs.as_ptr() as *const __m256i);
-                a0 = fma_q8_block(wq0, _mm256_sign_epi8(wq0, wq0), xq, ones_16, fp16_to_f32_hw(wb0.scale_bits()) * xb.d, a0);
+                a0 = fma_q8_block(
+                    wq0,
+                    _mm256_sign_epi8(wq0, wq0),
+                    xq,
+                    ones_16,
+                    fp16_to_f32_hw(wb0.scale_bits()) * xb.d,
+                    a0,
+                );
             }
             *y.add(m * total_rows + r) = hsum256(a0);
         }
@@ -567,10 +761,28 @@ unsafe fn dequant_q4_0_row_avx2(w: *const BlockQ4_0, out: *mut f32, nb: usize) {
         let lo = _mm_sub_epi8(_mm_and_si128(packed, mask_lo), off8);
         let hi = _mm_sub_epi8(_mm_and_si128(_mm_srli_epi16::<4>(packed), mask_lo), off8);
         let dst = out.add(b * QUANT_GROUP);
-        _mm256_storeu_ps(dst, _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(lo)), vd));
-        _mm256_storeu_ps(dst.add(8), _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128::<8>(lo))), vd));
-        _mm256_storeu_ps(dst.add(16), _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(hi)), vd));
-        _mm256_storeu_ps(dst.add(24), _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128::<8>(hi))), vd));
+        _mm256_storeu_ps(
+            dst,
+            _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(lo)), vd),
+        );
+        _mm256_storeu_ps(
+            dst.add(8),
+            _mm256_mul_ps(
+                _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128::<8>(lo))),
+                vd,
+            ),
+        );
+        _mm256_storeu_ps(
+            dst.add(16),
+            _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(hi)), vd),
+        );
+        _mm256_storeu_ps(
+            dst.add(24),
+            _mm256_mul_ps(
+                _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128::<8>(hi))),
+                vd,
+            ),
+        );
     }
 }
 
@@ -732,11 +944,20 @@ unsafe fn canon_conv_add_avx2(
         while d + 7 < n {
             let vx = _mm256_loadu_ps(xm.add(d));
             let mut vy = _mm256_mul_ps(_mm256_loadu_ps(w3.add(d)), vx);
-            let v1 = _mm256_mul_ps(_mm256_cvtph_ps(_mm_loadu_si128(x1.add(d) as *const __m128i)), vs1);
+            let v1 = _mm256_mul_ps(
+                _mm256_cvtph_ps(_mm_loadu_si128(x1.add(d) as *const __m128i)),
+                vs1,
+            );
             vy = _mm256_fmadd_ps(_mm256_loadu_ps(w2.add(d)), v1, vy);
-            let v2 = _mm256_mul_ps(_mm256_cvtph_ps(_mm_loadu_si128(x2.add(d) as *const __m128i)), vs2);
+            let v2 = _mm256_mul_ps(
+                _mm256_cvtph_ps(_mm_loadu_si128(x2.add(d) as *const __m128i)),
+                vs2,
+            );
             vy = _mm256_fmadd_ps(_mm256_loadu_ps(w1.add(d)), v2, vy);
-            let v3 = _mm256_mul_ps(_mm256_cvtph_ps(_mm_loadu_si128(x3.add(d) as *const __m128i)), vs3);
+            let v3 = _mm256_mul_ps(
+                _mm256_cvtph_ps(_mm_loadu_si128(x3.add(d) as *const __m128i)),
+                vs3,
+            );
             vy = _mm256_fmadd_ps(_mm256_loadu_ps(w0.add(d)), v3, vy);
             _mm256_storeu_ps(xm.add(d), _mm256_add_ps(vx, vy));
             d += 8;
@@ -746,15 +967,24 @@ unsafe fn canon_conv_add_avx2(
             let vx = _mm256_loadu_ps(xm.add(d));
             let mut vy = _mm256_mul_ps(_mm256_loadu_ps(w3.add(d)), vx);
             if !x1.is_null() {
-                let v1 = _mm256_mul_ps(_mm256_cvtph_ps(_mm_loadu_si128(x1.add(d) as *const __m128i)), vs1);
+                let v1 = _mm256_mul_ps(
+                    _mm256_cvtph_ps(_mm_loadu_si128(x1.add(d) as *const __m128i)),
+                    vs1,
+                );
                 vy = _mm256_fmadd_ps(_mm256_loadu_ps(w2.add(d)), v1, vy);
             }
             if !x2.is_null() {
-                let v2 = _mm256_mul_ps(_mm256_cvtph_ps(_mm_loadu_si128(x2.add(d) as *const __m128i)), vs2);
+                let v2 = _mm256_mul_ps(
+                    _mm256_cvtph_ps(_mm_loadu_si128(x2.add(d) as *const __m128i)),
+                    vs2,
+                );
                 vy = _mm256_fmadd_ps(_mm256_loadu_ps(w1.add(d)), v2, vy);
             }
             if !x3.is_null() {
-                let v3 = _mm256_mul_ps(_mm256_cvtph_ps(_mm_loadu_si128(x3.add(d) as *const __m128i)), vs3);
+                let v3 = _mm256_mul_ps(
+                    _mm256_cvtph_ps(_mm_loadu_si128(x3.add(d) as *const __m128i)),
+                    vs3,
+                );
                 vy = _mm256_fmadd_ps(_mm256_loadu_ps(w0.add(d)), v3, vy);
             }
             _mm256_storeu_ps(xm.add(d), _mm256_add_ps(vx, vy));

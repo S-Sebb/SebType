@@ -39,7 +39,10 @@ pub fn run_check_sets(dev_dir_arg: Option<&Path>) -> Result<(String, i32), Strin
         let f = sets.join(&entry.file);
         let ok_file = f.is_file() && fs::metadata(&f).map(|m| m.len() > 0).unwrap_or(false);
         if !ok_file {
-            errors.push(format!("missing or empty manifest set file: {}", f.display()));
+            errors.push(format!(
+                "missing or empty manifest set file: {}",
+                f.display()
+            ));
             continue;
         }
         if !seen_files.insert(entry.file.clone()) {
@@ -314,11 +317,8 @@ const DEV_PHRASES: &str = "
 
 const REPORTED: &[(&str, &str, &str)] = &[("yuelaiyuxiao", "越来越小", "reported")];
 
-const EXACT_WORD_COLLISIONS: &[(&str, &str)] = &[
-    ("yijin", "已经"),
-    ("xihua", "喜欢"),
-    ("sijian", "时间"),
-];
+const EXACT_WORD_COLLISIONS: &[(&str, &str)] =
+    &[("yijin", "已经"), ("xihua", "喜欢"), ("sijian", "时间")];
 
 fn ansi_keys() -> Vec<(char, f64, f64)> {
     const ROWS: [&str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
@@ -486,7 +486,9 @@ fn load_tune_fix(out_dir: &Path, sets_dir: &Path, name: &str) -> Result<Vec<Tune
             let i: usize = parts[0].parse().unwrap_or(0);
             let r: i64 = parts[1].parse().unwrap_or(0);
             let lp: f64 = parts[2].parse().unwrap_or(0.0);
-            dump.entry(i).or_default().push((r, lp, parts[3].to_owned()));
+            dump.entry(i)
+                .or_default()
+                .push((r, lp, parts[3].to_owned()));
         }
     }
 
@@ -708,7 +710,9 @@ mod tests {
         let committed = find_repo_root().join("android/test/chinese-lm/sets/slips-pc.tsv");
         if committed.is_file() {
             assert_eq!(
-                fs::read_to_string(&committed).unwrap().replace("\r\n", "\n"),
+                fs::read_to_string(&committed)
+                    .unwrap()
+                    .replace("\r\n", "\n"),
                 fs::read_to_string(h.join("slips-pc.tsv")).unwrap()
             );
         }

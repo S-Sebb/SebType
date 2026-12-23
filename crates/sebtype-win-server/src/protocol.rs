@@ -2,7 +2,9 @@
 //! `sebtype-server.exe` over the per-session named pipe, plus [`Composer`] ownership tracking,
 //! `left_in_field`, and [`DrawQueue`].
 
-use sebtype_core::{modifier, Candidate, Key, Lang, MenuItem, MenuItemKind, Page, Preedit, Segment};
+use sebtype_core::{
+    modifier, Candidate, Key, Lang, MenuItem, MenuItemKind, Page, Preedit, Segment,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Op {
@@ -228,13 +230,7 @@ impl Composer {
     pub const fn takes_over(&self, q: &Request) -> bool {
         matches!(
             q.op,
-            Op::Key
-                | Op::Select
-                | Op::Page
-                | Op::Latin
-                | Op::Menu
-                | Op::SelectAt
-                | Op::HighlightAt
+            Op::Key | Op::Select | Op::Page | Op::Latin | Op::Menu | Op::SelectAt | Op::HighlightAt
         ) && !self.mine(q)
     }
 
@@ -249,13 +245,7 @@ impl Composer {
     pub fn resets(&mut self, q: &Request) -> bool {
         if matches!(
             q.op,
-            Op::Key
-                | Op::Select
-                | Op::Page
-                | Op::Latin
-                | Op::Menu
-                | Op::SelectAt
-                | Op::HighlightAt
+            Op::Key | Op::Select | Op::Page | Op::Latin | Op::Menu | Op::SelectAt | Op::HighlightAt
         ) {
             self.client = q.client;
             self.thread = q.thread;
@@ -364,10 +354,7 @@ impl<Extra> DrawQueue<Extra> {
         !k.release
             && (k.mods & (modifier::CTRL | modifier::ALT)) == 0
             && (s == b' ' as u32
-                || (s > 0x20
-                    && s < 0x7f
-                    && !(s as u8).is_ascii_alphabetic()
-                    && s != b'\'' as u32)
+                || (s > 0x20 && s < 0x7f && !(s as u8).is_ascii_alphabetic() && s != b'\'' as u32)
                 || (0xffb0..=0xffb9).contains(&s)
                 || matches!(s, 0xff52 | 0xff54 | 0xff55 | 0xff56))
     }

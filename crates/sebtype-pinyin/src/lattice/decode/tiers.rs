@@ -33,11 +33,7 @@ impl PinyinLattice {
         if let Some(top) = out.first() {
             let mut cur_pos = start0;
             let mut syl_idx = 0u8;
-            for tok in top
-                .preedit
-                .split([' ', '\''])
-                .filter(|t| !t.is_empty())
-            {
+            for tok in top.preedit.split([' ', '\'']).filter(|t| !t.is_empty()) {
                 syl_idx = syl_idx.saturating_add(1);
                 cur_pos += tok.len();
                 let raw_end = cur_pos;
@@ -366,9 +362,7 @@ impl PinyinLattice {
             if out.len() >= max_cands {
                 break;
             }
-            if has_exact_multi_syl_parse_t3
-                && !a.exact_full
-                && has_abbrev_token(&a.canonical_code)
+            if has_exact_multi_syl_parse_t3 && !a.exact_full && has_abbrev_token(&a.canonical_code)
             {
                 continue;
             }
@@ -518,11 +512,7 @@ impl PinyinLattice {
         let mut deep_first_syl: Vec<DecodedCandidate> = Vec::new();
         let mut deep_first_floor = COMMON_SINGLE_CHAR_FLOOR;
         if !out.is_empty() && !is_common_single_syl && out.len() < max_cands {
-            if let Some(first_tok) = out[0]
-                .preedit
-                .split([' ', '\''])
-                .find(|t| !t.is_empty())
-            {
+            if let Some(first_tok) = out[0].preedit.split([' ', '\'']).find(|t| !t.is_empty()) {
                 let first_len = first_tok.len();
                 if first_len > 0 && start0 + first_len < n {
                     let first_end = start0 + first_len;
@@ -721,5 +711,4 @@ impl PinyinLattice {
             }
         }
     }
-
 }

@@ -153,7 +153,7 @@ fn wire_layout_matches_cpp_exact_bytes() {
     expected.extend_from_slice(b"hi"); // before
     expected.extend_from_slice(&9u32.to_le_bytes()); // thread
     expected.push(1); // has_before = true
-    // count == 0 is omitted on the wire (matching protocol.h `if (r.count != 0) w.i32(r.count)`)
+                      // count == 0 is omitted on the wire (matching protocol.h `if (r.count != 0) w.i32(r.count)`)
     assert_eq!(bytes, expected);
 
     // When count != 0, 4 extra bytes follow.
@@ -289,8 +289,16 @@ fn keys_wait_for_the_drawing() {
     assert!(d.holds(k(b'h' as u32, false), 5, 130));
     assert!(!d.holds(k(0xffe1, false), 6, 135)); // Shift stays the app's
 
-    assert!(!DrawQueue::<i32>::acts_on_list(&Key::new(b'a' as u32, 0, false)));
-    assert!(DrawQueue::<i32>::acts_on_list(&Key::new(b'1' as u32, 0, false)));
+    assert!(!DrawQueue::<i32>::acts_on_list(&Key::new(
+        b'a' as u32,
+        0,
+        false
+    )));
+    assert!(DrawQueue::<i32>::acts_on_list(&Key::new(
+        b'1' as u32,
+        0,
+        false
+    )));
     assert!(DrawQueue::<i32>::acts_on_list(&Key::new(0xffb1, 0, false)));
     assert!(DrawQueue::<i32>::acts_on_list(&Key::new(0xff56, 0, false)));
     assert!(!DrawQueue::<i32>::acts_on_list(&Key::new(

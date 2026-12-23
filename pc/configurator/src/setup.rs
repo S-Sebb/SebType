@@ -800,8 +800,14 @@ mod tests {
     #[test]
     fn setup_done() {
         assert!(done_from(Some("done"), false, false));
-        assert!(!done_from(Some("started"), true, true), "quit before the last page");
-        assert!(done_from(None, true, false), "0.3.0's, with a candidate window style chosen");
+        assert!(
+            !done_from(Some("started"), true, true),
+            "quit before the last page"
+        );
+        assert!(
+            done_from(None, true, false),
+            "0.3.0's, with a candidate window style chosen"
+        );
         assert!(done_from(None, false, true), "0.3.0's, with a sync login");
         assert!(!done_from(None, false, false), "a new account");
     }
@@ -968,8 +974,10 @@ mod tests {
         let value = |label| field(label).accessible_value().unwrap();
         // Focused before the check starts, then typed into and set (as a screen reader does) meanwhile.
         let edit = |label| {
-            win.window().dispatch_event(WindowEvent::KeyPressed { text: "a".into() });
-            win.window().dispatch_event(WindowEvent::KeyReleased { text: "a".into() });
+            win.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: "a".into() });
+            win.window()
+                .dispatch_event(WindowEvent::KeyReleased { text: "a".into() });
             field(label).set_accessible_value(value(label).to_string() + "b");
         };
         for label in ["Server address", "Username", "Password"] {

@@ -130,7 +130,9 @@ mod control {
     }
 
     pub fn kwin_running() -> bool {
-        session().ok().is_some_and(|c| has_owner(&c, "org.kde.KWin"))
+        session()
+            .ok()
+            .is_some_and(|c| has_owner(&c, "org.kde.KWin"))
     }
 
     fn call<B: serde::Serialize + DynamicType>(
@@ -362,7 +364,11 @@ pub fn set_learning(on: bool) -> io::Result<()> {
 // --- The candidate window: sebtype.conf's [Candidates], read by sebtype-im ---
 
 pub fn candidates() -> Candidates {
-    conf::candidates(&fs::read_to_string(settings()).unwrap_or_default(), false, true)
+    conf::candidates(
+        &fs::read_to_string(settings()).unwrap_or_default(),
+        false,
+        true,
+    )
 }
 
 /// Whether a candidate window style was ever saved: before that, setup offers Picnic (#471).
@@ -882,8 +888,8 @@ mod secret_service {
                 .member("Completed")
                 .map_err(io::Error::other)?
                 .build();
-            let mut iter =
-                MessageIterator::for_match_rule(rule, &self.conn, Some(8)).map_err(io::Error::other)?;
+            let mut iter = MessageIterator::for_match_rule(rule, &self.conn, Some(8))
+                .map_err(io::Error::other)?;
             self.conn
                 .call_method(
                     Some(DEST),
@@ -908,13 +914,7 @@ mod secret_service {
         fn unlock(&self, objects: &[ObjectPath<'_>]) -> io::Result<()> {
             let reply = self
                 .conn
-                .call_method(
-                    Some(DEST),
-                    ROOT,
-                    Some(IFACE_SERVICE),
-                    "Unlock",
-                    &(objects,),
-                )
+                .call_method(Some(DEST), ROOT, Some(IFACE_SERVICE), "Unlock", &(objects,))
                 .map_err(io::Error::other)?;
             let (_unlocked, prompt): (Vec<OwnedObjectPath>, OwnedObjectPath) =
                 reply.body().deserialize().map_err(io::Error::other)?;
@@ -959,7 +959,10 @@ mod secret_service {
                 Some(p) => p,
                 None => {
                     let mut props: HashMap<&str, Value<'_>> = HashMap::new();
-                    props.insert("org.freedesktop.Secret.Collection.Label", Value::from("Default"));
+                    props.insert(
+                        "org.freedesktop.Secret.Collection.Label",
+                        Value::from("Default"),
+                    );
                     let reply = self
                         .conn
                         .call_method(
@@ -978,7 +981,9 @@ mod secret_service {
                         let v = self.prompt(&prompt)?;
                         OwnedObjectPath::try_from(v).map_err(io::Error::other)?
                     } else {
-                        return Err(io::Error::other("could not create default keyring collection"));
+                        return Err(io::Error::other(
+                            "could not create default keyring collection",
+                        ));
                     }
                 }
             };
@@ -1068,27 +1073,22 @@ mod secret_service {
                 &(ss.path.as_ref(),),
             )
             .map_err(io::Error::other)?;
-        let (_session, _params, value, _content_type): (
-            OwnedObjectPath,
-            Vec<u8>,
-            Vec<u8>,
-            String,
-        ) = reply.body().deserialize().map_err(io::Error::other)?;
+        let (_session, _params, value, _content_type): (OwnedObjectPath, Vec<u8>, Vec<u8>, String) =
+            reply.body().deserialize().map_err(io::Error::other)?;
         String::from_utf8(value).map_err(|e| {
             let mut bytes = e.into_bytes();
             zeroize_bytes(&mut bytes);
-            io::Error::new(io::ErrorKind::InvalidData, "keyring secret is not valid UTF-8")
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "keyring secret is not valid UTF-8",
+            )
         })
     }
 
     pub fn set_password(service: &str, user: &str, password: &str) -> io::Result<()> {
         let ss = Session::open()?;
-        let secret: (ObjectPath<'_>, &[u8], &[u8], &str) = (
-            ss.path.as_ref(),
-            &[],
-            password.as_bytes(),
-            "text/plain",
-        );
+        let secret: (ObjectPath<'_>, &[u8], &[u8], &str) =
+            (ss.path.as_ref(), &[], password.as_bytes(), "text/plain");
         if let Some(item) = ss.find_item(service, user)? {
             ss.conn
                 .call_method(
@@ -1110,7 +1110,10 @@ mod secret_service {
             ("application", "sebtype-configurator"),
         ]);
         let mut props: HashMap<&str, Value<'_>> = HashMap::new();
-        props.insert("org.freedesktop.Secret.Item.Label", Value::from(label.as_str()));
+        props.insert(
+            "org.freedesktop.Secret.Item.Label",
+            Value::from(label.as_str()),
+        );
         props.insert("org.freedesktop.Secret.Item.Attributes", Value::from(attrs));
         let reply = ss
             .conn
@@ -1204,7 +1207,14 @@ fn kwin_input_method_ok() -> bool {
         return true;
     }
     if let Ok(out) = Command::new("kreadconfig6")
-        .args(["--file", "kwinrc", "--group", "Wayland", "--key", "InputMethod"])
+        .args([
+            "--file",
+            "kwinrc",
+            "--group",
+            "Wayland",
+            "--key",
+            "InputMethod",
+        ])
         .output()
     {
         if out.status.success() {
@@ -1621,7 +1631,8 @@ mod tests {
     /// Saving PinyinRow in `sebtype.conf` preserves `[Candidates] PageSize` and `[Chinese] Scheme`.
     #[test]
     fn set_candidates_preserves_chinese_page_size_and_scheme() {
-        let conf_text = "[Languages]\nOrder=en,zh,ja\n[Chinese]\nScheme=wubi86\n[Candidates]\nPageSize=8\n";
+        let conf_text =
+            "[Languages]\nOrder=en,zh,ja\n[Chinese]\nScheme=wubi86\n[Candidates]\nPageSize=8\n";
         let updated = conf::set_key(conf_text, "Candidates", "PinyinRow", Some("0"));
         assert_eq!(conf::value(&updated, "Candidates", "PinyinRow"), Some("0"));
         assert_eq!(conf::value(&updated, "Candidates", "PageSize"), Some("8"));
@@ -1677,10 +1688,18 @@ mod tests {
         assert!(turn_off_line(&f, 1, "GTK_IM_MODULE=ibus").is_err());
         assert!(!stale_fcitx_xmodifiers_line("XMODIFIERS=@im=fcitx-custom"));
         assert!(!stale_fcitx_xmodifiers_line("XMODIFIERS='@im=fcitx\""));
-        assert!(!stale_fcitx_xmodifiers_line("XMODIFIERS=\"@im=fcitx custom\""));
-        assert!(!stale_fcitx_xmodifiers_line("XMODIFIERS=@im=fcitx some-app"));
-        assert!(!stale_fcitx_xmodifiers_line("XMODIFIERS=@im=fcitx; some-app"));
-        assert!(!stale_fcitx_xmodifiers_line("export XMODIFIERS=@im=fcitx; export OTHER=1"));
+        assert!(!stale_fcitx_xmodifiers_line(
+            "XMODIFIERS=\"@im=fcitx custom\""
+        ));
+        assert!(!stale_fcitx_xmodifiers_line(
+            "XMODIFIERS=@im=fcitx some-app"
+        ));
+        assert!(!stale_fcitx_xmodifiers_line(
+            "XMODIFIERS=@im=fcitx; some-app"
+        ));
+        assert!(!stale_fcitx_xmodifiers_line(
+            "export XMODIFIERS=@im=fcitx; export OTHER=1"
+        ));
         let _ = fs::remove_dir_all(&d);
 
         assert!(session_ready(
@@ -1711,7 +1730,11 @@ mod tests {
         );
         fs::write(&zz, "XMODIFIERS=@im=sebtype\n").unwrap();
         assert!(!im_env_conf_ready(&zz));
-        fs::write(&zz, "# Managed by SebType\nXMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=1\n").unwrap();
+        fs::write(
+            &zz,
+            "# Managed by SebType\nXMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=1\n",
+        )
+        .unwrap();
         assert!(im_env_conf_ready(&zz));
         assert_eq!(
             input_method_and_login_checks(true, im_env_conf_ready(&zz), "XMODIFIERS=@im=sebtype\n"),
@@ -1727,7 +1750,8 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&ed);
 
-        let cd = std::env::temp_dir().join(format!("sebtype-fcitx-conflict-{}", std::process::id()));
+        let cd =
+            std::env::temp_dir().join(format!("sebtype-fcitx-conflict-{}", std::process::id()));
         fs::create_dir_all(&cd).unwrap();
         let prof = cd.join("fcitx5.sh");
         let auto = cd.join("org.fcitx.Fcitx5.desktop");
@@ -1855,7 +1879,10 @@ mod tests {
         assert_eq!(chinese_settings(), c);
         let conf_text = fs::read_to_string(settings()).unwrap();
         assert!(conf_text.contains("Traditional=true"), "{conf_text}");
-        assert!(conf_text.contains("FullWidthPunctuation=false"), "{conf_text}");
+        assert!(
+            conf_text.contains("FullWidthPunctuation=false"),
+            "{conf_text}"
+        );
         assert!(conf_text.contains("Emoji=false"), "{conf_text}");
         assert!(conf_text.contains("Fuzzy=z_zh"), "{conf_text}");
         assert!(conf_text.contains("Scheme=wubi86"), "{conf_text}");

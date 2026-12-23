@@ -1316,10 +1316,9 @@ fn main() -> Result<(), slint::PlatformError> {
             let weak = weak.clone();
             run(Box::new(move || {
                 let draft = new.clone();
-                let outcome =
-                    sync::words_locked(|| platform::edit_zh_word(&shown, i, new))
-                        .and_then(|r| r)
-                        .map_err(err)?;
+                let outcome = sync::words_locked(|| platform::edit_zh_word(&shown, i, new))
+                    .and_then(|r| r)
+                    .map_err(err)?;
                 edited(
                     &weak,
                     outcome,
@@ -1345,10 +1344,9 @@ fn main() -> Result<(), slint::PlatformError> {
             show_zh(&ui, all);
             let weak = weak.clone();
             run(Box::new(move || {
-                let saved =
-                    sync::words_locked(|| platform::remove_zh_word(&shown, i))
-                        .and_then(|r| r)
-                        .map_err(err)?;
+                let saved = sync::words_locked(|| platform::remove_zh_word(&shown, i))
+                    .and_then(|r| r)
+                    .map_err(err)?;
                 saved_or_reload(&weak, saved)?;
                 platform::redeploy_rime().map_err(err)?;
                 Ok(say(Msg::DeletedZh))
@@ -1400,10 +1398,9 @@ fn main() -> Result<(), slint::PlatformError> {
             let weak = weak.clone();
             run(Box::new(move || {
                 let draft = new.clone();
-                let outcome =
-                    sync::words_locked(|| platform::edit_ja_word(&shown, i, new))
-                        .and_then(|r| r)
-                        .map_err(err)?;
+                let outcome = sync::words_locked(|| platform::edit_ja_word(&shown, i, new))
+                    .and_then(|r| r)
+                    .map_err(err)?;
                 edited(
                     &weak,
                     outcome,
@@ -1438,10 +1435,9 @@ fn main() -> Result<(), slint::PlatformError> {
             show_ja(&ui, all);
             let weak = weak.clone();
             run(Box::new(move || {
-                let saved =
-                    sync::words_locked(|| platform::remove_ja_word(&shown, i))
-                        .and_then(|r| r)
-                        .map_err(err)?;
+                let saved = sync::words_locked(|| platform::remove_ja_word(&shown, i))
+                    .and_then(|r| r)
+                    .map_err(err)?;
                 saved_or_reload(&weak, saved)?;
                 platform::restart_mozc();
                 Ok(say(Msg::Deleted))
@@ -1841,7 +1837,10 @@ mod tests {
         let saved =
             super::save_check_if_current_with(gen, Some(&fresh), load.clone(), save.clone())
                 .unwrap();
-        assert!(!saved.auto, "in-flight refresh must preserve toggled auto=false");
+        assert!(
+            !saved.auto,
+            "in-flight refresh must preserve toggled auto=false"
+        );
         assert_eq!(saved.latest, "0.4.1");
         assert!(!load().auto);
 

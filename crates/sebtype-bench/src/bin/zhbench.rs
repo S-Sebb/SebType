@@ -15,7 +15,9 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering as AtomicOrd};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use sebtype_bench::{json_escape, json_float, peak_rss_kb, pop_utf8_chars, split_fields, unescape_newlines};
+use sebtype_bench::{
+    json_escape, json_float, peak_rss_kb, pop_utf8_chars, split_fields, unescape_newlines,
+};
 use sebtype_core::{keysym, Candidate, Core, Engine, Field, Key, Keys, Lang, Settings};
 use sebtype_lm::zh_lm::{Profile, Text, ZhLm, PROFILE_NAMES};
 use sebtype_pinyin::{
@@ -643,10 +645,7 @@ fn main() {
             zh.max_gen_syllables = opt.max_gen_syllables;
         }
         if opt.core_dump != 0 {
-            zh.dump_score_count = opt
-                .dump_rerank
-                .max(opt.rerank as i32)
-                .max(opt.score_count);
+            zh.dump_score_count = opt.dump_rerank.max(opt.rerank as i32).max(opt.score_count);
             let dn = Arc::clone(&dump_now);
             zh.dump_active = Some(Box::new(move || dn.load(AtomicOrd::Relaxed)));
             if let Some(df) = dump_file.clone() {
@@ -707,16 +706,19 @@ fn main() {
         eprintln!("failed to open out {}: {e}", args[4]);
         process::exit(1);
     }));
-    let mut keys_out =
-        BufWriter::new(File::create(format!("{}.keys", args[4])).unwrap_or_else(|e| {
+    let mut keys_out = BufWriter::new(File::create(format!("{}.keys", args[4])).unwrap_or_else(
+        |e| {
             eprintln!("failed to open {}.keys: {e}", args[4]);
             process::exit(1);
-        }));
+        },
+    ));
     let mut prof: Option<BufWriter<File>> = if opt.profile != 0 && model.is_some() {
-        let mut w = BufWriter::new(File::create(format!("{}.prof", args[4])).unwrap_or_else(|e| {
-            eprintln!("failed to open {}.prof: {e}", args[4]);
-            process::exit(1);
-        }));
+        let mut w = BufWriter::new(
+            File::create(format!("{}.prof", args[4])).unwrap_or_else(|e| {
+                eprintln!("failed to open {}.prof: {e}", args[4]);
+                process::exit(1);
+            }),
+        );
         let _ = write!(w, "letters\trime");
         for name in PROFILE_NAMES {
             let _ = write!(w, "\t{name}");
@@ -823,7 +825,10 @@ fn main() {
             for (i, &b) in bytes.iter().enumerate() {
                 let k0 = Instant::now();
                 let k = Key::press(b as u32, 0);
-                dump_now.store(opt.core_dump != 0 && i + 1 == bytes.len(), AtomicOrd::Relaxed);
+                dump_now.store(
+                    opt.core_dump != 0 && i + 1 == bytes.len(),
+                    AtomicOrd::Relaxed,
+                );
                 runner.key(&k);
                 dump_now.store(false, AtomicOrd::Relaxed);
                 let _ = runner.candidates(opt.page_size);
@@ -891,7 +896,9 @@ fn main() {
                     let mut base_tag: HashMap<String, String> = HashMap::new();
                     if last {
                         for c in &cand_objs {
-                            base_tag.entry(c.text.clone()).or_insert_with(|| cand_tag(c));
+                            base_tag
+                                .entry(c.text.clone())
+                                .or_insert_with(|| cand_tag(c));
                         }
                     }
                     let base_us = t0.elapsed().as_secs_f64() * 1e6;
@@ -919,10 +926,7 @@ fn main() {
                     if last {
                         tag_list.clear();
                         for txt in &list {
-                            let tag = base_tag
-                                .get(txt)
-                                .cloned()
-                                .unwrap_or_else(|| "G".to_owned());
+                            let tag = base_tag.get(txt).cloned().unwrap_or_else(|| "G".to_owned());
                             tag_list.push(tag);
                         }
                     }

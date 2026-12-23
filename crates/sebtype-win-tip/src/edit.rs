@@ -168,7 +168,13 @@ unsafe fn read_before(ec: DWORD, range: *mut ITfRange, units: LONG) -> Option<Ve
     let mut moved: LONG = 0;
     let mut got: ULONG = 0;
     ITfRange::collapse(range, ec, TF_ANCHOR_START);
-    if failed(ITfRange::shift_start(range, ec, -units, &mut moved, ptr::null())) {
+    if failed(ITfRange::shift_start(
+        range,
+        ec,
+        -units,
+        &mut moved,
+        ptr::null(),
+    )) {
         return None;
     }
     let len = (-moved).max(0) as usize;
@@ -341,12 +347,7 @@ impl TextService {
 
     /// 日本語's undo (#376): start a composition over the commit when it sits just before the
     /// caret with nothing selected, replacing it with the conversion returned by the server.
-    unsafe fn compose_over(
-        &self,
-        ec: DWORD,
-        context: *mut ITfContext,
-        commit: &[u16],
-    ) -> bool {
+    unsafe fn compose_over(&self, ec: DWORD, context: *mut ITfContext, commit: &[u16]) -> bool {
         let range = caret_range(ec, context);
         if range.is_null() {
             return false;

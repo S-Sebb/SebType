@@ -424,7 +424,8 @@ fn parse_tar_size(field: &[u8]) -> Result<usize, String> {
     if trimmed.is_empty() {
         return Ok(0);
     }
-    usize::from_str_radix(trimmed, 8).map_err(|e| format!("invalid tar octal size {trimmed:?}: {e}"))
+    usize::from_str_radix(trimmed, 8)
+        .map_err(|e| format!("invalid tar octal size {trimmed:?}: {e}"))
 }
 
 pub fn extract_zst_tar_member(tar_zst_path: &Path, target: &str) -> Result<Vec<u8>, String> {

@@ -304,11 +304,7 @@ fn seed_bridge_mozc_db(bridge_mozc_db: &Path, legacy_mozc: &Path) -> io::Result<
 /// (and updated `sebtype_sync.py`'s baseline) before committing the merged words into `ja_my_words.tsv`.
 /// Performs a 3-way reconciliation against the pre-pull snapshot stored in `pending` so concurrent local
 /// additions/deletions made between the interrupted pull and the next sync are preserved too.
-fn recover_pending_ja_merge(
-    ja_dir: &Path,
-    bridge_mozc: &Path,
-    pending: &Path,
-) -> io::Result<bool> {
+fn recover_pending_ja_merge(ja_dir: &Path, bridge_mozc: &Path, pending: &Path) -> io::Result<bool> {
     if !pending.is_file() {
         return Ok(false);
     }
@@ -411,14 +407,21 @@ fn sync_with(s: &Sync) -> Result<(), Failed> {
                 if !dp.is_dir() {
                     continue;
                 }
-                let dev_name = dp.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let dev_name = dp
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
                 if dev_name.is_empty() || dev_name == own_id {
                     continue;
                 }
                 let src = dp.join("rime_ice.userdb.txt");
                 if src.is_file() {
                     if let Ok(bytes) = fs::read(&src) {
-                        let dst = zh_dir.join("sync").join(&dev_name).join("rime_ice.userdb.txt");
+                        let dst = zh_dir
+                            .join("sync")
+                            .join(&dev_name)
+                            .join("rime_ice.userdb.txt");
                         if crate::write_file(&dst, bytes).map_err(|_| Failed::Offline)? {
                             zh_changed = true;
                         }
@@ -726,7 +729,9 @@ mod tests {
             "Japanese My words got the phone's word (#273)"
         );
         assert!(
-            rime::store_words(&zh_dir).iter().any(|w| w.word == "普噜莫词"),
+            rime::store_words(&zh_dir)
+                .iter()
+                .any(|w| w.word == "普噜莫词"),
             "Chinese My words got the phone's word (#272)"
         );
 
@@ -852,8 +857,10 @@ mod tests {
     }
 
     fn temp(name: &str) -> std::path::PathBuf {
-        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("../../target/test-tmp/{name}-{}", std::process::id()));
+        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/test-tmp/{name}-{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
@@ -996,7 +1003,11 @@ mod tests {
 
         // Interrupted pull wrote merged bridge DB containing peer word "ぴあ" alongside pre-pull words,
         // before committing back to ja_my_words.tsv.
-        let bridge_merged = vec![word("きーぷ", "維持"), word("けす", "削除予定"), word("ぴあ", "端末語")];
+        let bridge_merged = vec![
+            word("きーぷ", "維持"),
+            word("けす", "削除予定"),
+            word("ぴあ", "端末語"),
+        ];
         mozc::save_words(&bridge_mozc, &bridge_merged).unwrap();
 
         // Before the next sync retries, the user deleted "けす" and added "ろーかる" locally.
@@ -1007,7 +1018,11 @@ mod tests {
         assert!(!pending.exists(), "pending marker cleared after recovery");
         assert_eq!(
             mozc::store_words(&ja_dir),
-            vec![word("きーぷ", "維持"), word("ぴあ", "端末語"), word("ろーかる", "現地語")],
+            vec![
+                word("きーぷ", "維持"),
+                word("ぴあ", "端末語"),
+                word("ろーかる", "現地語")
+            ],
             "peer word recovered, local deletion respected, local addition preserved"
         );
         // Second call is a no-op once marker is cleared.
@@ -1070,9 +1085,7 @@ mod tests {
         assert_eq!(dicts.len(), 2, "Custom + SebType dictionaries both present");
         let has_custom = dicts.iter().any(|d_field| {
             let inner = crate::proto::fields(d_field.bytes).unwrap();
-            inner
-                .iter()
-                .any(|g| g.number == 3 && g.bytes == b"Custom")
+            inner.iter().any(|g| g.number == 3 && g.bytes == b"Custom")
                 && inner.iter().any(|g| {
                     g.number == 4
                         && crate::proto::fields(g.bytes)
@@ -1081,7 +1094,10 @@ mod tests {
                             .any(|e| e.number == 2 && e.bytes == "猫".as_bytes())
                 })
         });
-        assert!(has_custom, "non-SebType Custom dictionary must be preserved");
+        assert!(
+            has_custom,
+            "non-SebType Custom dictionary must be preserved"
+        );
         assert_eq!(mozc::words(&bridge_mozc).unwrap(), new_words);
 
         // Subsequent syncs must NOT overwrite the existing bridge_db with legacy data.

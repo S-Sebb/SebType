@@ -129,7 +129,11 @@ where
         func: RefCell::new(Some(Box::new(f))),
     }));
     let mut result: HRESULT = E_FAIL;
-    let flags = if sync { TF_ES_SYNC } else { TF_ES_ASYNCDONTCARE } | lock;
+    let flags = if sync {
+        TF_ES_SYNC
+    } else {
+        TF_ES_ASYNCDONTCARE
+    } | lock;
     let hr = ITfContext::request_edit_session(
         context,
         client_id,

@@ -87,7 +87,8 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeCore_setEnglishOptions
     shortcuts: JobjectArray,
 ) {
     // SAFETY: `env` and array arguments are provided by the JVM per JNI calling conventions.
-    let Some(list) = (unsafe { extract_english_options(env, words, frequencies, shortcuts) }) else {
+    let Some(list) = (unsafe { extract_english_options(env, words, frequencies, shortcuts) })
+    else {
         return;
     };
 

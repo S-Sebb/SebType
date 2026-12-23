@@ -317,11 +317,7 @@ impl JapaneseModel {
                 && self.shared.results.load(AtomicOrd::Relaxed) != before)
                 || (!st.loading && !st.model))
             {
-                st = self
-                    .shared
-                    .done
-                    .wait(st)
-                    .unwrap_or_else(|e| e.into_inner());
+                st = self.shared.done.wait(st).unwrap_or_else(|e| e.into_inner());
             }
         }
     }

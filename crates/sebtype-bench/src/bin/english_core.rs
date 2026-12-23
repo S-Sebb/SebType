@@ -189,8 +189,16 @@ impl EnglishStack for CoreStack {
             }
             return Ok(out);
         }
-        let x = if n <= item.xs.len() { item.xs[n - 1] } else { -1 };
-        let y = if n <= item.ys.len() { item.ys[n - 1] } else { -1 };
+        let x = if n <= item.xs.len() {
+            item.xs[n - 1]
+        } else {
+            -1
+        };
+        let y = if n <= item.ys.len() {
+            item.ys[n - 1]
+        } else {
+            -1
+        };
         let last_ch = item.typed.chars().next_back().unwrap();
         let before = self.gate.readies();
         let k = Key {

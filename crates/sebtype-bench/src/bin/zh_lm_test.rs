@@ -44,7 +44,10 @@ fn main() {
         let diff = (together[t] - alone).abs();
         let tol = 2.0_f32.max(0.01 * alone.abs());
         if diff.is_nan() || diff >= tol {
-            eprintln!("text {t}: {:.3} in the tree, {:.3} alone", together[t], alone);
+            eprintln!(
+                "text {t}: {:.3} in the tree, {:.3} alone",
+                together[t], alone
+            );
             failed += 1;
         }
     }
@@ -61,8 +64,8 @@ fn main() {
     }
     texts.push(reversed);
     let over = model.score(context, typed, &texts).expect("score over");
-    let left = over.last().copied().unwrap_or(0.0).is_infinite()
-        && (over[0] - together[0]).abs() < 1.0;
+    let left =
+        over.last().copied().unwrap_or(0.0).is_infinite() && (over[0] - together[0]).abs() < 1.0;
     println!(
         "{}: a text over the tree's room is left out",
         if left { "PASS" } else { "FAIL" }
@@ -101,13 +104,17 @@ fn main() {
     // Shorter prefix after a longer cached example (cancel / backspace, #769).
     let zoulai_cands: Vec<String> = vec!["走来".into()];
     model.prime("").expect("prime empty");
-    let fresh_score = model.score("", "zoulai", &zoulai_cands).expect("fresh score");
+    let fresh_score = model
+        .score("", "zoulai", &zoulai_cands)
+        .expect("fresh score");
     let fresh_gen = model.generate("", "zoulai", 3, 6).expect("fresh gen");
     let _ = model
         .score("", "zoulaizhe", &["走来这".into(), "走来着".into()])
         .expect("long score");
     let _ = model.generate("", "zoulaizhe", 3, 9).expect("long gen");
-    let after_score = model.score("", "zoulai", &zoulai_cands).expect("after score");
+    let after_score = model
+        .score("", "zoulai", &zoulai_cands)
+        .expect("after score");
     let after_gen = model.generate("", "zoulai", 3, 6).expect("after gen");
     let mut cancel_det =
         fresh_score.len() == after_score.len() && fresh_gen.len() == after_gen.len();
@@ -145,7 +152,9 @@ fn main() {
 
     // Same-prefix score() keeps mGuesses intact so the extending keystroke still batches them (#769).
     model.prime("").expect("prime");
-    let _ = model.score("", "zoulai", &zoulai_cands).expect("cache prefix");
+    let _ = model
+        .score("", "zoulai", &zoulai_cands)
+        .expect("cache prefix");
     model.profile.tokens = 0;
     let _ = model.score("", "zoulaiz", &zoulai_cands).expect("no guess");
     let cached_no_guess_tokens = model.profile.tokens as u64;
@@ -153,7 +162,9 @@ fn main() {
     model.prime("").expect("prime");
     let _ = model.score("", "zoulai", &zoulai_cands).expect("score");
     let _ = model.generate("", "zoulai", 3, 6).expect("gen");
-    let _ = model.score("", "zoulai", &["走开".into()]).expect("fix rescore");
+    let _ = model
+        .score("", "zoulai", &["走开".into()])
+        .expect("fix rescore");
     model.profile.tokens = 0;
     let _ = model.score("", "zoulaiz", &zoulai_cands).expect("with fix");
     let extended_with_fix_tokens = model.profile.tokens as u64;

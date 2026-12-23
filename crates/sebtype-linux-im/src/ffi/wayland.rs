@@ -233,7 +233,11 @@ static INPUT_METHOD_V1_TYPES: [InterfacePtr; 12] = [
     InterfacePtr(ptr::null()),
 ];
 
-const fn msg(name: &'static [u8], sig: &'static [u8], types: *const *const wl_interface) -> wl_message {
+const fn msg(
+    name: &'static [u8],
+    sig: &'static [u8],
+    types: *const *const wl_interface,
+) -> wl_message {
     wl_message {
         name: name.as_ptr() as *const c_char,
         signature: sig.as_ptr() as *const c_char,
@@ -242,33 +246,109 @@ const fn msg(name: &'static [u8], sig: &'static [u8], types: *const *const wl_in
 }
 
 static ZWP_INPUT_METHOD_CONTEXT_V1_REQUESTS: [wl_message; 14] = [
-    msg(b"destroy\0", b"\0", INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"commit_string\0", b"us\0", INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"preedit_string\0", b"uss\0", INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"preedit_styling\0", b"uuu\0", INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"preedit_cursor\0", b"i\0", INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"delete_surrounding_text\0", b"iu\0", INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"cursor_position\0", b"ii\0", INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"modifiers_map\0", b"a\0", INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"keysym\0", b"uuuuu\0", INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface),
+    msg(
+        b"destroy\0",
+        b"\0",
+        INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"commit_string\0",
+        b"us\0",
+        INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"preedit_string\0",
+        b"uss\0",
+        INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"preedit_styling\0",
+        b"uuu\0",
+        INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"preedit_cursor\0",
+        b"i\0",
+        INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"delete_surrounding_text\0",
+        b"iu\0",
+        INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"cursor_position\0",
+        b"ii\0",
+        INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"modifiers_map\0",
+        b"a\0",
+        INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"keysym\0",
+        b"uuuuu\0",
+        INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface,
+    ),
     msg(
         b"grab_keyboard\0",
         b"n\0",
         types_at(&INPUT_METHOD_V1_TYPES, 5),
     ),
-    msg(b"key\0", b"uuuu\0", INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"modifiers\0", b"uuuuu\0", INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"language\0", b"us\0", INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"text_direction\0", b"uu\0", INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface),
+    msg(
+        b"key\0",
+        b"uuuu\0",
+        INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"modifiers\0",
+        b"uuuuu\0",
+        INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"language\0",
+        b"us\0",
+        INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"text_direction\0",
+        b"uu\0",
+        INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface,
+    ),
 ];
 
 static ZWP_INPUT_METHOD_CONTEXT_V1_EVENTS: [wl_message; 6] = [
-    msg(b"surrounding_text\0", b"suu\0", INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"reset\0", b"\0", INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"content_type\0", b"uu\0", INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"invoke_action\0", b"uu\0", INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"commit_state\0", b"u\0", INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"preferred_language\0", b"s\0", INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface),
+    msg(
+        b"surrounding_text\0",
+        b"suu\0",
+        INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"reset\0",
+        b"\0",
+        INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"content_type\0",
+        b"uu\0",
+        INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"invoke_action\0",
+        b"uu\0",
+        INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"commit_state\0",
+        b"u\0",
+        INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"preferred_language\0",
+        b"s\0",
+        INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface,
+    ),
 ];
 
 pub static ZWP_INPUT_METHOD_CONTEXT_V1_INTERFACE: wl_interface = wl_interface {
@@ -281,16 +361,8 @@ pub static ZWP_INPUT_METHOD_CONTEXT_V1_INTERFACE: wl_interface = wl_interface {
 };
 
 static ZWP_INPUT_METHOD_V1_EVENTS: [wl_message; 2] = [
-    msg(
-        b"activate\0",
-        b"n\0",
-        types_at(&INPUT_METHOD_V1_TYPES, 6),
-    ),
-    msg(
-        b"deactivate\0",
-        b"o\0",
-        types_at(&INPUT_METHOD_V1_TYPES, 7),
-    ),
+    msg(b"activate\0", b"n\0", types_at(&INPUT_METHOD_V1_TYPES, 6)),
+    msg(b"deactivate\0", b"o\0", types_at(&INPUT_METHOD_V1_TYPES, 7)),
 ];
 
 pub static ZWP_INPUT_METHOD_V1_INTERFACE: wl_interface = wl_interface {
@@ -350,12 +422,12 @@ static VIEWPORTER_TYPES: [InterfacePtr; 6] = [
 ];
 
 static WP_VIEWPORTER_REQUESTS: [wl_message; 2] = [
-    msg(b"destroy\0", b"\0", VIEWPORTER_TYPES.as_ptr() as *const *const wl_interface),
     msg(
-        b"get_viewport\0",
-        b"no\0",
-        types_at(&VIEWPORTER_TYPES, 4),
+        b"destroy\0",
+        b"\0",
+        VIEWPORTER_TYPES.as_ptr() as *const *const wl_interface,
     ),
+    msg(b"get_viewport\0", b"no\0", types_at(&VIEWPORTER_TYPES, 4)),
 ];
 
 pub static WP_VIEWPORTER_INTERFACE: wl_interface = wl_interface {
@@ -368,9 +440,21 @@ pub static WP_VIEWPORTER_INTERFACE: wl_interface = wl_interface {
 };
 
 static WP_VIEWPORT_REQUESTS: [wl_message; 3] = [
-    msg(b"destroy\0", b"\0", VIEWPORTER_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"set_source\0", b"ffff\0", VIEWPORTER_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"set_destination\0", b"ii\0", VIEWPORTER_TYPES.as_ptr() as *const *const wl_interface),
+    msg(
+        b"destroy\0",
+        b"\0",
+        VIEWPORTER_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"set_source\0",
+        b"ffff\0",
+        VIEWPORTER_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"set_destination\0",
+        b"ii\0",
+        VIEWPORTER_TYPES.as_ptr() as *const *const wl_interface,
+    ),
 ];
 
 pub static WP_VIEWPORT_INTERFACE: wl_interface = wl_interface {
@@ -390,7 +474,11 @@ static FRACTIONAL_SCALE_TYPES: [InterfacePtr; 3] = [
 ];
 
 static WP_FRACTIONAL_SCALE_MANAGER_V1_REQUESTS: [wl_message; 2] = [
-    msg(b"destroy\0", b"\0", FRACTIONAL_SCALE_TYPES.as_ptr() as *const *const wl_interface),
+    msg(
+        b"destroy\0",
+        b"\0",
+        FRACTIONAL_SCALE_TYPES.as_ptr() as *const *const wl_interface,
+    ),
     msg(
         b"get_fractional_scale\0",
         b"no\0",
@@ -451,8 +539,16 @@ static PLASMA_WM_TYPES: [InterfacePtr; 18] = [
 ];
 
 static ORG_KDE_PLASMA_STACKING_ORDER_EVENTS: [wl_message; 2] = [
-    msg(b"window\0", b"s\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"done\0", b"\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
+    msg(
+        b"window\0",
+        b"s\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"done\0",
+        b"\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
 ];
 
 static ORG_KDE_PLASMA_STACKING_ORDER_INTERFACE: wl_interface = wl_interface {
@@ -465,12 +561,12 @@ static ORG_KDE_PLASMA_STACKING_ORDER_INTERFACE: wl_interface = wl_interface {
 };
 
 static ORG_KDE_PLASMA_WINDOW_MANAGEMENT_REQUESTS: [wl_message; 4] = [
-    msg(b"show_desktop\0", b"u\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
     msg(
-        b"get_window\0",
-        b"nu\0",
-        types_at(&PLASMA_WM_TYPES, 4),
+        b"show_desktop\0",
+        b"u\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
     ),
+    msg(b"get_window\0", b"nu\0", types_at(&PLASMA_WM_TYPES, 4)),
     msg(
         b"get_window_by_uuid\0",
         b"12ns\0",
@@ -484,12 +580,36 @@ static ORG_KDE_PLASMA_WINDOW_MANAGEMENT_REQUESTS: [wl_message; 4] = [
 ];
 
 static ORG_KDE_PLASMA_WINDOW_MANAGEMENT_EVENTS: [wl_message; 6] = [
-    msg(b"show_desktop_changed\0", b"u\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"window\0", b"u\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"stacking_order_changed\0", b"11a\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"stacking_order_uuid_changed\0", b"12s\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"window_with_uuid\0", b"13us\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"stacking_order_changed_2\0", b"17\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
+    msg(
+        b"show_desktop_changed\0",
+        b"u\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"window\0",
+        b"u\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"stacking_order_changed\0",
+        b"11a\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"stacking_order_uuid_changed\0",
+        b"12s\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"window_with_uuid\0",
+        b"13us\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"stacking_order_changed_2\0",
+        b"17\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
 ];
 
 pub static ORG_KDE_PLASMA_WINDOW_MANAGEMENT_INTERFACE: wl_interface = wl_interface {
@@ -502,8 +622,16 @@ pub static ORG_KDE_PLASMA_WINDOW_MANAGEMENT_INTERFACE: wl_interface = wl_interfa
 };
 
 static ORG_KDE_PLASMA_WINDOW_REQUESTS: [wl_message; 15] = [
-    msg(b"set_state\0", b"uu\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"set_virtual_desktop\0", b"u\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
+    msg(
+        b"set_state\0",
+        b"uu\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"set_virtual_desktop\0",
+        b"u\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
     msg(
         b"set_minimized_geometry\0",
         b"ouuuu\0",
@@ -514,16 +642,56 @@ static ORG_KDE_PLASMA_WINDOW_REQUESTS: [wl_message; 15] = [
         b"o\0",
         types_at(&PLASMA_WM_TYPES, 14),
     ),
-    msg(b"close\0", b"\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"request_move\0", b"3\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"request_resize\0", b"3\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"destroy\0", b"4\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"get_icon\0", b"7h\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"request_enter_virtual_desktop\0", b"8s\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"request_enter_new_virtual_desktop\0", b"8\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"request_leave_virtual_desktop\0", b"8s\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"request_enter_activity\0", b"14s\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"request_leave_activity\0", b"14s\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
+    msg(
+        b"close\0",
+        b"\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"request_move\0",
+        b"3\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"request_resize\0",
+        b"3\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"destroy\0",
+        b"4\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"get_icon\0",
+        b"7h\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"request_enter_virtual_desktop\0",
+        b"8s\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"request_enter_new_virtual_desktop\0",
+        b"8\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"request_leave_virtual_desktop\0",
+        b"8s\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"request_enter_activity\0",
+        b"14s\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"request_leave_activity\0",
+        b"14s\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
     msg(
         b"send_to_output\0",
         b"15o\0",
@@ -532,29 +700,97 @@ static ORG_KDE_PLASMA_WINDOW_REQUESTS: [wl_message; 15] = [
 ];
 
 static ORG_KDE_PLASMA_WINDOW_EVENTS: [wl_message; 19] = [
-    msg(b"title_changed\0", b"s\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"app_id_changed\0", b"s\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"state_changed\0", b"u\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"virtual_desktop_changed\0", b"i\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"themed_icon_name_changed\0", b"s\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"unmapped\0", b"\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"initial_state\0", b"4\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
     msg(
-        b"parent_window\0",
-        b"5?o\0",
-        types_at(&PLASMA_WM_TYPES, 16),
+        b"title_changed\0",
+        b"s\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
     ),
-    msg(b"geometry\0", b"6iiuu\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"icon_changed\0", b"7\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"pid_changed\0", b"8u\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"virtual_desktop_entered\0", b"8s\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"virtual_desktop_left\0", b"8s\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"application_menu\0", b"10ss\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"activity_entered\0", b"14s\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"activity_left\0", b"14s\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"resource_name_changed\0", b"16s\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"client_geometry\0", b"18iiuu\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
-    msg(b"mapped\0", b"21\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
+    msg(
+        b"app_id_changed\0",
+        b"s\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"state_changed\0",
+        b"u\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"virtual_desktop_changed\0",
+        b"i\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"themed_icon_name_changed\0",
+        b"s\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"unmapped\0",
+        b"\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"initial_state\0",
+        b"4\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(b"parent_window\0", b"5?o\0", types_at(&PLASMA_WM_TYPES, 16)),
+    msg(
+        b"geometry\0",
+        b"6iiuu\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"icon_changed\0",
+        b"7\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"pid_changed\0",
+        b"8u\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"virtual_desktop_entered\0",
+        b"8s\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"virtual_desktop_left\0",
+        b"8s\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"application_menu\0",
+        b"10ss\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"activity_entered\0",
+        b"14s\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"activity_left\0",
+        b"14s\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"resource_name_changed\0",
+        b"16s\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"client_geometry\0",
+        b"18iiuu\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
+    msg(
+        b"mapped\0",
+        b"21\0",
+        PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface,
+    ),
 ];
 
 pub static ORG_KDE_PLASMA_WINDOW_INTERFACE: wl_interface = wl_interface {
@@ -600,7 +836,14 @@ pub struct wl_seat_listener {
 
 #[repr(C)]
 pub struct wl_pointer_listener {
-    pub enter: unsafe extern "C" fn(*mut c_void, *mut wl_pointer, u32, *mut wl_surface, wl_fixed_t, wl_fixed_t),
+    pub enter: unsafe extern "C" fn(
+        *mut c_void,
+        *mut wl_pointer,
+        u32,
+        *mut wl_surface,
+        wl_fixed_t,
+        wl_fixed_t,
+    ),
     pub leave: unsafe extern "C" fn(*mut c_void, *mut wl_pointer, u32, *mut wl_surface),
     pub motion: unsafe extern "C" fn(*mut c_void, *mut wl_pointer, u32, wl_fixed_t, wl_fixed_t),
     pub button: unsafe extern "C" fn(*mut c_void, *mut wl_pointer, u32, u32, u32, u32),
@@ -617,7 +860,8 @@ pub struct wl_pointer_listener {
 #[repr(C)]
 pub struct wl_keyboard_listener {
     pub keymap: unsafe extern "C" fn(*mut c_void, *mut wl_keyboard, u32, i32, u32),
-    pub enter: unsafe extern "C" fn(*mut c_void, *mut wl_keyboard, u32, *mut wl_surface, *mut wl_array),
+    pub enter:
+        unsafe extern "C" fn(*mut c_void, *mut wl_keyboard, u32, *mut wl_surface, *mut wl_array),
     pub leave: unsafe extern "C" fn(*mut c_void, *mut wl_keyboard, u32, *mut wl_surface),
     pub key: unsafe extern "C" fn(*mut c_void, *mut wl_keyboard, u32, u32, u32, u32),
     pub modifiers: unsafe extern "C" fn(*mut c_void, *mut wl_keyboard, u32, u32, u32, u32, u32),
@@ -647,18 +891,34 @@ pub struct wl_output_listener {
 
 #[repr(C)]
 pub struct zwp_input_method_v1_listener {
-    pub activate: unsafe extern "C" fn(*mut c_void, *mut zwp_input_method_v1, *mut zwp_input_method_context_v1),
-    pub deactivate: unsafe extern "C" fn(*mut c_void, *mut zwp_input_method_v1, *mut zwp_input_method_context_v1),
+    pub activate: unsafe extern "C" fn(
+        *mut c_void,
+        *mut zwp_input_method_v1,
+        *mut zwp_input_method_context_v1,
+    ),
+    pub deactivate: unsafe extern "C" fn(
+        *mut c_void,
+        *mut zwp_input_method_v1,
+        *mut zwp_input_method_context_v1,
+    ),
 }
 
 #[repr(C)]
 pub struct zwp_input_method_context_v1_listener {
-    pub surrounding_text: unsafe extern "C" fn(*mut c_void, *mut zwp_input_method_context_v1, *const c_char, u32, u32),
+    pub surrounding_text: unsafe extern "C" fn(
+        *mut c_void,
+        *mut zwp_input_method_context_v1,
+        *const c_char,
+        u32,
+        u32,
+    ),
     pub reset: unsafe extern "C" fn(*mut c_void, *mut zwp_input_method_context_v1),
     pub content_type: unsafe extern "C" fn(*mut c_void, *mut zwp_input_method_context_v1, u32, u32),
-    pub invoke_action: unsafe extern "C" fn(*mut c_void, *mut zwp_input_method_context_v1, u32, u32),
+    pub invoke_action:
+        unsafe extern "C" fn(*mut c_void, *mut zwp_input_method_context_v1, u32, u32),
     pub commit_state: unsafe extern "C" fn(*mut c_void, *mut zwp_input_method_context_v1, u32),
-    pub preferred_language: unsafe extern "C" fn(*mut c_void, *mut zwp_input_method_context_v1, *const c_char),
+    pub preferred_language:
+        unsafe extern "C" fn(*mut c_void, *mut zwp_input_method_context_v1, *const c_char),
 }
 
 #[repr(C)]
@@ -668,36 +928,52 @@ pub struct wp_fractional_scale_v1_listener {
 
 #[repr(C)]
 pub struct org_kde_plasma_window_management_listener {
-    pub show_desktop_changed: unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window_management, u32),
+    pub show_desktop_changed:
+        unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window_management, u32),
     pub window: unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window_management, u32),
-    pub stacking_order_changed: unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window_management, *mut wl_array),
+    pub stacking_order_changed:
+        unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window_management, *mut wl_array),
     pub stacking_order_uuid_changed:
         unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window_management, *const c_char),
-    pub window_with_uuid:
-        unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window_management, u32, *const c_char),
-    pub stacking_order_changed_2: unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window_management),
+    pub window_with_uuid: unsafe extern "C" fn(
+        *mut c_void,
+        *mut org_kde_plasma_window_management,
+        u32,
+        *const c_char,
+    ),
+    pub stacking_order_changed_2:
+        unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window_management),
 }
 
 #[repr(C)]
 pub struct org_kde_plasma_window_listener {
     pub title_changed: unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, *const c_char),
-    pub app_id_changed: unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, *const c_char),
+    pub app_id_changed:
+        unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, *const c_char),
     pub state_changed: unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, u32),
     pub virtual_desktop_changed: unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, i32),
-    pub themed_icon_name_changed: unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, *const c_char),
+    pub themed_icon_name_changed:
+        unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, *const c_char),
     pub unmapped: unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window),
     pub initial_state: unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window),
-    pub parent_window: unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, *mut org_kde_plasma_window),
+    pub parent_window:
+        unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, *mut org_kde_plasma_window),
     pub geometry: unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, i32, i32, u32, u32),
     pub icon_changed: unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window),
     pub pid_changed: unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, u32),
-    pub virtual_desktop_entered: unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, *const c_char),
-    pub virtual_desktop_left: unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, *const c_char),
-    pub application_menu: unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, *const c_char, *const c_char),
-    pub activity_entered: unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, *const c_char),
+    pub virtual_desktop_entered:
+        unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, *const c_char),
+    pub virtual_desktop_left:
+        unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, *const c_char),
+    pub application_menu:
+        unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, *const c_char, *const c_char),
+    pub activity_entered:
+        unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, *const c_char),
     pub activity_left: unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, *const c_char),
-    pub resource_name_changed: unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, *const c_char),
-    pub client_geometry: unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, i32, i32, u32, u32),
+    pub resource_name_changed:
+        unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, *const c_char),
+    pub client_geometry:
+        unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window, i32, i32, u32, u32),
     pub mapped: unsafe extern "C" fn(*mut c_void, *mut org_kde_plasma_window),
 }
 

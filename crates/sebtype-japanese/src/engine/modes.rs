@@ -415,9 +415,7 @@ impl JapaneseEngine {
                 }
                 if k.sym == ks::RETURN || k.sym == ks::KP_ENTER || is_ctrl_char(k, b'm') {
                     if shift && !self.suggestions.is_empty() {
-                        let cur = self
-                            .pred_cursor
-                            .clamp(0, self.suggestions.len() as i32 - 1);
+                        let cur = self.pred_cursor.clamp(0, self.suggestions.len() as i32 - 1);
                         let cand = self.suggestions[cur as usize].clone();
                         self.commit_candidate(&cand);
                         return true;
@@ -492,8 +490,10 @@ impl JapaneseEngine {
                 }
                 if !ctrl && !shift {
                     if let Some(d) = digit_of(k.sym) {
-                        if !matches!(self.romaji.mode(), InputMode::HalfAlnum | InputMode::FullAlnum)
-                            && !self.romaji.in_latin_run()
+                        if !matches!(
+                            self.romaji.mode(),
+                            InputMode::HalfAlnum | InputMode::FullAlnum
+                        ) && !self.romaji.in_latin_run()
                         {
                             if !self.suggestions.is_empty() {
                                 let slot = if d == 0 { 9 } else { (d - 1) as i32 };
@@ -550,8 +550,7 @@ impl JapaneseEngine {
                     return true;
                 }
                 if k.sym == ks::RETURN || k.sym == ks::KP_ENTER || is_ctrl_char(k, b'm') {
-                    if self.pred_cursor >= 0
-                        && (self.pred_cursor as usize) < self.suggestions.len()
+                    if self.pred_cursor >= 0 && (self.pred_cursor as usize) < self.suggestions.len()
                     {
                         let cand = self.suggestions[self.pred_cursor as usize].clone();
                         self.commit_candidate(&cand);
@@ -609,8 +608,7 @@ impl JapaneseEngine {
                     }
                 }
                 if !ctrl && is_printable_ascii(k.sym) {
-                    if self.pred_cursor >= 0
-                        && (self.pred_cursor as usize) < self.suggestions.len()
+                    if self.pred_cursor >= 0 && (self.pred_cursor as usize) < self.suggestions.len()
                     {
                         let cand = self.suggestions[self.pred_cursor as usize].clone();
                         self.commit_candidate(&cand);
@@ -682,8 +680,7 @@ impl JapaneseEngine {
                     self.resize_focused_segment(-1);
                     return true;
                 }
-                if (shift && (k.sym == ks::RIGHT || k.sym == ks::KP_RIGHT))
-                    || is_ctrl_char(k, b'l')
+                if (shift && (k.sym == ks::RIGHT || k.sym == ks::KP_RIGHT)) || is_ctrl_char(k, b'l')
                 {
                     self.resize_focused_segment(1);
                     return true;
@@ -765,8 +762,7 @@ impl JapaneseEngine {
                         self.commit.push(' ');
                         return true;
                     }
-                    if shift
-                        && (k.sym == ks::SPACE || k.sym == ks::KP_SPACE || k.sym == ks::HENKAN)
+                    if shift && (k.sym == ks::SPACE || k.sym == ks::KP_SPACE || k.sym == ks::HENKAN)
                     {
                         self.step_conversion_candidate(-1);
                     } else {

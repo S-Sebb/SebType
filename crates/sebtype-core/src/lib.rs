@@ -22,9 +22,9 @@ pub use crate::core::{
 };
 pub use crate::engine::{Engine, LIST_WAIT};
 pub use crate::expanded_grid::{
-    pack_expanded_grid, ExpandedGridCell, ExpandedGridLayout, ExpandedGridMetrics, ExpandedGridState,
-    ExpandedKeyKind, ExpandedKeyResult, ExpandedPlacement, ExpandedRow, EXPANDED_FETCH_COUNT,
-    EXPANDED_MAX_COLS, EXPANDED_ROWS,
+    pack_expanded_grid, ExpandedGridCell, ExpandedGridLayout, ExpandedGridMetrics,
+    ExpandedGridState, ExpandedKeyKind, ExpandedKeyResult, ExpandedPlacement, ExpandedRow,
+    EXPANDED_FETCH_COUNT, EXPANDED_MAX_COLS, EXPANDED_ROWS,
 };
 pub use crate::mmap::MappedFile;
 pub use crate::not_ready::{not_ready_icon, not_ready_notice, Readiness};
@@ -33,6 +33,6 @@ pub use crate::recent_context::{default_clock, Clock, RecentContext, SessionMatc
 pub use crate::settings::{chinese_scheme_id, fuzzy, ChineseScheme, PersonalWord, Settings};
 pub use crate::storage::{ForgottenState, ProfileLock, StoreClock};
 pub use crate::types::{
-    char_sym, is_modifier, keysym, modifier, types_text, Candidate, Edit, Field, Key, KeyRect, Keys,
-    Lang, Layout, MenuItem, MenuItemKind, Page, Preedit, Segment,
+    char_sym, is_modifier, keysym, modifier, types_text, Candidate, Edit, Field, Key, KeyRect,
+    Keys, Lang, Layout, MenuItem, MenuItemKind, Page, Preedit, Segment,
 };

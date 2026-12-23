@@ -238,31 +238,30 @@ impl PinyinLattice {
 
         // 1. Direct forward Viterbi paths.
         let forward_cap = k_best.min(16);
-        let reconstruct_direct = |i: usize,
-                                  results: &mut Vec<DecodedCandidate>,
-                                  seen_texts: &mut HashSet<String>| {
-            if require_edit && dp[n][i].edits == 0 {
-                return;
-            }
-            let mut rev: Vec<(usize, usize)> = Vec::new();
-            let mut pos = n;
-            let mut si = i;
-            while pos > start0 {
-                let Some(link) = dp[pos][si].back else {
-                    rev.clear();
-                    break;
-                };
-                rev.push((link.prev_pos, link.arc_idx));
-                pos = link.prev_pos;
-                si = link.prev_state_idx;
-            }
-            if pos == start0 && !rev.is_empty() {
-                let cand = build_candidate(&rev, dp[n][i].score);
-                if seen_texts.insert(cand.text.clone()) {
-                    results.push(cand);
+        let reconstruct_direct =
+            |i: usize, results: &mut Vec<DecodedCandidate>, seen_texts: &mut HashSet<String>| {
+                if require_edit && dp[n][i].edits == 0 {
+                    return;
                 }
-            }
-        };
+                let mut rev: Vec<(usize, usize)> = Vec::new();
+                let mut pos = n;
+                let mut si = i;
+                while pos > start0 {
+                    let Some(link) = dp[pos][si].back else {
+                        rev.clear();
+                        break;
+                    };
+                    rev.push((link.prev_pos, link.arc_idx));
+                    pos = link.prev_pos;
+                    si = link.prev_state_idx;
+                }
+                if pos == start0 && !rev.is_empty() {
+                    let cand = build_candidate(&rev, dp[n][i].score);
+                    if seen_texts.insert(cand.text.clone()) {
+                        results.push(cand);
+                    }
+                }
+            };
         for i in 0..dp[n].len() {
             if results.len() >= forward_cap {
                 break;

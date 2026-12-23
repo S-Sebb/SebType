@@ -14,7 +14,10 @@ use crate::zh_dict_meta::{can_spell_exact, load_zh_dict_meta};
 pub const STACKS: &[(&str, &str)] = &[
     ("rime", "Legacy: Rime, rime-ice + 白霜 + octagram"),
     ("pinyin", "SebType's PinyinEngine alone (zh.dict, #564)"),
-    ("model", "PinyinEngine, re-ranked by SebType's Chinese model"),
+    (
+        "model",
+        "PinyinEngine, re-ranked by SebType's Chinese model",
+    ),
     ("gen", "… and the model's own candidates"),
     (
         "core",
@@ -56,7 +59,17 @@ pub fn load_manifest(manifest_path: &Path) -> (Vec<ManifestEntry>, HashMap<Strin
     };
     let hdr: Vec<&str> = hdr_line.split('\t').collect();
     let idx = |col: &str| hdr.iter().position(|&h| h == col);
-    let (Some(i_name), Some(i_file), Some(i_tier), Some(i_role), Some(i_fm), Some(i_touch), Some(i_nk), Some(i_sess), Some(i_tol)) = (
+    let (
+        Some(i_name),
+        Some(i_file),
+        Some(i_tier),
+        Some(i_role),
+        Some(i_fm),
+        Some(i_touch),
+        Some(i_nk),
+        Some(i_sess),
+        Some(i_tol),
+    ) = (
         idx("name"),
         idx("file"),
         idx("tier"),
@@ -66,7 +79,8 @@ pub fn load_manifest(manifest_path: &Path) -> (Vec<ManifestEntry>, HashMap<Strin
         idx("nineKey"),
         idx("session"),
         idx("bar_tol"),
-    ) else {
+    )
+    else {
         return (Vec::new(), HashMap::new());
     };
     let mut rows = Vec::new();
@@ -214,7 +228,10 @@ fn glob_stack_tsvs(dir: &Path, stack: &str) -> Vec<PathBuf> {
         for entry in rd.flatten() {
             let p = entry.path();
             if let Some(fname) = p.file_name().and_then(|s| s.to_str()) {
-                if fname.starts_with(&prefix) && fname.ends_with(".tsv") && fname.len() > prefix.len() + 4 {
+                if fname.starts_with(&prefix)
+                    && fname.ends_with(".tsv")
+                    && fname.len() > prefix.len() + 4
+                {
                     files.push(p);
                 }
             }
@@ -288,7 +305,12 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
             let items = read_nonempty_tsv(&set_path)?;
             let rows = read_nonempty_tsv(&f)?;
             if rows.len() != items.len() {
-                return Err(format!("{}: {} of {} items", f.display(), rows.len(), items.len()));
+                return Err(format!(
+                    "{}: {} of {} items",
+                    f.display(),
+                    rows.len(),
+                    items.len()
+                ));
             }
             let ranks: Vec<i64> = rows
                 .iter()
@@ -372,21 +394,30 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
                 m.push((
                     "top3".to_owned(),
                     JsonOut::Float(pct(
-                        verify_ranks.iter().filter(|&&r| (0..3).contains(&r)).count(),
+                        verify_ranks
+                            .iter()
+                            .filter(|&&r| (0..3).contains(&r))
+                            .count(),
                         vn,
                     )),
                 ));
                 m.push((
                     "page1".to_owned(),
                     JsonOut::Float(pct(
-                        verify_ranks.iter().filter(|&&r| (0..5).contains(&r)).count(),
+                        verify_ranks
+                            .iter()
+                            .filter(|&&r| (0..5).contains(&r))
+                            .count(),
                         vn,
                     )),
                 ));
                 m.push((
                     "multiturn_metrics".to_owned(),
                     JsonOut::Obj(vec![
-                        ("setup_failures".to_owned(), JsonOut::Int(setup_fail_sessions.len() as i64)),
+                        (
+                            "setup_failures".to_owned(),
+                            JsonOut::Int(setup_fail_sessions.len() as i64),
+                        ),
                         ("turn_n".to_owned(), JsonOut::Int(turn_ranks.len() as i64)),
                         (
                             "turn_top1".to_owned(),
@@ -424,7 +455,10 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
                                 ent_cold_ranks.len(),
                             )),
                         ),
-                        ("entity_cold_non1_n".to_owned(), JsonOut::Int(ent_cold_non1_n as i64)),
+                        (
+                            "entity_cold_non1_n".to_owned(),
+                            JsonOut::Int(ent_cold_non1_n as i64),
+                        ),
                         (
                             "entity_learned_top1".to_owned(),
                             JsonOut::Float(pct(ent_learned_ok, ent_cold_non1_n)),
@@ -515,14 +549,20 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
                 m.push((
                     "top3".to_owned(),
                     JsonOut::Float(pct(
-                        verify_ranks.iter().filter(|&&r| (0..3).contains(&r)).count(),
+                        verify_ranks
+                            .iter()
+                            .filter(|&&r| (0..3).contains(&r))
+                            .count(),
                         vn,
                     )),
                 ));
                 m.push((
                     "page1".to_owned(),
                     JsonOut::Float(pct(
-                        verify_ranks.iter().filter(|&&r| (0..5).contains(&r)).count(),
+                        verify_ranks
+                            .iter()
+                            .filter(|&&r| (0..5).contains(&r))
+                            .count(),
                         vn,
                     )),
                 ));
@@ -530,13 +570,28 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
                     "session_metrics".to_owned(),
                     JsonOut::Obj(vec![
                         ("recall_n".to_owned(), JsonOut::Int(rec_n as i64)),
-                        ("recall_pre_non1_n".to_owned(), JsonOut::Int(pre_non1_n as i64)),
-                        ("recall_top1".to_owned(), JsonOut::Float(pct(rec_ok, pre_non1_n))),
+                        (
+                            "recall_pre_non1_n".to_owned(),
+                            JsonOut::Int(pre_non1_n as i64),
+                        ),
+                        (
+                            "recall_top1".to_owned(),
+                            JsonOut::Float(pct(rec_ok, pre_non1_n)),
+                        ),
                         ("antipoison_n".to_owned(), JsonOut::Int(ap_n as i64)),
-                        ("antipoison_clean".to_owned(), JsonOut::Float(pct(ap_ok, ap_n))),
+                        (
+                            "antipoison_clean".to_owned(),
+                            JsonOut::Float(pct(ap_ok, ap_n)),
+                        ),
                         ("typo_learn_n".to_owned(), JsonOut::Int(tl_n as i64)),
-                        ("typo_learn_pre_non1_n".to_owned(), JsonOut::Int(tl_pre_non1 as i64)),
-                        ("typo_learn_top1".to_owned(), JsonOut::Float(pct(tl_ok, tl_n))),
+                        (
+                            "typo_learn_pre_non1_n".to_owned(),
+                            JsonOut::Int(tl_pre_non1 as i64),
+                        ),
+                        (
+                            "typo_learn_top1".to_owned(),
+                            JsonOut::Float(pct(tl_ok, tl_n)),
+                        ),
                         ("forget_n".to_owned(), JsonOut::Int(fg_n as i64)),
                         ("forget_clean".to_owned(), JsonOut::Float(pct(fg_ok, fg_n))),
                     ]),
@@ -549,11 +604,17 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
                 ));
                 m.push((
                     "top3".to_owned(),
-                    JsonOut::Float(pct(ranks.iter().filter(|&&r| (0..3).contains(&r)).count(), n)),
+                    JsonOut::Float(pct(
+                        ranks.iter().filter(|&&r| (0..3).contains(&r)).count(),
+                        n,
+                    )),
                 ));
                 m.push((
                     "page1".to_owned(),
-                    JsonOut::Float(pct(ranks.iter().filter(|&&r| (0..5).contains(&r)).count(), n)),
+                    JsonOut::Float(pct(
+                        ranks.iter().filter(|&&r| (0..5).contains(&r)).count(),
+                        n,
+                    )),
                 ));
 
                 let is_next = role == "next" || kind.starts_with("next-");
@@ -669,10 +730,16 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
                         ));
                     }
                     if clone_n > 0 {
-                        m.push(("clone_clutter".to_owned(), JsonOut::Float(pct(clone_bad, clone_n))));
+                        m.push((
+                            "clone_clutter".to_owned(),
+                            JsonOut::Float(pct(clone_bad, clone_n)),
+                        ));
                     }
                     if miss3_n > 0 {
-                        m.push(("prefix_reach".to_owned(), JsonOut::Float(pct(prefix_ok, miss3_n))));
+                        m.push((
+                            "prefix_reach".to_owned(),
+                            JsonOut::Float(pct(prefix_ok, miss3_n)),
+                        ));
                         if has_any_tags {
                             m.push((
                                 "miss_partial_p1".to_owned(),
@@ -681,7 +748,10 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
                         }
                     }
                     if hijack_n > 0 {
-                        m.push(("hijack_rate".to_owned(), JsonOut::Float(pct(hijack_bad, hijack_n))));
+                        m.push((
+                            "hijack_rate".to_owned(),
+                            JsonOut::Float(pct(hijack_bad, hijack_n)),
+                        ));
                         if has_any_tags && !hijack_tags.is_empty() {
                             m.push((
                                 "hijack_tags".to_owned(),
@@ -1031,7 +1101,10 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
                 JsonOut::Float(percentile(&nxt_t, 0.95)),
             ]),
         ));
-        s_obj.push(("rss_mb".to_owned(), JsonOut::Int(py_round_i64(rss as f64 / 1024.0))));
+        s_obj.push((
+            "rss_mb".to_owned(),
+            JsonOut::Int(py_round_i64(rss as f64 / 1024.0)),
+        ));
         summary.push((stack.to_owned(), JsonOut::Obj(s_obj)));
     }
     Ok(JsonOut::Obj(summary))
@@ -1054,14 +1127,18 @@ pub fn compare(a: &Path, b: &Path) -> Result<(String, i32), String> {
                 if let Some(m_obj) = m.as_object() {
                     for (name, v) in m_obj {
                         if let Some(v_obj) = v.as_object() {
-                            let items = v_obj.get("items").and_then(Value::as_u64).unwrap_or(0) as usize;
+                            let items =
+                                v_obj.get("items").and_then(Value::as_u64).unwrap_or(0) as usize;
                             let f = d.join(format!("{}.{}.tsv", st, name));
                             let ok = f.exists()
                                 && fs::read_to_string(&f)
                                     .map(|t| t.lines().count() == items)
                                     .unwrap_or(false);
                             if !ok {
-                                return Ok((format!("{}: missing or not {} items\n", f.display(), items), 1));
+                                return Ok((
+                                    format!("{}: missing or not {} items\n", f.display(), items),
+                                    1,
+                                ));
                             }
                         }
                     }
@@ -1100,7 +1177,11 @@ pub fn compare(a: &Path, b: &Path) -> Result<(String, i32), String> {
     if !diff.is_empty() {
         let preview = diff[..diff.len().min(5)].join(", ");
         return Ok((
-            format!("{} items differ between the runs: {}\n", diff.len(), preview),
+            format!(
+                "{} items differ between the runs: {}\n",
+                diff.len(),
+                preview
+            ),
             1,
         ));
     }
@@ -1108,14 +1189,23 @@ pub fn compare(a: &Path, b: &Path) -> Result<(String, i32), String> {
     if let Some(sa_obj) = sa.as_object() {
         for (st, st_a) in sa_obj {
             let ka = st_a.get("key_ms").and_then(Value::as_array);
-            let kb = sb.get(st).and_then(|v| v.get("key_ms")).and_then(Value::as_array);
+            let kb = sb
+                .get(st)
+                .and_then(|v| v.get("key_ms"))
+                .and_then(Value::as_array);
             if let (Some(ka), Some(kb)) = (ka, kb) {
                 for (p, (x, y)) in [("p50", (0usize, 0usize)), ("p95", (1, 1))] {
                     let vx = ka.get(x).and_then(Value::as_f64).unwrap_or(0.0);
                     let vy = kb.get(y).and_then(Value::as_f64).unwrap_or(0.0);
                     if (vx - vy).abs() > 0.25 * vx.max(vy) {
                         return Ok((
-                            format!("{}: per-key {} {} vs {} ms\n", st, p, py_float(vx), py_float(vy)),
+                            format!(
+                                "{}: per-key {} {} vs {} ms\n",
+                                st,
+                                p,
+                                py_float(vx),
+                                py_float(vy)
+                            ),
                             1,
                         ));
                     }
@@ -1157,10 +1247,17 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
     if has("chat-daily") {
         let n = vi(&a[stacks[0]]["chat-daily"], "items");
         push_row(
-            format!("**[T1]** Everyday WeChat chat top-1 / top-3 (`chat-daily`, {})", n),
+            format!(
+                "**[T1]** Everyday WeChat chat top-1 / top-3 (`chat-daily`, {})",
+                n
+            ),
             &|s| {
                 let m = &a[s]["chat-daily"];
-                format!("{} / {} %", py_float(vf(m, "top1")), py_float(vf(m, "top3")))
+                format!(
+                    "{} / {} %",
+                    py_float(vf(m, "top1")),
+                    py_float(vf(m, "top3"))
+                )
             },
         );
         if let Some(t13) = a[stacks[0]]["chat-daily"]
@@ -1172,7 +1269,11 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
                 format!("… `chat-daily` tail `u < -13` top-1 / top-3 ({})", nt),
                 &|s| {
                     let t = &a[s]["chat-daily"]["by_freq"]["tail13"];
-                    format!("{} / {} %", py_float(vf(t, "top1")), py_float(vf(t, "top3")))
+                    format!(
+                        "{} / {} %",
+                        py_float(vf(t, "top1")),
+                        py_float(vf(t, "top3"))
+                    )
                 },
             );
         }
@@ -1199,7 +1300,11 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
             ),
             &|s| {
                 let m = &a[s]["chat-spoken"];
-                format!("{} / {} %", py_float(vf(m, "top1")), py_float(vf(m, "top3")))
+                format!(
+                    "{} / {} %",
+                    py_float(vf(m, "top1")),
+                    py_float(vf(m, "top3"))
+                )
             },
         );
     }
@@ -1214,7 +1319,11 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
             format!("**[T1]** Clean sentence top-1 / words (`{}`, {})", nm, n),
             &|s| {
                 let m = &a[s][&nm];
-                format!("{} / {} %", py_float(vf(m, "top1")), py_float(vf(m, "words")))
+                format!(
+                    "{} / {} %",
+                    py_float(vf(m, "top1")),
+                    py_float(vf(m, "words"))
+                )
             },
         );
         if src == "chat" {
@@ -1227,7 +1336,11 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
                     format!("… `sent-chat` tail `u < -13` top-1 / top-3 ({})", nt),
                     &|s| {
                         let t = &a[s][&nm]["by_freq"]["tail13"];
-                        format!("{} / {} %", py_float(vf(t, "top1")), py_float(vf(t, "top3")))
+                        format!(
+                            "{} / {} %",
+                            py_float(vf(t, "top1")),
+                            py_float(vf(t, "top3"))
+                        )
                     },
                 );
             }
@@ -1242,7 +1355,11 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
                 format!("**[T1]** Long clause top-1 / short (`{}`, {})", nm, n),
                 &|s| {
                     let m = &a[s][&nm];
-                    format!("{} / {} %", py_float(vf(m, "top1")), py_float(vf(m, "short")))
+                    format!(
+                        "{} / {} %",
+                        py_float(vf(m, "top1")),
+                        py_float(vf(m, "short"))
+                    )
                 },
             );
         }
@@ -1306,7 +1423,11 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
             let n = vi(&a[stacks[0]][nm], "items");
             push_row(format!("{} (`{}`, {})", label, nm, n), &|s| {
                 let m = &a[s][nm];
-                format!("{} / {} %", py_float(vf(m, "top1")), py_float(vf(m, "top3")))
+                format!(
+                    "{} / {} %",
+                    py_float(vf(m, "top1")),
+                    py_float(vf(m, "top3"))
+                )
             });
         }
     }
@@ -1343,10 +1464,17 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
     if has("slips-pc") {
         let n = vi(&a[stacks[0]]["slips-pc"], "items");
         push_row(
-            format!("**[T4]** PC ANSI slips top-1 / page-1 (`slips-pc`, touch=0, {})", n),
+            format!(
+                "**[T4]** PC ANSI slips top-1 / page-1 (`slips-pc`, touch=0, {})",
+                n
+            ),
             &|s| {
                 let m = &a[s]["slips-pc"];
-                format!("{} / {} %", py_float(vf(m, "top1")), py_float(vf(m, "page1")))
+                format!(
+                    "{} / {} %",
+                    py_float(vf(m, "top1")),
+                    py_float(vf(m, "page1"))
+                )
             },
         );
     }
@@ -1382,7 +1510,11 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
                     format!("**[T4]** Word {} top-1 / top-3 (`{}`, {})", what, nm, n),
                     &|s| {
                         let m = &a[s][&nm];
-                        format!("{} / {} %", py_float(vf(m, "top1")), py_float(vf(m, "top3")))
+                        format!(
+                            "{} / {} %",
+                            py_float(vf(m, "top1")),
+                            py_float(vf(m, "top3"))
+                        )
                     },
                 );
             }
@@ -1443,7 +1575,10 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
     if has("ctx-long") {
         let n = vi(&a[stacks[0]]["ctx-long"], "items");
         push_row(
-            format!("**[T4]** Long-context top-1 / top-3 / page-1 (`ctx-long`, {})", n),
+            format!(
+                "**[T4]** Long-context top-1 / top-3 / page-1 (`ctx-long`, {})",
+                n
+            ),
             &|s| {
                 let m = &a[s]["ctx-long"];
                 format!(
@@ -1464,7 +1599,11 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
                     format!("… `ctx-long` [{} chars] top-1 / top-3 ({})", bk, nb),
                     &|s| {
                         let m = &a[s]["ctx-long"]["by_ctx_bin"][bk];
-                        format!("{} / {} %", py_float(vf(m, "top1")), py_float(vf(m, "top3")))
+                        format!(
+                            "{} / {} %",
+                            py_float(vf(m, "top1")),
+                            py_float(vf(m, "top3"))
+                        )
                     },
                 );
             }
@@ -1528,7 +1667,11 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
                     format!("… `ctx-disambig` [{}] top-1 / top-3 ({})", tk, nt),
                     &|s| {
                         let m = &a[s]["ctx-disambig"]["by_tag"][tk];
-                        format!("{} / {} %", py_float(vf(m, "top1")), py_float(vf(m, "top3")))
+                        format!(
+                            "{} / {} %",
+                            py_float(vf(m, "top1")),
+                            py_float(vf(m, "top3"))
+                        )
                     },
                 );
             }
@@ -1538,7 +1681,10 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
     if has("ctx-next-multiturn") {
         let n = vi(&a[stacks[0]]["ctx-next-multiturn"], "items");
         push_row(
-            format!("**[T4]** Multi-turn next word top-3 (`ctx-next-multiturn`, {})", n),
+            format!(
+                "**[T4]** Multi-turn next word top-3 (`ctx-next-multiturn`, {})",
+                n
+            ),
             &|s| format!("{} %", py_float(vf(&a[s]["ctx-next-multiturn"], "top3"))),
         );
     }
@@ -1557,17 +1703,14 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
             )
         },
     );
-    push_row(
-        "Per next-word prediction, ms p50 / p95".to_owned(),
-        &|s| {
-            let na = &a[s]["next_ms"];
-            format!(
-                "{} / {}",
-                py_float(na[0].as_f64().unwrap_or(0.0)),
-                py_float(na[1].as_f64().unwrap_or(0.0))
-            )
-        },
-    );
+    push_row("Per next-word prediction, ms p50 / p95".to_owned(), &|s| {
+        let na = &a[s]["next_ms"];
+        format!(
+            "{} / {}",
+            py_float(na[0].as_f64().unwrap_or(0.0)),
+            py_float(na[1].as_f64().unwrap_or(0.0))
+        )
+    });
     push_row("Peak RSS of the process".to_owned(), &|s| {
         format!("{} MB", vi(&a[s], "rss_mb"))
     });
@@ -1640,7 +1783,12 @@ fn bar_one(
         let name = entry.name.as_str();
         let role = entry.role.as_str();
         if ours.get(name).is_none() {
-            let _ = writeln!(out, "FAIL {}missing set {} in summary", prefix, py_repr(name));
+            let _ = writeln!(
+                out,
+                "FAIL {}missing set {} in summary",
+                prefix,
+                py_repr(name)
+            );
             return false;
         }
         if base.get(name).is_none() {
@@ -1649,13 +1797,24 @@ fn bar_one(
             {
                 continue;
             }
-            let _ = writeln!(out, "FAIL {}missing set {} in summary", prefix, py_repr(name));
+            let _ = writeln!(
+                out,
+                "FAIL {}missing set {} in summary",
+                prefix,
+                py_repr(name)
+            );
             return false;
         }
         let tol = entry.bar_tol;
         if role == "next" {
             checks.push((
-                format!("{}{} top3 >= {} - {}", prefix, name, base_stack, py_float(tol)),
+                format!(
+                    "{}{} top3 >= {} - {}",
+                    prefix,
+                    name,
+                    base_stack,
+                    py_float(tol)
+                ),
                 vf(&ours[name], "top3"),
                 vf(&base[name], "top3") - tol,
                 1.0,
@@ -1665,7 +1824,14 @@ fn bar_one(
             let bs_m = &base[name]["session_metrics"];
             for k in ["recall_top1", "antipoison_clean", "typo_learn_top1"] {
                 checks.push((
-                    format!("{}{} {} >= {} - {}", prefix, name, k, base_stack, py_float(tol)),
+                    format!(
+                        "{}{} {} >= {} - {}",
+                        prefix,
+                        name,
+                        k,
+                        base_stack,
+                        py_float(tol)
+                    ),
                     vf(os_m, k),
                     vf(bs_m, k) - tol,
                     1.0,
@@ -1674,7 +1840,14 @@ fn bar_one(
         } else {
             for k in ["top1", "top3"] {
                 checks.push((
-                    format!("{}{} {} >= {} - {}", prefix, name, k, base_stack, py_float(tol)),
+                    format!(
+                        "{}{} {} >= {} - {}",
+                        prefix,
+                        name,
+                        k,
+                        base_stack,
+                        py_float(tol)
+                    ),
                     vf(&ours[name], k),
                     vf(&base[name], k) - tol,
                     1.0,
@@ -1712,7 +1885,14 @@ fn bar_one(
         ] {
             if om.get(metric).is_some() && bm.get(metric).is_some() {
                 checks.push((
-                    format!("{}{} {} <= {} + {}", prefix, name, metric, base_stack, py_float(delta)),
+                    format!(
+                        "{}{} {} <= {} + {}",
+                        prefix,
+                        name,
+                        metric,
+                        base_stack,
+                        py_float(delta)
+                    ),
                     vf(om, metric),
                     py_round(vf(bm, metric) + delta, 2),
                     -1.0,
@@ -1725,7 +1905,13 @@ fn bar_one(
         let ov = ours[k][1].as_f64().unwrap_or(0.0);
         let bv = base[k][1].as_f64().unwrap_or(0.0);
         checks.push((
-            format!("{}{} p95 <= {} x {}", prefix, k, base_stack, py_float(BAR_TIME)),
+            format!(
+                "{}{} p95 <= {} x {}",
+                prefix,
+                k,
+                base_stack,
+                py_float(BAR_TIME)
+            ),
             ov,
             py_round(bv * BAR_TIME, 2),
             -1.0,
@@ -1889,11 +2075,20 @@ fn bar_one(
             let note = it.get(3).map(String::as_str).unwrap_or("");
             let cands = r.get(3).map(String::as_str).unwrap_or("");
             if note == "fuzzy_top1" && rank != 0 {
-                misses.push(format!("{}→{} want #1 got r={} ({})", it[1], it[2], rank, cands));
+                misses.push(format!(
+                    "{}→{} want #1 got r={} ({})",
+                    it[1], it[2], rank, cands
+                ));
             } else if note == "exact_top2" && !(0..2).contains(&rank) {
-                misses.push(format!("{}→{} want top2 got r={} ({})", it[1], it[2], rank, cands));
+                misses.push(format!(
+                    "{}→{} want top2 got r={} ({})",
+                    it[1], it[2], rank, cands
+                ));
             } else if matches!(note, "exact_top3" | "fuzzy_top3") && !(0..3).contains(&rank) {
-                misses.push(format!("{}→{} want top3 got r={} ({})", it[1], it[2], rank, cands));
+                misses.push(format!(
+                    "{}→{} want top3 got r={} ({})",
+                    it[1], it[2], rank, cands
+                ));
             }
         }
         let passed = misses.is_empty();
@@ -2041,7 +2236,14 @@ pub fn bar(
         };
         if summary.get(rf).is_some() {
             ran = true;
-            ok &= bar_one(path, &summary, "pinyin-core", rf, "[pinyin-core] ", &mut out);
+            ok &= bar_one(
+                path,
+                &summary,
+                "pinyin-core",
+                rf,
+                "[pinyin-core] ",
+                &mut out,
+            );
         }
     }
     if !ran {
@@ -2099,14 +2301,30 @@ pub fn profile(out_dir: &Path) -> Result<String, String> {
         let mean_ms = |rs: &[HashMap<String, f64>], k: &str| {
             rs.iter().map(|r| r[k]).sum::<f64>() / rs.len() as f64 / 1000.0
         };
-        for s in steps.iter().map(String::as_str).chain(std::iter::once("total")) {
-            let _ = writeln!(out, "  {:14} {:6.2} ({:6.2})", s, mean_ms(&rows, s), mean_ms(slow, s));
+        for s in steps
+            .iter()
+            .map(String::as_str)
+            .chain(std::iter::once("total"))
+        {
+            let _ = writeln!(
+                out,
+                "  {:14} {:6.2} ({:6.2})",
+                s,
+                mean_ms(&rows, s),
+                mean_ms(slow, s)
+            );
         }
         let mean_raw = |rs: &[HashMap<String, f64>], k: &str| {
             rs.iter().map(|r| r[k]).sum::<f64>() / rs.len() as f64
         };
         for s in ["decodes", "tokens"] {
-            let _ = writeln!(out, "  {:14} {:6.1} ({:6.1})", s, mean_raw(&rows, s), mean_raw(slow, s));
+            let _ = writeln!(
+                out,
+                "  {:14} {:6.1} ({:6.1})",
+                s,
+                mean_raw(&rows, s),
+                mean_raw(slow, s)
+            );
         }
     }
     Ok(out)

@@ -238,9 +238,7 @@ pub fn run(args: &[String]) -> i32 {
     ok &= result(
         "game-keys-reach-sebtype",
         switched == "zh" && !got.iter().any(|l| l.starts_with("text")),
-        &format!(
-            "the game was in {was:?}, Win+Space there {switched:?}, then w a gave {got:?}"
-        ),
+        &format!("the game was in {was:?}, Win+Space there {switched:?}, then w a gave {got:?}"),
     );
 
     let _ = typed(&["super+space"]);
@@ -263,5 +261,9 @@ pub fn run(args: &[String]) -> i32 {
         &format!("the browser is in {:?} after the game", lang()),
     );
 
-    if ok { 0 } else { 1 }
+    if ok {
+        0
+    } else {
+        1
+    }
 }

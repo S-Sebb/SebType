@@ -121,12 +121,8 @@ impl EnglishEngine {
         let camel = is_camel_case(&word_cps);
         let internal_mixed = has_internal_upper_latin(&word_cps) && !all_upper;
         let keep_mixed = camel || (internal_mixed && (picked || !self.main.has(&lower_word)));
-        let known =
-            self.main.has(&word) || self.history.has(&word) || self.personal.has(&word);
-        if sentence_start
-            && !keep_mixed
-            && (self.main.has(&lower_word) || (!known && !all_upper))
-        {
+        let known = self.main.has(&word) || self.history.has(&word) || self.personal.has(&word);
+        if sentence_start && !keep_mixed && (self.main.has(&lower_word) || (!known && !all_upper)) {
             learned = lower_word.clone();
         }
         let ctx = ngram_context(&ascii_apostrophes_str(&self.context));

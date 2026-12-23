@@ -116,7 +116,11 @@ pub fn load_zh_dict_meta(path: &Path) -> Option<ZhDictMeta> {
 }
 
 /// True iff `keys` can be partitioned into valid `zh.dict` readings for each char of `target`.
-pub fn can_spell_exact(target: &str, keys: &str, char_reads: &HashMap<char, HashSet<String>>) -> bool {
+pub fn can_spell_exact(
+    target: &str,
+    keys: &str,
+    char_reads: &HashMap<char, HashSet<String>>,
+) -> bool {
     let target_chars: Vec<char> = target.chars().collect();
     let n = target_chars.len();
     let mut memo: HashMap<(usize, usize), bool> = HashMap::new();

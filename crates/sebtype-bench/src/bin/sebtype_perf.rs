@@ -41,10 +41,12 @@ fn main() -> ExitCode {
             }
             let filler_chars: usize = args
                 .get(3)
-                .map(|s| s.parse::<usize>().unwrap_or_else(|e| {
-                    eprintln!("invalid FILLER_CHARS {s:?}: {e}");
-                    std::process::exit(2);
-                }))
+                .map(|s| {
+                    s.parse::<usize>().unwrap_or_else(|e| {
+                        eprintln!("invalid FILLER_CHARS {s:?}: {e}");
+                        std::process::exit(2);
+                    })
+                })
                 .unwrap_or(0);
             match perf_tools::run_textdiff(&args[1], Path::new(&args[2]), filler_chars) {
                 Ok((out, code)) => {

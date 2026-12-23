@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, VecDeque};
 
 use sebtype_core::Layout;
 
-use crate::dict::{EnDict, Lexicon, MemoryTrie, NodeView, ShortcutTarget, MAX_WORD_LENGTH, NO_OFFSET};
+use crate::dict::{
+    EnDict, Lexicon, MemoryTrie, NodeView, ShortcutTarget, MAX_WORD_LENGTH, NO_OFFSET,
+};
 use crate::unicode::{base_ascii_letter, to_base_lower, to_lower_latin, utf8_decode, utf8_encode};
 
 pub const MAX_RESULTS: usize = 18;
@@ -547,7 +549,9 @@ fn score_char_step(
                 next_exact |= 2;
             } else {
                 next_exact |= 4;
-                if (to_lower_latin(ch) != ch) != (to_lower_latin(tap.primary_code) != tap.primary_code) {
+                if (to_lower_latin(ch) != ch)
+                    != (to_lower_latin(tap.primary_code) != tap.primary_code)
+                {
                     next_exact |= 2;
                 }
             }
@@ -859,7 +863,11 @@ fn run_suggest<T: Lexicon>(
     max_results: usize,
 ) -> Vec<DecoderWord> {
     let n = typed.len();
-    if n == 0 || n >= MAX_WORD_LENGTH || trie.root_children_offset() == NO_OFFSET || max_results == 0 {
+    if n == 0
+        || n >= MAX_WORD_LENGTH
+        || trie.root_children_offset() == NO_OFFSET
+        || max_results == 0
+    {
         return Vec::new();
     }
 
@@ -880,18 +888,25 @@ fn run_suggest<T: Lexicon>(
         ..BeamState::default()
     });
 
-    let eval_freq = |word: &str, raw_freq: u8| -> u8 {
-        freq_cb.map_or(raw_freq, |cb| cb(word, raw_freq))
-    };
+    let eval_freq =
+        |word: &str, raw_freq: u8| -> u8 { freq_cb.map_or(raw_freq, |cb| cb(word, raw_freq)) };
 
     for i in 0..n {
         if layers[i].is_empty() {
             continue;
         }
-        prune_layer(&mut layers[i], if i <= 1 { BEAM_WIDTH_FIRST } else { BEAM_WIDTH });
+        prune_layer(
+            &mut layers[i],
+            if i <= 1 { BEAM_WIDTH_FIRST } else { BEAM_WIDTH },
+        );
 
         let can_split_word = |st: &BeamState| -> Option<f32> {
-            if st.word_count != 1 || i == 0 || !st.is_terminal() || st.is_not_a_word() || st.is_offensive() {
+            if st.word_count != 1
+                || i == 0
+                || !st.is_terminal()
+                || st.is_not_a_word()
+                || st.is_offensive()
+            {
                 return None;
             }
             if (st.word_len as usize) + 2 >= MAX_WORD_LENGTH {
@@ -1019,14 +1034,9 @@ fn run_suggest<T: Lexicon>(
                 };
 
                 // 3a. Direct match / proximity / spelling confusion / substitution against tap[i].
-                if let Some((add_cost, is_prox, is_edit, next_exact)) = score_char_step(
-                    tap,
-                    n,
-                    max_edits,
-                    allow_edits && st.word_count == 1,
-                    st,
-                    ch,
-                ) {
+                if let Some((add_cost, is_prox, is_edit, next_exact)) =
+                    score_char_step(tap, n, max_edits, allow_edits && st.word_count == 1, st, ch)
+                {
                     let total = st.spatial_cost + add_cost + multi_upper_cost;
                     if total <= max_penalty {
                         let mut ns = make_ch_state();
@@ -1296,7 +1306,11 @@ fn run_suggest<T: Lexicon>(
                 } else {
                     advance_child_node(&cur_st, child_ptr.unwrap())
                 };
-                next.spatial_cost += if extra_depth == 0 { COMPLETE_COST } else { 0.01 };
+                next.spatial_cost += if extra_depth == 0 {
+                    COMPLETE_COST
+                } else {
+                    0.01
+                };
                 next.exact_flags = 0;
                 if next.spatial_cost > max_penalty + 0.55 {
                     return;
@@ -1482,7 +1496,8 @@ fn run_t9_suggest<T: Lexicon>(
 
     if matched_depth < steps.len() {
         if let Some(best_out) = best_prefix_out {
-            if matched_depth > 0 && !frontier.is_empty() && matched_depth > t9_step_count(best_out) {
+            if matched_depth > 0 && !frontier.is_empty() && matched_depth > t9_step_count(best_out)
+            {
                 let mut best_prob = -1i32;
                 let first = &frontier[0];
                 let mut best = utf8_encode(&first.word[..first.word_len as usize]);
@@ -1687,13 +1702,16 @@ pub const fn t9_step_matches(step: &T9Step, cp: u32) -> bool {
         if step.literal == b'\'' as u32 {
             return cp == b'\'' as u32 || cp == 0x2019;
         }
-        return to_lower_latin(cp) == step.literal || (base_ascii_letter(cp) as u32) == step.literal;
+        return to_lower_latin(cp) == step.literal
+            || (base_ascii_letter(cp) as u32) == step.literal;
     }
     step.digit != 0 && t9_digit(cp) == step.digit
 }
 
 pub fn t9_step_count(s: &str) -> usize {
-    s.chars().filter(|&ch| ch != '\'' && ch != '\u{2019}').count()
+    s.chars()
+        .filter(|&ch| ch != '\'' && ch != '\u{2019}')
+        .count()
 }
 
 // --- Public Entry Points ---

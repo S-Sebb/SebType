@@ -604,8 +604,7 @@ impl XimServer {
             {
                 if reply.type_ == xcb::XCB_ATOM_ATOM && reply.format == 32 {
                     let count = (xcb::xcb_get_property_value_length(reply.as_ptr()) / 4) as usize;
-                    let ptr =
-                        xcb::xcb_get_property_value(reply.as_ptr()) as *const xcb::xcb_atom_t;
+                    let ptr = xcb::xcb_get_property_value(reply.as_ptr()) as *const xcb::xcb_atom_t;
                     for &a in std::slice::from_raw_parts(ptr, count) {
                         if a != xcb::XCB_ATOM_NONE && a != atom_server {
                             servers.push(a);
@@ -661,8 +660,7 @@ impl XimServer {
             {
                 if reply.type_ == xcb::XCB_ATOM_ATOM && reply.format == 32 {
                     let count = (xcb::xcb_get_property_value_length(reply.as_ptr()) / 4) as usize;
-                    let ptr =
-                        xcb::xcb_get_property_value(reply.as_ptr()) as *const xcb::xcb_atom_t;
+                    let ptr = xcb::xcb_get_property_value(reply.as_ptr()) as *const xcb::xcb_atom_t;
                     for &a in std::slice::from_raw_parts(ptr, count) {
                         if a == atom_server {
                             found = true;
@@ -846,8 +844,10 @@ impl XimServer {
             }
             st.xkb_keymap = km;
             st.xkb_state = st_xkb;
-            st.shift_idx =
-                xkb::xkb_keymap_mod_get_index(km, xkb::XKB_MOD_NAME_SHIFT.as_ptr() as *const c_char);
+            st.shift_idx = xkb::xkb_keymap_mod_get_index(
+                km,
+                xkb::XKB_MOD_NAME_SHIFT.as_ptr() as *const c_char,
+            );
             st.lock_idx =
                 xkb::xkb_keymap_mod_get_index(km, xkb::XKB_MOD_NAME_CAPS.as_ptr() as *const c_char);
             st.ctrl_idx =

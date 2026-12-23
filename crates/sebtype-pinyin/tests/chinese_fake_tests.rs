@@ -256,7 +256,11 @@ impl FakeRimeState {
         let item = &l[i as usize];
         let left = &self.input[self.done..];
         let sentence = i == 0
-            && self.full.get(left).map(|s| s == &item.text).unwrap_or(false)
+            && self
+                .full
+                .get(left)
+                .map(|s| s == &item.text)
+                .unwrap_or(false)
             && !self
                 .words
                 .get(left)
@@ -648,9 +652,7 @@ impl Harness {
     fn ready_for(&self, after: usize, wait: Duration) -> bool {
         let (m, cv) = &*self.notify;
         let guard = m.lock().unwrap();
-        let (g, _) = cv
-            .wait_timeout_while(guard, wait, |c| *c <= after)
-            .unwrap();
+        let (g, _) = cv.wait_timeout_while(guard, wait, |c| *c <= after).unwrap();
         *g > after
     }
 
@@ -770,7 +772,8 @@ fn a_misreading_keeps_its_place_behind_a_sentence() {
 #[test]
 fn the_models_candidates_that_leave_letters_out_arent_listed() {
     let mut h = Harness::new();
-    let syllables = "lan bai liang dang pi ping zong tong mei you ban bu li fa yuan tong guo de fa ";
+    let syllables =
+        "lan bai liang dang pi ping zong tong mei you ban bu li fa yuan tong guo de fa ";
     for (end, clause) in [
         ("an", "蓝白两党批评总统没有颁布立法院通过的法案"),
         ("a", "蓝白两档批评总统没有颁布立法院通过的发啊"),
@@ -850,7 +853,8 @@ fn the_models_candidate_that_leaves_a_syllable_out_isnt_listed() {
         Duration::ZERO,
         |r| {
             r.full.insert(inp.into(), clause.into());
-            r.spelled.insert(inp.into(), "wo de sheng dan bu kuai le".into());
+            r.spelled
+                .insert(inp.into(), "wo de sheng dan bu kuai le".into());
         },
         false,
         |_| {},
@@ -1015,7 +1019,11 @@ fn a_tap_while_the_list_is_kept_picks_the_word_shown() {
     assert!(i < shown.len());
     h.zh().select_at(i as i32);
     let combined = format!("{}{}", h.zh().take_commit(), h.zh().preedit().text());
-    assert!(combined.starts_with(&shown[i]), "{combined} vs {}", shown[i]);
+    assert!(
+        combined.starts_with(&shown[i]),
+        "{combined} vs {}",
+        shown[i]
+    );
 }
 
 #[test]
@@ -1050,7 +1058,11 @@ fn a_key_that_picks_waits_for_the_models_list() {
         assert_eq!(box_list(&mut h, on_pc), before);
         h.zh().key(&Key::press(sym, 0));
         let combined = format!("{}{}", h.zh().take_commit(), h.zh().preedit().text());
-        assert!(combined.starts_with(&model[index]), "{combined} vs {}", model[index]);
+        assert!(
+            combined.starts_with(&model[index]),
+            "{combined} vs {}",
+            model[index]
+        );
         h.zh().clear();
     }
 }
@@ -1192,8 +1204,7 @@ fn fix_a_correction_beats_a_plausible_literal() {
             r.full.insert("wobuxingqu".into(), "我不兴趣".into());
             r.spelled
                 .insert("wobuxingqu".into(), "wo bu xing qu".into());
-            r.fixes
-                .insert("wobuxingqu".into(), vec!["我不想去".into()]);
+            r.fixes.insert("wobuxingqu".into(), vec!["我不想去".into()]);
         },
         false,
         |_| {},
@@ -1525,8 +1536,10 @@ fn cross_enter_recent_context_forget_and_session_cache() {
             r.words.insert("ji".into(), vec!["际".into()]);
             r.words.insert("man".into(), vec!["漫".into()]);
             r.words.insert("you".into(), vec!["游".into()]);
-            r.words
-                .insert("xingjimanyou".into(), vec!["兴及慢优".into(), "行记满有".into()]);
+            r.words.insert(
+                "xingjimanyou".into(),
+                vec!["兴及慢优".into(), "行记满有".into()],
+            );
             r.spelled
                 .insert("xingjimanyou".into(), "xing ji man you".into());
         },
@@ -1972,7 +1985,8 @@ fn guards_preedit_tiering_sync_context_and_mixed_tail() {
     h.start(
         Duration::ZERO,
         |r| {
-            r.words.insert("shui".into(), vec!["水".into(), "睡".into()]);
+            r.words
+                .insert("shui".into(), vec!["水".into(), "睡".into()]);
             r.words
                 .insert("xing".into(), vec!["星".into(), "性".into(), "醒".into()]);
             r.words

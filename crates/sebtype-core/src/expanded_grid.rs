@@ -104,8 +104,8 @@ pub fn pack_expanded_grid(
         .count();
     let mostly_single_char = single_char_count * 5 >= sample_n * 4;
     let min_col_w = slot + if mostly_single_char { em } else { 2.0 * em };
-    let max_cols = (((cw + gap) / (min_col_w + gap) + 1e-4_f32).floor() as i32)
-        .clamp(1, EXPANDED_MAX_COLS);
+    let max_cols =
+        (((cw + gap) / (min_col_w + gap) + 1e-4_f32).floor() as i32).clamp(1, EXPANDED_MAX_COLS);
     let max_fit_cols = (((cw + gap) / (1.0 + gap)).floor() as i32).clamp(1, EXPANDED_MAX_COLS);
     let min_try_cols = if forced_cols > 0 {
         forced_cols.clamp(1, max_fit_cols)
@@ -366,7 +366,12 @@ impl ExpandedGridState {
         (visible_count >= 0 && visible_count < self.fetched_count) || self.has_more_after_fetch
     }
 
-    pub fn enter(&mut self, collapsed_page_start: i32, collapsed_highlighted: i32, collapsed_width: f32) {
+    pub fn enter(
+        &mut self,
+        collapsed_page_start: i32,
+        collapsed_highlighted: i32,
+        collapsed_width: f32,
+    ) {
         self.active = true;
         self.page_start = collapsed_page_start.max(0);
         self.page_limit = 0;
@@ -512,7 +517,12 @@ impl ExpandedGridState {
         true
     }
 
-    pub fn handle_key(&mut self, k: &Key, m: &ExpandedGridMetrics, fallback_step: i32) -> ExpandedKeyResult {
+    pub fn handle_key(
+        &mut self,
+        k: &Key,
+        m: &ExpandedGridMetrics,
+        fallback_step: i32,
+    ) -> ExpandedKeyResult {
         if k.release {
             if let Some(pos) = self.swallow.iter().position(|&s| s == k.sym) {
                 self.swallow.remove(pos);
@@ -539,7 +549,11 @@ impl ExpandedGridState {
             self.consume_sym(k.sym);
             return ExpandedKeyResult::new(
                 ExpandedKeyKind::Collapse,
-                if m.visible_count > 0 { self.global_cursor() } else { -1 },
+                if m.visible_count > 0 {
+                    self.global_cursor()
+                } else {
+                    -1
+                },
             );
         }
 
@@ -555,7 +569,10 @@ impl ExpandedGridState {
                 return ExpandedKeyResult::new(ExpandedKeyKind::Collapse, -1);
             }
             let clamped = self.cursor.clamp(0, m.visible_count - 1);
-            return ExpandedKeyResult::new(ExpandedKeyKind::SelectGlobal, self.page_start + clamped);
+            return ExpandedKeyResult::new(
+                ExpandedKeyKind::SelectGlobal,
+                self.page_start + clamped,
+            );
         }
 
         // Digits 1..9 select from the active row; 0 is swallowed cleanly while expanded.
@@ -672,14 +689,18 @@ impl ExpandedGridState {
         }
 
         // PageUp / - and PageDown / = page by an entire expanded multi-row page.
-        if !has_shift && (k.sym == keysym::PAGE_UP || k.sym == keysym::KP_PAGE_UP || k.sym == b'-' as u32) {
+        if !has_shift
+            && (k.sym == keysym::PAGE_UP || k.sym == keysym::KP_PAGE_UP || k.sym == b'-' as u32)
+        {
             self.consume_sym(k.sym);
             if self.page_prev(m.visible_count, fallback_step) {
                 return ExpandedKeyResult::new(ExpandedKeyKind::FetchPage, -1);
             }
             return ExpandedKeyResult::new(ExpandedKeyKind::Swallow, -1);
         }
-        if !has_shift && (k.sym == keysym::PAGE_DOWN || k.sym == keysym::KP_PAGE_DOWN || k.sym == b'=' as u32) {
+        if !has_shift
+            && (k.sym == keysym::PAGE_DOWN || k.sym == keysym::KP_PAGE_DOWN || k.sym == b'=' as u32)
+        {
             self.consume_sym(k.sym);
             if self.page_next(m.visible_count, m.grid_cols) {
                 return ExpandedKeyResult::new(ExpandedKeyKind::FetchPage, -1);

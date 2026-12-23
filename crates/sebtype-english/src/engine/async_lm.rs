@@ -13,7 +13,9 @@ use crate::decoder::T9Candidate;
 use crate::unicode::{utf8_decode, utf8_encode};
 
 use super::text::{ascii_apostrophes_str, desc_f32, lower_case, upper_case};
-use super::{EnglishEngine, EnglishPaths, ReadyCallback, CONTEXT_CHARS, HOLD, NEXT_WORDS, RANK_WAIT};
+use super::{
+    EnglishEngine, EnglishPaths, ReadyCallback, CONTEXT_CHARS, HOLD, NEXT_WORDS, RANK_WAIT,
+};
 
 pub(super) enum RankKind {
     Qwerty {

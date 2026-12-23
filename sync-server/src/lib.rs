@@ -250,8 +250,9 @@ pub fn check_password(password: &str, stored: &str) -> bool {
 
 pub fn load_users(data: &Path) -> io::Result<BTreeMap<String, String>> {
     match fs::read_to_string(data.join("users.json")) {
-        Ok(text) => serde_json::from_str(&text)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+        Ok(text) => {
+            serde_json::from_str(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(e) => Err(e),
     }
@@ -979,7 +980,9 @@ fn serve_http_stream<S: Read + Write>(stream: &mut S, state: &ServerState) -> io
                 };
 
                 if expect_continue {
-                    reader.get_mut().write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+                    reader
+                        .get_mut()
+                        .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
                     reader.get_mut().flush()?;
                 }
 
@@ -1002,7 +1005,13 @@ fn serve_http_stream<S: Read + Write>(stream: &mut S, state: &ServerState) -> io
                     return Ok(());
                 }
                 log_request(state, &method, &path, 204);
-                write_reply(reader.get_mut(), 204, b"", "text/plain; charset=utf-8", close)?;
+                write_reply(
+                    reader.get_mut(),
+                    204,
+                    b"",
+                    "text/plain; charset=utf-8",
+                    close,
+                )?;
             }
             "DELETE" => {
                 if path != "/v1/files" {

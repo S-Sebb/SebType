@@ -113,7 +113,11 @@ pub(crate) fn make_engine(paths: &Arc<Mutex<EnginePaths>>, lang: Lang) -> Option
                     polling: true,
                     ..ChineseModelPaths::default()
                 };
-                Some(with_chinese_model(base, cfg, Some(Box::new(on_chinese_ready))))
+                Some(with_chinese_model(
+                    base,
+                    cfg,
+                    Some(Box::new(on_chinese_ready)),
+                ))
             }
         }
         Lang::Japanese => {

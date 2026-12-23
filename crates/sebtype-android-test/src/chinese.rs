@@ -258,10 +258,7 @@ impl ChineseSuite {
         let runs = re_setup.find_iter(&text).count();
         self.drv.adb.logcat_clear()?;
         if cap_vals.2 != "passed" {
-            return Err(Error::fail(format!(
-                "self-test {} after setup",
-                cap_vals.2
-            )));
+            return Err(Error::fail(format!("self-test {} after setup", cap_vals.2)));
         }
         Ok((cap_vals.0, install_ms, cap_vals.1, runs))
     }
@@ -385,8 +382,7 @@ impl ChineseSuite {
 
     fn expect_first(&mut self, text: &str, word: &str) -> Result<String> {
         let got = self.drv.candidates_for(text, false, None)?;
-        if got.first().map(String::as_str) != Some(word)
-            || got.iter().any(|c| c.starts_with('［'))
+        if got.first().map(String::as_str) != Some(word) || got.iter().any(|c| c.starts_with('［'))
         {
             return Err(Error::fail(format!("{text} -> {:?}", first_n(&got, 6))));
         }
@@ -517,7 +513,9 @@ impl ChineseSuite {
                     .iter()
                     .skip(1)
                     .find(|w| w.chars().next().map(is_han).unwrap_or(false))
-                    .ok_or_else(|| Error::fail(format!("no Chinese candidate after first in {got:?}")))?
+                    .ok_or_else(|| {
+                        Error::fail(format!("no Chinese candidate after first in {got:?}"))
+                    })?
                     .clone();
                 self.learned = Some(picked.clone());
                 picked
@@ -638,8 +636,10 @@ impl ChineseSuite {
             "Chinese to unload",
             || {
                 let log = self.drv.logcat()?;
-                Ok((log.contains("Chinese unloaded") || log.contains("Rime unloaded"))
-                    .then_some(()))
+                Ok(
+                    (log.contains("Chinese unloaded") || log.contains("Rime unloaded"))
+                        .then_some(()),
+                )
             },
             240,
             Duration::from_secs(5),
@@ -773,9 +773,10 @@ impl ChineseSuite {
                     .or_else(|| key.get("gap"))
                     .and_then(|v| v.as_f64())
                     .unwrap_or(1.0);
-                let x = frame.left as f64 + (at + w / 2.0) * (frame.right - frame.left) as f64 / 10.0;
-                let y =
-                    frame.top as f64 + (r as f64 + 0.5) * (frame.bottom - frame.top) as f64 / row_count;
+                let x =
+                    frame.left as f64 + (at + w / 2.0) * (frame.right - frame.left) as f64 / 10.0;
+                let y = frame.top as f64
+                    + (r as f64 + 0.5) * (frame.bottom - frame.top) as f64 / row_count;
                 out.push((key.clone(), x as i32, y as i32));
                 at += w;
             }
@@ -1024,11 +1025,7 @@ impl ChineseSuite {
             self.drv.adb.input_tap(sw.1, sw.2)?;
             wait_for(
                 &format!("the switch to turn {}", if on { "on" } else { "off" }),
-                || {
-                    Ok(self
-                        .menu_switch()?
-                        .filter(|(checked, _, _)| *checked == on))
-                },
+                || Ok(self.menu_switch()?.filter(|(checked, _, _)| *checked == on)),
                 10,
                 Duration::from_secs(1),
             )?;
@@ -1104,8 +1101,7 @@ impl ChineseSuite {
     fn katakana_candidate(&mut self) -> Result<String> {
         let got = self.drv.candidates_for("nihongo", false, None)?;
         self.drv.screenshot("japanese-hiragana.png")?;
-        if !got.iter().any(|c| c == "ニホンゴ")
-            || got.first().map(String::as_str) != Some("日本語")
+        if !got.iter().any(|c| c == "ニホンゴ") || got.first().map(String::as_str) != Some("日本語")
         {
             return Err(Error::fail(format!(
                 "nihongo in あ -> {:?}",
@@ -1141,7 +1137,9 @@ impl ChineseSuite {
                 "back in あ, typed a; the field shows {text2:?}"
             )));
         }
-        Ok(format!("ア: nihongo -> ニホンゴ; back in あ: a -> {text2:?}"))
+        Ok(format!(
+            "ア: nihongo -> ニホンゴ; back in あ: a -> {text2:?}"
+        ))
     }
 
     fn new_field_resets(&mut self) -> Result<String> {
@@ -1177,7 +1175,9 @@ impl ChineseSuite {
             .map(|c| c.get(1).unwrap().as_str())
             .collect();
         if went != [expect] {
-            return Err(Error::fail(format!("Undo went to {went:?}, not [{expect:?}]")));
+            return Err(Error::fail(format!(
+                "Undo went to {went:?}, not [{expect:?}]"
+            )));
         }
         Ok(())
     }
@@ -1398,7 +1398,9 @@ impl ChineseSuite {
         } else {
             "SebType"
         };
-        self.drv.adb.shell(&[&format!("logcat -d -s {tag} || true")])
+        self.drv
+            .adb
+            .shell(&[&format!("logcat -d -s {tag} || true")])
     }
 
     fn ja_unloads_when_idle(&mut self) -> Result<String> {
@@ -1705,9 +1707,7 @@ impl ChineseSuite {
         match (recent, first) {
             (Some((_, ry)), Some((_, fy))) if fy <= ry + 200 => {}
             _ => {
-                return Err(Error::fail(
-                    "grinning face isn't first under Recently used",
-                ));
+                return Err(Error::fail("grinning face isn't first under Recently used"));
             }
         }
         let ns2 = self.drv.nodes()?;
@@ -1724,7 +1724,9 @@ impl ChineseSuite {
             10,
             Duration::from_secs(1),
         )?;
-        self.drv.adb.input_swipe(hand.0, hand.1, hand.0, hand.1, 800)?;
+        self.drv
+            .adb
+            .input_swipe(hand.0, hand.1, hand.0, hand.1, 800)?;
         thread::sleep(Duration::from_secs(1));
         self.drv.tap_label(&["👋🏽"], 10)?;
         let t2 = self.drv.field_text()?;
@@ -1770,7 +1772,10 @@ impl ChineseSuite {
             "the quick clip",
             || {
                 let ns = self.drv.nodes()?;
-                Ok(ns.iter().any(|n| QUICK_CLIP.contains(&n.label())).then_some(()))
+                Ok(ns
+                    .iter()
+                    .any(|n| QUICK_CLIP.contains(&n.label()))
+                    .then_some(()))
             },
             10,
             Duration::from_secs(1),
@@ -1833,12 +1838,7 @@ impl ChineseSuite {
         self.drv.action(CLIPBOARD_ACTION)?;
         self.drv.tap_label(CLIPBOARD_SEARCH, 10)?;
         self.drv.type_text("found")?;
-        wait_for(
-            &found,
-            || self.drv.node(&found),
-            10,
-            Duration::from_secs(1),
-        )?;
+        wait_for(&found, || self.drv.node(&found), 10, Duration::from_secs(1))?;
         if self.drv.node(&other)?.is_some() {
             return Err(Error::fail(format!("searching found still shows {other}")));
         }
@@ -1922,10 +1922,15 @@ impl ChineseSuite {
         ]);
         let json_bytes = serde_json::to_vec(&saved)?;
         let png_bytes = encode_solid_rgb_png(64, 48, 0xc2, 0x50, 0x6a)?;
-        for (name, data) in [("clipboard.json", &json_bytes), ("sebtype281.png", &png_bytes)] {
+        for (name, data) in [
+            ("clipboard.json", &json_bytes),
+            ("sebtype281.png", &png_bytes),
+        ] {
             let local = self.drv.logdir.join(name);
             fs::write(&local, data)?;
-            self.drv.adb.push(&local, &format!("/data/local/tmp/{name}"))?;
+            self.drv
+                .adb
+                .push(&local, &format!("/data/local/tmp/{name}"))?;
         }
         let files = format!("/data/data/{PKG}/files");
         self.drv.adb.shell(&["am", "force-stop", PKG])?;
@@ -1942,7 +1947,9 @@ impl ChineseSuite {
             let mut v: Vec<String> = ns
                 .iter()
                 .map(|n| n.label().to_string())
-                .filter(|s| s.contains("sebclip") || IMAGE_CLIP.contains(&s.as_str()) || s == "null")
+                .filter(|s| {
+                    s.contains("sebclip") || IMAGE_CLIP.contains(&s.as_str()) || s == "null"
+                })
                 .collect();
             v.sort();
             v
@@ -2148,15 +2155,9 @@ impl ChineseSuite {
         let res = (|| -> Result<String> {
             self.set_mode("Split")?;
             let k = self.drv.key_spots()?;
-            let gap = k
-                .get("y")
-                .ok_or_else(|| Error::fail("no y key"))?
-                .0
+            let gap = k.get("y").ok_or_else(|| Error::fail("no y key"))?.0
                 - k.get("t").ok_or_else(|| Error::fail("no t key"))?.0;
-            let unit = k
-                .get("w")
-                .ok_or_else(|| Error::fail("no w key"))?
-                .0
+            let unit = k.get("w").ok_or_else(|| Error::fail("no w key"))?.0
                 - k.get("q").ok_or_else(|| Error::fail("no q key"))?.0;
             if gap < 2 * unit {
                 return Err(Error::fail(format!(
@@ -2230,9 +2231,7 @@ impl ChineseSuite {
         self.drv.type_text("x")?;
         let got = self.drv.field_text()?;
         if got.ends_with('x') || !got.contains('x') {
-            return Err(Error::fail(format!(
-                "after the swipe, x went to {got:?}"
-            )));
+            return Err(Error::fail(format!("after the swipe, x went to {got:?}")));
         }
         Ok(format!("-> {got:?}"))
     }
@@ -2243,7 +2242,8 @@ impl ChineseSuite {
         self.drv.type_text("one two three")?;
         let k = self.drv.key_spots()?;
         let unit = require_spot(&k, "w")?.0 - require_spot(&k, "q")?.0;
-        self.drv.swipe_key("Delete", -((1.6 * unit as f64) as i32))?;
+        self.drv
+            .swipe_key("Delete", -((1.6 * unit as f64) as i32))?;
         let got = self.drv.field_text()?;
         let lower = got.to_lowercase();
         if lower.contains("three") || lower.contains("two") || !lower.starts_with("one") {
@@ -2328,7 +2328,10 @@ impl ChineseSuite {
                 "the quick clip",
                 || {
                     let ns = self.drv.nodes()?;
-                    Ok(ns.iter().any(|n| QUICK_CLIP.contains(&n.label())).then_some(()))
+                    Ok(ns
+                        .iter()
+                        .any(|n| QUICK_CLIP.contains(&n.label()))
+                        .then_some(()))
                 },
                 10,
                 Duration::from_secs(1),
@@ -2336,7 +2339,8 @@ impl ChineseSuite {
             self.drv.tap_label(QUICK_CLIP, 10)?;
             let k = self.drv.key_spots()?;
             let unit = require_spot(&k, "w")?.0 - require_spot(&k, "q")?.0;
-            self.drv.swipe_key("Delete", -((0.6 * unit as f64) as i32))?;
+            self.drv
+                .swipe_key("Delete", -((0.6 * unit as f64) as i32))?;
             let after = self.drv.field_text()?;
             if after != left {
                 return Err(Error::fail(format!(
@@ -2504,10 +2508,7 @@ impl ChineseSuite {
         wait_for(
             &format!("the screen to turn to {want}"),
             || {
-                let dump = self
-                    .drv
-                    .adb
-                    .shell(&["dumpsys", "window", "displays"])?;
+                let dump = self.drv.adb.shell(&["dumpsys", "window", "displays"])?;
                 Ok(dump.contains(&want).then_some(()))
             },
             10,
@@ -2648,11 +2649,13 @@ impl ChineseSuite {
         } else {
             "0"
         };
-        cleanup.record(
-            self.drv
-                .adb
-                .shell(&["settings", "put", "system", "user_rotation", user_rot]),
-        );
+        cleanup.record(self.drv.adb.shell(&[
+            "settings",
+            "put",
+            "system",
+            "user_rotation",
+            user_rot,
+        ]));
         cleanup.record(self.drv.adb.shell(&[
             "settings",
             "put",
@@ -2851,8 +2854,7 @@ impl ChineseSuite {
                         .unwrap_or(true)
                 });
                 if rows.iter().any(Option::is_none) || min_h < 0.9 * max_h || out_of_bounds {
-                    let map: Vec<(&str, Option<Bounds>)> =
-                        labels.into_iter().zip(rows).collect();
+                    let map: Vec<(&str, Option<Bounds>)> = labels.into_iter().zip(rows).collect();
                     return Err(Error::fail(format!(
                         "{mode}: keys {}..{} px wide; the list's rows {map:?}",
                         f.left, f.right
@@ -3208,7 +3210,10 @@ impl ChineseSuite {
         if text != "🍕" {
             return Err(Error::fail(format!("pizza, 🍕 tapped -> {text:?}")));
         }
-        Ok(format!("pizza -> {:?}, tapped -> {text:?}", first_n(&got, 3)))
+        Ok(format!(
+            "pizza -> {:?}, tapped -> {text:?}",
+            first_n(&got, 3)
+        ))
     }
 
     fn settings_action(&mut self) -> Result<String> {
@@ -3286,7 +3291,10 @@ impl ChineseSuite {
                 first_n(&left, 3)
             )));
         }
-        Ok(format!("Space -> {:?}, Enter -> {text:?}", first_n(&got, 3)))
+        Ok(format!(
+            "Space -> {:?}, Enter -> {text:?}",
+            first_n(&got, 3)
+        ))
     }
 
     fn hw_typing(&mut self, to_zh: bool, text: &str) -> Result<String> {
@@ -3369,7 +3377,10 @@ impl ChineseSuite {
         {
             return Err(Error::fail("the folder is still missing after the restart"));
         }
-        let short_line = line.split_once("sebtype: ").map(|(_, r)| r).unwrap_or(&line);
+        let short_line = line
+            .split_once("sebtype: ")
+            .map(|(_, r)| r)
+            .unwrap_or(&line);
         Ok(format!(
             "logged {short_line:?}; typing went on ({:?}); fine after the restart",
             first_n(&got, 3)
@@ -3549,10 +3560,7 @@ impl ChineseSuite {
         Ok(shown)
     }
 
-    fn set_old_options(
-        &mut self,
-        paths: &[&[&str]],
-    ) -> Result<OptionDump> {
+    fn set_old_options(&mut self, paths: &[&[&str]]) -> Result<OptionDump> {
         let shown = self.options_shown(OLD_SETTINGS, paths, true)?;
         self.drv.adb.shell(&["am", "force-stop", PKG])?;
         let data = format!("/data/user/0/{PKG}");
@@ -3653,9 +3661,10 @@ impl ChineseSuite {
                 if wait_for(
                     &format!("the old app to save {EN_WORD}"),
                     || {
-                        let out = self.drv.adb.root(&format!(
-                            "grep -rlaF {EN_WORD} {old_dir}/{history}; true"
-                        ))?;
+                        let out = self
+                            .drv
+                            .adb
+                            .root(&format!("grep -rlaF {EN_WORD} {old_dir}/{history}; true"))?;
                         Ok((!out.trim().is_empty()).then_some(()))
                     },
                     30,
@@ -4168,11 +4177,7 @@ pub fn run(
         &["ja-chip"],
         suite.new_field_resets()
     );
-    run_chk!(
-        "ja-undo-conversion",
-        &["ja-chip"],
-        suite.undo_conversion()
-    );
+    run_chk!("ja-undo-conversion", &["ja-chip"], suite.undo_conversion());
     run_chk!(
         "ja-undo-after-cursor-move",
         &["ja-chip"],
@@ -4346,11 +4351,7 @@ pub fn run(
         suite.modes_one_handed()
     );
     run_chk!("modes-split", &["first-install"], suite.modes_split());
-    run_chk!(
-        "modes-floating",
-        &["first-install"],
-        suite.modes_floating()
-    );
+    run_chk!("modes-floating", &["first-install"], suite.modes_floating());
     run_chk!("modes-height", &["first-install"], suite.modes_height());
     run_chk!(
         "swipe-space-cursor",

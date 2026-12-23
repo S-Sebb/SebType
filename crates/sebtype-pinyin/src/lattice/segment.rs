@@ -178,9 +178,8 @@ impl PinyinLattice {
             }
 
             // 3. Initial arcs (greedy zh/ch/sh digraph or single consonant/vowel).
-            let is_digraph = max_len >= 2
-                && bytes[pos + 1] == b'h'
-                && matches!(bytes[pos], b'z' | b'c' | b's');
+            let is_digraph =
+                max_len >= 2 && bytes[pos + 1] == b'h' && matches!(bytes[pos], b'z' | b'c' | b's');
             let init_len = if is_digraph { 2 } else { 1 };
             let iid = initial_id_of(&input[pos..pos + init_len]);
             if iid != 0 {
@@ -367,13 +366,7 @@ impl PinyinLattice {
                 is_common_single_syl,
                 &mut lattice,
             );
-            Self::add_fallback_and_passthrough_arcs(
-                dict,
-                input,
-                syl_dag,
-                start_pos,
-                &mut lattice,
-            );
+            Self::add_fallback_and_passthrough_arcs(dict, input, syl_dag, start_pos, &mut lattice);
         }
 
         if !corrections_only && !compact.is_empty() {

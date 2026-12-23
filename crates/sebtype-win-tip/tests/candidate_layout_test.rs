@@ -51,7 +51,13 @@ fn horizontal_vertical_wrapping_and_picnic() {
     // A later page with long candidates keeps the width and wraps: taller, not wider, controls in place.
     let later = page(
         false,
-        &["中华人民共和国国务院", "中华人民共和国", "中华人民", "中华", "中"],
+        &[
+            "中华人民共和国国务院",
+            "中华人民共和国",
+            "中华人民",
+            "中华",
+            "中",
+        ],
         first.width,
     );
     assert_eq!(later.width, first.width);
@@ -78,7 +84,9 @@ fn horizontal_vertical_wrapping_and_picnic() {
     let mut narrow_wrap = CandidateLayout::default();
     narrow_wrap.vertical = false;
     for _ in 0..9 {
-        narrow_wrap.cells.push(LayoutCell::new("1.", "中华人民共和国", ""));
+        narrow_wrap
+            .cells
+            .push(LayoutCell::new("1.", "中华人民共和国", ""));
     }
     narrow_wrap.max_width = 400.0;
     narrow_wrap.run(measure);
@@ -112,12 +120,30 @@ fn horizontal_vertical_wrapping_and_picnic() {
     assert!(picnic.next_box.r < picnic.expand_box.l);
 
     // Clicks: candidate, expand chevron, arrow, faint arrow of missing page.
-    assert_eq!(first.hit(first.cells[2].all.l + 1.0, first.cells[2].all.t + 1.0), 2);
-    assert_eq!(first.hit(first.expand_box.l + 1.0, first.expand_box.t + 1.0), HIT_EXPAND);
-    assert_eq!(first.hit(first.next_box.l + 1.0, first.next_box.t + 1.0), HIT_NEXT);
-    assert_eq!(first.hit(first.prev_box.l + 1.0, first.prev_box.t + 1.0), HIT_NONE);
-    assert_eq!(later.hit(later.prev_box.l + 1.0, later.prev_box.t + 1.0), HIT_PREV);
-    assert_eq!(later.hit(later.cells[4].all.l + 1.0, later.cells[4].all.b - 1.0), 4);
+    assert_eq!(
+        first.hit(first.cells[2].all.l + 1.0, first.cells[2].all.t + 1.0),
+        2
+    );
+    assert_eq!(
+        first.hit(first.expand_box.l + 1.0, first.expand_box.t + 1.0),
+        HIT_EXPAND
+    );
+    assert_eq!(
+        first.hit(first.next_box.l + 1.0, first.next_box.t + 1.0),
+        HIT_NEXT
+    );
+    assert_eq!(
+        first.hit(first.prev_box.l + 1.0, first.prev_box.t + 1.0),
+        HIT_NONE
+    );
+    assert_eq!(
+        later.hit(later.prev_box.l + 1.0, later.prev_box.t + 1.0),
+        HIT_PREV
+    );
+    assert_eq!(
+        later.hit(later.cells[4].all.l + 1.0, later.cells[4].all.b - 1.0),
+        4
+    );
     assert_eq!(first.hit(1.0, 1.0), HIT_NONE);
 }
 
@@ -240,8 +266,14 @@ fn expanded_multi_row_layout_and_active_row() {
             exp.expand_box.l - exp.next_box.r,
             exp.next_box.l - exp.prev_box.r
         );
-        assert_eq!(exp.hit(exp.expand_box.l + 1.0, exp.expand_box.t + 1.0), HIT_EXPAND);
-        assert_eq!(exp.hit(exp.next_box.l + 1.0, exp.next_box.t + 1.0), HIT_NEXT);
+        assert_eq!(
+            exp.hit(exp.expand_box.l + 1.0, exp.expand_box.t + 1.0),
+            HIT_EXPAND
+        );
+        assert_eq!(
+            exp.hit(exp.next_box.l + 1.0, exp.next_box.t + 1.0),
+            HIT_NEXT
+        );
 
         assert_eq!(exp.active_row, 0);
         for i in exp.rows[0].start..exp.rows[0].end {
@@ -275,7 +307,10 @@ fn expanded_multi_row_layout_and_active_row() {
         assert!(exp.cells[0].label.is_empty());
         assert_eq!(exp.cells[0].text_box.l, exp.cells[0].all.l);
         assert_eq!(exp.cells[row1_start].label, "1.");
-        assert_eq!(exp.cells[row1_start].label_box.l, exp.cells[row1_start].all.l);
+        assert_eq!(
+            exp.cells[row1_start].label_box.l,
+            exp.cells[row1_start].all.l
+        );
         assert!(exp.cells[row1_start].text_box.l > exp.cells[row1_start].label_box.r);
         assert_eq!(exp.cells[0].all.l, row0_box_before.l);
         assert_eq!(exp.cells[0].all.r, row0_box_before.r);
@@ -284,7 +319,10 @@ fn expanded_multi_row_layout_and_active_row() {
 
         let row2_start = exp.rows[2].start as usize;
         assert_eq!(
-            exp.hit(exp.cells[row2_start].all.l + 1.0, exp.cells[row2_start].all.t + 1.0),
+            exp.hit(
+                exp.cells[row2_start].all.l + 1.0,
+                exp.cells[row2_start].all.t + 1.0
+            ),
             exp.rows[2].start
         );
         assert!(
@@ -308,7 +346,18 @@ fn expanded_multi_row_layout_and_active_row() {
         mixed.keep_width = col.width + 120.0;
         mixed.max_width = 1000.0;
         for w in [
-            "测试", "测时", "策试", "册谥", "测", "策", "侧", "册", "厕", "笧", "恻", "测试项目说明",
+            "测试",
+            "测时",
+            "策试",
+            "册谥",
+            "测",
+            "策",
+            "侧",
+            "册",
+            "厕",
+            "笧",
+            "恻",
+            "测试项目说明",
         ] {
             mixed.cells.push(LayoutCell::new("", w, ""));
         }
@@ -347,8 +396,16 @@ fn expanded_multi_row_layout_and_active_row() {
         oversized.max_width = 1000.0;
         oversized.cells = vec![
             LayoutCell::new("", "是", ""),
-            LayoutCell::new("", "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十", ""),
-            LayoutCell::new("", "时", "这是一个非常非常非常非常非常非常非常非常长的注释说明"),
+            LayoutCell::new(
+                "",
+                "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十",
+                "",
+            ),
+            LayoutCell::new(
+                "",
+                "时",
+                "这是一个非常非常非常非常非常非常非常非常长的注释说明",
+            ),
         ];
         oversized.run(measure);
         assert_eq!(oversized.width, col.width);
@@ -389,11 +446,26 @@ fn popup_reuse_page_word_and_palettes() {
 
     // page_word
     let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
-    assert_eq!(page_word(&s(&["ni hao"]), 0, true), page_word(&s(&["ni", "hao"]), 0, true));
-    assert_ne!(page_word(&s(&["ni hao"]), 0, true), page_word(&s(&["ni hao", "m"]), 0, true));
-    assert_eq!(page_word(&s(&["今日", "は"]), 0, false), page_word(&s(&["京", "は"]), 0, false));
-    assert_ne!(page_word(&s(&["今日", "は"]), 0, false), page_word(&s(&["今日", "は"]), 1, false));
-    assert_ne!(page_word(&s(&["きょう"]), -1, false), page_word(&s(&["きょうは"]), -1, false));
+    assert_eq!(
+        page_word(&s(&["ni hao"]), 0, true),
+        page_word(&s(&["ni", "hao"]), 0, true)
+    );
+    assert_ne!(
+        page_word(&s(&["ni hao"]), 0, true),
+        page_word(&s(&["ni hao", "m"]), 0, true)
+    );
+    assert_eq!(
+        page_word(&s(&["今日", "は"]), 0, false),
+        page_word(&s(&["京", "は"]), 0, false)
+    );
+    assert_ne!(
+        page_word(&s(&["今日", "は"]), 0, false),
+        page_word(&s(&["今日", "は"]), 1, false)
+    );
+    assert_ne!(
+        page_word(&s(&["きょう"]), -1, false),
+        page_word(&s(&["きょうは"]), -1, false)
+    );
 
     // Colours & WCAG contrast.
     let readable = |p: Palette| {
@@ -420,7 +492,14 @@ fn popup_reuse_page_word_and_palettes() {
             c.dark = dark;
             let p = system_palette(&c);
             readable(p);
-            assert_eq!(p.cand_hilite_back, if dark { c.accent_light2 } else { c.accent_dark1 });
+            assert_eq!(
+                p.cand_hilite_back,
+                if dark {
+                    c.accent_light2
+                } else {
+                    c.accent_dark1
+                }
+            );
             assert_eq!(dark, p.back < 0x808080);
         }
     }
@@ -528,15 +607,60 @@ fn viewport_scaling_pill_clearance_and_low_res_proportions() {
         low_res: bool,
     }
     let cases = [
-        ScreenCase { name: "1366x768 @ 100%", dpi: 96, work: RectI::new(0, 0, 1366, 720), low_res: true },
-        ScreenCase { name: "1280x720 @ 100%", dpi: 96, work: RectI::new(0, 0, 1280, 672), low_res: true },
-        ScreenCase { name: "1920x1080 @ 150%", dpi: 144, work: RectI::new(0, 0, 1920, 1008), low_res: true },
-        ScreenCase { name: "1920x1080 @ 175%", dpi: 168, work: RectI::new(0, 0, 1920, 996), low_res: true },
-        ScreenCase { name: "1920x1080 @ 125%", dpi: 120, work: RectI::new(0, 0, 1920, 1020), low_res: false },
-        ScreenCase { name: "1920x1080 @ 100%", dpi: 96, work: RectI::new(0, 0, 1920, 1032), low_res: false },
-        ScreenCase { name: "1920x1080 @ 200%", dpi: 192, work: RectI::new(0, 0, 1920, 984), low_res: true },
-        ScreenCase { name: "2560x1440 @ 100%", dpi: 96, work: RectI::new(0, 0, 2560, 1392), low_res: false },
-        ScreenCase { name: "1080x1920 @ 100%", dpi: 96, work: RectI::new(0, 0, 1080, 1872), low_res: false },
+        ScreenCase {
+            name: "1366x768 @ 100%",
+            dpi: 96,
+            work: RectI::new(0, 0, 1366, 720),
+            low_res: true,
+        },
+        ScreenCase {
+            name: "1280x720 @ 100%",
+            dpi: 96,
+            work: RectI::new(0, 0, 1280, 672),
+            low_res: true,
+        },
+        ScreenCase {
+            name: "1920x1080 @ 150%",
+            dpi: 144,
+            work: RectI::new(0, 0, 1920, 1008),
+            low_res: true,
+        },
+        ScreenCase {
+            name: "1920x1080 @ 175%",
+            dpi: 168,
+            work: RectI::new(0, 0, 1920, 996),
+            low_res: true,
+        },
+        ScreenCase {
+            name: "1920x1080 @ 125%",
+            dpi: 120,
+            work: RectI::new(0, 0, 1920, 1020),
+            low_res: false,
+        },
+        ScreenCase {
+            name: "1920x1080 @ 100%",
+            dpi: 96,
+            work: RectI::new(0, 0, 1920, 1032),
+            low_res: false,
+        },
+        ScreenCase {
+            name: "1920x1080 @ 200%",
+            dpi: 192,
+            work: RectI::new(0, 0, 1920, 984),
+            low_res: true,
+        },
+        ScreenCase {
+            name: "2560x1440 @ 100%",
+            dpi: 96,
+            work: RectI::new(0, 0, 2560, 1392),
+            low_res: false,
+        },
+        ScreenCase {
+            name: "1080x1920 @ 100%",
+            dpi: 96,
+            work: RectI::new(0, 0, 1080, 1872),
+            low_res: false,
+        },
     ];
 
     for font_pt in [12, 14] {
@@ -583,13 +707,23 @@ fn viewport_scaling_pill_clearance_and_low_res_proportions() {
                     3.0 * rs.dpi_scale
                 );
                 if sc.low_res {
-                    assert!((50.0..=64.0).contains(&col_dip_h), "{} col_dip_h={}", sc.name, col_dip_h);
+                    assert!(
+                        (50.0..=64.0).contains(&col_dip_h),
+                        "{} col_dip_h={}",
+                        sc.name,
+                        col_dip_h
+                    );
                     if work_h / rs.dpi_scale >= 640.0 {
                         assert!(col_dip_h / (work_h / rs.dpi_scale) < 0.095, "{}", sc.name);
                         assert!(col_dip_w / (work_w / rs.dpi_scale) < 0.26, "{}", sc.name);
                     }
                 } else {
-                    assert!((54.0..=78.0).contains(&col_dip_h), "{} col_dip_h={}", sc.name, col_dip_h);
+                    assert!(
+                        (54.0..=78.0).contains(&col_dip_h),
+                        "{} col_dip_h={}",
+                        sc.name,
+                        col_dip_h
+                    );
                 }
                 if picnic_mode {
                     let margin_px = (LAYOUT_MARGIN * rs.layout_scale).round();
@@ -699,7 +833,9 @@ fn viewport_scaling_pill_clearance_and_low_res_proportions() {
         let border_px = (3.0 * rs.layout_scale).round().max(1.0);
         assert!(!no_pinyin.pig_box.is_empty());
         assert!(no_pinyin.pig_box.b - no_pinyin.pig_box.t >= 22.0);
-        assert!(no_pinyin.pig_box.t >= border_px && no_pinyin.pig_box.b <= no_pinyin.height - border_px);
+        assert!(
+            no_pinyin.pig_box.t >= border_px && no_pinyin.pig_box.b <= no_pinyin.height - border_px
+        );
     }
 
     // Extreme accessibility font size on a tiny screen caps expanded rows to stay within max_height.

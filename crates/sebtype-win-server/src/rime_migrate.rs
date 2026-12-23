@@ -93,7 +93,8 @@ fn trim_ascii(s: &str) -> &str {
 }
 
 fn has_control(s: &str) -> bool {
-    s.bytes().any(|b| matches!(b, b'\t' | b'\n' | b'\r' | b'\0'))
+    s.bytes()
+        .any(|b| matches!(b, b'\t' | b'\n' | b'\r' | b'\0'))
 }
 
 fn parse_i64_strict(s: &str) -> Option<i64> {
@@ -261,10 +262,7 @@ fn merge_rime_entry(
     }
 }
 
-fn parse_rime_snapshot_text(
-    content: &str,
-    out: &mut BTreeMap<(String, String), RimeRawEntry>,
-) {
+fn parse_rime_snapshot_text(content: &str, out: &mut BTreeMap<(String, String), RimeRawEntry>) {
     let content = strip_bom(content);
     for raw_line in content.split('\n') {
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
@@ -576,10 +574,7 @@ fn read_level_wal(path: &Path, recs: &mut BTreeMap<Vec<u8>, LevelRec>) -> bool {
     !in_frag
 }
 
-fn read_level_db_dir(
-    dir: &Path,
-    out: &mut BTreeMap<(String, String), RimeRawEntry>,
-) -> bool {
+fn read_level_db_dir(dir: &Path, out: &mut BTreeMap<(String, String), RimeRawEntry>) -> bool {
     let mut recs = BTreeMap::new();
     let Ok(entries) = fs::read_dir(dir) else {
         return false;
@@ -796,7 +791,9 @@ fn parse_existing_learned_tsv(content: &str) -> Vec<LearnedRow> {
             break;
         };
         let nl = pos + rel_nl;
-        let line = content[pos..nl].strip_suffix('\r').unwrap_or(&content[pos..nl]);
+        let line = content[pos..nl]
+            .strip_suffix('\r')
+            .unwrap_or(&content[pos..nl]);
         pos = nl + 1;
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -1140,7 +1137,8 @@ pub fn migrate_from_rime(
                         if dev.is_empty() {
                             continue;
                         }
-                        let is_own_device = inst.id.is_empty() || dev.eq_ignore_ascii_case(&inst.id);
+                        let is_own_device =
+                            inst.id.is_empty() || dev.eq_ignore_ascii_case(&inst.id);
                         let Ok(file_entries) = fs::read_dir(dev_entry.path()) else {
                             all_ok = false;
                             continue;

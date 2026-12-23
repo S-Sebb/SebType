@@ -573,8 +573,11 @@ pub fn pack_zh_dict(inp: &ZhPackInput<'_>) -> Vec<u8> {
     let sylb_count = (CANONICAL_SYLLABLES.len() + 1) as u32;
 
     // 2. CHAR (sorted by ascending codepoint)
-    let mut chars_sorted: Vec<(u32, &[u16])> =
-        inp.chars.iter().map(|(cp, r)| (*cp, r.as_slice())).collect();
+    let mut chars_sorted: Vec<(u32, &[u16])> = inp
+        .chars
+        .iter()
+        .map(|(cp, r)| (*cp, r.as_slice()))
+        .collect();
     chars_sorted.sort_by_key(|x| x.0);
     assert!(chars_sorted.len() <= 65535);
     let mut reading_offsets: Vec<u32> = Vec::with_capacity(chars_sorted.len() + 1);
@@ -774,8 +777,8 @@ pub fn pack_zh_dict(inp: &ZhPackInput<'_>) -> Vec<u8> {
                 let mut row_sorted = row.clone();
                 row_sorted.sort_by_key(|x| x.0);
                 for (nxt_wid, nlogp_q6) in row_sorted {
-                    let packed = (nxt_wid & 0xF_FFFF)
-                        | (((nlogp_q6.clamp(0, 4095) as u32) & 0xFFF) << 20);
+                    let packed =
+                        (nxt_wid & 0xF_FFFF) | (((nlogp_q6.clamp(0, 4095) as u32) & 0xFFF) << 20);
                     bigr_entries.push(packed);
                 }
             }
@@ -916,7 +919,8 @@ pub fn pack_zh_dict(inp: &ZhPackInput<'_>) -> Vec<u8> {
         cur_off = body_start + payload.len();
     }
 
-    let mut after_header = Vec::with_capacity(dir_buf.len() + (body_start - header_size - dir_size) + payload.len());
+    let mut after_header =
+        Vec::with_capacity(dir_buf.len() + (body_start - header_size - dir_size) + payload.len());
     after_header.extend_from_slice(&dir_buf);
     after_header.resize(body_start - header_size, 0);
     after_header.extend_from_slice(&payload);
@@ -936,9 +940,7 @@ type CharReadingsMap = HashMap<u32, Vec<&'static str>>;
 type PhraseReadingsMap = HashMap<String, Vec<&'static str>>;
 type MultiPhraseReadingsMap = HashMap<String, Vec<Vec<&'static str>>>;
 
-fn load_pypinyin(
-    wheel_path: &Path,
-) -> Result<(CharReadingsMap, PhraseReadingsMap), String> {
+fn load_pypinyin(wheel_path: &Path) -> Result<(CharReadingsMap, PhraseReadingsMap), String> {
     let mut char_readings: HashMap<u32, Vec<&'static str>> = HashMap::new();
     let mut phrase_readings: HashMap<String, Vec<&'static str>> = HashMap::new();
 
@@ -1012,9 +1014,7 @@ fn load_pypinyin(
     Ok((char_readings, phrase_readings))
 }
 
-fn load_overrides(
-    path: &Path,
-) -> Result<(CharReadingsMap, MultiPhraseReadingsMap), String> {
+fn load_overrides(path: &Path) -> Result<(CharReadingsMap, MultiPhraseReadingsMap), String> {
     let mut char_ov: HashMap<u32, Vec<&'static str>> = HashMap::new();
     let mut phrase_ov: HashMap<String, Vec<Vec<&'static str>>> = HashMap::new();
     if !path.is_file() {
@@ -1087,9 +1087,7 @@ const SKIP_CEDICT_DEF: &[&str] = &[
     "Japanese variant",
 ];
 
-fn load_cedict(
-    path: &Path,
-) -> Result<(MultiPhraseReadingsMap, Vec<(String, String)>), String> {
+fn load_cedict(path: &Path) -> Result<(MultiPhraseReadingsMap, Vec<(String, String)>), String> {
     let bytes = fs::read(path).map_err(|e| format!("read({}): {e}", path.display()))?;
     let text = String::from_utf8_lossy(&bytes);
     let re = Regex::new(r"^(\S+)\s+(\S+)\s+\[([^\]]+)\]\s+/(.*)/$").unwrap();
@@ -1124,9 +1122,7 @@ fn load_cedict(
         } else if (2..=8).contains(&slen)
             && simp.chars().any(is_han)
             && simp.chars().any(|c| c.is_ascii_uppercase())
-            && simp
-                .chars()
-                .all(|c| is_han(c) || c.is_ascii_alphanumeric())
+            && simp.chars().all(|c| is_han(c) || c.is_ascii_alphanumeric())
         {
             let mut key_parts: Vec<String> = Vec::new();
             let mut ok = true;
@@ -1200,7 +1196,10 @@ fn load_emoji(path: &Path) -> Result<Vec<(String, String)>, String> {
     }
 
     if !path.is_file() {
-        return Err(format!("required emoji table not found: {}", path.display()));
+        return Err(format!(
+            "required emoji table not found: {}",
+            path.display()
+        ));
     }
     let text = fs::read_to_string(path).map_err(|e| format!("read({}): {e}", path.display()))?;
     for line in text.lines() {
@@ -1232,15 +1231,18 @@ fn load_emoji(path: &Path) -> Result<Vec<(String, String)>, String> {
         .collect())
 }
 
-fn load_en_words(en_dict_path: &Path, max_words: usize) -> Result<Vec<(String, String, i32, u8)>, String> {
+fn load_en_words(
+    en_dict_path: &Path,
+    max_words: usize,
+) -> Result<Vec<(String, String, i32, u8)>, String> {
     if !en_dict_path.is_file() {
         return Err(format!(
             "required English dictionary not found: {}",
             en_dict_path.display()
         ));
     }
-    let data = fs::read(en_dict_path)
-        .map_err(|e| format!("read({}): {e}", en_dict_path.display()))?;
+    let data =
+        fs::read(en_dict_path).map_err(|e| format!("read({}): {e}", en_dict_path.display()))?;
     let (_, words) = v202::decode(&data)?;
     let mut ranked: Vec<(u8, String)> = words
         .into_iter()
@@ -1519,12 +1521,20 @@ fn write_manifests(
             .and_then(|p| p.get("wiki_parquet_manifest_sha256"))
             .and_then(|v| v.as_str());
         let wiki_rev_str = match (wiki_rev, wiki_manifest) {
-            (Some(r), Some(m)) => format!(" (rev {r}, manifest sha256 {}...)", &m[..m.len().min(16)]),
+            (Some(r), Some(m)) => {
+                format!(" (rev {r}, manifest sha256 {}...)", &m[..m.len().min(16)])
+            }
             (Some(r), None) => format!(" (rev {r})"),
-            (None, Some(m)) => format!(" (rev unverified, manifest sha256 {}...)", &m[..m.len().min(16)]),
+            (None, Some(m)) => format!(
+                " (rev unverified, manifest sha256 {}...)",
+                &m[..m.len().min(16)]
+            ),
             (None, None) => String::new(),
         };
-        let cc_name = cc.file_name().and_then(|s| s.to_str()).unwrap_or("corpus-counts.tsv");
+        let cc_name = cc
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("corpus-counts.tsv");
         lines.extend([
             format!("- SebType non-LCCC Chinese LM train-split counts ({cc_name})"),
             "  Generator: data/chinese/extract_counts.py (full-lexicon segmentation + Wikipedia train-title & PMI/entropy discovery) over tools/chinese-lm/corpus.py non-LCCC train splits".into(),
@@ -1771,11 +1781,19 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
 
     let total_jf = {
         let s = jieba_freq.values().sum::<i64>() as f64;
-        if s == 0.0 { 1.0 } else { s }
+        if s == 0.0 {
+            1.0
+        } else {
+            s
+        }
     };
     let total_tf = {
         let s = thuocl_freq.values().sum::<i64>() as f64;
-        if s == 0.0 { 1.0 } else { s }
+        if s == 0.0 {
+            1.0
+        } else {
+            s
+        }
     };
 
     let mut single_raw: HashMap<String, (f64, i64, f64, f64, f64, bool)> = HashMap::new();
@@ -1829,7 +1847,11 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
     if has_corpus {
         let tot_single_target = {
             let s: f64 = single_probs.values().sum();
-            if s == 0.0 { 1.0 } else { s }
+            if s == 0.0 {
+                1.0
+            } else {
+                s
+            }
         };
         let mut in_word_mass: HashMap<char, f64> = HashMap::new();
         for (w, &cm) in &corpus.mix_uni {
@@ -1842,19 +1864,27 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
         }
         let tot_iw = {
             let s: f64 = in_word_mass.values().sum();
-            if s == 0.0 { 1.0 } else { s }
+            if s == 0.0 {
+                1.0
+            } else {
+                s
+            }
         };
         let tot_sc = {
             let s: f64 = single_raw.values().map(|v| v.0).sum();
-            if s == 0.0 { 1.0 } else { s }
+            if s == 0.0 {
+                1.0
+            } else {
+                s
+            }
         };
         let tot_jc = {
-            let s: f64 = single_raw
-                .values()
-                .filter(|v| v.1 > 0)
-                .map(|v| v.2)
-                .sum();
-            if s == 0.0 { 1.0 } else { s }
+            let s: f64 = single_raw.values().filter(|v| v.1 > 0).map(|v| v.2).sum();
+            if s == 0.0 {
+                1.0
+            } else {
+                s
+            }
         };
         for (ch_str, &(p_c, rc, p_j, p_t, p_dict, in_cedict)) in &single_raw {
             let ch = ch_str.chars().next().unwrap();
@@ -1876,10 +1906,8 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
         }
     }
 
-    let mut singles_sorted: Vec<(String, f64)> = single_probs
-        .iter()
-        .map(|(k, &v)| (k.clone(), v))
-        .collect();
+    let mut singles_sorted: Vec<(String, f64)> =
+        single_probs.iter().map(|(k, &v)| (k.clone(), v)).collect();
     singles_sorted.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
     let mut kept_words = singles_sorted;
@@ -1887,7 +1915,11 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
 
     let total_mass = {
         let s: f64 = kept_words.iter().map(|(_, p)| *p).sum();
-        if s == 0.0 { 1.0 } else { s }
+        if s == 0.0 {
+            1.0
+        } else {
+            s
+        }
     };
     let mut word_probs: Vec<f64> = Vec::with_capacity(kept_words.len());
     let mut words_out: Vec<(Vec<u16>, i32)> = Vec::with_capacity(kept_words.len());
@@ -2054,7 +2086,11 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
         }
         let best_m = {
             let m = masses.iter().copied().fold(0.0f64, f64::max);
-            if m == 0.0 { 1.0 } else { m }
+            if m == 0.0 {
+                1.0
+            } else {
+                m
+            }
         };
         for (i, (&sid, &m)) in sids.iter().zip(masses.iter()).enumerate() {
             let pen_q6 = if i == 0 {
@@ -2281,8 +2317,7 @@ fn dump_opencc_t2s_json(cache_dir: &Path) -> Result<(), String> {
     });
     let stdout = std::io::stdout();
     let mut lock = std::io::BufWriter::new(stdout.lock());
-    serde_json::to_writer(&mut lock, &out)
-        .map_err(|e| format!("dump-opencc-t2s write failed: {e}"))
+    serde_json::to_writer(&mut lock, &out).map_err(|e| format!("dump-opencc-t2s write failed: {e}"))
 }
 
 fn dump_static_lexicon_json(cache_dir: &Path) -> Result<(), String> {
@@ -2298,7 +2333,10 @@ fn dump_static_lexicon_json(cache_dir: &Path) -> Result<(), String> {
         .chain(thuocl_paths.iter())
     {
         if !p.is_file() {
-            return Err(format!("Missing pinned dictionary cache file: {}", p.display()));
+            return Err(format!(
+                "Missing pinned dictionary cache file: {}",
+                p.display()
+            ));
         }
     }
 
@@ -2334,7 +2372,8 @@ fn dump_static_lexicon_json(cache_dir: &Path) -> Result<(), String> {
 }
 
 pub fn run_cli(args: &[String]) -> Result<(), String> {
-    if let Some(sub @ ("dump-opencc-t2s" | "dump-static-lexicon")) = args.first().map(|s| s.as_str())
+    if let Some(sub @ ("dump-opencc-t2s" | "dump-static-lexicon")) =
+        args.first().map(|s| s.as_str())
     {
         let mut cache_dir = default_home_cache();
         let mut i = 1;

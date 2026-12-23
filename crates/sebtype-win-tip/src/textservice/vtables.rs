@@ -121,10 +121,7 @@ unsafe extern "system" fn ai_get_desc(this: *mut c_void, out: *mut BSTR) -> HRES
     }
 }
 
-unsafe extern "system" fn ai_get_attr(
-    this: *mut c_void,
-    out: *mut TfDisplayAttribute,
-) -> HRESULT {
+unsafe extern "system" fn ai_get_attr(this: *mut c_void, out: *mut TfDisplayAttribute) -> HRESULT {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -542,12 +539,11 @@ pub(super) static TS_PROFILE_SINK_VTBL: ITfInputProcessorProfileActivationSinkVt
         OnActivated: ts_on_activated,
     };
 
-pub(super) static TS_COMPART_SINK_VTBL: ITfCompartmentEventSinkVtbl =
-    ITfCompartmentEventSinkVtbl {
-        base: IUnknownVtbl {
-            QueryInterface: ts6_qi,
-            AddRef: ts6_addref,
-            Release: ts6_release,
-        },
-        OnChange: ts_on_change,
-    };
+pub(super) static TS_COMPART_SINK_VTBL: ITfCompartmentEventSinkVtbl = ITfCompartmentEventSinkVtbl {
+    base: IUnknownVtbl {
+        QueryInterface: ts6_qi,
+        AddRef: ts6_addref,
+        Release: ts6_release,
+    },
+    OnChange: ts_on_change,
+};

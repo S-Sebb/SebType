@@ -51,7 +51,8 @@ fn query_enabled_sebtype_profiles() -> (bool, bool) {
         let mut fetched: ULONG = 0;
         loop {
             // SAFETY: `en` is a valid `IEnumTfInputProcessorProfiles` pointer and `p`/`fetched` are stack-owned.
-            let next_hr = unsafe { IEnumTfInputProcessorProfiles::next(en, 1, &mut p, &mut fetched) };
+            let next_hr =
+                unsafe { IEnumTfInputProcessorProfiles::next(en, 1, &mut p, &mut fetched) };
             if next_hr != S_OK || fetched != 1 {
                 break;
             }
@@ -100,7 +101,9 @@ fn activate_sebtype_profile(langid: LANGID, profile: &Guid) -> bool {
     if succeeded(hr) {
         // SAFETY: `profiles` is valid and `profile`/`K_CLSID` are valid `Guid` references.
         hr = unsafe {
-            ITfInputProcessorProfiles::activate_language_profile(profiles, &K_CLSID, langid, profile)
+            ITfInputProcessorProfiles::activate_language_profile(
+                profiles, &K_CLSID, langid, profile,
+            )
         };
     }
     if failed(hr) {
@@ -241,8 +244,7 @@ unsafe extern "system" fn en_btn_get_info(
     }
     (*info).clsid_service = K_CLSID_EN;
     (*info).guid_item = K_LBI_INPUT_MODE;
-    (*info).dw_style =
-        TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_BTN_MENU | TF_LBI_STYLE_SHOWNINTRAY;
+    (*info).dw_style = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_BTN_MENU | TF_LBI_STYLE_SHOWNINTRAY;
     (*info).ul_sort = 0;
     copy_wide_trunc(&mut (*info).sz_description, "English");
     S_OK

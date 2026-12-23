@@ -251,7 +251,11 @@ pub fn pack_wb86_dict(
         };
         let han_bonus: i64 = if han { 4000 } else { 0 };
         let rank_bonus: i64 = (1500 - (*rank as i64) * 150).max(0);
-        let short_bonus: i64 = if han { (4 - code.len() as i64) * 600 } else { 0 };
+        let short_bonus: i64 = if han {
+            (4 - code.len() as i64) * 600
+        } else {
+            0
+        };
         let freq = (j_score + han_bonus + rank_bonus + short_bonus).clamp(1, 65535) as u16;
         prepared.push(Prepared {
             key,
@@ -333,7 +337,11 @@ pub fn pack_wb86_dict(
     let sections: [(&[u8; 4], &[u8], u32); 3] = [
         (b"ENTR", &entr_sec, prepared.len() as u32),
         (b"REVX", &revx_sec, rev_map.len() as u32),
-        (b"CONV", &conv_sec, (s2t_chars.len() + s2t_phrases.len()) as u32),
+        (
+            b"CONV",
+            &conv_sec,
+            (s2t_chars.len() + s2t_phrases.len()) as u32,
+        ),
     ];
 
     let header_size = 24usize;
@@ -476,7 +484,8 @@ pinned versions and SHA-256 checksums):
 }
 
 pub fn build_wubi(out_dir: &Path, cache_dir: &Path, offline: bool) -> Result<(), String> {
-    fs::create_dir_all(out_dir).map_err(|e| format!("create_dir_all({}): {e}", out_dir.display()))?;
+    fs::create_dir_all(out_dir)
+        .map_err(|e| format!("create_dir_all({}): {e}", out_dir.display()))?;
 
     let mut fetched: HashMap<&'static str, PathBuf> = HashMap::new();
     for spec in SOURCES {

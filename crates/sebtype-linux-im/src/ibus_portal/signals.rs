@@ -298,13 +298,7 @@ impl IbusContext {
         };
         // SAFETY: `bus` is live and `sig` is an owned signal message matching signature `"iu"`.
         unsafe {
-            if sd_bus_message_append(
-                sig.as_ptr(),
-                c"iu".as_ptr(),
-                offset,
-                nchars,
-            ) >= 0
-            {
+            if sd_bus_message_append(sig.as_ptr(), c"iu".as_ptr(), offset, nchars) >= 0 {
                 sd_bus_send(bus, sig.as_ptr(), ptr::null_mut());
             }
         }
@@ -343,12 +337,7 @@ impl IbusContext {
                         ibus::PREEDIT_COMMIT,
                     );
                 } else {
-                    r = sd_bus_message_append(
-                        sig.as_ptr(),
-                        c"ub".as_ptr(),
-                        data.cursor_pos,
-                        vis,
-                    );
+                    r = sd_bus_message_append(sig.as_ptr(), c"ub".as_ptr(), data.cursor_pos, vis);
                 }
             }
             if r >= 0 {
@@ -490,13 +479,7 @@ impl IbusContext {
         let (mut keyval, mut keycode, mut state) = (0u32, 0u32, 0u32);
         // SAFETY: `m` has method signature `"uuu"` per `IC_VTABLE`.
         let r = unsafe {
-            sd_bus_message_read(
-                m,
-                c"uuu".as_ptr(),
-                &mut keyval,
-                &mut keycode,
-                &mut state,
-            )
+            sd_bus_message_read(m, c"uuu".as_ptr(), &mut keyval, &mut keycode, &mut state)
         };
         if r < 0 {
             return r;
@@ -506,22 +489,16 @@ impl IbusContext {
         if policy.bypass_ime {
             let taken: c_int = 0;
             // SAFETY: Replying with `"b"` matching `IC_VTABLE`.
-            return unsafe {
-                sd_bus_reply_method_return(m, c"b".as_ptr(), taken)
-            };
+            return unsafe { sd_bus_reply_method_return(m, c"b".as_ptr(), taken) };
         }
 
         let Some(portal) = this.portal.upgrade() else {
             // SAFETY: Replying with `"b"` matching `IC_VTABLE`.
-            return unsafe {
-                sd_bus_reply_method_return(m, c"b".as_ptr(), 0i32)
-            };
+            return unsafe { sd_bus_reply_method_return(m, c"b".as_ptr(), 0i32) };
         };
         let Some(ctx_rc) = portal.get_context(this.id) else {
             // SAFETY: Replying with `"b"` matching `IC_VTABLE`.
-            return unsafe {
-                sd_bus_reply_method_return(m, c"b".as_ptr(), 0i32)
-            };
+            return unsafe { sd_bus_reply_method_return(m, c"b".as_ptr(), 0i32) };
         };
         if !this.is_focused_in(&portal) {
             portal.focus_context(&ctx_rc);
@@ -658,16 +635,7 @@ impl IbusContext {
         }
         let (mut x, mut y, mut w, mut h) = (0i32, 0i32, 0i32, 0i32);
         // SAFETY: `m` has method signature `"iiii"` per `IC_VTABLE`.
-        let r = unsafe {
-            sd_bus_message_read(
-                m,
-                c"iiii".as_ptr(),
-                &mut x,
-                &mut y,
-                &mut w,
-                &mut h,
-            )
-        };
+        let r = unsafe { sd_bus_message_read(m, c"iiii".as_ptr(), &mut x, &mut y, &mut w, &mut h) };
         if r < 0 {
             return r;
         }
@@ -710,16 +678,7 @@ impl IbusContext {
         }
         let (mut x, mut y, mut w, mut h) = (0i32, 0i32, 0i32, 0i32);
         // SAFETY: `m` has method signature `"iiii"` per `IC_VTABLE`.
-        let r = unsafe {
-            sd_bus_message_read(
-                m,
-                c"iiii".as_ptr(),
-                &mut x,
-                &mut y,
-                &mut w,
-                &mut h,
-            )
-        };
+        let r = unsafe { sd_bus_message_read(m, c"iiii".as_ptr(), &mut x, &mut y, &mut w, &mut h) };
         if r < 0 {
             return r;
         }
@@ -766,14 +725,7 @@ impl IbusContext {
         }
         let (mut purpose, mut hints) = (0u32, 0u32);
         // SAFETY: `m` has method signature `"uu"` per `IC_VTABLE`.
-        let r = unsafe {
-            sd_bus_message_read(
-                m,
-                c"uu".as_ptr(),
-                &mut purpose,
-                &mut hints,
-            )
-        };
+        let r = unsafe { sd_bus_message_read(m, c"uu".as_ptr(), &mut purpose, &mut hints) };
         if r < 0 {
             return r;
         }
@@ -798,14 +750,7 @@ impl IbusContext {
         let parsed = unsafe { read_ibus_text_variant(m) };
         let (mut cursor_pos, mut anchor_pos) = (0u32, 0u32);
         // SAFETY: Reading trailing `"uu"` fields per `IC_VTABLE`.
-        let r = unsafe {
-            sd_bus_message_read(
-                m,
-                c"uu".as_ptr(),
-                &mut cursor_pos,
-                &mut anchor_pos,
-            )
-        };
+        let r = unsafe { sd_bus_message_read(m, c"uu".as_ptr(), &mut cursor_pos, &mut anchor_pos) };
         if r < 0 {
             return r;
         }
@@ -831,14 +776,7 @@ impl IbusContext {
         let mut name: *const c_char = ptr::null();
         let mut state: u32 = 0;
         // SAFETY: `m` has method signature `"su"` per `IC_VTABLE`.
-        let r = unsafe {
-            sd_bus_message_read(
-                m,
-                c"su".as_ptr(),
-                &mut name,
-                &mut state,
-            )
-        };
+        let r = unsafe { sd_bus_message_read(m, c"su".as_ptr(), &mut name, &mut state) };
         if r < 0 {
             return r;
         }
@@ -911,9 +849,7 @@ impl IbusContext {
             (st.purpose, st.hints)
         };
         // SAFETY: Appending `"(uu)"` matching `ContentType` property signature in `IC_VTABLE`.
-        unsafe {
-            sd_bus_message_append(reply, c"(uu)".as_ptr(), purpose, hints)
-        }
+        unsafe { sd_bus_message_append(reply, c"(uu)".as_ptr(), purpose, hints) }
     }
 
     unsafe extern "C" fn set_content_type_prop(
@@ -934,14 +870,7 @@ impl IbusContext {
         }
         let (mut purpose, mut hints) = (0u32, 0u32);
         // SAFETY: Reading `"(uu)"` matching `ContentType` property signature in `IC_VTABLE`.
-        let r = unsafe {
-            sd_bus_message_read(
-                val,
-                c"(uu)".as_ptr(),
-                &mut purpose,
-                &mut hints,
-            )
-        };
+        let r = unsafe { sd_bus_message_read(val, c"(uu)".as_ptr(), &mut purpose, &mut hints) };
         if r < 0 {
             return r;
         }
@@ -992,9 +921,7 @@ impl IbusContext {
         }
         let mut bval: c_int = 0;
         // SAFETY: Reading `"(b)"` matching `ClientCommitPreedit` property signature.
-        let r = unsafe {
-            sd_bus_message_read(val, c"(b)".as_ptr(), &mut bval)
-        };
+        let r = unsafe { sd_bus_message_read(val, c"(b)".as_ptr(), &mut bval) };
         if r < 0 {
             return r;
         }

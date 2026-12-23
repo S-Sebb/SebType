@@ -695,7 +695,8 @@ fn next_words_come_from_the_worker_once_a_letter_loads_the_model() {
     assert!(f.lists("much"), "{:?}", f.list());
 
     let readies = f.ready_count();
-    f.en().set_context("Thank you very much. See you ", "", false);
+    f.en()
+        .set_context("Thank you very much. See you ", "", false);
     assert!(f.ready(readies));
     assert!(!f.lists("much"));
 
@@ -726,7 +727,16 @@ fn model_a_words_score_ends_it_so_it_loses_to_the_longer_word_it_starts() {
     let _g = lock_lm();
     let mut model = EnglishLm::open(en_model_path(), 1, false, 0, 0).expect("open english.sblm");
     let lp = model
-        .score("I", "dont", &["don".into(), "don't".into()], false, None, false, None, None)
+        .score(
+            "I",
+            "dont",
+            &["don".into(), "don't".into()],
+            false,
+            None,
+            false,
+            None,
+            None,
+        )
         .expect("score");
     assert!(lp[0] < lp[1], "lp={lp:?}");
 }
@@ -737,10 +747,28 @@ fn model_text_reads_as_its_folded_form() {
     let mut model = EnglishLm::open(en_model_path(), 1, false, 0, 0).expect("open english.sblm");
     let mut same = |context: &str, plain: &str| {
         let a = model
-            .score(context, "dont", &["don't".into(), "dont".into()], false, None, false, None, None)
+            .score(
+                context,
+                "dont",
+                &["don't".into(), "dont".into()],
+                false,
+                None,
+                false,
+                None,
+                None,
+            )
             .expect("score a");
         let b = model
-            .score(plain, "dont", &["don't".into(), "dont".into()], false, None, false, None, None)
+            .score(
+                plain,
+                "dont",
+                &["don't".into(), "dont".into()],
+                false,
+                None,
+                false,
+                None,
+                None,
+            )
             .expect("score b");
         for i in 0..a.len() {
             assert!((a[i] - b[i]).abs() <= 0.02, "{context:?}: a={a:?} b={b:?}");
@@ -757,10 +785,28 @@ fn model_text_reads_as_its_folded_form() {
     same("Wait\u{2026} ", "Wait... ");
 
     let a = model
-        .score("I F\u{00c9}EL ", "ILL", &["I'LL".into(), "ILL".into()], true, None, false, None, None)
+        .score(
+            "I F\u{00c9}EL ",
+            "ILL",
+            &["I'LL".into(), "ILL".into()],
+            true,
+            None,
+            false,
+            None,
+            None,
+        )
         .expect("score accent caps");
     let b = model
-        .score("I FEEL ", "ILL", &["I'LL".into(), "ILL".into()], true, None, false, None, None)
+        .score(
+            "I FEEL ",
+            "ILL",
+            &["I'LL".into(), "ILL".into()],
+            true,
+            None,
+            false,
+            None,
+            None,
+        )
         .expect("score plain caps");
     for i in 0..a.len() {
         assert!((a[i] - b[i]).abs() <= 0.02, "a={a:?} b={b:?}");
@@ -780,7 +826,16 @@ fn model_text_reads_as_its_folded_form() {
         .expect("score emoji");
     assert_eq!(lp[0], f32::NEG_INFINITY);
     let lp_ref = model
-        .score("I", "dont", &["don't".into(), "dont".into()], false, None, false, None, None)
+        .score(
+            "I",
+            "dont",
+            &["don't".into(), "dont".into()],
+            false,
+            None,
+            false,
+            None,
+            None,
+        )
         .expect("score ref");
     assert!((lp[1] - lp_ref[0]).abs() <= 0.02);
 }
@@ -805,7 +860,16 @@ fn model_words_over_a_batch_score_as_in_smaller_calls() {
         .expect("batch score");
     for (k, (a, b)) in pairs.iter().enumerate() {
         let alone = model
-            .score("I said", "zq", &[(*a).into(), (*b).into(), "zq".into()], false, None, false, None, None)
+            .score(
+                "I said",
+                "zq",
+                &[(*a).into(), (*b).into(), "zq".into()],
+                false,
+                None,
+                false,
+                None,
+                None,
+            )
             .expect("alone score");
         assert!((lp[2 * k] - alone[0]).abs() <= 1.0, "{a}");
         assert!((lp[2 * k + 1] - alone[1]).abs() <= 1.0, "{b}");
@@ -829,8 +893,16 @@ fn model_next_words_are_whole_words_contractions_too() {
     assert!(!words.iter().any(|w| w.word == "i"));
 
     for w in model.next_words("I THINK ", 5).expect("caps") {
-        assert!(!w.word.bytes().any(|b| b.is_ascii_lowercase()), "{}", w.word);
-        assert!(w.word.len() > 1 || w.word == "I" || w.word == "A", "{}", w.word);
+        assert!(
+            !w.word.bytes().any(|b| b.is_ascii_lowercase()),
+            "{}",
+            w.word
+        );
+        assert!(
+            w.word.len() > 1 || w.word == "I" || w.word == "A",
+            "{}",
+            w.word
+        );
     }
 
     let has_small = |model: &mut EnglishLm, ctx: &str| {
@@ -855,30 +927,141 @@ fn model_next_words_are_whole_words_contractions_too() {
 #[test]
 fn decide_a_lone_letter_gets_only_its_capital_and_a_learned_word_stays() {
     let i = vec![LmCandidate::new("I", 1.0), LmCandidate::new("in", 1.0)];
-    assert_eq!(lm_decide("i", &i, false, &[-1.0, -20.0, -30.0], false, &[], 0.0, SCORED_CANDIDATES).committed, "I");
-    assert_eq!(lm_decide("i", &i, false, &[-20.0, -1.0, -30.0], false, &[], 0.0, SCORED_CANDIDATES).committed, "i");
+    assert_eq!(
+        lm_decide(
+            "i",
+            &i,
+            false,
+            &[-1.0, -20.0, -30.0],
+            false,
+            &[],
+            0.0,
+            SCORED_CANDIDATES
+        )
+        .committed,
+        "I"
+    );
+    assert_eq!(
+        lm_decide(
+            "i",
+            &i,
+            false,
+            &[-20.0, -1.0, -30.0],
+            false,
+            &[],
+            0.0,
+            SCORED_CANDIDATES
+        )
+        .committed,
+        "i"
+    );
 
-    let theyre = vec![LmCandidate::new("there", 0.3), LmCandidate::new("theyre", 1.0)];
-    assert_eq!(lm_decide("theyre", &theyre, true, &[-0.1, -13.0], false, &[], 0.0, SCORED_CANDIDATES).committed, "there");
-    assert_eq!(lm_decide("theyre", &theyre, true, &[-0.1, -13.0], true, &[], 0.0, SCORED_CANDIDATES).committed, "theyre");
+    let theyre = vec![
+        LmCandidate::new("there", 0.3),
+        LmCandidate::new("theyre", 1.0),
+    ];
+    assert_eq!(
+        lm_decide(
+            "theyre",
+            &theyre,
+            true,
+            &[-0.1, -13.0],
+            false,
+            &[],
+            0.0,
+            SCORED_CANDIDATES
+        )
+        .committed,
+        "there"
+    );
+    assert_eq!(
+        lm_decide(
+            "theyre",
+            &theyre,
+            true,
+            &[-0.1, -13.0],
+            true,
+            &[],
+            0.0,
+            SCORED_CANDIDATES
+        )
+        .committed,
+        "theyre"
+    );
 
     assert_eq!(
-        lm_decide("é", &[LmCandidate::new("we", 1.0)], false, &[-1.0, -30.0], false, &[], 0.0, SCORED_CANDIDATES).committed,
+        lm_decide(
+            "é",
+            &[LmCandidate::new("we", 1.0)],
+            false,
+            &[-1.0, -30.0],
+            false,
+            &[],
+            0.0,
+            SCORED_CANDIDATES
+        )
+        .committed,
         "é"
     );
 
     let eas = vec![LmCandidate::new("was", 1.0), LmCandidate::new("Ea's", 1.0)];
-    assert_eq!(lm_decide("eas", &eas, false, &[-1.0, -2.0, -30.0], false, &[], 0.0, SCORED_CANDIDATES).committed, "was");
+    assert_eq!(
+        lm_decide(
+            "eas",
+            &eas,
+            false,
+            &[-1.0, -2.0, -30.0],
+            false,
+            &[],
+            0.0,
+            SCORED_CANDIDATES
+        )
+        .committed,
+        "was"
+    );
 
     assert_eq!(
-        lm_decide("hm", &[LmCandidate::new("him", 1.0), LmCandidate::new("h'm", 1.0)], false, &[-3.0, -4.0, -14.0], false, &[], 0.0, SCORED_CANDIDATES).committed,
+        lm_decide(
+            "hm",
+            &[LmCandidate::new("him", 1.0), LmCandidate::new("h'm", 1.0)],
+            false,
+            &[-3.0, -4.0, -14.0],
+            false,
+            &[],
+            0.0,
+            SCORED_CANDIDATES
+        )
+        .committed,
         "him"
     );
 
     let id = vec![LmCandidate::new("ID", 1.0), LmCandidate::new("id", 1.0)];
-    assert_eq!(lm_decide("id", &id, true, &[-1.0, -4.0], false, &[], 0.0, SCORED_CANDIDATES).committed, "id");
     assert_eq!(
-        lm_decide("Id", &[LmCandidate::new("ID", 1.0), LmCandidate::new("Id", 1.0)], true, &[-1.0, -1.5], false, &[], 0.0, SCORED_CANDIDATES).committed,
+        lm_decide(
+            "id",
+            &id,
+            true,
+            &[-1.0, -4.0],
+            false,
+            &[],
+            0.0,
+            SCORED_CANDIDATES
+        )
+        .committed,
+        "id"
+    );
+    assert_eq!(
+        lm_decide(
+            "Id",
+            &[LmCandidate::new("ID", 1.0), LmCandidate::new("Id", 1.0)],
+            true,
+            &[-1.0, -1.5],
+            false,
+            &[],
+            0.0,
+            SCORED_CANDIDATES
+        )
+        .committed,
         "ID"
     );
 }
@@ -938,7 +1121,10 @@ fn model_a_long_context_predicts_as_its_window_alone_and_edits_earlier_text_agai
     let after = model.next_words(&edited, 5).expect("after");
     assert!(!same(&after, &before));
     let mut fresh2 = EnglishLm::open(en_model_path(), 1, false, 0, 0).expect("open fresh2");
-    assert!(same(&after, &fresh2.next_words(&edited, 5).expect("fresh2")));
+    assert!(same(
+        &after,
+        &fresh2.next_words(&edited, 5).expect("fresh2")
+    ));
 }
 
 #[test]
@@ -973,27 +1159,52 @@ fn picked_words_are_learned_kept_and_forgotten() {
 #[test]
 fn abbreviations_and_ellipses_are_not_sentence_starts_when_learning() {
     let mut f = EnglishFixture::new("abbrev_ellipses", false);
-    let learn_and_check = |f: &mut EnglishFixture, ctx: &str, picked: &str, lower: &str| -> String {
-        f.en().set_context(ctx, "", false);
-        f.type_str(picked);
-        let idx = f.index_of(picked).expect("picked in list");
-        f.en().select_at(idx as i32);
-        assert_eq!(f.en().take_commit(), format!("{picked} "));
-        f.en().set_context("using ", "", false);
-        f.type_str(lower);
-        f.type_str(" ");
-        f.en().take_commit()
-    };
+    let learn_and_check =
+        |f: &mut EnglishFixture, ctx: &str, picked: &str, lower: &str| -> String {
+            f.en().set_context(ctx, "", false);
+            f.type_str(picked);
+            let idx = f.index_of(picked).expect("picked in list");
+            f.en().select_at(idx as i32);
+            assert_eq!(f.en().take_commit(), format!("{picked} "));
+            f.en().set_context("using ", "", false);
+            f.type_str(lower);
+            f.type_str(" ");
+            f.en().take_commit()
+        };
 
-    assert_eq!(learn_and_check(&mut f, "I met Dr. ", "Zorblex", "zorblex"), "Zorblex ");
-    assert_eq!(learn_and_check(&mut f, "apples, etc. ", "Zorbley", "zorbley"), "Zorbley ");
-    assert_eq!(learn_and_check(&mut f, "use e.g. ", "Zorblez", "zorblez"), "Zorblez ");
-    assert_eq!(learn_and_check(&mut f, "wait... ", "Zorbleq", "zorbleq"), "Zorbleq ");
+    assert_eq!(
+        learn_and_check(&mut f, "I met Dr. ", "Zorblex", "zorblex"),
+        "Zorblex "
+    );
+    assert_eq!(
+        learn_and_check(&mut f, "apples, etc. ", "Zorbley", "zorbley"),
+        "Zorbley "
+    );
+    assert_eq!(
+        learn_and_check(&mut f, "use e.g. ", "Zorblez", "zorblez"),
+        "Zorblez "
+    );
+    assert_eq!(
+        learn_and_check(&mut f, "wait... ", "Zorbleq", "zorbleq"),
+        "Zorbleq "
+    );
 
-    assert_eq!(learn_and_check(&mut f, "I saw a cat. ", "Zorblew", "zorblew"), "zorblew ");
-    assert_eq!(learn_and_check(&mut f, "I heard pop. ", "Zorblev", "zorblev"), "zorblev ");
-    assert_eq!(learn_and_check(&mut f, "Done! ", "Zorbleu", "zorbleu"), "zorbleu ");
-    assert_eq!(learn_and_check(&mut f, "etc.\n", "Zorblet", "zorblet"), "zorblet ");
+    assert_eq!(
+        learn_and_check(&mut f, "I saw a cat. ", "Zorblew", "zorblew"),
+        "zorblew "
+    );
+    assert_eq!(
+        learn_and_check(&mut f, "I heard pop. ", "Zorblev", "zorblev"),
+        "zorblev "
+    );
+    assert_eq!(
+        learn_and_check(&mut f, "Done! ", "Zorbleu", "zorbleu"),
+        "zorbleu "
+    );
+    assert_eq!(
+        learn_and_check(&mut f, "etc.\n", "Zorblet", "zorblet"),
+        "zorblet "
+    );
 
     for _ in 0..4 {
         f.en().set_context("", "", false);
@@ -1832,7 +2043,8 @@ fn utf8_safe_context_slice_password_forget_hygiene_and_session_cache_shield() {
     assert!(f.ready(before_composed));
     let live_next_composed = f.list();
 
-    f.en().set_recent_context(Some(Arc::clone(&rc)), "app.notes");
+    f.en()
+        .set_recent_context(Some(Arc::clone(&rc)), "app.notes");
     let before_empty = f.ready_count();
     f.en().set_context("", "", false);
     assert!(f.ready(before_empty));
@@ -1877,7 +2089,8 @@ fn utf8_safe_context_slice_password_forget_hygiene_and_session_cache_shield() {
     f.en().clear();
 
     // Chinese-tagged entry ("Zorblix") MUST NOT appear as an English 1-commit completion.
-    f.en().set_recent_context(Some(Arc::clone(&rc)), "app.notes");
+    f.en()
+        .set_recent_context(Some(Arc::clone(&rc)), "app.notes");
     f.en().set_context("Try ", "", false);
     f.type_str("zorbl");
     let before_zh_tag = f.ready_count();
@@ -1920,7 +2133,8 @@ fn utf8_safe_context_slice_password_forget_hygiene_and_session_cache_shield() {
     }
 
     // Verify Kestrelix did NOT leak across apps or into validated persistent history.
-    f.en().set_recent_context(Some(Arc::clone(&rc)), "app.other");
+    f.en()
+        .set_recent_context(Some(Arc::clone(&rc)), "app.other");
     f.en().set_context("Try ", "", false);
     f.type_str("kestr");
     let before_other = f.ready_count();
@@ -1975,7 +2189,10 @@ fn en_decoder_context_boost_promotes_completions_and_typos_safely() {
     assert_eq!(form_boost[0].word, "form");
     assert!(form_boost[0].score > SCORE_SCALE);
     let find_score = |v: &[sebtype_english::DecoderWord], w: &str| {
-        v.iter().find(|d| d.word == w).map(|d| d.score).unwrap_or(-1)
+        v.iter()
+            .find(|d| d.word == w)
+            .map(|d| d.score)
+            .unwrap_or(-1)
     };
     let from_base_score = find_score(&form_base, "from");
     let from_boost_score = find_score(&form_boost, "from");
@@ -1983,7 +2200,13 @@ fn en_decoder_context_boost_promotes_completions_and_typos_safely() {
     assert!(from_boost_score > from_base_score);
 
     // Autocorrect safety on distant non-word.
-    let junk = [b'x' as u32, b'z' as u32, b'q' as u32, b'w' as u32, b't' as u32];
+    let junk = [
+        b'x' as u32,
+        b'z' as u32,
+        b'q' as u32,
+        b'w' as u32,
+        b't' as u32,
+    ];
     let jxs = [-1; 5];
     let jys = [-1; 5];
     let max_cb = |_: &str| 1.0f32;
@@ -2002,7 +2225,8 @@ fn en_decoder_context_boost_promotes_completions_and_typos_safely() {
 
     let rc = Arc::new(RecentContext::new(Arc::new(|| TimePoint::from_secs(9000))));
     rc.record_commit("app.enctx", &target_word, "", Lang::English);
-    f.en().set_recent_context(Some(Arc::clone(&rc)), "app.enctx");
+    f.en()
+        .set_recent_context(Some(Arc::clone(&rc)), "app.enctx");
     f.en().set_context("The ", "", false);
     let before_en = f.ready_count();
     f.type_str("sc");
@@ -2028,7 +2252,10 @@ fn context_widens_scored_pool_without_false_valid_word_autocorrect() {
     let many: Vec<LmCandidate> = (0..12)
         .map(|i| LmCandidate::new(format!("cand{i}"), 1.0 / (i + 1) as f32))
         .collect();
-    assert_eq!(lm_ranked_words("typed", &many, SCORED_CANDIDATES).len(), SCORED_CANDIDATES + 1);
+    assert_eq!(
+        lm_ranked_words("typed", &many, SCORED_CANDIDATES).len(),
+        SCORED_CANDIDATES + 1
+    );
     assert_eq!(
         lm_ranked_words("typed", &many, SCORED_CANDIDATES_WITH_CONTEXT).len(),
         SCORED_CANDIDATES_WITH_CONTEXT + 1
@@ -2049,9 +2276,15 @@ fn context_widens_scored_pool_without_false_valid_word_autocorrect() {
         let alone = lm_rank(&mut model, "", "cofee", &pool, false, false).expect("alone");
         assert!(!alone.strip.iter().any(|w| w == "coffee"));
 
-        let with_ctx =
-            lm_rank(&mut model, "I drank a hot cup of ", "cofee", &pool, false, false)
-                .expect("with_ctx");
+        let with_ctx = lm_rank(
+            &mut model,
+            "I drank a hot cup of ",
+            "cofee",
+            &pool,
+            false,
+            false,
+        )
+        .expect("with_ctx");
         assert!(!with_ctx.strip.is_empty());
         assert_eq!(with_ctx.strip[0], "coffee", "{:?}", with_ctx.strip);
         assert_eq!(with_ctx.committed, "coffee");
@@ -2525,7 +2758,10 @@ fn en_store_corruption_resilience_skew_guards_and_io_error_preservation() {
     assert!(!err_store.open(err_dir.str_path()));
     err_store.learn(&ctx, "newword", true, now, false);
     assert!(!err_store.save());
-    assert!(marker.exists(), "existing path must be preserved on non-NotFound read error");
+    assert!(
+        marker.exists(),
+        "existing path must be preserved on non-NotFound read error"
+    );
 
     let lock_err_dir = TempDir::new("store_lock_err");
     let mut lock_store = EnHistoryStore::new();
@@ -2536,9 +2772,15 @@ fn en_store_corruption_resilience_skew_guards_and_io_error_preservation() {
     let _ = fs::remove_file(&lock_path);
     fs::create_dir_all(&lock_path).expect("create dir at en_history.lock");
     lock_store.learn(&ctx, "blockedword", true, now, false);
-    assert!(!lock_store.save(), "save must refuse when lock acquisition fails");
+    assert!(
+        !lock_store.save(),
+        "save must refuse when lock acquisition fails"
+    );
     lock_store.forget();
-    assert!(!lock_store.forget_error().is_empty(), "forget must fail closed on lock error");
+    assert!(
+        !lock_store.forget_error().is_empty(),
+        "forget must fail closed on lock error"
+    );
     assert!(
         lock_err_dir.path().join("en_history.tsv").exists(),
         "forget must not delete en_history.tsv when lock acquisition fails"
@@ -2546,7 +2788,9 @@ fn en_store_corruption_resilience_skew_guards_and_io_error_preservation() {
 
     // 5. Legacy ver4 directory is preserved if reading its .header file fails with an I/O error.
     let legacy_err_dir = TempDir::new("legacy_header_io_err");
-    let legacy_sub = legacy_err_dir.path().join("UserHistoryDictionary.en_US.dict");
+    let legacy_sub = legacy_err_dir
+        .path()
+        .join("UserHistoryDictionary.en_US.dict");
     copy_dir_all(&en_legacy_history_path(), &legacy_sub);
     let mut header_file = None;
     for ent in fs::read_dir(&legacy_sub).expect("read legacy dir") {

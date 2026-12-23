@@ -278,7 +278,12 @@ fn parse_pooled_table(
     if !span_fits(pool_rel, string_pool_bytes as usize, sec.size) {
         return None;
     }
-    Some((entries_off, sec.offset + pool_rel, entry_count, string_pool_bytes))
+    Some((
+        entries_off,
+        sec.offset + pool_rel,
+        entry_count,
+        string_pool_bytes,
+    ))
 }
 
 pub(super) fn parse_mapped(base: &[u8]) -> Option<DictLayout> {

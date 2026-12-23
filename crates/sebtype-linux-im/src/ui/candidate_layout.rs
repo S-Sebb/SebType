@@ -1,9 +1,7 @@
 //! UTF-8 candidate popup and language pill layout and theme palettes
 //! (shared SebType Picnic and KDE Breeze visual geometry).
 
-use sebtype_core::{
-    pack_expanded_grid, ExpandedGridMetrics, ExpandedRow, EXPANDED_MAX_COLS,
-};
+use sebtype_core::{pack_expanded_grid, ExpandedGridMetrics, ExpandedRow, EXPANDED_MAX_COLS};
 
 const MARGIN: f32 = 12.0;
 const SPACING: f32 = 10.0;
@@ -233,12 +231,21 @@ impl CandidateLayout {
         let expanded_right_inset = (EXPANDED_RIGHT_INSET * s).round();
         let space = (HILITE_SPACING * s).round();
         let min_width = (MIN_WIDTH * s).round();
-        let shadow = if self.picnic { (PICNIC_SHADOW * s).round() } else { 0.0 };
-        let border = if self.picnic { (PICNIC_BORDER * s).round() } else { 1.0 };
+        let shadow = if self.picnic {
+            (PICNIC_SHADOW * s).round()
+        } else {
+            0.0
+        };
+        let border = if self.picnic {
+            (PICNIC_BORDER * s).round()
+        } else {
+            1.0
+        };
         let expanded_grid = self.expanded && !self.vertical;
         let initial_has_next = self.has_next;
-        let show_expand =
-            !self.vertical && !self.cells.is_empty() && (self.expanded || self.has_prev || initial_has_next);
+        let show_expand = !self.vertical
+            && !self.cells.is_empty()
+            && (self.expanded || self.has_prev || initial_has_next);
         let initial_arrows = self.has_prev || initial_has_next;
 
         let line = measure("‹›", 0.0, 0.0);
@@ -299,7 +306,13 @@ impl CandidateLayout {
                     comment_w: cw,
                     comment_h: ch,
                 });
-                expanded_item_widths.push(tw + if c.comment.is_empty() { 0.0 } else { space + cw });
+                expanded_item_widths.push(
+                    tw + if c.comment.is_empty() {
+                        0.0
+                    } else {
+                        space + cw
+                    },
+                );
                 expanded_item_heights.push(digit_h.max(th).max(ch));
             }
         }
@@ -343,7 +356,11 @@ impl CandidateLayout {
 
             let header_controls = initial_arrows || show_expand;
             let header_controls_w = (if initial_arrows { arrows_w } else { 0.0 })
-                + (if initial_arrows && show_expand { expand_gap } else { 0.0 })
+                + (if initial_arrows && show_expand {
+                    expand_gap
+                } else {
+                    0.0
+                })
                 + (if show_expand { expand_w } else { 0.0 });
 
             let mut y = margin;
@@ -369,7 +386,13 @@ impl CandidateLayout {
                     x = b.r;
                     top_h = top_h.max(b.b - b.t);
                 }
-                right = right.max(x + if header_controls { spacing + header_controls_w } else { 0.0 });
+                right = right.max(
+                    x + if header_controls {
+                        spacing + header_controls_w
+                    } else {
+                        0.0
+                    },
+                );
             }
             self.aux_box = UiBox::default();
             if !self.aux.is_empty() {
@@ -392,8 +415,9 @@ impl CandidateLayout {
                 );
             }
             let arrow_top = y;
-            let has_header =
-                !self.preedit.is_empty() || !self.aux.is_empty() || (header_controls && !self.cells.is_empty());
+            let has_header = !self.preedit.is_empty()
+                || !self.aux.is_empty()
+                || (header_controls && !self.cells.is_empty());
             if !self.preedit.is_empty() || !self.aux.is_empty() {
                 y = (if self.aux.is_empty() {
                     y + top_h
@@ -574,7 +598,8 @@ impl CandidateLayout {
             }
 
             if expanded_grid && divider_y > 0.0 {
-                self.divider_box = UiBox::new(margin, divider_y, self.width - margin, divider_y + 1.0);
+                self.divider_box =
+                    UiBox::new(margin, divider_y, self.width - margin, divider_y + 1.0);
             }
 
             self.card_height = y + margin;
@@ -636,11 +661,12 @@ impl CandidateLayout {
                 continue;
             }
 
-            let mut pig_top = if self.preedit.is_empty() && self.aux.is_empty() && !effective_controls {
-                top
-            } else {
-                margin
-            };
+            let mut pig_top =
+                if self.preedit.is_empty() && self.aux.is_empty() && !effective_controls {
+                    top
+                } else {
+                    margin
+                };
             pig_top = pig_top.min(self.card_height - border - pig_h).max(border);
             self.pig_box = UiBox::new(margin, pig_top, margin + pig_w, pig_top + pig_h);
             for b in &mut self.preedit_boxes {
@@ -1064,15 +1090,14 @@ pub fn kde_system_palette(colors: &KdeColors) -> Palette {
     } else {
         colors.decoration_focus
     };
-    let cand_hilite_text = if colors.has_selection_text
-        && contrast(colors.selection_text, cand_hilite_back) >= 4.5
-    {
-        colors.selection_text
-    } else if contrast(0xffffff, cand_hilite_back) >= contrast(0x000000, cand_hilite_back) {
-        0xffffff
-    } else {
-        0x000000
-    };
+    let cand_hilite_text =
+        if colors.has_selection_text && contrast(colors.selection_text, cand_hilite_back) >= 4.5 {
+            colors.selection_text
+        } else if contrast(0xffffff, cand_hilite_back) >= contrast(0x000000, cand_hilite_back) {
+            0xffffff
+        } else {
+            0x000000
+        };
     Palette {
         back: colors.window_back,
         text: colors.window_text,

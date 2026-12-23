@@ -59,9 +59,13 @@ pub fn run_opens(kind: &str, path: &Path) -> Result<String, String> {
 // textdiff (android/perf/textdiff.py)
 // ---------------------------------------------------------------------------
 
-pub fn run_textdiff(tapped: &str, field_path: &Path, filler_chars: usize) -> Result<(String, i32), String> {
-    let field_raw = fs::read_to_string(field_path)
-        .map_err(|e| format!("{}: {}", field_path.display(), e))?;
+pub fn run_textdiff(
+    tapped: &str,
+    field_path: &Path,
+    filler_chars: usize,
+) -> Result<(String, i32), String> {
+    let field_raw =
+        fs::read_to_string(field_path).map_err(|e| format!("{}: {}", field_path.display(), e))?;
     let field_norm = field_raw.replace("\r\n", "\n");
     let field = field_norm.trim_end_matches('\n');
     let mut filler = String::new();
@@ -87,7 +91,11 @@ pub fn run_textdiff(tapped: &str, field_path: &Path, filler_chars: usize) -> Res
     while let Some(op) = ops.pop_front() {
         let start_ctx = filler_len.max(op.i1.saturating_sub(12)).min(op.i1);
         let pos = op.i1 as isize - filler_len as isize + 1;
-        let at = format!("at {} after {}", pos, py_repr(&slice_str(&want, start_ctx, op.i1)));
+        let at = format!(
+            "at {} after {}",
+            pos,
+            py_repr(&slice_str(&want, start_ctx, op.i1))
+        );
 
         let is_swap = if let Some(nxt) = ops.front() {
             let pair_ok = (op.tag == OpcodeTag::Insert && nxt.tag == OpcodeTag::Delete)
@@ -119,10 +127,18 @@ pub fn run_textdiff(tapped: &str, field_path: &Path, filler_chars: usize) -> Res
         } else {
             match op.tag {
                 OpcodeTag::Delete => {
-                    diffs.push(format!("missing {} {}", py_repr(&slice_str(&want, op.i1, op.i2)), at));
+                    diffs.push(format!(
+                        "missing {} {}",
+                        py_repr(&slice_str(&want, op.i1, op.i2)),
+                        at
+                    ));
                 }
                 OpcodeTag::Insert => {
-                    diffs.push(format!("extra {} {}", py_repr(&slice_str(&got, op.j1, op.j2)), at));
+                    diffs.push(format!(
+                        "extra {} {}",
+                        py_repr(&slice_str(&got, op.j1, op.j2)),
+                        at
+                    ));
                 }
                 OpcodeTag::Replace => {
                     diffs.push(format!(
@@ -165,9 +181,19 @@ const REF_SETS: &[(&str, &str)] = &[
 ];
 
 enum RowSource {
-    FieldPct { phase: &'static str, p: usize, col: &'static str },
-    FieldLate { phase: &'static str },
-    Run { phase: &'static str, key: &'static str, scale: f64 },
+    FieldPct {
+        phase: &'static str,
+        p: usize,
+        col: &'static str,
+    },
+    FieldLate {
+        phase: &'static str,
+    },
+    Run {
+        phase: &'static str,
+        key: &'static str,
+        scale: f64,
+    },
 }
 
 struct RowSpec {
@@ -195,7 +221,11 @@ fn ref_rows() -> Vec<RowSpec> {
                     version: "1",
                     unit: "ms",
                     label: format!("{}: {}, p{}", label, text, p),
-                    source: RowSource::FieldPct { phase, p, col: column },
+                    source: RowSource::FieldPct {
+                        phase,
+                        p,
+                        col: column,
+                    },
                 });
             }
         }
@@ -217,7 +247,11 @@ fn ref_rows() -> Vec<RowSpec> {
                 version: "1",
                 unit: "ms",
                 label: format!("{}, p{}", label, p),
-                source: RowSource::Run { phase, key, scale: 1.0 },
+                source: RowSource::Run {
+                    phase,
+                    key,
+                    scale: 1.0,
+                },
             });
         }
     }
@@ -227,14 +261,22 @@ fn ref_rows() -> Vec<RowSpec> {
         ("ja", "pss_kb", "after 中 and then 日"),
         ("en", "pss_kb", "after EN, all three used"),
         ("fast", "pss_kb", "after fast EN, all three used"),
-        ("cold-open", "pss_idle_kb", "idle, fresh process after the cold opens"),
+        (
+            "cold-open",
+            "pss_idle_kb",
+            "idle, fresh process after the cold opens",
+        ),
     ] {
         rows.push(RowSpec {
             name: format!("pss-{}", phase),
             version: "1",
             unit: "MB",
             label: format!("Memory (PSS) {}", label),
-            source: RowSource::Run { phase, key, scale: 1024.0 },
+            source: RowSource::Run {
+                phase,
+                key,
+                scale: 1024.0,
+            },
         });
     }
     rows.push(RowSpec {
@@ -379,7 +421,9 @@ fn local_iso_date() -> String {
 
 pub fn run_reference(args: &[String]) -> Result<String, String> {
     if args.len() < 2 {
-        return Err("usage: sebtype-perf reference settings|stale|write|compare FILE ...".to_owned());
+        return Err(
+            "usage: sebtype-perf reference settings|stale|write|compare FILE ...".to_owned(),
+        );
     }
     let cmd = args[0].as_str();
     let path = Path::new(&args[1]);
@@ -439,7 +483,11 @@ pub fn run_reference(args: &[String]) -> Result<String, String> {
                 ("harness".to_owned(), harness.clone()),
                 (
                     "runs".to_owned(),
-                    format!("{} perf.sh --compare runs, RUNS={}", dirs.len(), runs_joined),
+                    format!(
+                        "{} perf.sh --compare runs, RUNS={}",
+                        dirs.len(),
+                        runs_joined
+                    ),
                 ),
             ];
             let depends = vec![
@@ -461,8 +509,15 @@ pub fn run_reference(args: &[String]) -> Result<String, String> {
                     label: spec.label.clone(),
                 });
             }
-            perf_reference::write(path, REF_COMMENT, &depends, &meta.setting, &measured, &out_rows)
-                .map_err(|e| e.to_string())?;
+            perf_reference::write(
+                path,
+                REF_COMMENT,
+                &depends,
+                &meta.setting,
+                &measured,
+                &out_rows,
+            )
+            .map_err(|e| e.to_string())?;
             Ok(String::new())
         }
         "compare" => {
@@ -485,15 +540,20 @@ pub fn run_reference(args: &[String]) -> Result<String, String> {
                         let _ = writeln!(
                             out,
                             "{}\t{}\t{:.1} {}\t{:.1} {}\t±{:.1} {}\t{}",
-                            spec.name, spec.label, s, spec.unit, r, spec.unit, noise, spec.unit, verdict
+                            spec.name,
+                            spec.label,
+                            s,
+                            spec.unit,
+                            r,
+                            spec.unit,
+                            noise,
+                            spec.unit,
+                            verdict
                         );
                     }
                     Err(_) => {
-                        let _ = writeln!(
-                            out,
-                            "{}\t{}\t–\t–\t–\tnot measured",
-                            spec.name, spec.label
-                        );
+                        let _ =
+                            writeln!(out, "{}\t{}\t–\t–\t–\tnot measured", spec.name, spec.label);
                     }
                 }
             }
@@ -641,7 +701,12 @@ pub fn run_table(work: &Path, results_path: &Path) -> Result<String, String> {
         Some("zh-deploy"),
         "the process's peak RSS (VmHWM): its first open sets 中文 up; RSS counts shared pages in full",
     );
-    row("Memory (PSS) after typing 中", mb(zh.get("pss_kb")), Some("zh"), "");
+    row(
+        "Memory (PSS) after typing 中",
+        mb(zh.get("pss_kb")),
+        Some("zh"),
+        "",
+    );
     row(
         "Memory (PSS) after typing 日",
         mb(ja.get("pss_kb")),
@@ -756,7 +821,11 @@ pub fn run_table(work: &Path, results_path: &Path) -> Result<String, String> {
         );
     }
 
-    for (name, ph) in [("EN", "en"), ("Fast typing", "fast"), ("Long field", "long")] {
+    for (name, ph) in [
+        ("EN", "en"),
+        ("Fast typing", "fast"),
+        ("Long field", "long"),
+    ] {
         let job_rows = csv_rows(ph, ".jobs");
         for (job, what) in [
             ("rank", "ranking of the letters typed"),
@@ -857,7 +926,12 @@ pub fn run_table(work: &Path, results_path: &Path) -> Result<String, String> {
     let z_skipped = zcnt("skipped");
     let z_wait_times: Vec<f64> = zh_spaces
         .iter()
-        .filter(|r| matches!(r.get("outcome").map(String::as_str), Some("waited" | "late")))
+        .filter(|r| {
+            matches!(
+                r.get("outcome").map(String::as_str),
+                Some("waited" | "late")
+            )
+        })
         .filter_map(|r| r.get("ms").and_then(|s| s.parse::<f64>().ok()))
         .collect();
     row(
@@ -877,7 +951,12 @@ pub fn run_table(work: &Path, results_path: &Path) -> Result<String, String> {
 
     for (name, d, ph, note) in [
         ("Fast typing", &fast, "fast", "100 ms per key"),
-        ("Long field", &long_, "long", "20,000 characters, 100 ms per key"),
+        (
+            "Long field",
+            &long_,
+            "long",
+            "20,000 characters, 100 ms per key",
+        ),
     ] {
         let jank: f64 = column(ph, "app_jank").into_iter().sum::<f64>() + 0.0;
         let frames: f64 = column(ph, "frames").into_iter().sum::<f64>() + 0.0;
@@ -987,7 +1066,10 @@ mod tests {
         let d = temp_dir("textdiff");
         let f = d.join("field.txt");
         fs::write(&f, "Hello world\n").unwrap();
-        assert_eq!(run_textdiff("hello world", &f, 0).unwrap(), ("ok\n".to_owned(), 0));
+        assert_eq!(
+            run_textdiff("hello world", &f, 0).unwrap(),
+            ("ok\n".to_owned(), 0)
+        );
 
         fs::write(&f, "helo world").unwrap();
         let (out, code) = run_textdiff("hello world", &f, 0).unwrap();
@@ -1003,11 +1085,17 @@ mod tests {
         fs::write(&f, "").unwrap();
         let (out, code) = run_textdiff("abc", &f, 1).unwrap();
         assert_eq!(code, 1);
-        assert!(out.contains("missing") && out.contains("after ''"), "got: {out}");
+        assert!(
+            out.contains("missing") && out.contains("after ''"),
+            "got: {out}"
+        );
 
         // CRLF line endings match Python universal newlines (no false extra '\r').
         fs::write(&f, "Hello\r\nworld\r\n").unwrap();
-        assert_eq!(run_textdiff("hello\nworld", &f, 0).unwrap(), ("ok\n".to_owned(), 0));
+        assert_eq!(
+            run_textdiff("hello\nworld", &f, 0).unwrap(),
+            ("ok\n".to_owned(), 0)
+        );
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -1019,7 +1107,12 @@ mod tests {
         let results = d.join("results.txt");
         fs::write(&results, "PASS fast: ok\nPASS long: ok\n").unwrap();
         let md = run_table(&work, &results).unwrap();
-        assert!(md.contains("| Fast typing: frames late because of the app (frame timeline) | 0 of 0 |"), "got:\n{md}");
+        assert!(
+            md.contains(
+                "| Fast typing: frames late because of the app (frame timeline) | 0 of 0 |"
+            ),
+            "got:\n{md}"
+        );
         assert!(!md.contains("-0 of -0"), "got:\n{md}");
         let _ = fs::remove_dir_all(&d);
     }
@@ -1031,11 +1124,8 @@ mod tests {
         if !real.is_file() {
             return;
         }
-        let settings = run_reference(&[
-            "settings".to_owned(),
-            real.to_string_lossy().into_owned(),
-        ])
-        .unwrap();
+        let settings =
+            run_reference(&["settings".to_owned(), real.to_string_lossy().into_owned()]).unwrap();
         assert!(settings.contains("IME_PKG=com.google.android.inputmethod.latin"));
         assert!(settings.contains("KEY_ROWS=124 177 232 286"));
 

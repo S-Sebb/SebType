@@ -118,8 +118,7 @@ impl Drop for OwnedBusCreds {
 pub(crate) unsafe fn append_empty_dict(m: *mut sd_bus_message) -> c_int {
     // SAFETY: Caller passes a valid open writable `sd_bus_message*`.
     unsafe {
-        let r =
-            sd_bus_message_open_container(m, b'a' as c_char, c"{sv}".as_ptr());
+        let r = sd_bus_message_open_container(m, b'a' as c_char, c"{sv}".as_ptr());
         if r < 0 {
             return r;
         }
@@ -134,19 +133,11 @@ pub(crate) unsafe fn append_ibus_attribute_variant(
 ) -> c_int {
     // SAFETY: Caller passes a valid writable `sd_bus_message*`; all type strings are NUL-terminated.
     unsafe {
-        let mut r = sd_bus_message_open_container(
-            m,
-            b'v' as c_char,
-            c"(sa{sv}uuuu)".as_ptr(),
-        );
+        let mut r = sd_bus_message_open_container(m, b'v' as c_char, c"(sa{sv}uuuu)".as_ptr());
         if r < 0 {
             return r;
         }
-        r = sd_bus_message_open_container(
-            m,
-            b'r' as c_char,
-            c"sa{sv}uuuu".as_ptr(),
-        );
+        r = sd_bus_message_open_container(m, b'r' as c_char, c"sa{sv}uuuu".as_ptr());
         if r < 0 {
             return r;
         }
@@ -189,27 +180,15 @@ pub(crate) unsafe fn append_ibus_text_variant(
 ) -> c_int {
     // SAFETY: Caller passes a valid writable `sd_bus_message*`; all C strings are NUL-terminated.
     unsafe {
-        let mut r = sd_bus_message_open_container(
-            m,
-            b'v' as c_char,
-            c"(sa{sv}sv)".as_ptr(),
-        );
+        let mut r = sd_bus_message_open_container(m, b'v' as c_char, c"(sa{sv}sv)".as_ptr());
         if r < 0 {
             return r;
         }
-        r = sd_bus_message_open_container(
-            m,
-            b'r' as c_char,
-            c"sa{sv}sv".as_ptr(),
-        );
+        r = sd_bus_message_open_container(m, b'r' as c_char, c"sa{sv}sv".as_ptr());
         if r < 0 {
             return r;
         }
-        r = sd_bus_message_append_basic(
-            m,
-            b's' as c_char,
-            c"IBusText".as_ptr() as *const c_void,
-        );
+        r = sd_bus_message_append_basic(m, b's' as c_char, c"IBusText".as_ptr() as *const c_void);
         if r < 0 {
             return r;
         }
@@ -223,19 +202,11 @@ pub(crate) unsafe fn append_ibus_text_variant(
             return r;
         }
 
-        r = sd_bus_message_open_container(
-            m,
-            b'v' as c_char,
-            c"(sa{sv}av)".as_ptr(),
-        );
+        r = sd_bus_message_open_container(m, b'v' as c_char, c"(sa{sv}av)".as_ptr());
         if r < 0 {
             return r;
         }
-        r = sd_bus_message_open_container(
-            m,
-            b'r' as c_char,
-            c"sa{sv}av".as_ptr(),
-        );
+        r = sd_bus_message_open_container(m, b'r' as c_char, c"sa{sv}av".as_ptr());
         if r < 0 {
             return r;
         }
@@ -289,19 +260,11 @@ pub(crate) unsafe fn append_ibus_lookup_table_variant(
 ) -> c_int {
     // SAFETY: Caller passes a valid writable `sd_bus_message*`; all type strings are NUL-terminated.
     unsafe {
-        let mut r = sd_bus_message_open_container(
-            m,
-            b'v' as c_char,
-            c"(sa{sv}uubbiavav)".as_ptr(),
-        );
+        let mut r = sd_bus_message_open_container(m, b'v' as c_char, c"(sa{sv}uubbiavav)".as_ptr());
         if r < 0 {
             return r;
         }
-        r = sd_bus_message_open_container(
-            m,
-            b'r' as c_char,
-            c"sa{sv}uubbiavav".as_ptr(),
-        );
+        r = sd_bus_message_open_container(m, b'r' as c_char, c"sa{sv}uubbiavav".as_ptr());
         if r < 0 {
             return r;
         }

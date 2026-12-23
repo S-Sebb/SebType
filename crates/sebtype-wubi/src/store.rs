@@ -721,10 +721,7 @@ impl WubiStore {
             .unwrap_or(0);
 
         let key = (code.to_owned(), simplified_text.to_owned());
-        let prev_last = self
-            .own
-            .get(&key)
-            .map_or(0, |e| e.last_time.min(max_stamp));
+        let prev_last = self.own.get(&key).map_or(0, |e| e.last_time.min(max_stamp));
         let mut stamp = now.max(prev_last.saturating_add(1)).max(max_accepted_time);
         if self.forgotten.here > 0
             && self.forgotten.here < max_stamp
@@ -819,7 +816,11 @@ impl WubiStore {
 
         if !self.user_dir.is_empty() {
             let dir = PathBuf::from(&self.user_dir);
-            for name in ["wb86_learned.tsv", "wb86_learned.tsv.tmp", "wb86_learned.wal"] {
+            for name in [
+                "wb86_learned.tsv",
+                "wb86_learned.tsv.tmp",
+                "wb86_learned.wal",
+            ] {
                 let p = dir.join(name);
                 if let Err(err) = fs::remove_file(&p) {
                     if err.kind() != std::io::ErrorKind::NotFound && self.forget_error.is_empty() {

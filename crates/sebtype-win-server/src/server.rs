@@ -287,12 +287,8 @@ fn ensure_japanese_migrated() {
 
 fn ensure_rime_migrated() -> bool {
     let conf = settings_path();
-    let r = rime_migrate::migrate_from_rime(
-        &legacy_rime_dir(),
-        &chinese_user_dir(),
-        Some(&conf),
-        0,
-    );
+    let r =
+        rime_migrate::migrate_from_rime(&legacy_rime_dir(), &chinese_user_dir(), Some(&conf), 0);
     if !r.ran {
         return true;
     }
@@ -406,7 +402,11 @@ fn lm_threads() -> usize {
     let cpus = thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
-    if cpus >= 4 { 2 } else { 1 }
+    if cpus >= 4 {
+        2
+    } else {
+        1
+    }
 }
 
 fn make_engine(lang: Lang, shared: &SharedConfig) -> Option<Box<dyn Engine>> {
@@ -433,8 +433,10 @@ fn make_engine(lang: Lang, shared: &SharedConfig) -> Option<Box<dyn Engine>> {
             }
             let lm_score = if !model.is_empty() {
                 let lm = WubiLm::new(model.clone(), threads);
-                Some(Box::new(move |ctx: &str, texts: &[String]| lm.score(ctx, texts))
-                    as sebtype_wubi::LmScorer)
+                Some(
+                    Box::new(move |ctx: &str, texts: &[String]| lm.score(ctx, texts))
+                        as sebtype_wubi::LmScorer,
+                )
             } else {
                 None
             };
@@ -724,7 +726,8 @@ fn is_taskbar_window(hwnd: HWND) -> bool {
         return false;
     }
     // SAFETY: `OpenProcess` returns a process handle wrapped in `OwnedHandle` so it always closes.
-    let Some(proc) = (unsafe { OwnedHandle::from_raw(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)) })
+    let Some(proc) =
+        (unsafe { OwnedHandle::from_raw(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)) })
     else {
         return false;
     };
@@ -933,12 +936,7 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
                 return r;
             }
             st.core.focus_out();
-            if clear_client_scope_on_focus_out(
-                &mut st.core,
-                auth_pid,
-                st.focused_scope_pid,
-                true,
-            ) {
+            if clear_client_scope_on_focus_out(&mut st.core, auth_pid, st.focused_scope_pid, true) {
                 st.focused_scope_pid = 0;
             }
         }
@@ -1547,11 +1545,7 @@ pub fn main_entry() -> i32 {
         Err(err) => return failed(4, "the server didn't take the request", err),
     };
     if q.op == Op::Forget && !r.forgets {
-        return failed(
-            7,
-            "the server can't forget (one before #375 still runs)",
-            0,
-        );
+        return failed(7, "the server can't forget (one before #375 still runs)", 0);
     }
     if q.op == Op::Settings {
         return if r.settings {
@@ -1573,7 +1567,11 @@ pub fn main_entry() -> i32 {
         String::new()
     };
     let busy_start = Instant::now();
-    while if q.op == Op::Forget { r.lang_busy } else { r.busy } {
+    while if q.op == Op::Forget {
+        r.lang_busy
+    } else {
+        r.busy
+    } {
         if busy_start.elapsed() > Duration::from_secs(300) {
             return failed(5, "still busy after 5 minutes", 0);
         }

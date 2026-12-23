@@ -903,17 +903,10 @@ mod tests {
                 .collect()
         };
         let all = ["en".to_string(), "zh".to_string(), "ja".to_string()];
-        let ready = list(&[
-            ("en-US", EN_TIP),
-            ("zh-Hans-CN", ZH_TIP),
-            ("ja", JA_TIP),
-        ]);
+        let ready = list(&[("en-US", EN_TIP), ("zh-Hans-CN", ZH_TIP), ("ja", JA_TIP)]);
         assert_eq!(with_text_service(&ready, &all), None);
         assert_eq!(
-            with_text_service(
-                &list(&[("en-US", US_TIP), ("zh-Hans-CN", ms_pinyin)]),
-                &all,
-            ),
+            with_text_service(&list(&[("en-US", US_TIP), ("zh-Hans-CN", ms_pinyin)]), &all,),
             Some(list(&[
                 ("en-US", EN_TIP),
                 ("zh-Hans-CN", &format!("{ZH_TIP},{ms_pinyin}")),
@@ -1074,7 +1067,9 @@ mod tests {
         );
         let length: usize = args.iter().map(|a| a.len() + 3).sum();
         assert!(length < 1000, "{length}");
-        assert!(args.windows(2).any(|w| w[0] == "-OwnerPid" && w[1] == "1234"));
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "-OwnerPid" && w[1] == "1234"));
     }
 
     #[test]

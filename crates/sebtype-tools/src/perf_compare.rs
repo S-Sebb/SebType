@@ -270,7 +270,11 @@ pub fn perf_compare_to_writer(
             .iter()
             .map(|d| spec.extractor.eval(d))
             .collect::<Result<Vec<_>, _>>()?;
-        let cost: Vec<f64> = with_.iter().zip(without.iter()).map(|(a, b)| a - b).collect();
+        let cost: Vec<f64> = with_
+            .iter()
+            .zip(without.iter())
+            .map(|(a, b)| a - b)
+            .collect();
         let m = perf_reference::median(&cost);
         let mut noise = perf_reference::max_f64(&cost) - perf_reference::min_f64(&cost);
         new_rows.push(vec![

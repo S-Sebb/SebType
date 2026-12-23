@@ -80,7 +80,11 @@ pub const PANGO_ELLIPSIZE_END: c_int = 3;
 extern "C" {
     // cairo
     pub fn cairo_format_stride_for_width(format: c_int, width: c_int) -> c_int;
-    pub fn cairo_image_surface_create(format: c_int, width: c_int, height: c_int) -> *mut cairo_surface_t;
+    pub fn cairo_image_surface_create(
+        format: c_int,
+        width: c_int,
+        height: c_int,
+    ) -> *mut cairo_surface_t;
     pub fn cairo_image_surface_create_for_data(
         data: *mut u8,
         format: c_int,
@@ -92,7 +96,10 @@ extern "C" {
     pub fn cairo_image_surface_get_width(surface: *mut cairo_surface_t) -> c_int;
     pub fn cairo_image_surface_get_height(surface: *mut cairo_surface_t) -> c_int;
     pub fn cairo_surface_status(surface: *mut cairo_surface_t) -> c_int;
-    pub fn cairo_surface_write_to_png(surface: *mut cairo_surface_t, filename: *const c_char) -> c_int;
+    pub fn cairo_surface_write_to_png(
+        surface: *mut cairo_surface_t,
+        filename: *const c_char,
+    ) -> c_int;
     pub fn cairo_surface_flush(surface: *mut cairo_surface_t);
     pub fn cairo_surface_destroy(surface: *mut cairo_surface_t);
 
@@ -105,7 +112,12 @@ extern "C" {
     pub fn cairo_set_antialias(cr: *mut cairo_t, antialias: c_int);
     pub fn cairo_set_operator(cr: *mut cairo_t, op: c_int);
     pub fn cairo_set_source_rgba(cr: *mut cairo_t, r: f64, g: f64, b: f64, a: f64);
-    pub fn cairo_set_source_surface(cr: *mut cairo_t, surface: *mut cairo_surface_t, x: f64, y: f64);
+    pub fn cairo_set_source_surface(
+        cr: *mut cairo_t,
+        surface: *mut cairo_surface_t,
+        x: f64,
+        y: f64,
+    );
     pub fn cairo_get_source(cr: *mut cairo_t) -> *mut cairo_pattern_t;
     pub fn cairo_pattern_set_filter(pattern: *mut cairo_pattern_t, filter: c_int);
     pub fn cairo_set_line_width(cr: *mut cairo_t, width: f64);

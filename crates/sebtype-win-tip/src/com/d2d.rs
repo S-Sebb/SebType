@@ -184,7 +184,7 @@ pub struct ID2D1RenderTargetVtbl {
         *mut *mut ID2D1Bitmap,
     ) -> HRESULT, // 5
     pub CreateSharedBitmap: usize, // 6
-    pub CreateBitmapBrush: usize,  // 7
+    pub CreateBitmapBrush: usize, // 7
     pub CreateSolidColorBrush: unsafe extern "system" fn(
         *mut c_void,
         *const D2D1ColorF,
@@ -192,11 +192,11 @@ pub struct ID2D1RenderTargetVtbl {
         *mut *mut ID2D1SolidColorBrush,
     ) -> HRESULT, // 8
     pub CreateGradientStopCollection: usize, // 9
-    pub CreateLinearGradientBrush: usize,    // 10
-    pub CreateRadialGradientBrush: usize,    // 11
+    pub CreateLinearGradientBrush: usize, // 10
+    pub CreateRadialGradientBrush: usize, // 11
     pub CreateCompatibleRenderTarget: usize, // 12
-    pub CreateLayer: usize,                  // 13
-    pub CreateMesh: usize,                   // 14
+    pub CreateLayer: usize,  // 13
+    pub CreateMesh: usize,   // 14
     // 15..29 Draw/Fill
     pub DrawLine: unsafe extern "system" fn(
         *mut c_void,
@@ -231,7 +231,7 @@ pub struct ID2D1RenderTargetVtbl {
         i32,
         *const D2D1RectF,
     ), // 26
-    pub DrawText: usize, // 27
+    pub DrawText: usize,      // 27
     pub DrawTextLayout: unsafe extern "system" fn(
         *mut c_void,
         D2D1Point2F,
@@ -239,35 +239,35 @@ pub struct ID2D1RenderTargetVtbl {
         *mut c_void,
         u32,
     ), // 28
-    pub DrawGlyphRun: usize, // 29
+    pub DrawGlyphRun: usize,  // 29
     // 30..48 State/BeginDraw/EndDraw
-    pub SetTransform: usize,         // 30
-    pub GetTransform: usize,         // 31
-    pub SetAntialiasMode: usize,     // 32
-    pub GetAntialiasMode: usize,     // 33
-    pub SetTextAntialiasMode: usize, // 34
-    pub GetTextAntialiasMode: usize, // 35
+    pub SetTransform: usize,           // 30
+    pub GetTransform: usize,           // 31
+    pub SetAntialiasMode: usize,       // 32
+    pub GetAntialiasMode: usize,       // 33
+    pub SetTextAntialiasMode: usize,   // 34
+    pub GetTextAntialiasMode: usize,   // 35
     pub SetTextRenderingParams: usize, // 36
     pub GetTextRenderingParams: usize, // 37
-    pub SetTags: usize,              // 38
-    pub GetTags: usize,              // 39
-    pub PushLayer: usize,            // 40
-    pub PopLayer: usize,             // 41
-    pub Flush: usize,                // 42
-    pub SaveDrawingState: usize,     // 43
-    pub RestoreDrawingState: usize,  // 44
-    pub PushAxisAlignedClip: usize,  // 45
-    pub PopAxisAlignedClip: usize,   // 46
+    pub SetTags: usize,                // 38
+    pub GetTags: usize,                // 39
+    pub PushLayer: usize,              // 40
+    pub PopLayer: usize,               // 41
+    pub Flush: usize,                  // 42
+    pub SaveDrawingState: usize,       // 43
+    pub RestoreDrawingState: usize,    // 44
+    pub PushAxisAlignedClip: usize,    // 45
+    pub PopAxisAlignedClip: usize,     // 46
     pub Clear: unsafe extern "system" fn(*mut c_void, *const D2D1ColorF), // 47
     pub BeginDraw: unsafe extern "system" fn(*mut c_void), // 48
     pub EndDraw: unsafe extern "system" fn(*mut c_void, *mut u64, *mut u64) -> HRESULT, // 49
-    pub GetPixelFormat: usize,       // 50
-    pub SetDpi: usize,               // 51
-    pub GetDpi: usize,               // 52
-    pub GetSize: usize,              // 53
-    pub GetPixelSize: usize,         // 54
-    pub GetMaximumBitmapSize: usize, // 55
-    pub IsSupported: usize,          // 56
+    pub GetPixelFormat: usize,         // 50
+    pub SetDpi: usize,                 // 51
+    pub GetDpi: usize,                 // 52
+    pub GetSize: usize,                // 53
+    pub GetPixelSize: usize,           // 54
+    pub GetMaximumBitmapSize: usize,   // 55
+    pub IsSupported: usize,            // 56
 }
 
 #[repr(C)]
@@ -463,18 +463,18 @@ pub struct ID2D1Bitmap {
 #[repr(C)]
 pub struct IDWriteFactoryVtbl {
     pub base: IUnknownVtbl,
-    pub GetSystemFontCollection: usize,          // 3
-    pub CreateCustomFontCollection: usize,       // 4
-    pub RegisterFontCollectionLoader: usize,     // 5
-    pub UnregisterFontCollectionLoader: usize,   // 6
-    pub CreateFontFileReference: usize,          // 7
-    pub CreateCustomFontFileReference: usize,    // 8
-    pub CreateFontFace: usize,                   // 9
-    pub CreateRenderingParams: usize,            // 10
-    pub CreateMonitorRenderingParams: usize,     // 11
-    pub CreateCustomRenderingParams: usize,      // 12
-    pub RegisterFontFileLoader: usize,           // 13
-    pub UnregisterFontFileLoader: usize,         // 14
+    pub GetSystemFontCollection: usize,        // 3
+    pub CreateCustomFontCollection: usize,     // 4
+    pub RegisterFontCollectionLoader: usize,   // 5
+    pub UnregisterFontCollectionLoader: usize, // 6
+    pub CreateFontFileReference: usize,        // 7
+    pub CreateCustomFontFileReference: usize,  // 8
+    pub CreateFontFace: usize,                 // 9
+    pub CreateRenderingParams: usize,          // 10
+    pub CreateMonitorRenderingParams: usize,   // 11
+    pub CreateCustomRenderingParams: usize,    // 12
+    pub RegisterFontFileLoader: usize,         // 13
+    pub UnregisterFontFileLoader: usize,       // 14
     pub CreateTextFormat: unsafe extern "system" fn(
         *mut c_void,
         *const u16,
@@ -486,8 +486,8 @@ pub struct IDWriteFactoryVtbl {
         *const u16,
         *mut *mut IDWriteTextFormat,
     ) -> HRESULT, // 15
-    pub CreateTypography: usize,                 // 16
-    pub GetGdiInterop: usize,                    // 17
+    pub CreateTypography: usize,               // 16
+    pub GetGdiInterop: usize,                  // 17
     pub CreateTextLayout: unsafe extern "system" fn(
         *mut c_void,
         *const u16,
@@ -497,12 +497,9 @@ pub struct IDWriteFactoryVtbl {
         f32,
         *mut *mut IDWriteTextLayout,
     ) -> HRESULT, // 18
-    pub CreateGdiCompatibleTextLayout: usize,    // 19
-    pub CreateEllipsisTrimmingSign: unsafe extern "system" fn(
-        *mut c_void,
-        *mut IDWriteTextFormat,
-        *mut *mut c_void,
-    ) -> HRESULT, // 20
+    pub CreateGdiCompatibleTextLayout: usize,  // 19
+    pub CreateEllipsisTrimmingSign:
+        unsafe extern "system" fn(*mut c_void, *mut IDWriteTextFormat, *mut *mut c_void) -> HRESULT, // 20
 }
 
 #[repr(C)]
@@ -568,32 +565,32 @@ impl IDWriteFactory {
 #[repr(C)]
 pub struct IDWriteTextFormatVtbl {
     pub base: IUnknownVtbl,
-    pub SetTextAlignment: usize,            // 3
-    pub SetParagraphAlignment: usize,       // 4
+    pub SetTextAlignment: usize,      // 3
+    pub SetParagraphAlignment: usize, // 4
     pub SetWordWrapping: unsafe extern "system" fn(*mut c_void, i32) -> HRESULT, // 5
-    pub SetReadingDirection: usize,         // 6
-    pub SetFlowDirection: usize,            // 7
-    pub SetIncrementalTabStop: usize,       // 8
+    pub SetReadingDirection: usize,   // 6
+    pub SetFlowDirection: usize,      // 7
+    pub SetIncrementalTabStop: usize, // 8
     pub SetTrimming:
         unsafe extern "system" fn(*mut c_void, *const DWriteTrimming, *mut c_void) -> HRESULT, // 9
-    pub SetLineSpacing: usize,              // 10
-    pub GetTextAlignment: usize,            // 11
-    pub GetParagraphAlignment: usize,       // 12
-    pub GetWordWrapping: usize,             // 13
-    pub GetReadingDirection: usize,         // 14
-    pub GetFlowDirection: usize,            // 15
-    pub GetIncrementalTabStop: usize,       // 16
-    pub GetTrimming: usize,                 // 17
-    pub GetLineSpacing: usize,              // 18
-    pub GetFontCollection: usize,           // 19
-    pub GetFontFamilyNameLength: usize,     // 20
-    pub GetFontFamilyName: usize,           // 21
-    pub GetFontWeight: usize,               // 22
-    pub GetFontStyle: usize,                // 23
-    pub GetFontStretch: usize,              // 24
-    pub GetFontSize: usize,                 // 25
-    pub GetLocaleNameLength: usize,         // 26
-    pub GetLocaleName: usize,               // 27
+    pub SetLineSpacing: usize,        // 10
+    pub GetTextAlignment: usize,      // 11
+    pub GetParagraphAlignment: usize, // 12
+    pub GetWordWrapping: usize,       // 13
+    pub GetReadingDirection: usize,   // 14
+    pub GetFlowDirection: usize,      // 15
+    pub GetIncrementalTabStop: usize, // 16
+    pub GetTrimming: usize,           // 17
+    pub GetLineSpacing: usize,        // 18
+    pub GetFontCollection: usize,     // 19
+    pub GetFontFamilyNameLength: usize, // 20
+    pub GetFontFamilyName: usize,     // 21
+    pub GetFontWeight: usize,         // 22
+    pub GetFontStyle: usize,          // 23
+    pub GetFontStretch: usize,        // 24
+    pub GetFontSize: usize,           // 25
+    pub GetLocaleNameLength: usize,   // 26
+    pub GetLocaleName: usize,         // 27
 }
 
 #[repr(C)]
@@ -611,47 +608,42 @@ impl IDWriteTextFormat {
 pub struct IDWriteTextLayoutVtbl {
     pub base: IDWriteTextFormatVtbl,
     // 28..58 (31 methods before GetMetrics)
-    pub SetMaxWidth: usize,            // 28
-    pub SetMaxHeight: usize,           // 29
-    pub SetFontCollection: usize,      // 30
-    pub SetFontFamilyName: usize,      // 31
-    pub SetFontWeight: usize,          // 32
-    pub SetFontStyle: usize,           // 33
-    pub SetFontStretch: usize,         // 34
-    pub SetFontSize: usize,            // 35
-    pub SetUnderline: usize,           // 36
-    pub SetStrikethrough: usize,       // 37
-    pub SetDrawingEffect: usize,       // 38
-    pub SetInlineObject: usize,        // 39
-    pub SetTypography: usize,          // 40
-    pub SetLocaleName: usize,          // 41
-    pub GetMaxWidth: usize,            // 42
-    pub GetMaxHeight: usize,           // 43
-    pub GetFontCollection: usize,      // 44
+    pub SetMaxWidth: usize,             // 28
+    pub SetMaxHeight: usize,            // 29
+    pub SetFontCollection: usize,       // 30
+    pub SetFontFamilyName: usize,       // 31
+    pub SetFontWeight: usize,           // 32
+    pub SetFontStyle: usize,            // 33
+    pub SetFontStretch: usize,          // 34
+    pub SetFontSize: usize,             // 35
+    pub SetUnderline: usize,            // 36
+    pub SetStrikethrough: usize,        // 37
+    pub SetDrawingEffect: usize,        // 38
+    pub SetInlineObject: usize,         // 39
+    pub SetTypography: usize,           // 40
+    pub SetLocaleName: usize,           // 41
+    pub GetMaxWidth: usize,             // 42
+    pub GetMaxHeight: usize,            // 43
+    pub GetFontCollection: usize,       // 44
     pub GetFontFamilyNameLength: usize, // 45
-    pub GetFontFamilyName: usize,      // 46
-    pub GetFontWeight: usize,          // 47
-    pub GetFontStyle: usize,           // 48
-    pub GetFontStretch: usize,         // 49
-    pub GetFontSize: usize,            // 50
-    pub GetUnderline: usize,           // 51
-    pub GetStrikethrough: usize,       // 52
-    pub GetDrawingEffect: usize,       // 53
-    pub GetInlineObject: usize,        // 54
-    pub GetTypography: usize,          // 55
-    pub GetLocaleNameLength: usize,    // 56
-    pub GetLocaleName: usize,          // 57
-    pub Draw: usize,                   // 58
-    pub GetLineMetrics: usize,         // 59
-    pub GetMetrics:
-        unsafe extern "system" fn(*mut c_void, *mut DWriteTextMetrics) -> HRESULT, // 60
-    pub GetOverhangMetrics: usize,     // 61
-    pub GetClusterMetrics: unsafe extern "system" fn(
-        *mut c_void,
-        *mut DWriteClusterMetrics,
-        u32,
-        *mut u32,
-    ) -> HRESULT, // 62
+    pub GetFontFamilyName: usize,       // 46
+    pub GetFontWeight: usize,           // 47
+    pub GetFontStyle: usize,            // 48
+    pub GetFontStretch: usize,          // 49
+    pub GetFontSize: usize,             // 50
+    pub GetUnderline: usize,            // 51
+    pub GetStrikethrough: usize,        // 52
+    pub GetDrawingEffect: usize,        // 53
+    pub GetInlineObject: usize,         // 54
+    pub GetTypography: usize,           // 55
+    pub GetLocaleNameLength: usize,     // 56
+    pub GetLocaleName: usize,           // 57
+    pub Draw: usize,                    // 58
+    pub GetLineMetrics: usize,          // 59
+    pub GetMetrics: unsafe extern "system" fn(*mut c_void, *mut DWriteTextMetrics) -> HRESULT, // 60
+    pub GetOverhangMetrics: usize,      // 61
+    pub GetClusterMetrics:
+        unsafe extern "system" fn(*mut c_void, *mut DWriteClusterMetrics, u32, *mut u32) -> HRESULT, // 62
 }
 
 const _: () = assert!(
@@ -708,10 +700,10 @@ pub struct IWICImagingFactoryVtbl {
         *mut *mut IWICBitmapDecoder,
     ) -> HRESULT, // 4
     pub CreateDecoderFromFileHandle: usize, // 5
-    pub CreateComponentInfo: usize,         // 6
-    pub CreateDecoder: usize,               // 7
-    pub CreateEncoder: usize,               // 8
-    pub CreatePalette: usize,               // 9
+    pub CreateComponentInfo: usize,       // 6
+    pub CreateDecoder: usize,             // 7
+    pub CreateEncoder: usize,             // 8
+    pub CreatePalette: usize,             // 9
     pub CreateFormatConverter:
         unsafe extern "system" fn(*mut c_void, *mut *mut IWICFormatConverter) -> HRESULT, // 10
 }

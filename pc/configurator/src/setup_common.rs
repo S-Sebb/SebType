@@ -416,7 +416,10 @@ fn parse_env_prefix(tokens: &[(usize, usize, &str)]) -> (bool, usize) {
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn is_shell_delim(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | b';' | b'&' | b'|' | b'(' | b')' | b'\'' | b'"')
+    matches!(
+        b,
+        b' ' | b'\t' | b';' | b'&' | b'|' | b'(' | b')' | b'\'' | b'"'
+    )
 }
 
 /// Replaces inline `QT_IM_MODULE=fcitx[5]` and `IBUS_USE_PORTAL=0` inside a `sh -c "..."`
@@ -493,8 +496,14 @@ fn rewrite_shell_cmd(cmd_str: &str, cmd_tokens: &[(usize, usize, &str)]) -> Stri
         }
         if !t.starts_with("--") && t.ends_with('c') && j + 1 < cmd_tokens.len() {
             let (s0, s1, raw) = cmd_tokens[j + 1];
-            let updated = replace_shell_assign(raw, "QT_IM_MODULE", &["fcitx5", "fcitx"], "QT_IM_MODULE=ibus");
-            let updated = replace_shell_assign(&updated, "IBUS_USE_PORTAL", &["0"], "IBUS_USE_PORTAL=1");
+            let updated = replace_shell_assign(
+                raw,
+                "QT_IM_MODULE",
+                &["fcitx5", "fcitx"],
+                "QT_IM_MODULE=ibus",
+            );
+            let updated =
+                replace_shell_assign(&updated, "IBUS_USE_PORTAL", &["0"], "IBUS_USE_PORTAL=1");
             if updated != raw {
                 return format!(
                     "{}{}{}",
@@ -926,10 +935,7 @@ pub fn restore_fcitx5_profile_text(
         let is_made = group.as_deref().is_some_and(|g| made.contains(g));
 
         if has_sebtype || !back.is_empty() || is_made {
-            let default = default_before
-                .get(group_str)
-                .cloned()
-                .or(old_default);
+            let default = default_before.get(group_str).cloned().or(old_default);
             if has_sebtype {
                 let at = names
                     .iter()
@@ -995,13 +1001,9 @@ pub fn restore_fcitx5_profile_text(
                 .cloned()
                 .unwrap_or_else(|| BTreeSet::from(["sebtype".to_string()]));
             if let Some(def) = default {
-                let should_restore = now
-                    .as_deref()
-                    .is_none_or(|n| {
-                        after_set.contains(n)
-                            || n == fallback_kbd
-                            || !new_names.iter().any(|x| x == n)
-                    });
+                let should_restore = now.as_deref().is_none_or(|n| {
+                    after_set.contains(n) || n == fallback_kbd || !new_names.iter().any(|x| x == n)
+                });
                 if new_names.iter().any(|x| x == &def)
                     && should_restore
                     && now.as_deref() != Some(def.as_str())
@@ -1050,10 +1052,7 @@ pub fn restore_fcitx5_profile_text(
             let order: Vec<String> = pairs
                 .into_iter()
                 .map(|(_, v)| v)
-                .filter(|v| {
-                    ini_unquote(Some(v.as_str()))
-                        .is_none_or(|u| !dropped.contains(&u))
-                })
+                .filter(|v| ini_unquote(Some(v.as_str())).is_none_or(|u| !dropped.contains(&u)))
                 .collect();
             lines = order
                 .into_iter()
@@ -1140,7 +1139,8 @@ pub struct LinuxSessionCheck {
 pub fn linux_session_warnings(s: &LinuxSessionCheck) -> Vec<String> {
     let mut warnings = Vec::new();
     if !s.sebtype_under_kwin {
-        warnings.push("SebType (sebtype-im) isn't running under KWin yet; log out and in again".into());
+        warnings
+            .push("SebType (sebtype-im) isn't running under KWin yet; log out and in again".into());
     }
     let missing_xmod = s.live_xmod.as_deref() != Some("@im=sebtype")
         || (s.has_plasma && s.plasma_xmod.as_deref() != Some("@im=sebtype"));
@@ -1183,531 +1183,535 @@ pub fn linux_session_warnings(s: &LinuxSessionCheck) -> Vec<String> {
 
 #[cfg_attr(not(windows), allow(dead_code))]
 mod win_common {
-use super::*;
+    use super::*;
 
-pub const WIN_CLSID: &str = "{D4E5C593-4F73-475F-936C-0E29A6FE7A02}";
-pub const WIN_EN_CLSID: &str = "{5F3A9C1E-2B74-4D8A-9E61-7C4B8A1D3E05}";
-pub const WIN_EN_PROFILE: &str = "{9C6E4D12-7A3B-4E8F-B251-3D8C6F9E1A42}";
-pub const WIN_ZH_PROFILE: &str = "{8AA7DDAC-A4B8-4437-9C0B-8698879EC987}";
-pub const WIN_JA_PROFILE: &str = "{B148FB02-C235-45D6-996C-672C783ECD48}";
-pub const WIN_EN_TIP: &str =
-    "0409:{5F3A9C1E-2B74-4D8A-9E61-7C4B8A1D3E05}{9C6E4D12-7A3B-4E8F-B251-3D8C6F9E1A42}";
-pub const WIN_ZH_TIP: &str =
-    "0804:{D4E5C593-4F73-475F-936C-0E29A6FE7A02}{8AA7DDAC-A4B8-4437-9C0B-8698879EC987}";
-pub const WIN_JA_TIP: &str =
-    "0411:{D4E5C593-4F73-475F-936C-0E29A6FE7A02}{B148FB02-C235-45D6-996C-672C783ECD48}";
-pub const WIN_WEASEL_CLSID: &str = "{A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}";
-pub const WIN_WEASEL_TIP: &str =
-    "0804:{A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}{3D02CAB6-2B8E-4781-BA20-1C9267529467}";
-pub const WIN_MOZC_CLSID: &str = "{10A67BC8-22FA-4A59-90DC-2546652C56BF}";
-pub const WIN_MOZC_TIP: &str =
-    "0411:{10A67BC8-22FA-4A59-90DC-2546652C56BF}{186F700C-71CF-43FE-A00E-AACB1D9E6D3D}";
-pub const WIN_US_TIP: &str = "0409:00000409";
-pub const WIN_TOGGLE_NAMES: [&str; 3] = ["Hotkey", "Language Hotkey", "Layout Hotkey"];
+    pub const WIN_CLSID: &str = "{D4E5C593-4F73-475F-936C-0E29A6FE7A02}";
+    pub const WIN_EN_CLSID: &str = "{5F3A9C1E-2B74-4D8A-9E61-7C4B8A1D3E05}";
+    pub const WIN_EN_PROFILE: &str = "{9C6E4D12-7A3B-4E8F-B251-3D8C6F9E1A42}";
+    pub const WIN_ZH_PROFILE: &str = "{8AA7DDAC-A4B8-4437-9C0B-8698879EC987}";
+    pub const WIN_JA_PROFILE: &str = "{B148FB02-C235-45D6-996C-672C783ECD48}";
+    pub const WIN_EN_TIP: &str =
+        "0409:{5F3A9C1E-2B74-4D8A-9E61-7C4B8A1D3E05}{9C6E4D12-7A3B-4E8F-B251-3D8C6F9E1A42}";
+    pub const WIN_ZH_TIP: &str =
+        "0804:{D4E5C593-4F73-475F-936C-0E29A6FE7A02}{8AA7DDAC-A4B8-4437-9C0B-8698879EC987}";
+    pub const WIN_JA_TIP: &str =
+        "0411:{D4E5C593-4F73-475F-936C-0E29A6FE7A02}{B148FB02-C235-45D6-996C-672C783ECD48}";
+    pub const WIN_WEASEL_CLSID: &str = "{A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}";
+    pub const WIN_WEASEL_TIP: &str =
+        "0804:{A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}{3D02CAB6-2B8E-4781-BA20-1C9267529467}";
+    pub const WIN_MOZC_CLSID: &str = "{10A67BC8-22FA-4A59-90DC-2546652C56BF}";
+    pub const WIN_MOZC_TIP: &str =
+        "0411:{10A67BC8-22FA-4A59-90DC-2546652C56BF}{186F700C-71CF-43FE-A00E-AACB1D9E6D3D}";
+    pub const WIN_US_TIP: &str = "0409:00000409";
+    pub const WIN_TOGGLE_NAMES: [&str; 3] = ["Hotkey", "Language Hotkey", "Layout Hotkey"];
 
-/// Maps SebType language id (`en`, `zh`, `ja`) to Windows BCP-47 tag.
-pub fn win_lang_tag(id: &str) -> Option<&'static str> {
-    match id {
-        "en" => Some("en-US"),
-        "zh" => Some("zh-Hans-CN"),
-        "ja" => Some("ja"),
-        _ => None,
-    }
-}
-
-/// Parses a comma- or whitespace-separated `-Languages` string, rejecting unknown codes.
-pub fn parse_win_languages(raw: &str) -> Result<Vec<String>, String> {
-    let mut out = Vec::new();
-    for tok in raw.split(|c: char| c == ',' || c.is_whitespace()) {
-        if tok.is_empty() {
-            continue;
+    /// Maps SebType language id (`en`, `zh`, `ja`) to Windows BCP-47 tag.
+    pub fn win_lang_tag(id: &str) -> Option<&'static str> {
+        match id {
+            "en" => Some("en-US"),
+            "zh" => Some("zh-Hans-CN"),
+            "ja" => Some("ja"),
+            _ => None,
         }
-        if !matches!(tok, "en" | "zh" | "ja") {
-            return Err(format!("-Languages takes en, zh and ja, not '{raw}'"));
+    }
+
+    /// Parses a comma- or whitespace-separated `-Languages` string, rejecting unknown codes.
+    pub fn parse_win_languages(raw: &str) -> Result<Vec<String>, String> {
+        let mut out = Vec::new();
+        for tok in raw.split(|c: char| c == ',' || c.is_whitespace()) {
+            if tok.is_empty() {
+                continue;
+            }
+            if !matches!(tok, "en" | "zh" | "ja") {
+                return Err(format!("-Languages takes en, zh and ja, not '{raw}'"));
+            }
+            out.push(tok.to_string());
         }
-        out.push(tok.to_string());
+        Ok(out)
     }
-    Ok(out)
-}
 
-/// Deserializes `null`, a single `T`, or a JSON array of `T` (PowerShell 5.1 `ConvertTo-Json`
-/// collapses 1-element arrays to scalars/objects).
-fn de_one_or_many<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum OneOrMany<T> {
-        Many(Vec<T>),
-        One(T),
+    /// Deserializes `null`, a single `T`, or a JSON array of `T` (PowerShell 5.1 `ConvertTo-Json`
+    /// collapses 1-element arrays to scalars/objects).
+    fn de_one_or_many<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+    where
+        D: Deserializer<'de>,
+        T: Deserialize<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum OneOrMany<T> {
+            Many(Vec<T>),
+            One(T),
+        }
+        let opt = Option::<OneOrMany<T>>::deserialize(deserializer)?;
+        Ok(match opt {
+            None => Vec::new(),
+            Some(OneOrMany::Many(v)) => v,
+            Some(OneOrMany::One(x)) => vec![x],
+        })
     }
-    let opt = Option::<OneOrMany<T>>::deserialize(deserializer)?;
-    Ok(match opt {
-        None => Vec::new(),
-        Some(OneOrMany::Many(v)) => v,
-        Some(OneOrMany::One(x)) => vec![x],
-    })
-}
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase")]
-pub struct WinLangEntry {
-    pub tag: String,
-    #[serde(default, deserialize_with = "de_one_or_many")]
-    pub tips: Vec<String>,
-}
+    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    pub struct WinLangEntry {
+        pub tag: String,
+        #[serde(default, deserialize_with = "de_one_or_many")]
+        pub tips: Vec<String>,
+    }
 
-/// Snapshot of Windows' International cmdlets passed from `setup.ps1` to `sebtype-configurator`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase")]
-pub struct WinSnapshot {
-    #[serde(default, deserialize_with = "de_one_or_many")]
-    pub languages: Vec<WinLangEntry>,
-    #[serde(default)]
-    pub default_input_method: Option<String>,
-    #[serde(default)]
-    pub legacy_switching_mode: bool,
-}
+    /// Snapshot of Windows' International cmdlets passed from `setup.ps1` to `sebtype-configurator`.
+    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    pub struct WinSnapshot {
+        #[serde(default, deserialize_with = "de_one_or_many")]
+        pub languages: Vec<WinLangEntry>,
+        #[serde(default)]
+        pub default_input_method: Option<String>,
+        #[serde(default)]
+        pub legacy_switching_mode: bool,
+    }
 
-/// Persisted `%LOCALAPPDATA%\SebType\setup.json` schema (wire-compatible with legacy `setup.ps1`).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase")]
-pub struct WinSetupState {
-    #[serde(default)]
-    pub backup: String,
-    #[serde(default, deserialize_with = "de_one_or_many")]
-    pub chosen: Vec<String>,
-    #[serde(default, deserialize_with = "de_one_or_many")]
-    pub languages: Vec<WinLangEntry>,
-    #[serde(default)]
-    pub default_input_method: Option<String>,
-    #[serde(default)]
-    pub legacy_switching_mode: bool,
-    #[serde(default)]
-    pub toggle: BTreeMap<String, Option<String>>,
-    #[serde(default, deserialize_with = "de_one_or_many")]
-    pub reg_backups: Vec<String>,
-    #[serde(default, deserialize_with = "de_one_or_many")]
-    pub tip_keys: Vec<String>,
-    /// Preserves legacy pre-#564/#565 fields (`RimeBackup`, `RimeSettingsExisted`, `MozcBackup`).
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, serde_json::Value>,
-}
+    /// Persisted `%LOCALAPPDATA%\SebType\setup.json` schema (wire-compatible with legacy `setup.ps1`).
+    #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    pub struct WinSetupState {
+        #[serde(default)]
+        pub backup: String,
+        #[serde(default, deserialize_with = "de_one_or_many")]
+        pub chosen: Vec<String>,
+        #[serde(default, deserialize_with = "de_one_or_many")]
+        pub languages: Vec<WinLangEntry>,
+        #[serde(default)]
+        pub default_input_method: Option<String>,
+        #[serde(default)]
+        pub legacy_switching_mode: bool,
+        #[serde(default)]
+        pub toggle: BTreeMap<String, Option<String>>,
+        #[serde(default, deserialize_with = "de_one_or_many")]
+        pub reg_backups: Vec<String>,
+        #[serde(default, deserialize_with = "de_one_or_many")]
+        pub tip_keys: Vec<String>,
+        /// Preserves legacy pre-#564/#565 fields (`RimeBackup`, `RimeSettingsExisted`, `MozcBackup`).
+        #[serde(flatten)]
+        pub extra: BTreeMap<String, serde_json::Value>,
+    }
 
-impl WinSetupState {
-    pub fn parse_json(text: &str) -> serde_json::Result<Self> {
+    impl WinSetupState {
+        pub fn parse_json(text: &str) -> serde_json::Result<Self> {
+            serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        }
+
+        pub fn rime_backup(&self) -> Option<&str> {
+            self.extra
+                .get("RimeBackup")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+        }
+
+        pub fn rime_settings_existed(&self) -> Option<bool> {
+            self.extra
+                .get("RimeSettingsExisted")
+                .and_then(|v| v.as_bool())
+        }
+
+        pub fn has_mozc_backup_prop(&self) -> bool {
+            self.extra.contains_key("MozcBackup")
+        }
+
+        pub fn mozc_backup(&self) -> Option<&str> {
+            self.extra
+                .get("MozcBackup")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+        }
+    }
+
+    /// Parses `WinSnapshot` JSON, tolerating a UTF-8 BOM from PowerShell 5.1.
+    pub fn parse_win_snapshot(text: &str) -> serde_json::Result<WinSnapshot> {
         serde_json::from_str(text.trim_start_matches('\u{feff}'))
     }
 
-    pub fn rime_backup(&self) -> Option<&str> {
-        self.extra
-            .get("RimeBackup")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-    }
-
-    pub fn rime_settings_existed(&self) -> Option<bool> {
-        self.extra.get("RimeSettingsExisted").and_then(|v| v.as_bool())
-    }
-
-    pub fn has_mozc_backup_prop(&self) -> bool {
-        self.extra.contains_key("MozcBackup")
-    }
-
-    pub fn mozc_backup(&self) -> Option<&str> {
-        self.extra
-            .get("MozcBackup")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-    }
-}
-
-/// Parses `WinSnapshot` JSON, tolerating a UTF-8 BOM from PowerShell 5.1.
-pub fn parse_win_snapshot(text: &str) -> serde_json::Result<WinSnapshot> {
-    serde_json::from_str(text.trim_start_matches('\u{feff}'))
-}
-
-/// Strips SebType, Weasel, and Mozc TIPs from a language list snapshot and drops empty entries.
-pub fn filter_sebtype_tips(languages: &[WinLangEntry]) -> Vec<WinLangEntry> {
-    let strip = [
-        WIN_EN_TIP,
-        WIN_ZH_TIP,
-        WIN_JA_TIP,
-        WIN_WEASEL_TIP,
-        WIN_MOZC_TIP,
-    ];
-    languages
-        .iter()
-        .filter_map(|entry| {
-            let tips: Vec<String> = entry
-                .tips
-                .iter()
-                .filter(|t| !strip.iter().any(|s| t.eq_ignore_ascii_case(s)))
-                .cloned()
-                .collect();
-            (!tips.is_empty()).then(|| WinLangEntry {
-                tag: entry.tag.clone(),
-                tips,
+    /// Strips SebType, Weasel, and Mozc TIPs from a language list snapshot and drops empty entries.
+    pub fn filter_sebtype_tips(languages: &[WinLangEntry]) -> Vec<WinLangEntry> {
+        let strip = [
+            WIN_EN_TIP,
+            WIN_ZH_TIP,
+            WIN_JA_TIP,
+            WIN_WEASEL_TIP,
+            WIN_MOZC_TIP,
+        ];
+        languages
+            .iter()
+            .filter_map(|entry| {
+                let tips: Vec<String> = entry
+                    .tips
+                    .iter()
+                    .filter(|t| !strip.iter().any(|s| t.eq_ignore_ascii_case(s)))
+                    .cloned()
+                    .collect();
+                (!tips.is_empty()).then(|| WinLangEntry {
+                    tag: entry.tag.clone(),
+                    tips,
+                })
             })
-        })
-        .collect()
-}
+            .collect()
+    }
 
-/// Formats a Windows language list identically to `setup.ps1`'s `Format-Languages`.
-pub fn format_win_languages(languages: &[WinLangEntry]) -> String {
-    languages
-        .iter()
-        .map(|l| format!("{}[{}]", l.tag, l.tips.join(",")))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
+    /// Formats a Windows language list identically to `setup.ps1`'s `Format-Languages`.
+    pub fn format_win_languages(languages: &[WinLangEntry]) -> String {
+        languages
+            .iter()
+            .map(|l| format!("{}[{}]", l.tag, l.tips.join(",")))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
 
-/// Computes the target Windows language list from the current list (`now`), the pre-SebType
-/// snapshot (`saved`), and the chosen SebType languages (`want`; empty on `-Undo`).
-pub fn compute_win_target_languages(
-    now: &[WinLangEntry],
-    saved: &[WinLangEntry],
-    want: &[String],
-) -> Vec<WinLangEntry> {
-    let sebtype_tags: Vec<&str> = want.iter().filter_map(|w| win_lang_tag(w)).collect();
-    let en_now = now.iter().find(|l| l.tag.eq_ignore_ascii_case("en-US"));
+    /// Computes the target Windows language list from the current list (`now`), the pre-SebType
+    /// snapshot (`saved`), and the chosen SebType languages (`want`; empty on `-Undo`).
+    pub fn compute_win_target_languages(
+        now: &[WinLangEntry],
+        saved: &[WinLangEntry],
+        want: &[String],
+    ) -> Vec<WinLangEntry> {
+        let sebtype_tags: Vec<&str> = want.iter().filter_map(|w| win_lang_tag(w)).collect();
+        let en_now = now.iter().find(|l| l.tag.eq_ignore_ascii_case("en-US"));
 
-    let mut out = Vec::new();
-    for id in ["en", "zh", "ja"] {
-        if !want.iter().any(|w| w == id) {
-            continue;
-        }
-        let entry = match id {
-            "en" => {
-                let mut tips = vec![WIN_EN_TIP.to_string()];
-                if let Some(en) = en_now {
-                    for t in &en.tips {
-                        if !t.eq_ignore_ascii_case(WIN_EN_TIP)
-                            && !t.eq_ignore_ascii_case(WIN_US_TIP)
-                        {
-                            tips.push(t.clone());
+        let mut out = Vec::new();
+        for id in ["en", "zh", "ja"] {
+            if !want.iter().any(|w| w == id) {
+                continue;
+            }
+            let entry = match id {
+                "en" => {
+                    let mut tips = vec![WIN_EN_TIP.to_string()];
+                    if let Some(en) = en_now {
+                        for t in &en.tips {
+                            if !t.eq_ignore_ascii_case(WIN_EN_TIP)
+                                && !t.eq_ignore_ascii_case(WIN_US_TIP)
+                            {
+                                tips.push(t.clone());
+                            }
                         }
                     }
+                    WinLangEntry {
+                        tag: "en-US".into(),
+                        tips,
+                    }
                 }
-                WinLangEntry {
-                    tag: "en-US".into(),
-                    tips,
-                }
-            }
-            "zh" => WinLangEntry {
-                tag: "zh-Hans-CN".into(),
-                tips: vec![WIN_ZH_TIP.into()],
-            },
-            "ja" => WinLangEntry {
-                tag: "ja".into(),
-                tips: vec![WIN_JA_TIP.into()],
-            },
-            _ => unreachable!(),
-        };
-        out.push(entry);
-    }
-
-    for l in saved {
-        if !sebtype_tags.iter().any(|t| l.tag.eq_ignore_ascii_case(t)) {
-            out.push(l.clone());
-        }
-    }
-
-    let all_sebtype_tags = ["en-US", "zh-Hans-CN", "ja"];
-    for l in now {
-        let in_sebtype = sebtype_tags.iter().any(|t| l.tag.eq_ignore_ascii_case(t));
-        let in_saved = saved.iter().any(|s| s.tag.eq_ignore_ascii_case(&l.tag));
-        let in_all = all_sebtype_tags
-            .iter()
-            .any(|t| l.tag.eq_ignore_ascii_case(t));
-        if !in_sebtype && !in_saved && !in_all {
-            out.push(l.clone());
-        }
-    }
-    out
-}
-
-/// Languages previously chosen that are now being removed.
-pub fn compute_removed_languages(chosen: &[String], want: &[String]) -> Vec<String> {
-    chosen
-        .iter()
-        .filter(|c| !want.iter().any(|w| w == *c))
-        .cloned()
-        .collect()
-}
-
-/// Action PowerShell should take on `WinDefaultInputMethodOverride`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "Action", content = "Tip", rename_all = "PascalCase")]
-pub enum DefaultImAction {
-    Keep,
-    Set(String),
-    Clear,
-}
-
-/// Computes the `WinDefaultInputMethodOverride` update for apply or undo.
-pub fn compute_default_im_action(
-    undo: bool,
-    want: &[String],
-    removed: &[String],
-    current_default: Option<&str>,
-    saved_default: Option<&str>,
-) -> (DefaultImAction, Option<String>) {
-    if undo {
-        if let Some(prev) = saved_default.filter(|s| !s.is_empty()) {
-            return (DefaultImAction::Set(prev.to_string()), None);
-        }
-        if let Some(cur) = current_default {
-            if [WIN_EN_TIP, WIN_ZH_TIP, WIN_JA_TIP]
-                .iter()
-                .any(|t| cur.eq_ignore_ascii_case(t))
-            {
-                return (DefaultImAction::Clear, None);
-            }
-        }
-        return (DefaultImAction::Keep, None);
-    }
-    if removed.iter().any(|r| r == "en") {
-        if current_default.is_some_and(|c| c.eq_ignore_ascii_case(WIN_EN_TIP)) {
-            return match saved_default.filter(|s| !s.is_empty()) {
-                Some(prev) => (DefaultImAction::Set(prev.to_string()), None),
-                None => (DefaultImAction::Clear, None),
+                "zh" => WinLangEntry {
+                    tag: "zh-Hans-CN".into(),
+                    tips: vec![WIN_ZH_TIP.into()],
+                },
+                "ja" => WinLangEntry {
+                    tag: "ja".into(),
+                    tips: vec![WIN_JA_TIP.into()],
+                },
+                _ => unreachable!(),
             };
+            out.push(entry);
         }
-    } else if want.iter().any(|w| w == "en")
-        && current_default.is_some_and(|c| c.eq_ignore_ascii_case(WIN_US_TIP))
-    {
-        return (
-            DefaultImAction::Set(WIN_EN_TIP.to_string()),
-            Some(format!("user: default input method override updated to {WIN_EN_TIP}")),
-        );
-    }
-    (DefaultImAction::Keep, None)
-}
 
-/// Plan returned by `--setup-windows user-prepare` for the thin PowerShell wrapper to apply
-/// OS language-list cmdlets before calling `user-apply` / `user-undo`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase")]
-pub struct WinUserPlan {
-    pub nothing_to_undo: bool,
-    pub target_languages: Vec<WinLangEntry>,
-    pub target_languages_formatted: String,
-    pub current_languages_formatted: String,
-    pub languages_changed: bool,
-    pub default_im_action: Option<DefaultImAction>,
-    pub default_im_log: Option<String>,
-    pub target_legacy_switching_mode: Option<bool>,
-    pub unsent: bool,
-    pub redeploy: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WordRemoval {
-    Deleted,
-    Kept(PathBuf),
-}
-
-impl WordRemoval {
-    pub fn description(&self) -> String {
-        match self {
-            WordRemoval::Deleted => "deleted".into(),
-            WordRemoval::Kept(target) => format!("kept in {}, not synced", target.display()),
-        }
-    }
-    pub fn was_kept(&self) -> bool {
-        matches!(self, WordRemoval::Kept(_))
-    }
-}
-
-/// Removes a language's learned-words directory, or moves it into `<unsynced>/<name>` when
-/// sync failed (`keep == true`).
-pub fn remove_or_keep_words(
-    dir: &Path,
-    unsynced_dir: &Path,
-    name: &str,
-    keep: bool,
-) -> io::Result<WordRemoval> {
-    if !dir.exists() {
-        return Ok(WordRemoval::Deleted);
-    }
-    if !keep {
-        fs::remove_dir_all(dir)?;
-        return Ok(WordRemoval::Deleted);
-    }
-    fs::create_dir_all(unsynced_dir)?;
-    let target = unsynced_dir.join(name);
-    if target.exists() {
-        fs::remove_dir_all(&target)?;
-    }
-    move_path(dir, &target)?;
-    Ok(WordRemoval::Kept(target))
-}
-
-/// Restores any previously kept unsynced learned-words folders for languages now in `want`,
-/// calling `before_restore(lang)` once before restoring each folder so servers can be stopped.
-pub fn restore_unsynced_words(
-    unsynced_dir: &Path,
-    want: &[String],
-    zh_user: &Path,
-    rime_user: &Path,
-    ja_user: &Path,
-    mozc_user: &Path,
-    mut before_restore: impl FnMut(&str),
-) -> io::Result<Vec<PathBuf>> {
-    let entries = [
-        ("zh", zh_user, "Chinese"),
-        ("zh", rime_user, "Rime"),
-        ("ja", ja_user, "Japanese"),
-        ("ja", mozc_user, "Mozc"),
-    ];
-    let mut restored = Vec::new();
-    for (lang, dest, name) in entries {
-        let from = unsynced_dir.join(name);
-        if want.iter().any(|w| w == lang) && from.is_dir() {
-            before_restore(lang);
-            fs::create_dir_all(dest)?;
-            for item in fs::read_dir(&from)? {
-                let item = item?;
-                let target = dest.join(item.file_name());
-                if target.is_dir() {
-                    let _ = fs::remove_dir_all(&target);
-                } else if target.exists() {
-                    let _ = fs::remove_file(&target);
-                }
-                move_path(&item.path(), &target)?;
+        for l in saved {
+            if !sebtype_tags.iter().any(|t| l.tag.eq_ignore_ascii_case(t)) {
+                out.push(l.clone());
             }
-            fs::remove_dir(&from)?;
-            restored.push(from);
+        }
+
+        let all_sebtype_tags = ["en-US", "zh-Hans-CN", "ja"];
+        for l in now {
+            let in_sebtype = sebtype_tags.iter().any(|t| l.tag.eq_ignore_ascii_case(t));
+            let in_saved = saved.iter().any(|s| s.tag.eq_ignore_ascii_case(&l.tag));
+            let in_all = all_sebtype_tags
+                .iter()
+                .any(|t| l.tag.eq_ignore_ascii_case(t));
+            if !in_sebtype && !in_saved && !in_all {
+                out.push(l.clone());
+            }
+        }
+        out
+    }
+
+    /// Languages previously chosen that are now being removed.
+    pub fn compute_removed_languages(chosen: &[String], want: &[String]) -> Vec<String> {
+        chosen
+            .iter()
+            .filter(|c| !want.iter().any(|w| w == *c))
+            .cloned()
+            .collect()
+    }
+
+    /// Action PowerShell should take on `WinDefaultInputMethodOverride`.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(tag = "Action", content = "Tip", rename_all = "PascalCase")]
+    pub enum DefaultImAction {
+        Keep,
+        Set(String),
+        Clear,
+    }
+
+    /// Computes the `WinDefaultInputMethodOverride` update for apply or undo.
+    pub fn compute_default_im_action(
+        undo: bool,
+        want: &[String],
+        removed: &[String],
+        current_default: Option<&str>,
+        saved_default: Option<&str>,
+    ) -> (DefaultImAction, Option<String>) {
+        if undo {
+            if let Some(prev) = saved_default.filter(|s| !s.is_empty()) {
+                return (DefaultImAction::Set(prev.to_string()), None);
+            }
+            if let Some(cur) = current_default {
+                if [WIN_EN_TIP, WIN_ZH_TIP, WIN_JA_TIP]
+                    .iter()
+                    .any(|t| cur.eq_ignore_ascii_case(t))
+                {
+                    return (DefaultImAction::Clear, None);
+                }
+            }
+            return (DefaultImAction::Keep, None);
+        }
+        if removed.iter().any(|r| r == "en") {
+            if current_default.is_some_and(|c| c.eq_ignore_ascii_case(WIN_EN_TIP)) {
+                return match saved_default.filter(|s| !s.is_empty()) {
+                    Some(prev) => (DefaultImAction::Set(prev.to_string()), None),
+                    None => (DefaultImAction::Clear, None),
+                };
+            }
+        } else if want.iter().any(|w| w == "en")
+            && current_default.is_some_and(|c| c.eq_ignore_ascii_case(WIN_US_TIP))
+        {
+            return (
+                DefaultImAction::Set(WIN_EN_TIP.to_string()),
+                Some(format!(
+                    "user: default input method override updated to {WIN_EN_TIP}"
+                )),
+            );
+        }
+        (DefaultImAction::Keep, None)
+    }
+
+    /// Plan returned by `--setup-windows user-prepare` for the thin PowerShell wrapper to apply
+    /// OS language-list cmdlets before calling `user-apply` / `user-undo`.
+    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    pub struct WinUserPlan {
+        pub nothing_to_undo: bool,
+        pub target_languages: Vec<WinLangEntry>,
+        pub target_languages_formatted: String,
+        pub current_languages_formatted: String,
+        pub languages_changed: bool,
+        pub default_im_action: Option<DefaultImAction>,
+        pub default_im_log: Option<String>,
+        pub target_legacy_switching_mode: Option<bool>,
+        pub unsent: bool,
+        pub redeploy: bool,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum WordRemoval {
+        Deleted,
+        Kept(PathBuf),
+    }
+
+    impl WordRemoval {
+        pub fn description(&self) -> String {
+            match self {
+                WordRemoval::Deleted => "deleted".into(),
+                WordRemoval::Kept(target) => format!("kept in {}, not synced", target.display()),
+            }
+        }
+        pub fn was_kept(&self) -> bool {
+            matches!(self, WordRemoval::Kept(_))
         }
     }
-    let _ = remove_dir_if_empty(unsynced_dir);
-    Ok(restored)
-}
 
-/// Runs store/learning migration before removal sync so legacy Rime/Mozc learned words are migrated
-/// into SebType's stores before sync exports them. If either migration or sync fails, returns
-/// `(unsent = true, exit_code = 1)` so unmigrated or unsynced words are preserved rather than deleted.
-pub fn sync_before_removal_with(
-    migrate: impl FnOnce() -> io::Result<()>,
-    sync: impl FnOnce() -> Result<(), ()>,
-) -> (bool, i32) {
-    let migrate_ok = match migrate() {
-        Ok(()) => true,
-        Err(e) => {
-            eprintln!("learning: {e}");
-            false
+    /// Removes a language's learned-words directory, or moves it into `<unsynced>/<name>` when
+    /// sync failed (`keep == true`).
+    pub fn remove_or_keep_words(
+        dir: &Path,
+        unsynced_dir: &Path,
+        name: &str,
+        keep: bool,
+    ) -> io::Result<WordRemoval> {
+        if !dir.exists() {
+            return Ok(WordRemoval::Deleted);
         }
-    };
-    let sync_ok = sync().is_ok();
-    let unsent = !migrate_ok || !sync_ok;
-    (unsent, i32::from(unsent))
-}
+        if !keep {
+            fs::remove_dir_all(dir)?;
+            return Ok(WordRemoval::Deleted);
+        }
+        fs::create_dir_all(unsynced_dir)?;
+        let target = unsynced_dir.join(name);
+        if target.exists() {
+            fs::remove_dir_all(&target)?;
+        }
+        move_path(dir, &target)?;
+        Ok(WordRemoval::Kept(target))
+    }
 
-/// Cleans up Chinese learned words and optional legacy Rime folder/backup when `zh` is removed.
-/// Validates any referenced `RimeBackup` directory before modifying live user data.
-/// Returns `(description, kept_any)`.
-pub fn remove_zh_words(
-    state: &WinSetupState,
-    zh_user: &Path,
-    rime_user: &Path,
-    unsynced_dir: &Path,
-    unsent: bool,
-) -> io::Result<(String, bool)> {
-    if let Some(rime_backup) = state.rime_backup() {
-        let backup_path = Path::new(rime_backup);
-        if !backup_path.is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!(
+    /// Restores any previously kept unsynced learned-words folders for languages now in `want`,
+    /// calling `before_restore(lang)` once before restoring each folder so servers can be stopped.
+    pub fn restore_unsynced_words(
+        unsynced_dir: &Path,
+        want: &[String],
+        zh_user: &Path,
+        rime_user: &Path,
+        ja_user: &Path,
+        mozc_user: &Path,
+        mut before_restore: impl FnMut(&str),
+    ) -> io::Result<Vec<PathBuf>> {
+        let entries = [
+            ("zh", zh_user, "Chinese"),
+            ("zh", rime_user, "Rime"),
+            ("ja", ja_user, "Japanese"),
+            ("ja", mozc_user, "Mozc"),
+        ];
+        let mut restored = Vec::new();
+        for (lang, dest, name) in entries {
+            let from = unsynced_dir.join(name);
+            if want.iter().any(|w| w == lang) && from.is_dir() {
+                before_restore(lang);
+                fs::create_dir_all(dest)?;
+                for item in fs::read_dir(&from)? {
+                    let item = item?;
+                    let target = dest.join(item.file_name());
+                    if target.is_dir() {
+                        let _ = fs::remove_dir_all(&target);
+                    } else if target.exists() {
+                        let _ = fs::remove_file(&target);
+                    }
+                    move_path(&item.path(), &target)?;
+                }
+                fs::remove_dir(&from)?;
+                restored.push(from);
+            }
+        }
+        let _ = remove_dir_if_empty(unsynced_dir);
+        Ok(restored)
+    }
+
+    /// Runs store/learning migration before removal sync so legacy Rime/Mozc learned words are migrated
+    /// into SebType's stores before sync exports them. If either migration or sync fails, returns
+    /// `(unsent = true, exit_code = 1)` so unmigrated or unsynced words are preserved rather than deleted.
+    pub fn sync_before_removal_with(
+        migrate: impl FnOnce() -> io::Result<()>,
+        sync: impl FnOnce() -> Result<(), ()>,
+    ) -> (bool, i32) {
+        let migrate_ok = match migrate() {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("learning: {e}");
+                false
+            }
+        };
+        let sync_ok = sync().is_ok();
+        let unsent = !migrate_ok || !sync_ok;
+        (unsent, i32::from(unsent))
+    }
+
+    /// Cleans up Chinese learned words and optional legacy Rime folder/backup when `zh` is removed.
+    /// Validates any referenced `RimeBackup` directory before modifying live user data.
+    /// Returns `(description, kept_any)`.
+    pub fn remove_zh_words(
+        state: &WinSetupState,
+        zh_user: &Path,
+        rime_user: &Path,
+        unsynced_dir: &Path,
+        unsent: bool,
+    ) -> io::Result<(String, bool)> {
+        if let Some(rime_backup) = state.rime_backup() {
+            let backup_path = Path::new(rime_backup);
+            if !backup_path.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!(
                     "legacy Rime backup folder is missing, refusing to delete live Rime data: {}",
                     backup_path.display()
                 ),
-            ));
+                ));
+            }
         }
+        let zh_res = remove_or_keep_words(zh_user, unsynced_dir, "Chinese", unsent)?;
+        let mut kept = zh_res.was_kept();
+        let mut desc = zh_res.description();
+        if let Some(rime_backup) = state.rime_backup() {
+            let rime_res = remove_or_keep_words(rime_user, unsynced_dir, "Rime", unsent)?;
+            if rime_res.was_kept() {
+                kept = true;
+                desc = format!("{desc}; legacy Rime {}", rime_res.description());
+            }
+            copy_dir_recursive(Path::new(rime_backup), rime_user)?;
+        } else if rime_user.join("sebtype-data.txt").exists() {
+            let rime_res = remove_or_keep_words(rime_user, unsynced_dir, "Rime", unsent)?;
+            if rime_res.was_kept() {
+                kept = true;
+                desc = format!("{desc}; legacy Rime {}", rime_res.description());
+            }
+        }
+        Ok((desc, kept))
     }
-    let zh_res = remove_or_keep_words(zh_user, unsynced_dir, "Chinese", unsent)?;
-    let mut kept = zh_res.was_kept();
-    let mut desc = zh_res.description();
-    if let Some(rime_backup) = state.rime_backup() {
-        let rime_res = remove_or_keep_words(rime_user, unsynced_dir, "Rime", unsent)?;
-        if rime_res.was_kept() {
-            kept = true;
-            desc = format!("{desc}; legacy Rime {}", rime_res.description());
-        }
-        copy_dir_recursive(Path::new(rime_backup), rime_user)?;
-    } else if rime_user.join("sebtype-data.txt").exists() {
-        let rime_res = remove_or_keep_words(rime_user, unsynced_dir, "Rime", unsent)?;
-        if rime_res.was_kept() {
-            kept = true;
-            desc = format!("{desc}; legacy Rime {}", rime_res.description());
-        }
-    }
-    Ok((desc, kept))
-}
 
-/// Cleans up Japanese learned words and optional legacy Mozc folder/backup when `ja` is removed.
-/// Validates any referenced `MozcBackup` directory before modifying live user data.
-/// Returns `(description, kept_any)`.
-pub fn remove_ja_words(
-    state: &WinSetupState,
-    ja_user: &Path,
-    mozc_user: &Path,
-    unsynced_dir: &Path,
-    unsent: bool,
-) -> io::Result<(String, bool)> {
-    if state.has_mozc_backup_prop() {
-        if let Some(mozc_backup) = state.mozc_backup() {
-            let backup_path = Path::new(mozc_backup);
-            if !backup_path.is_dir() {
-                return Err(io::Error::new(
+    /// Cleans up Japanese learned words and optional legacy Mozc folder/backup when `ja` is removed.
+    /// Validates any referenced `MozcBackup` directory before modifying live user data.
+    /// Returns `(description, kept_any)`.
+    pub fn remove_ja_words(
+        state: &WinSetupState,
+        ja_user: &Path,
+        mozc_user: &Path,
+        unsynced_dir: &Path,
+        unsent: bool,
+    ) -> io::Result<(String, bool)> {
+        if state.has_mozc_backup_prop() {
+            if let Some(mozc_backup) = state.mozc_backup() {
+                let backup_path = Path::new(mozc_backup);
+                if !backup_path.is_dir() {
+                    return Err(io::Error::new(
                     io::ErrorKind::NotFound,
                     format!(
                         "legacy Mozc backup folder is missing, refusing to delete live Mozc data: {}",
                         backup_path.display()
                     ),
                 ));
+                }
             }
         }
-    }
-    let ja_res = remove_or_keep_words(ja_user, unsynced_dir, "Japanese", unsent)?;
-    let mut kept = ja_res.was_kept();
-    let mut desc = ja_res.description();
-    if state.has_mozc_backup_prop() {
-        if let Some(mozc_backup) = state.mozc_backup() {
-            let mozc_res = remove_or_keep_words(mozc_user, unsynced_dir, "Mozc", unsent)?;
-            if mozc_res.was_kept() {
-                kept = true;
-                desc = format!("{desc}; legacy Mozc {}", mozc_res.description());
-            }
-            copy_dir_recursive(Path::new(mozc_backup), mozc_user)?;
-        } else if mozc_user.exists() {
-            let mozc_res = remove_or_keep_words(mozc_user, unsynced_dir, "Mozc", unsent)?;
-            if mozc_res.was_kept() {
-                kept = true;
-                desc = format!("{desc}; legacy Mozc {}", mozc_res.description());
+        let ja_res = remove_or_keep_words(ja_user, unsynced_dir, "Japanese", unsent)?;
+        let mut kept = ja_res.was_kept();
+        let mut desc = ja_res.description();
+        if state.has_mozc_backup_prop() {
+            if let Some(mozc_backup) = state.mozc_backup() {
+                let mozc_res = remove_or_keep_words(mozc_user, unsynced_dir, "Mozc", unsent)?;
+                if mozc_res.was_kept() {
+                    kept = true;
+                    desc = format!("{desc}; legacy Mozc {}", mozc_res.description());
+                }
+                copy_dir_recursive(Path::new(mozc_backup), mozc_user)?;
+            } else if mozc_user.exists() {
+                let mozc_res = remove_or_keep_words(mozc_user, unsynced_dir, "Mozc", unsent)?;
+                if mozc_res.was_kept() {
+                    kept = true;
+                    desc = format!("{desc}; legacy Mozc {}", mozc_res.description());
+                }
             }
         }
+        Ok((desc, kept))
     }
-    Ok((desc, kept))
-}
 
-fn xml_escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-}
+    fn xml_escape(text: &str) -> String {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;")
+    }
 
-/// Task Scheduler XML for Windows' daily `SebType update check` task (#422).
-pub fn update_check_task_xml(configurator_exe: &Path, user_id: &str) -> String {
-    let exe = xml_escape(&configurator_exe.display().to_string());
-    let who = xml_escape(user_id);
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-16"?>
+    /// Task Scheduler XML for Windows' daily `SebType update check` task (#422).
+    pub fn update_check_task_xml(configurator_exe: &Path, user_id: &str) -> String {
+        let exe = xml_escape(&configurator_exe.display().to_string());
+        let who = xml_escape(user_id);
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <Triggers>
     <CalendarTrigger>
@@ -1730,8 +1734,8 @@ pub fn update_check_task_xml(configurator_exe: &Path, user_id: &str) -> String {
   </Actions>
 </Task>
 "#
-    )
-}
+        )
+    }
 } // mod win_common
 
 #[cfg_attr(not(windows), allow(unused_imports))]
@@ -1742,8 +1746,10 @@ mod tests {
     use super::*;
 
     fn test_tmp(name: &str) -> PathBuf {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("target/test-tmp/setup-common-{name}-{}", std::process::id()));
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "target/test-tmp/setup-common-{name}-{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -1791,7 +1797,10 @@ mod tests {
             );
         }
         let marked = insert_desktop_managed_marker("[Desktop Entry]\nName=WeChat\n");
-        assert_eq!(marked, "[Desktop Entry]\nX-SebType-Managed=true\nName=WeChat\n");
+        assert_eq!(
+            marked,
+            "[Desktop Entry]\nX-SebType-Managed=true\nName=WeChat\n"
+        );
     }
 
     #[test]
@@ -1828,11 +1837,17 @@ mod tests {
 
     #[test]
     fn env_file_scanner_and_imfile_checks() {
-        assert!(is_sebtype_legacy_imfile_text("# comment\n\nXMODIFIERS=@im=sebtype\n"));
+        assert!(is_sebtype_legacy_imfile_text(
+            "# comment\n\nXMODIFIERS=@im=sebtype\n"
+        ));
         assert!(!is_sebtype_legacy_imfile_text("XMODIFIERS=@im=fcitx\n"));
         assert!(is_sebtype_imfile_text("# Managed by SebType\nCUSTOM=1\n"));
-        assert!(is_sebtype_imfile_text("IBUS_USE_PORTAL=1\nXMODIFIERS=@im=sebtype\n"));
-        assert!(!is_sebtype_imfile_text("CUSTOM=1\nXMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=1\n"));
+        assert!(is_sebtype_imfile_text(
+            "IBUS_USE_PORTAL=1\nXMODIFIERS=@im=sebtype\n"
+        ));
+        assert!(!is_sebtype_imfile_text(
+            "CUSTOM=1\nXMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=1\n"
+        ));
         assert_eq!(
             extract_imfile_xmod("  XMODIFIERS=\"@im=fcitx\" # old\n").as_deref(),
             Some("@im=fcitx")
@@ -1881,7 +1896,9 @@ mod tests {
         };
         let w = linux_session_warnings(&fcitx);
         assert_eq!(w.len(), 1);
-        assert!(w[0].contains("this session had XMODIFIERS=@im=fcitx; remove the stale line(s) above"));
+        assert!(
+            w[0].contains("this session had XMODIFIERS=@im=fcitx; remove the stale line(s) above")
+        );
 
         let missing_portal = LinuxSessionCheck {
             plasma_portal: None,
@@ -1944,7 +1961,10 @@ mod tests {
 
     #[test]
     fn windows_language_list_planner_and_default_im_actions() {
-        assert_eq!(parse_win_languages("en,zh,ja").unwrap(), vec!["en", "zh", "ja"]);
+        assert_eq!(
+            parse_win_languages("en,zh,ja").unwrap(),
+            vec!["en", "zh", "ja"]
+        );
         assert_eq!(parse_win_languages("zh ja").unwrap(), vec!["zh", "ja"]);
         assert!(parse_win_languages("en,fr").is_err());
 
@@ -1988,7 +2008,8 @@ mod tests {
         let (act, _) = compute_default_im_action(true, &[], &want, Some(WIN_EN_TIP), None);
         assert_eq!(act, DefaultImAction::Clear);
 
-        let (act, _) = compute_default_im_action(true, &[], &want, Some(WIN_EN_TIP), Some(WIN_US_TIP));
+        let (act, _) =
+            compute_default_im_action(true, &[], &want, Some(WIN_EN_TIP), Some(WIN_US_TIP));
         assert_eq!(act, DefaultImAction::Set(WIN_US_TIP.into()));
     }
 
@@ -2044,7 +2065,10 @@ mod tests {
         .unwrap();
         assert_eq!(stopped, vec!["ja"]);
         assert_eq!(restored.len(), 1);
-        assert_eq!(fs::read_to_string(ja.join("ja_learned.tsv")).unwrap(), "ja-word");
+        assert_eq!(
+            fs::read_to_string(ja.join("ja_learned.tsv")).unwrap(),
+            "ja-word"
+        );
         assert!(!unsynced.join("Japanese").exists());
         assert!(unsynced.join("Chinese/zh_learned.tsv").is_file());
 
@@ -2087,10 +2111,8 @@ mod tests {
         assert!(!unsent && code == 0);
 
         // Migration failure must mark words unsent even if sync succeeds so unmigrated legacy words stay safe.
-        let (unsent, code) = sync_before_removal_with(
-            || Err(io::Error::other("corrupt leveldb")),
-            || Ok(()),
-        );
+        let (unsent, code) =
+            sync_before_removal_with(|| Err(io::Error::other("corrupt leveldb")), || Ok(()));
         assert!(unsent && code == 1);
 
         // Sync failure marks words unsent.
@@ -2127,13 +2149,25 @@ mod tests {
 
         let err = remove_zh_words(&state, &zh, &rime, &unsynced, false).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
-        assert!(zh.join("zh_learned.tsv").is_file(), "live zh data must remain intact");
-        assert!(rime.join("live.txt").is_file(), "live rime data must remain intact");
+        assert!(
+            zh.join("zh_learned.tsv").is_file(),
+            "live zh data must remain intact"
+        );
+        assert!(
+            rime.join("live.txt").is_file(),
+            "live rime data must remain intact"
+        );
 
         let err = remove_ja_words(&state, &ja, &mozc, &unsynced, false).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
-        assert!(ja.join("ja_learned.tsv").is_file(), "live ja data must remain intact");
-        assert!(mozc.join("user_dictionary.db").is_file(), "live mozc data must remain intact");
+        assert!(
+            ja.join("ja_learned.tsv").is_file(),
+            "live ja data must remain intact"
+        );
+        assert!(
+            mozc.join("user_dictionary.db").is_file(),
+            "live mozc data must remain intact"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

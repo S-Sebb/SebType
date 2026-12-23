@@ -147,14 +147,22 @@ impl PopupController {
                     let _ = writeln!(
                         out,
                         "popup_wayland={}",
-                        if s.has_wayland_popup() { "true" } else { "false" }
+                        if s.has_wayland_popup() {
+                            "true"
+                        } else {
+                            "false"
+                        }
                     );
                     let _ = writeln!(
                         out,
                         "popup_x11={}",
                         if s.has_x11_popup() { "true" } else { "false" }
                     );
-                    let _ = writeln!(out, "popup_picnic={}", if cfg.picnic { "true" } else { "false" });
+                    let _ = writeln!(
+                        out,
+                        "popup_picnic={}",
+                        if cfg.picnic { "true" } else { "false" }
+                    );
                     let _ = writeln!(
                         out,
                         "popup_vertical={}",
@@ -332,7 +340,9 @@ impl PopupController {
             let text = fs::read(app.settings_path())
                 .map(|b| String::from_utf8_lossy(&b).into_owned())
                 .unwrap_or_default();
-            self.renderer.borrow_mut().set_config(CandidateConfig::parse(&text));
+            self.renderer
+                .borrow_mut()
+                .set_config(CandidateConfig::parse(&text));
         }
         if self.renderer.borrow().config().vertical {
             self.collapse(false);
@@ -365,7 +375,9 @@ impl PopupController {
         {
             let st = self.state.borrow();
             match backend {
-                PopupBackend::Wayland => st.wayland_popup.as_ref().map(|p| p.scale()).unwrap_or(1.0),
+                PopupBackend::Wayland => {
+                    st.wayland_popup.as_ref().map(|p| p.scale()).unwrap_or(1.0)
+                }
                 PopupBackend::X11 => st.x11_popup.as_ref().map(|p| p.scale()).unwrap_or(1.0),
             }
         }
@@ -592,7 +604,11 @@ impl PopupController {
         }
         let metrics = self.renderer.borrow().last_layout().expanded_metrics();
         let page_size = app.with_core_mut(|c| c.page_size());
-        let res = self.state.borrow_mut().expanded.handle_key(key, &metrics, page_size);
+        let res = self
+            .state
+            .borrow_mut()
+            .expanded
+            .handle_key(key, &metrics, page_size);
         match res.kind {
             ExpandedKeyKind::PassThrough => {
                 if !key.release && !is_modifier(key.sym) {
@@ -720,7 +736,10 @@ impl PopupController {
                 forced_cols: 0,
             };
 
-            let rendered = self.renderer.borrow_mut().render_candidates(&render_state, scale);
+            let rendered = self
+                .renderer
+                .borrow_mut()
+                .render_candidates(&render_state, scale);
             let layout_w = self.renderer.borrow().last_layout().width;
             {
                 let mut st = self.state.borrow_mut();
@@ -828,7 +847,11 @@ impl PopupController {
         let (at, visible, grid_cols) = {
             let r = self.renderer.borrow();
             let l = r.last_layout();
-            (l.hit(logical_x, logical_y), l.cells.len() as i32, l.grid_cols)
+            (
+                l.hit(logical_x, logical_y),
+                l.cells.len() as i32,
+                l.grid_cols,
+            )
         };
         if at == CandidateLayout::HIT_EXPAND {
             let was_expanded = self.state.borrow().expanded.active();
@@ -921,7 +944,12 @@ impl PopupController {
             if !wl.is_mapped() {
                 return;
             }
-            (wl, st.expanded.active(), st.has_last_candidates, st.showing_notice)
+            (
+                wl,
+                st.expanded.active(),
+                st.has_last_candidates,
+                st.showing_notice,
+            )
         };
         if expanded_active {
             self.refresh_expanded(true);

@@ -106,18 +106,14 @@ impl SblmHeader {
         if bytes.len() < SBLM_HEADER_SIZE {
             return None;
         }
-        let u32_at = |off: usize| -> u32 {
-            u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap())
-        };
-        let i32_at = |off: usize| -> i32 {
-            i32::from_le_bytes(bytes[off..off + 4].try_into().unwrap())
-        };
-        let f32_at = |off: usize| -> f32 {
-            f32::from_le_bytes(bytes[off..off + 4].try_into().unwrap())
-        };
-        let u64_at = |off: usize| -> u64 {
-            u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap())
-        };
+        let u32_at =
+            |off: usize| -> u32 { u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()) };
+        let i32_at =
+            |off: usize| -> i32 { i32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()) };
+        let f32_at =
+            |off: usize| -> f32 { f32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()) };
+        let u64_at =
+            |off: usize| -> u64 { u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap()) };
         Some(Self {
             magic: bytes[0..4].try_into().unwrap(),
             version: u32_at(4),
@@ -252,7 +248,11 @@ impl SblmTensorDesc {
     }
 
     pub fn name_str(&self) -> &str {
-        let end = self.name.iter().position(|&b| b == 0).unwrap_or(self.name.len());
+        let end = self
+            .name
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(self.name.len());
         std::str::from_utf8(&self.name[..end]).unwrap_or("")
     }
 
@@ -288,7 +288,7 @@ impl BlockQ8_0 {
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct BlockQ4_0 {
-    pub d: [u8; 2], // IEEE-754 binary16 scale (little-endian)
+    pub d: [u8; 2],                // IEEE-754 binary16 scale (little-endian)
     pub qs: [u8; QUANT_GROUP / 2], // split-16: lo = q[0..15]+8, hi = q[16..31]+8
 }
 

@@ -82,7 +82,12 @@ static WATCHER_VTABLE: [sd_bus_vtable; 7] = [
         get_watcher_host_registered,
         0,
     ),
-    vtable_property(b"ProtocolVersion\0", b"i\0", get_watcher_protocol_version, 0),
+    vtable_property(
+        b"ProtocolVersion\0",
+        b"i\0",
+        get_watcher_protocol_version,
+        0,
+    ),
     vtable_end(),
 ];
 
@@ -124,11 +129,8 @@ unsafe extern "C" fn get_watcher_registered_items(
     }
     for item in items {
         if let Ok(cs) = CString::new(item) {
-            let r = sd_bus_message_append_basic(
-                reply,
-                b's' as c_char,
-                cs.as_ptr() as *const c_void,
-            );
+            let r =
+                sd_bus_message_append_basic(reply, b's' as c_char, cs.as_ptr() as *const c_void);
             if r < 0 {
                 return r;
             }
@@ -192,11 +194,7 @@ impl MockWatcher {
         );
         // SAFETY: valid connection and well-known bus name.
         let r = unsafe {
-            sd_bus_request_name(
-                conn.raw(),
-                c"org.kde.StatusNotifierWatcher".as_ptr(),
-                0,
-            )
+            sd_bus_request_name(conn.raw(), c"org.kde.StatusNotifierWatcher".as_ptr(), 0)
         };
         assert!(
             r > 0,
@@ -242,7 +240,11 @@ impl<T> SignalSub<T> {
         path: Option<&str>,
         iface: Option<&str>,
         member: Option<&str>,
-        callback: unsafe extern "C" fn(*mut sd_bus_message, *mut c_void, *mut sd_bus_error) -> c_int,
+        callback: unsafe extern "C" fn(
+            *mut sd_bus_message,
+            *mut c_void,
+            *mut sd_bus_error,
+        ) -> c_int,
         state: Rc<RefCell<T>>,
     ) -> Self {
         let c_sender = sender.map(|s| CString::new(s).unwrap());
@@ -327,14 +329,10 @@ struct IbusSignals {
 }
 
 unsafe fn parse_ibus_text_variant(m: *mut sd_bus_message) -> Result<String, String> {
-    if sd_bus_message_enter_container(m, b'v' as c_char, c"(sa{sv}sv)".as_ptr())
-        <= 0
-    {
+    if sd_bus_message_enter_container(m, b'v' as c_char, c"(sa{sv}sv)".as_ptr()) <= 0 {
         return Err("enter IBusText variant failed".to_string());
     }
-    if sd_bus_message_enter_container(m, b'r' as c_char, c"sa{sv}sv".as_ptr())
-        <= 0
-    {
+    if sd_bus_message_enter_container(m, b'r' as c_char, c"sa{sv}sv".as_ptr()) <= 0 {
         return Err("enter IBusText struct failed".to_string());
     }
     let _kind = read_basic_string(m, b's')?;
@@ -351,20 +349,10 @@ unsafe fn parse_ibus_text_variant(m: *mut sd_bus_message) -> Result<String, Stri
 }
 
 unsafe fn parse_ibus_lookup_table_variant(m: *mut sd_bus_message) -> Result<Vec<String>, String> {
-    if sd_bus_message_enter_container(
-        m,
-        b'v' as c_char,
-        c"(sa{sv}uubbiavav)".as_ptr(),
-    ) <= 0
-    {
+    if sd_bus_message_enter_container(m, b'v' as c_char, c"(sa{sv}uubbiavav)".as_ptr()) <= 0 {
         return Err("enter IBusLookupTable variant failed".to_string());
     }
-    if sd_bus_message_enter_container(
-        m,
-        b'r' as c_char,
-        c"sa{sv}uubbiavav".as_ptr(),
-    ) <= 0
-    {
+    if sd_bus_message_enter_container(m, b'r' as c_char, c"sa{sv}uubbiavav".as_ptr()) <= 0 {
         return Err("enter IBusLookupTable struct failed".to_string());
     }
     let _kind = read_basic_string(m, b's')?;
@@ -461,11 +449,7 @@ fn sni_prop_string(bus: &BusConn, tray_bus: &str, prop: &str) -> String {
     // SAFETY: `reply` is a valid D-Bus message returning `v` containing `s`.
     unsafe {
         assert!(
-            sd_bus_message_enter_container(
-                reply.raw(),
-                b'v' as c_char,
-                c"s".as_ptr(),
-            ) > 0,
+            sd_bus_message_enter_container(reply.raw(), b'v' as c_char, c"s".as_ptr(),) > 0,
             "expected string variant for SNI.{prop}"
         );
         let val = read_basic_string(reply.raw(), b's').expect("read string");
@@ -479,11 +463,7 @@ fn sni_prop_object_path(bus: &BusConn, tray_bus: &str, prop: &str) -> String {
     // SAFETY: `reply` returns `v` containing `o`.
     unsafe {
         assert!(
-            sd_bus_message_enter_container(
-                reply.raw(),
-                b'v' as c_char,
-                c"o".as_ptr(),
-            ) > 0,
+            sd_bus_message_enter_container(reply.raw(), b'v' as c_char, c"o".as_ptr(),) > 0,
             "expected object-path variant for SNI.{prop}"
         );
         let val = read_basic_string(reply.raw(), b'o').expect("read object path");
@@ -498,28 +478,10 @@ fn sni_prop_pixmaps(bus: &BusConn, tray_bus: &str) -> Vec<(i32, i32, Vec<u8>)> {
     // SAFETY: `IconPixmap` returns `v` containing `a(iiay)`.
     unsafe {
         let m = reply.raw();
-        assert!(
-            sd_bus_message_enter_container(
-                m,
-                b'v' as c_char,
-                c"a(iiay)".as_ptr(),
-            ) > 0
-        );
-        assert!(
-            sd_bus_message_enter_container(
-                m,
-                b'a' as c_char,
-                c"(iiay)".as_ptr(),
-            ) > 0
-        );
+        assert!(sd_bus_message_enter_container(m, b'v' as c_char, c"a(iiay)".as_ptr(),) > 0);
+        assert!(sd_bus_message_enter_container(m, b'a' as c_char, c"(iiay)".as_ptr(),) > 0);
         while sd_bus_message_at_end(m, 0) == 0 {
-            assert!(
-                sd_bus_message_enter_container(
-                    m,
-                    b'r' as c_char,
-                    c"iiay".as_ptr(),
-                ) > 0
-            );
+            assert!(sd_bus_message_enter_container(m, b'r' as c_char, c"iiay".as_ptr(),) > 0);
             let w = read_basic_i32(m).expect("pixmap width");
             let h = read_basic_i32(m).expect("pixmap height");
             let mut ptr_bytes: *const c_void = ptr::null();
@@ -545,20 +507,8 @@ fn sni_prop_tooltip(bus: &BusConn, tray_bus: &str) -> (String, String, String) {
     // SAFETY: `ToolTip` returns `v` containing `(sa(iiay)ss)`.
     unsafe {
         let m = reply.raw();
-        assert!(
-            sd_bus_message_enter_container(
-                m,
-                b'v' as c_char,
-                c"(sa(iiay)ss)".as_ptr(),
-            ) > 0
-        );
-        assert!(
-            sd_bus_message_enter_container(
-                m,
-                b'r' as c_char,
-                c"sa(iiay)ss".as_ptr(),
-            ) > 0
-        );
+        assert!(sd_bus_message_enter_container(m, b'v' as c_char, c"(sa(iiay)ss)".as_ptr(),) > 0);
+        assert!(sd_bus_message_enter_container(m, b'r' as c_char, c"sa(iiay)ss".as_ptr(),) > 0);
         let icon = read_basic_string(m, b's').expect("tooltip icon");
         assert!(sd_bus_message_skip(m, c"a(iiay)".as_ptr()) >= 0);
         let title = read_basic_string(m, b's').expect("tooltip title");
@@ -571,14 +521,9 @@ fn sni_prop_tooltip(bus: &BusConn, tray_bus: &str) -> (String, String, String) {
 
 unsafe fn read_sv_string_dict(m: *mut sd_bus_message) -> HashMap<String, String> {
     let mut map = HashMap::new();
-    assert!(
-        sd_bus_message_enter_container(m, b'a' as c_char, c"{sv}".as_ptr()) > 0
-    );
+    assert!(sd_bus_message_enter_container(m, b'a' as c_char, c"{sv}".as_ptr()) > 0);
     while sd_bus_message_at_end(m, 0) == 0 {
-        assert!(
-            sd_bus_message_enter_container(m, b'e' as c_char, c"sv".as_ptr())
-                > 0
-        );
+        assert!(sd_bus_message_enter_container(m, b'e' as c_char, c"sv".as_ptr()) > 0);
         let key = read_basic_string(m, b's').expect("dict key");
         let mut ty: c_char = 0;
         let mut contents: *const c_char = ptr::null();
@@ -586,10 +531,7 @@ unsafe fn read_sv_string_dict(m: *mut sd_bus_message) -> HashMap<String, String>
         assert!(pr >= 0);
         let c_sig = cstr_opt(contents);
         if c_sig == "s" {
-            assert!(
-                sd_bus_message_enter_container(m, b'v' as c_char, c"s".as_ptr())
-                    > 0
-            );
+            assert!(sd_bus_message_enter_container(m, b'v' as c_char, c"s".as_ptr()) > 0);
             let val = read_basic_string(m, b's').expect("dict string val");
             sd_bus_message_exit_container(m);
             map.insert(key, val);
@@ -617,13 +559,7 @@ fn menu_get_layout(bus: &BusConn, tray_bus: &str) -> MenuLayout {
     req.append_i32(-1).unwrap();
     // SAFETY: appending empty `as` array of property names.
     unsafe {
-        assert!(
-            sd_bus_message_open_container(
-                req.raw(),
-                b'a' as c_char,
-                c"s".as_ptr(),
-            ) >= 0
-        );
+        assert!(sd_bus_message_open_container(req.raw(), b'a' as c_char, c"s".as_ptr(),) >= 0);
         assert!(sd_bus_message_close_container(req.raw()) >= 0);
     }
     let reply = bus.call(&req).expect("DBusMenu.GetLayout");
@@ -631,35 +567,14 @@ fn menu_get_layout(bus: &BusConn, tray_bus: &str) -> MenuLayout {
     unsafe {
         let m = reply.raw();
         let rev = read_basic_u32(m).expect("layout rev");
-        assert!(
-            sd_bus_message_enter_container(
-                m,
-                b'r' as c_char,
-                c"ia{sv}av".as_ptr(),
-            ) > 0
-        );
+        assert!(sd_bus_message_enter_container(m, b'r' as c_char, c"ia{sv}av".as_ptr(),) > 0);
         let root_id = read_basic_i32(m).expect("root id");
         let root_props = read_sv_string_dict(m);
-        assert!(
-            sd_bus_message_enter_container(m, b'a' as c_char, c"v".as_ptr())
-                > 0
-        );
+        assert!(sd_bus_message_enter_container(m, b'a' as c_char, c"v".as_ptr()) > 0);
         let mut children = Vec::new();
         while sd_bus_message_at_end(m, 0) == 0 {
-            assert!(
-                sd_bus_message_enter_container(
-                    m,
-                    b'v' as c_char,
-                    c"(ia{sv}av)".as_ptr(),
-                ) > 0
-            );
-            assert!(
-                sd_bus_message_enter_container(
-                    m,
-                    b'r' as c_char,
-                    c"ia{sv}av".as_ptr(),
-                ) > 0
-            );
+            assert!(sd_bus_message_enter_container(m, b'v' as c_char, c"(ia{sv}av)".as_ptr(),) > 0);
+            assert!(sd_bus_message_enter_container(m, b'r' as c_char, c"ia{sv}av".as_ptr(),) > 0);
             let cid = read_basic_i32(m).expect("child id");
             let cprops = read_sv_string_dict(m);
             assert!(sd_bus_message_skip(m, c"av".as_ptr()) >= 0);
@@ -707,21 +622,9 @@ fn menu_get_group_properties(
     // SAFETY: `GetGroupProperties` returns `a(ia{sv})`.
     unsafe {
         let m = reply.raw();
-        assert!(
-            sd_bus_message_enter_container(
-                m,
-                b'a' as c_char,
-                c"(ia{sv})".as_ptr(),
-            ) > 0
-        );
+        assert!(sd_bus_message_enter_container(m, b'a' as c_char, c"(ia{sv})".as_ptr(),) > 0);
         while sd_bus_message_at_end(m, 0) == 0 {
-            assert!(
-                sd_bus_message_enter_container(
-                    m,
-                    b'r' as c_char,
-                    c"ia{sv}".as_ptr(),
-                ) > 0
-            );
+            assert!(sd_bus_message_enter_container(m, b'r' as c_char, c"ia{sv}".as_ptr(),) > 0);
             let id = read_basic_i32(m).expect("group item id");
             let props = read_sv_string_dict(m);
             sd_bus_message_exit_container(m);
@@ -734,20 +637,19 @@ fn menu_get_group_properties(
 
 fn menu_get_property_string(bus: &BusConn, tray_bus: &str, id: i32, prop: &str) -> String {
     let req = bus
-        .new_method_call(tray_bus, "/MenuBar", "com.canonical.dbusmenu", "GetProperty")
+        .new_method_call(
+            tray_bus,
+            "/MenuBar",
+            "com.canonical.dbusmenu",
+            "GetProperty",
+        )
         .unwrap();
     req.append_i32(id).unwrap();
     req.append_str(prop).unwrap();
     let reply = bus.call(&req).expect("DBusMenu.GetProperty");
     // SAFETY: `GetProperty` returns `v` containing `s`.
     unsafe {
-        assert!(
-            sd_bus_message_enter_container(
-                reply.raw(),
-                b'v' as c_char,
-                c"s".as_ptr(),
-            ) > 0
-        );
+        assert!(sd_bus_message_enter_container(reply.raw(), b'v' as c_char, c"s".as_ptr(),) > 0);
         let val = read_basic_string(reply.raw(), b's').expect("menu property string");
         sd_bus_message_exit_container(reply.raw());
         val
@@ -762,13 +664,7 @@ fn menu_send_event_clicked(bus: &BusConn, tray_bus: &str, id: i32) {
     req.append_str("clicked").unwrap();
     // SAFETY: appending `v` containing `s` `""`, followed by `u` timestamp 0.
     unsafe {
-        assert!(
-            sd_bus_message_open_container(
-                req.raw(),
-                b'v' as c_char,
-                c"s".as_ptr(),
-            ) >= 0
-        );
+        assert!(sd_bus_message_open_container(req.raw(), b'v' as c_char, c"s".as_ptr(),) >= 0);
         req.append_str("").unwrap();
         assert!(sd_bus_message_close_container(req.raw()) >= 0);
     }
@@ -815,7 +711,13 @@ fn ibus_set_content_type(conn: &BusConn, ic_path: &str, purpose: u32, hints: u32
     conn.call(&req).expect("SetContentType");
 }
 
-fn ibus_process_key_event(conn: &BusConn, ic_path: &str, keyval: u32, keycode: u32, state: u32) -> bool {
+fn ibus_process_key_event(
+    conn: &BusConn,
+    ic_path: &str,
+    keyval: u32,
+    keycode: u32,
+    state: u32,
+) -> bool {
     let req = conn
         .new_method_call(IBUS_DEST, ic_path, IBUS_IC_IFACE, "ProcessKeyEvent")
         .unwrap();
@@ -969,11 +871,17 @@ fn daemon_integration_end_to_end() {
         "expected unique bus name, got {tray_bus_name}"
     );
 
-    assert_eq!(sni_prop_string(&bus, &tray_bus_name, "Category"), "SystemServices");
+    assert_eq!(
+        sni_prop_string(&bus, &tray_bus_name, "Category"),
+        "SystemServices"
+    );
     assert_eq!(sni_prop_string(&bus, &tray_bus_name, "Id"), "SebType");
     assert_eq!(sni_prop_string(&bus, &tray_bus_name, "Status"), "Active");
     assert_eq!(sni_prop_string(&bus, &tray_bus_name, "IconName"), "");
-    assert_eq!(sni_prop_object_path(&bus, &tray_bus_name, "Menu"), "/MenuBar");
+    assert_eq!(
+        sni_prop_object_path(&bus, &tray_bus_name, "Menu"),
+        "/MenuBar"
+    );
 
     let pixmaps = sni_prop_pixmaps(&bus, &tray_bus_name);
     assert!(
@@ -1075,7 +983,10 @@ fn daemon_integration_end_to_end() {
         Some("中文")
     );
 
-    assert_eq!(menu_get_property_string(&bus, &tray_bus_name, zh_id, "label"), "中文");
+    assert_eq!(
+        menu_get_property_string(&bus, &tray_bus_name, zh_id, "label"),
+        "中文"
+    );
 
     // Click "中文" via Event -> should switch after 30 ms click delay.
     menu_send_event_clicked(&bus, &tray_bus_name, zh_id);
@@ -1243,14 +1154,8 @@ fn daemon_integration_end_to_end() {
         // SAFETY: appending `v` containing `(uu)` = (8, 0).
         unsafe {
             let m = req.raw();
-            assert!(
-                sd_bus_message_open_container(m, b'v' as c_char, c"(uu)".as_ptr())
-                    >= 0
-            );
-            assert!(
-                sd_bus_message_open_container(m, b'r' as c_char, c"uu".as_ptr())
-                    >= 0
-            );
+            assert!(sd_bus_message_open_container(m, b'v' as c_char, c"(uu)".as_ptr()) >= 0);
+            assert!(sd_bus_message_open_container(m, b'r' as c_char, c"uu".as_ptr()) >= 0);
             req.append_u32(IBUS_PURPOSE_PASSWORD).unwrap();
             req.append_u32(0).unwrap();
             assert!(sd_bus_message_close_container(m) >= 0);
@@ -1285,12 +1190,9 @@ fn daemon_integration_end_to_end() {
     ctrl_reload_config(&bus);
     ibus_sub.state().borrow_mut().commits.clear();
     send_keys(&[&bus], &[b'g' as u32, 0x20]);
-    wait_until(
-        &[&bus],
-        Duration::from_secs(5),
-        "Wubi commit 一",
-        || ibus_sub.state().borrow().commits.concat().contains("一"),
-    );
+    wait_until(&[&bus], Duration::from_secs(5), "Wubi commit 一", || {
+        ibus_sub.state().borrow().commits.concat().contains("一")
+    });
     // Switch back to Pinyin.
     fs::write(
         &conf_path,
@@ -1310,7 +1212,14 @@ fn daemon_integration_end_to_end() {
         &[&bus],
         Duration::from_secs(5),
         "Japanese commit 日本語",
-        || ibus_sub.state().borrow().commits.concat().contains("日本語"),
+        || {
+            ibus_sub
+                .state()
+                .borrow()
+                .commits
+                .concat()
+                .contains("日本語")
+        },
     );
     println!("PASS IBus Japanese conversion");
 
@@ -1322,7 +1231,10 @@ fn daemon_integration_end_to_end() {
     ctrl_reload_config(&bus);
     let forget_ja = ctrl_forget(&bus, "ja");
     assert_eq!(forget_ja, "", "Forget('ja') failed: {forget_ja:?}");
-    assert!(ja_my_words.exists(), "ja_my_words.tsv was deleted by Forget");
+    assert!(
+        ja_my_words.exists(),
+        "ja_my_words.tsv was deleted by Forget"
+    );
     ibus_sub.state().borrow_mut().commits.clear();
     let mut my_word_keys: Vec<u32> = "mofutesuto ".bytes().map(|b| b as u32).collect();
     my_word_keys.push(0xFF0D);
@@ -1331,7 +1243,14 @@ fn daemon_integration_end_to_end() {
         &[&bus],
         Duration::from_secs(5),
         "Japanese My word commit",
-        || ibus_sub.state().borrow().commits.concat().contains("モフ試験語"),
+        || {
+            ibus_sub
+                .state()
+                .borrow()
+                .commits
+                .concat()
+                .contains("モフ試験語")
+        },
     );
     println!("PASS ReloadConfig ja_my_words.tsv + Forget('ja')");
 
@@ -1389,12 +1308,9 @@ fn daemon_integration_end_to_end() {
     // Destroy our own IC cleanly.
     bus.call_no_args(IBUS_DEST, &ic_path, IBUS_SVC_IFACE, "Destroy")
         .expect("IBus.Service.Destroy");
-    wait_until(
-        &[&bus],
-        Duration::from_secs(3),
-        "IC Destroy",
-        || ctrl_debug_info(&bus).contains("ibus_contexts=0"),
-    );
+    wait_until(&[&bus], Duration::from_secs(3), "IC Destroy", || {
+        ctrl_debug_info(&bus).contains("ibus_contexts=0")
+    });
     drop(ibus_sub);
 
     // Quit cleanly via Control1.Quit.

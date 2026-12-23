@@ -35,7 +35,13 @@ mod imp {
         }
         if (pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0 {
             let mut buf = [0u8; 256];
-            let n = unsafe { libc::read(libc::STDIN_FILENO, buf.as_mut_ptr() as *mut c_void, buf.len()) };
+            let n = unsafe {
+                libc::read(
+                    libc::STDIN_FILENO,
+                    buf.as_mut_ptr() as *mut c_void,
+                    buf.len(),
+                )
+            };
             return n <= 0;
         }
         false
@@ -77,8 +83,7 @@ mod imp {
 
         let res = (|| -> Result<(), String> {
             unsafe {
-                let sdl_init: unsafe extern "C" fn(c_uint) -> c_int =
-                    dlsym_fn(handle, "SDL_Init")?;
+                let sdl_init: unsafe extern "C" fn(c_uint) -> c_int = dlsym_fn(handle, "SDL_Init")?;
                 let sdl_create_window: unsafe extern "C" fn(
                     *const c_char,
                     c_int,

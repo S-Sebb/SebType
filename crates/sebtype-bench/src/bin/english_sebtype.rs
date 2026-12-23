@@ -11,8 +11,12 @@ use std::process;
 
 use sebtype_bench::english::{run_english_harness, EnglishStack, Item, Output};
 use sebtype_bench::read_layout;
-use sebtype_english::{normalized_score, suggest_en_dict, utf8_decode, EnDict, ProximityMap, MAX_RESULTS};
-use sebtype_lm::{decide, ranked_words, scored_limit, Candidate as LmCandidate, EnglishLm, PieceScores};
+use sebtype_english::{
+    normalized_score, suggest_en_dict, utf8_decode, EnDict, ProximityMap, MAX_RESULTS,
+};
+use sebtype_lm::{
+    decide, ranked_words, scored_limit, Candidate as LmCandidate, EnglishLm, PieceScores,
+};
 
 struct SebTypeStack {
     dict: EnDict,

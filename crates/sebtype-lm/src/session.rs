@@ -399,11 +399,31 @@ impl Session {
         let c0 = self.cells[cell_id as usize];
         let x0 = c0.token;
         let p1 = c0.parent;
-        let x1 = if p1 >= 0 { self.cells[p1 as usize].token } else { bos };
-        let p2 = if p1 >= 0 { self.cells[p1 as usize].parent } else { -1 };
-        let x2 = if p2 >= 0 { self.cells[p2 as usize].token } else { bos };
-        let p3 = if p2 >= 0 { self.cells[p2 as usize].parent } else { -1 };
-        let x3 = if p3 >= 0 { self.cells[p3 as usize].token } else { bos };
+        let x1 = if p1 >= 0 {
+            self.cells[p1 as usize].token
+        } else {
+            bos
+        };
+        let p2 = if p1 >= 0 {
+            self.cells[p1 as usize].parent
+        } else {
+            -1
+        };
+        let x2 = if p2 >= 0 {
+            self.cells[p2 as usize].token
+        } else {
+            bos
+        };
+        let p3 = if p2 >= 0 {
+            self.cells[p2 as usize].parent
+        } else {
+            -1
+        };
+        let x3 = if p3 >= 0 {
+            self.cells[p3 as usize].token
+        } else {
+            bos
+        };
 
         let m2 = (x0 != bos) && (x1 != bos);
         let m3 = m2 && (x2 != bos);
@@ -439,9 +459,17 @@ impl Session {
                 return;
             }
             if is_q4 {
-                (kernels.dequant_q4_0_row)(self.model.ngram_table_q4_ptr().add((bucket as usize) * nb), out, nb);
+                (kernels.dequant_q4_0_row)(
+                    self.model.ngram_table_q4_ptr().add((bucket as usize) * nb),
+                    out,
+                    nb,
+                );
             } else {
-                (kernels.dequant_q8_0_row)(self.model.ngram_table_q8_ptr().add((bucket as usize) * nb), out, nb);
+                (kernels.dequant_q8_0_row)(
+                    self.model.ngram_table_q8_ptr().add((bucket as usize) * nb),
+                    out,
+                    nb,
+                );
             }
         };
 
@@ -654,22 +682,39 @@ impl Session {
                     for (m, item) in items.iter().enumerate() {
                         let c = item.cell as usize;
                         let p1 = self.cells[c].parent;
-                        let p2 = if p1 >= 0 { self.cells[p1 as usize].parent } else { -1 };
-                        let p3 = if p2 >= 0 { self.cells[p2 as usize].parent } else { -1 };
+                        let p2 = if p1 >= 0 {
+                            self.cells[p1 as usize].parent
+                        } else {
+                            -1
+                        };
+                        let p3 = if p2 >= 0 {
+                            self.cells[p2 as usize].parent
+                        } else {
+                            -1
+                        };
 
                         let xm = self.x.as_mut_ptr().add(m * d);
                         let (x1, s1) = if p1 >= 0 {
-                            (layer_canon.add(p1 as usize * d) as *const u16, *layer_scale.add(p1 as usize))
+                            (
+                                layer_canon.add(p1 as usize * d) as *const u16,
+                                *layer_scale.add(p1 as usize),
+                            )
                         } else {
                             (std::ptr::null(), 1.0)
                         };
                         let (x2, s2) = if p2 >= 0 {
-                            (layer_canon.add(p2 as usize * d) as *const u16, *layer_scale.add(p2 as usize))
+                            (
+                                layer_canon.add(p2 as usize * d) as *const u16,
+                                *layer_scale.add(p2 as usize),
+                            )
                         } else {
                             (std::ptr::null(), 1.0)
                         };
                         let (x3, s3) = if p3 >= 0 {
-                            (layer_canon.add(p3 as usize * d) as *const u16, *layer_scale.add(p3 as usize))
+                            (
+                                layer_canon.add(p3 as usize * d) as *const u16,
+                                *layer_scale.add(p3 as usize),
+                            )
                         } else {
                             (std::ptr::null(), 1.0)
                         };
@@ -706,7 +751,16 @@ impl Session {
                 // so writes into `q_ptr`, `k_ptr`, and `v_ptr` never alias; weight/act pointers are read-only.
                 batch_guard.parallel_for(total_g, 8, move |b0, b1| unsafe {
                     if b0 < g_q {
-                        (kernels.gemm_q4_0_4x8)(wq.get(), act.get(), q_ptr.get(), b0, b1.min(g_q), d, nb_d, count);
+                        (kernels.gemm_q4_0_4x8)(
+                            wq.get(),
+                            act.get(),
+                            q_ptr.get(),
+                            b0,
+                            b1.min(g_q),
+                            d,
+                            nb_d,
+                            count,
+                        );
                     }
                     if b1 > g_q && b0 < g_q + g_k {
                         (kernels.gemm_q4_0_4x8)(
@@ -846,7 +900,16 @@ impl Session {
                 let tmp_ptr = SyncPtr(self.tmp.as_mut_ptr());
                 // SAFETY: Disjoint 4-row groups `[g0, g1)` write disjoint rows into `self.tmp`.
                 batch_guard.parallel_for(d / 4, 8, move |g0, g1| unsafe {
-                    (kernels.gemm_q4_0_4x8)(wo.get(), act.get(), tmp_ptr.get(), g0, g1, d, nb_d, count);
+                    (kernels.gemm_q4_0_4x8)(
+                        wo.get(),
+                        act.get(),
+                        tmp_ptr.get(),
+                        g0,
+                        g1,
+                        d,
+                        nb_d,
+                        count,
+                    );
                 });
             }
             for (xv, &tv) in self.x[..count * d].iter_mut().zip(&self.tmp[..count * d]) {
@@ -875,7 +938,16 @@ impl Session {
                 // SAFETY: Disjoint partitions `[b0, b1)` write disjoint rows of `gate` and `up`.
                 batch_guard.parallel_for(2 * g_f, 8, move |b0, b1| unsafe {
                     if b0 < g_f {
-                        (kernels.gemm_q4_0_4x8)(w_gate.get(), act.get(), gate_ptr.get(), b0, b1.min(g_f), f, nb_d, count);
+                        (kernels.gemm_q4_0_4x8)(
+                            w_gate.get(),
+                            act.get(),
+                            gate_ptr.get(),
+                            b0,
+                            b1.min(g_f),
+                            f,
+                            nb_d,
+                            count,
+                        );
                     }
                     if b1 > g_f {
                         (kernels.gemm_q4_0_4x8)(
@@ -910,7 +982,16 @@ impl Session {
                 let tmp_ptr = SyncPtr(self.tmp.as_mut_ptr());
                 // SAFETY: Disjoint 4-row groups `[g0, g1)` write disjoint rows into `self.tmp`.
                 batch_guard.parallel_for(d / 4, 8, move |g0, g1| unsafe {
-                    (kernels.gemm_q4_0_4x8)(w_down.get(), act.get(), tmp_ptr.get(), g0, g1, d, nb_f, count);
+                    (kernels.gemm_q4_0_4x8)(
+                        w_down.get(),
+                        act.get(),
+                        tmp_ptr.get(),
+                        g0,
+                        g1,
+                        d,
+                        nb_f,
+                        count,
+                    );
                 });
             }
             for (xv, &tv) in self.x[..count * d].iter_mut().zip(&self.tmp[..count * d]) {
@@ -942,7 +1023,16 @@ impl Session {
             let out_ptr = SyncPtr(logits_out.as_mut_ptr());
             // SAFETY: Disjoint vocab ranges `[r0, r1)` write disjoint rows in `logits_out[..n_logits * v]`.
             batch_guard.parallel_for(v, 64, move |r0, r1| unsafe {
-                (kernels.gemm_q8_0)(tok_emb.get(), act.get(), out_ptr.get(), r0, r1, v, nb_d, n_logits);
+                (kernels.gemm_q8_0)(
+                    tok_emb.get(),
+                    act.get(),
+                    out_ptr.get(),
+                    r0,
+                    r1,
+                    v,
+                    nb_d,
+                    n_logits,
+                );
             });
         }
         n_logits as i32

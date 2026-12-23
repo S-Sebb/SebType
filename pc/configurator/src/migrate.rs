@@ -101,7 +101,10 @@ pub fn migrate_rime_to_store(
     let rime_sync = match rime::sync_folder(rime_dir) {
         Ok(dir) => dir,
         Err(e) => {
-            eprintln!("migrate: ignoring invalid sync_dir in {}: {e}", rime_dir.display());
+            eprintln!(
+                "migrate: ignoring invalid sync_dir in {}: {e}",
+                rime_dir.display()
+            );
             rime_dir.join("sync")
         }
     };
@@ -151,8 +154,7 @@ pub fn migrate_rime_to_store(
             match leveldb::read_db(&userdb) {
                 Ok(pairs) => {
                     for (k, v) in pairs {
-                        if let (Ok(ks), Ok(vs)) =
-                            (std::str::from_utf8(&k), std::str::from_utf8(&v))
+                        if let (Ok(ks), Ok(vs)) = (std::str::from_utf8(&k), std::str::from_utf8(&v))
                         {
                             if let Some(entry) = rime::parse_rime_userdb_entry(ks, vs) {
                                 merge_rime(&mut rime_entries, entry);
@@ -182,7 +184,11 @@ pub fn migrate_rime_to_store(
                 if !dp.is_dir() {
                     continue;
                 }
-                let dev_name = dp.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let dev_name = dp
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
                 let snap = dp.join("rime_ice.userdb.txt");
                 if !snap.is_file() {
                     continue;
@@ -194,7 +200,10 @@ pub fn migrate_rime_to_store(
                         }
                     }
                 } else {
-                    let dst = zh_dir.join("sync").join(&dev_name).join("rime_ice.userdb.txt");
+                    let dst = zh_dir
+                        .join("sync")
+                        .join(&dev_name)
+                        .join("rime_ice.userdb.txt");
                     if !dst.exists() {
                         if let Ok(bytes) = fs::read(&snap) {
                             write_file(&dst, bytes)?;
@@ -525,8 +534,8 @@ pub fn migrate_classicui(
     ) {
         return Ok(false);
     }
-    let vertical = get("Vertical Candidate List")
-        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+    let vertical =
+        get("Vertical Candidate List").is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
     let font_size = get("Font")
         .and_then(|f| f.rsplit_once(' ').map(|(_, n)| n.to_string()).or(Some(f)))
         .and_then(|n| n.parse::<f32>().ok())
@@ -731,8 +740,12 @@ mod tests {
         assert!(zh.join(".rime-migrated").exists());
         let learned = rime::read_store_learned(&zh);
         assert_eq!(learned.len(), 3);
-        assert!(learned.iter().any(|e| e.code == "ce shi" && e.text == "测试词" && e.commits == 5 && !e.deleted));
-        assert!(learned.iter().any(|e| e.code == "bei fen" && e.text == "备份词" && e.commits == 4 && !e.deleted));
+        assert!(learned
+            .iter()
+            .any(|e| e.code == "ce shi" && e.text == "测试词" && e.commits == 5 && !e.deleted));
+        assert!(learned
+            .iter()
+            .any(|e| e.code == "bei fen" && e.text == "备份词" && e.commits == 4 && !e.deleted));
         // Newer LevelDB tombstone (c=0, t=60) beat older snapshot live entry (c=5, t=30) and stays in zh_learned.tsv.
         assert!(learned.iter().any(|e| e.code == "shan chu"
             && e.text == "删除词"
@@ -741,8 +754,14 @@ mod tests {
             && e.last_time == rime::EARLIEST_TIME + 60));
         let words = rime::store_words(&zh);
         assert_eq!(words.len(), 2);
-        assert_eq!((words[0].word.as_str(), words[0].pinyin.as_str()), ("手加词", "shoujia"));
-        assert_eq!((words[1].word.as_str(), words[1].pinyin.as_str()), ("测词", "ceci"));
+        assert_eq!(
+            (words[0].word.as_str(), words[0].pinyin.as_str()),
+            ("手加词", "shoujia")
+        );
+        assert_eq!(
+            (words[1].word.as_str(), words[1].pinyin.as_str()),
+            ("测词", "ceci")
+        );
         let c = conf::chinese(&fs::read_to_string(&conf_path).unwrap());
         assert!(c.traditional);
         assert_eq!(c.page_size, 8);
@@ -771,8 +790,16 @@ mod tests {
         let userdb = rime.join("rime_ice.userdb");
         fs::create_dir_all(&userdb).unwrap();
         fs::write(userdb.join("000005.ldb"), b"corrupt-table-bytes").unwrap();
-        fs::write(rime.join("custom_phrase.txt"), "# SebType: My words\n测词\tceci\n").unwrap();
-        fs::write(rime.join("rime_ice.custom.yaml"), "patch:\n  switches/@2/reset: 1\n").unwrap();
+        fs::write(
+            rime.join("custom_phrase.txt"),
+            "# SebType: My words\n测词\tceci\n",
+        )
+        .unwrap();
+        fs::write(
+            rime.join("rime_ice.custom.yaml"),
+            "patch:\n  switches/@2/reset: 1\n",
+        )
+        .unwrap();
 
         assert!(migrate_rime_to_store(&rime, &zh, &conf_path, None).is_err());
         assert!(!zh.join(".rime-migrated").exists());
@@ -849,7 +876,9 @@ mod tests {
         // NOT copied back because zh_learned.forgotten already existed.
         assert_eq!(rime::installation_id(&bridge).as_deref(), Some("win-pc-1"));
         assert!(bridge.join("sync/win-pc-1/mozc_dictionary.txt").is_file());
-        assert!(bridge.join("sync/win-pc-1/zh_my_words.userdb.txt").is_file());
+        assert!(bridge
+            .join("sync/win-pc-1/zh_my_words.userdb.txt")
+            .is_file());
         assert!(!bridge.join("sync/phone-1/rime_ice.userdb.txt").exists());
         fs::remove_dir_all(&d).unwrap();
     }
@@ -910,10 +939,15 @@ mod tests {
         // My words + imported other dict
         let my = mozc::store_words(&ja_dir);
         assert_eq!(my.len(), 1);
-        assert_eq!((my[0].reading.as_str(), my[0].word.as_str(), my[0].pos), ("せぶ", "SebType", 1));
-        assert!(fs::read_to_string(ja_dir.join("ja_imported/mozc_migrated.tsv"))
-            .unwrap()
-            .contains("がいぶ\t外部語\t1"));
+        assert_eq!(
+            (my[0].reading.as_str(), my[0].word.as_str(), my[0].pos),
+            ("せぶ", "SebType", 1)
+        );
+        assert!(
+            fs::read_to_string(ja_dir.join("ja_imported/mozc_migrated.tsv"))
+                .unwrap()
+                .contains("がいぶ\t外部語\t1")
+        );
         // Learned: older than forgotten.here skipped, newer kept; peer preserved.
         let learned = mozc::read_store_learned(&ja_dir);
         assert_eq!(learned.len(), 1);
@@ -933,7 +967,11 @@ mod tests {
         let ja_dir2 = d.join("sebtype/japanese2");
         let conf_path2 = d.join("sebtype/sebtype2.conf");
         fs::create_dir_all(&ja_dir2).unwrap();
-        fs::write(ja_dir2.join(mozc::JA_MIGRATED_STAMP), "migrated=1\nhalf_width_space=1\n").unwrap();
+        fs::write(
+            ja_dir2.join(mozc::JA_MIGRATED_STAMP),
+            "migrated=1\nhalf_width_space=1\n",
+        )
+        .unwrap();
         assert!(migrate_mozc_to_store(&mozc_dir, &ja_dir2, &conf_path2, Some(&rime)).unwrap());
         assert!(mozc::read_store_learned(&ja_dir2).is_empty());
         assert!(mozc::store_words(&ja_dir2).is_empty());
@@ -977,15 +1015,25 @@ mod tests {
         assert!(conf::chinese(&text).traditional);
 
         // Idempotent once [Candidates] Picnic is present, even if classicui.conf changes later.
-        fs::write(&ui, "Vertical Candidate List=False\nFont=\"Sans 10\"\nTheme=default\n").unwrap();
+        fs::write(
+            &ui,
+            "Vertical Candidate List=False\nFont=\"Sans 10\"\nTheme=default\n",
+        )
+        .unwrap();
         assert!(!migrate_classicui(&ui, &profile, &fcitx_data, &backup, &conf_path).unwrap());
-        assert_eq!(conf::candidates(&fs::read_to_string(&conf_path).unwrap(), false, true), c);
+        assert_eq!(
+            conf::candidates(&fs::read_to_string(&conf_path).unwrap(), false, true),
+            c
+        );
 
         // 0.4.x user who explicitly chose System style (Theme=default) with SebType backup evidence
         // migrates Picnic=0.
         fs::create_dir_all(&backup).unwrap();
-        fs::write(backup.join("groups.tsv"), "Default\t0\tkeyboard-us\tsebtype\tkeyboard-us:\n")
-            .unwrap();
+        fs::write(
+            backup.join("groups.tsv"),
+            "Default\t0\tkeyboard-us\tsebtype\tkeyboard-us:\n",
+        )
+        .unwrap();
         let conf_path2 = d.join("sebtype2.conf");
         assert!(migrate_classicui(&ui, &profile, &fcitx_data, &backup, &conf_path2).unwrap());
         let c2 = conf::candidates(&fs::read_to_string(&conf_path2).unwrap(), false, true);
@@ -1004,10 +1052,17 @@ mod tests {
         let conf_path = d.join("sebtype.conf");
         fs::create_dir_all(&backup).unwrap();
         // Fresh 0.5 setup writes kwin-im.txt; that must NOT count as 0.4.x SebType evidence.
-        fs::write(backup.join("kwin-im.txt"), "/usr/share/applications/org.fcitx.Fcitx5.desktop")
-            .unwrap();
+        fs::write(
+            backup.join("kwin-im.txt"),
+            "/usr/share/applications/org.fcitx.Fcitx5.desktop",
+        )
+        .unwrap();
         // Plain Fcitx5 user with default theme and no SebType in profile.
-        fs::write(&ui, "Vertical Candidate List=True\nFont=\"Sans 12\"\nTheme=default\n").unwrap();
+        fs::write(
+            &ui,
+            "Vertical Candidate List=True\nFont=\"Sans 12\"\nTheme=default\n",
+        )
+        .unwrap();
         fs::write(
             &profile,
             "[Groups/0]\nName=Default\nDefaultIM=rime\n[Groups/0/Items/0]\nName=keyboard-us\n[Groups/0/Items/1]\nName=rime\n",

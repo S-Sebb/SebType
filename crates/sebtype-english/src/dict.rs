@@ -3,8 +3,8 @@
 
 use std::path::Path;
 
-use sebtype_core::mmap::MappedFile;
 use crate::unicode::{utf8_decode, utf8_encode};
+use sebtype_core::mmap::MappedFile;
 
 pub const MAX_WORD_LENGTH: usize = 48;
 pub const NO_OFFSET: u32 = u32::MAX;
@@ -570,8 +570,16 @@ impl MemoryTrie {
     fn fill_view(&self, idx: u32, out: &mut NodeView) {
         let n = &self.nodes[idx as usize];
         out.node_offset = idx;
-        out.children_offset = if n.children.is_empty() { NO_OFFSET } else { idx };
-        out.shortcuts_offset = if n.shortcuts.is_empty() { NO_OFFSET } else { idx };
+        out.children_offset = if n.children.is_empty() {
+            NO_OFFSET
+        } else {
+            idx
+        };
+        out.shortcuts_offset = if n.shortcuts.is_empty() {
+            NO_OFFSET
+        } else {
+            idx
+        };
         out.chars[0] = n.cp;
         out.char_count = 1;
         out.freq = n.freq;
@@ -715,7 +723,12 @@ impl Lexicon for MemoryTrie {
         if shortcuts_offset == 0 || (shortcuts_offset as usize) >= self.nodes.len() {
             return;
         }
-        out.extend(self.nodes[shortcuts_offset as usize].shortcuts.iter().cloned());
+        out.extend(
+            self.nodes[shortcuts_offset as usize]
+                .shortcuts
+                .iter()
+                .cloned(),
+        );
     }
 
     fn for_each_child<F: FnMut(&NodeView) -> bool>(&self, parent_idx: u32, mut f: F) {

@@ -21,7 +21,10 @@ const QUALITY: &[&str] = &["changed", "fixed", "top1", "top3", "items"];
 const STACKS: &[(&str, &str)] = &[
     ("today", "Today (2026-11-17, frozen): legacy keyboard"),
     ("sebtype", "SebType decoder + SebType's model"),
-    ("core", "SebType: core/'s native English + rebuilt dictionary"),
+    (
+        "core",
+        "SebType: core/'s native English + rebuilt dictionary",
+    ),
 ];
 
 fn en_dir() -> PathBuf {
@@ -271,18 +274,19 @@ pub fn table(s1: &Path, s2: &Path, today: Option<&Path>) -> Result<String, Strin
     );
     let _ = writeln!(out, "|---|{}", "---|".repeat(cols.len()));
 
-    let mut row = |label: String, set_name: &str, fmt: &dyn Fn(&Value, Option<&Value>) -> String| {
-        let mut cells = Vec::with_capacity(cols.len());
-        for &k in &cols {
-            let x = a[k].get(set_name);
-            let y = b.get(k).and_then(|o| o.get(set_name));
-            cells.push(match x {
-                Some(xv) => fmt(xv, y),
-                None => "–".to_owned(),
-            });
-        }
-        let _ = writeln!(out, "| {} | {} |", label, cells.join(" | "));
-    };
+    let mut row =
+        |label: String, set_name: &str, fmt: &dyn Fn(&Value, Option<&Value>) -> String| {
+            let mut cells = Vec::with_capacity(cols.len());
+            for &k in &cols {
+                let x = a[k].get(set_name);
+                let y = b.get(k).and_then(|o| o.get(set_name));
+                cells.push(match x {
+                    Some(xv) => fmt(xv, y),
+                    None => "–".to_owned(),
+                });
+            }
+            let _ = writeln!(out, "| {} | {} |", label, cells.join(" | "));
+        };
 
     let n_of = |s: &str| -> String {
         for &k in &cols {
@@ -299,7 +303,11 @@ pub fn table(s1: &Path, s2: &Path, today: Option<&Path>) -> Result<String, Strin
         ("misspellings", "Wikipedia misspellings"),
     ] {
         row(
-            format!("Typo fixed: a space commits the intended word ({}, {})", name, n_of(s)),
+            format!(
+                "Typo fixed: a space commits the intended word ({}, {})",
+                name,
+                n_of(s)
+            ),
             s,
             &|x, _| format!("{} %", jnum(x, "fixed")),
         );
@@ -319,18 +327,29 @@ pub fn table(s1: &Path, s2: &Path, today: Option<&Path>) -> Result<String, Strin
         ),
         ("capitals", "capitalised words"),
     ] {
-        row(format!("Right word committed ({}, {})", name, n_of(s)), s, &|x, _| {
-            let extra = if x.get("kept fixed").is_some() {
-                format!(" ({} / {})", jnum(x, "kept fixed"), jnum(x, "restored fixed"))
-            } else {
-                String::new()
-            };
-            format!("{} %{}", jnum(x, "fixed"), extra)
-        });
+        row(
+            format!("Right word committed ({}, {})", name, n_of(s)),
+            s,
+            &|x, _| {
+                let extra = if x.get("kept fixed").is_some() {
+                    format!(
+                        " ({} / {})",
+                        jnum(x, "kept fixed"),
+                        jnum(x, "restored fixed")
+                    )
+                } else {
+                    String::new()
+                };
+                format!("{} %{}", jnum(x, "fixed"), extra)
+            },
+        );
     }
 
     row(
-        format!("Correct word wrongly changed (clean words, {})", n_of("clean")),
+        format!(
+            "Correct word wrongly changed (clean words, {})",
+            n_of("clean")
+        ),
         "clean",
         &|x, _| format!("{} %", jnum(x, "changed")),
     );
@@ -341,7 +360,11 @@ pub fn table(s1: &Path, s2: &Path, today: Option<&Path>) -> Result<String, Strin
         ("next-texts", "text messages"),
     ] {
         row(
-            format!("Next word in the top 3, nothing typed ({}, {} words)", name, n_of(s)),
+            format!(
+                "Next word in the top 3, nothing typed ({}, {} words)",
+                name,
+                n_of(s)
+            ),
             s,
             &|x, _| format!("{} %", jnum(x, "top3")),
         );
@@ -355,7 +378,10 @@ pub fn table(s1: &Path, s2: &Path, today: Option<&Path>) -> Result<String, Strin
 
     if cols.iter().any(|&k| a[k].get("ctx-long").is_some()) {
         row(
-            format!("Long-context right word committed (`ctx-long`, {})", n_of("ctx-long")),
+            format!(
+                "Long-context right word committed (`ctx-long`, {})",
+                n_of("ctx-long")
+            ),
             "ctx-long",
             &|x, _| {
                 format!(
@@ -366,10 +392,7 @@ pub fn table(s1: &Path, s2: &Path, today: Option<&Path>) -> Result<String, Strin
                 )
             },
         );
-        let ref_cl = cols
-            .iter()
-            .find_map(|&k| a[k].get("ctx-long"))
-            .unwrap();
+        let ref_cl = cols.iter().find_map(|&k| a[k].get("ctx-long")).unwrap();
         if let Some(bins) = ref_cl.get("by_ctx_bin").and_then(Value::as_object) {
             for (bk, bv) in bins {
                 let nb = vi(bv, "n");
@@ -472,10 +495,7 @@ pub fn table(s1: &Path, s2: &Path, today: Option<&Path>) -> Result<String, Strin
                 )
             },
         );
-        let ref_cd = cols
-            .iter()
-            .find_map(|&k| a[k].get("ctx-disambig"))
-            .unwrap();
+        let ref_cd = cols.iter().find_map(|&k| a[k].get("ctx-disambig")).unwrap();
         if let Some(kinds) = ref_cd.get("by_kind").and_then(Value::as_object) {
             for (kk, kv) in kinds {
                 let nk = vi(kv, "n");
@@ -499,7 +519,10 @@ pub fn table(s1: &Path, s2: &Path, today: Option<&Path>) -> Result<String, Strin
         }
     }
 
-    if cols.iter().any(|&k| a[k].get("next-ctx-multiturn").is_some()) {
+    if cols
+        .iter()
+        .any(|&k| a[k].get("next-ctx-multiturn").is_some())
+    {
         row(
             format!(
                 "Multi-turn next word in top 3, nothing typed (`next-ctx-multiturn`, {})",
@@ -908,7 +931,9 @@ pub fn summarise(run_dir: &Path) -> Result<JsonOut, String> {
             }
 
             let count_fixed = |list: &[(String, usize)]| {
-                list.iter().filter(|(_, i)| rows[*i][2] == rows[*i][1]).count()
+                list.iter()
+                    .filter(|(_, i)| rows[*i][2] == rows[*i][1])
+                    .count()
             };
             let count_top1 = |list: &[(String, usize)]| {
                 list.iter()
@@ -916,7 +941,9 @@ pub fn summarise(run_dir: &Path) -> Result<JsonOut, String> {
                     .count()
             };
             let count_top3 = |list: &[(String, usize)]| {
-                list.iter().filter(|(_, i)| top3[*i].contains(&rows[*i][1])).count()
+                list.iter()
+                    .filter(|(_, i)| top3[*i].contains(&rows[*i][1]))
+                    .count()
             };
 
             s.push(("verify_items".to_owned(), JsonOut::Int(vn as i64)));
@@ -926,27 +953,60 @@ pub fn summarise(run_dir: &Path) -> Result<JsonOut, String> {
             s.push((
                 "multiturn_metrics".to_owned(),
                 JsonOut::Obj(vec![
-                    ("setup_failures".to_owned(), JsonOut::Int(setup_fail_sessions.len() as i64)),
+                    (
+                        "setup_failures".to_owned(),
+                        JsonOut::Int(setup_fail_sessions.len() as i64),
+                    ),
                     ("turn_n".to_owned(), JsonOut::Int(turn_rows.len() as i64)),
-                    ("turn_fixed".to_owned(), pct(count_fixed(&turn_rows), turn_rows.len())),
-                    ("turn_top1".to_owned(), pct(count_top1(&turn_rows), turn_rows.len())),
-                    ("turn_top3".to_owned(), pct(count_top3(&turn_rows), turn_rows.len())),
+                    (
+                        "turn_fixed".to_owned(),
+                        pct(count_fixed(&turn_rows), turn_rows.len()),
+                    ),
+                    (
+                        "turn_top1".to_owned(),
+                        pct(count_top1(&turn_rows), turn_rows.len()),
+                    ),
+                    (
+                        "turn_top3".to_owned(),
+                        pct(count_top3(&turn_rows), turn_rows.len()),
+                    ),
                     ("entity_n".to_owned(), JsonOut::Int(ent_rows.len() as i64)),
-                    ("entity_shield".to_owned(), pct(count_fixed(&ent_rows), ent_rows.len())),
-                    ("entity_cold_kept".to_owned(), pct(ent_cold_kept, ent_cold_n)),
-                    ("entity_cold_hijacked_n".to_owned(), JsonOut::Int(ent_hijacked_n as i64)),
-                    ("entity_learned_shield".to_owned(), pct(ent_learned_ok, ent_hijacked_n)),
+                    (
+                        "entity_shield".to_owned(),
+                        pct(count_fixed(&ent_rows), ent_rows.len()),
+                    ),
+                    (
+                        "entity_cold_kept".to_owned(),
+                        pct(ent_cold_kept, ent_cold_n),
+                    ),
+                    (
+                        "entity_cold_hijacked_n".to_owned(),
+                        JsonOut::Int(ent_hijacked_n as i64),
+                    ),
+                    (
+                        "entity_learned_shield".to_owned(),
+                        pct(ent_learned_ok, ent_hijacked_n),
+                    ),
                     ("forget_n".to_owned(), JsonOut::Int(fg_rows.len() as i64)),
                     (
                         "forget_unshielded".to_owned(),
                         pct(
-                            fg_rows.iter().filter(|(_, i)| rows[*i][2] != rows[*i][1]).count(),
+                            fg_rows
+                                .iter()
+                                .filter(|(_, i)| rows[*i][2] != rows[*i][1])
+                                .count(),
                             fg_rows.len(),
                         ),
                     ),
                     ("forget_clean".to_owned(), pct(fg_clean, fg_rows.len())),
-                    ("forget_changed_on_learn_n".to_owned(), JsonOut::Int(fg_changed_n as i64)),
-                    ("forget_reverted_pct".to_owned(), pct(fg_reverted_ok, fg_changed_n)),
+                    (
+                        "forget_changed_on_learn_n".to_owned(),
+                        JsonOut::Int(fg_changed_n as i64),
+                    ),
+                    (
+                        "forget_reverted_pct".to_owned(),
+                        pct(fg_reverted_ok, fg_changed_n),
+                    ),
                 ]),
             ));
             s.push(("key_ms_p50".to_owned(), quantile(&verify_keys, 0.5)));
@@ -1063,13 +1123,16 @@ pub fn summarise(run_dir: &Path) -> Result<JsonOut, String> {
                             g.into_iter()
                                 .map(|(gk, v)| {
                                     let n = v.len();
-                                    let fx = v.iter().filter(|&&i| rows[i][2] == rows[i][1]).count();
+                                    let fx =
+                                        v.iter().filter(|&&i| rows[i][2] == rows[i][1]).count();
                                     let t1 = v
                                         .iter()
                                         .filter(|&&i| top3[i].first() == Some(&rows[i][1]))
                                         .count();
-                                    let t3 =
-                                        v.iter().filter(|&&i| top3[i].contains(&rows[i][1])).count();
+                                    let t3 = v
+                                        .iter()
+                                        .filter(|&&i| top3[i].contains(&rows[i][1]))
+                                        .count();
                                     (
                                         gk,
                                         JsonOut::Obj(vec![

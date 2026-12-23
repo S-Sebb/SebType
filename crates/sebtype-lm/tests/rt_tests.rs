@@ -109,14 +109,46 @@ fn make_synthetic_sblm(
         PieceType::UserDefined
     };
     let mut vocab = vec![
-        PieceSpec { raw: "<unk>".into(), ptype: PieceType::Unknown, score: 0.0 },
-        PieceSpec { raw: "<s>".into(), ptype: PieceType::Control, score: 0.0 },
-        PieceSpec { raw: "</s>".into(), ptype: PieceType::Control, score: 0.0 },
-        PieceSpec { raw: "<T>".into(), ptype: special_type, score: 0.0 },
-        PieceSpec { raw: "<S>".into(), ptype: special_type, score: 0.0 },
-        PieceSpec { raw: "<E>".into(), ptype: special_type, score: 0.0 },
-        PieceSpec { raw: "<B>".into(), ptype: special_type, score: 0.0 },
-        PieceSpec { raw: "\u{2581}".into(), ptype: PieceType::Normal, score: -1.0 },
+        PieceSpec {
+            raw: "<unk>".into(),
+            ptype: PieceType::Unknown,
+            score: 0.0,
+        },
+        PieceSpec {
+            raw: "<s>".into(),
+            ptype: PieceType::Control,
+            score: 0.0,
+        },
+        PieceSpec {
+            raw: "</s>".into(),
+            ptype: PieceType::Control,
+            score: 0.0,
+        },
+        PieceSpec {
+            raw: "<T>".into(),
+            ptype: special_type,
+            score: 0.0,
+        },
+        PieceSpec {
+            raw: "<S>".into(),
+            ptype: special_type,
+            score: 0.0,
+        },
+        PieceSpec {
+            raw: "<E>".into(),
+            ptype: special_type,
+            score: 0.0,
+        },
+        PieceSpec {
+            raw: "<B>".into(),
+            ptype: special_type,
+            score: 0.0,
+        },
+        PieceSpec {
+            raw: "\u{2581}".into(),
+            ptype: PieceType::Normal,
+            score: -1.0,
+        },
     ];
     for c in b'a'..=b'z' {
         vocab.push(PieceSpec {
@@ -125,7 +157,11 @@ fn make_synthetic_sblm(
             score: -2.0,
         });
     }
-    vocab.push(PieceSpec { raw: "'".into(), ptype: PieceType::Normal, score: -2.0 });
+    vocab.push(PieceSpec {
+        raw: "'".into(),
+        ptype: PieceType::Normal,
+        score: -2.0,
+    });
 
     if is_bpe {
         let bpe_pieces: &[(&str, f32)] = &[
@@ -207,7 +243,12 @@ fn make_synthetic_sblm(
     }
     let mut tensors: Vec<TensorSpec> = Vec::new();
 
-    let make_f32 = |rng: &mut Rng, tensors: &mut Vec<TensorSpec>, name: String, d0: u32, d1: u32, ones: bool| {
+    let make_f32 = |rng: &mut Rng,
+                    tensors: &mut Vec<TensorSpec>,
+                    name: String,
+                    d0: u32,
+                    d1: u32,
+                    ones: bool| {
         let n = (d0 as usize) * (d1 as usize);
         let mut data = Vec::with_capacity(n * 4);
         for _ in 0..n {
@@ -271,35 +312,49 @@ fn make_synthetic_sblm(
         });
     };
 
-    let make_q4_4x8 = |rng: &mut Rng, tensors: &mut Vec<TensorSpec>, name: String, r: u32, c: u32| {
-        let ng = (r / 4) as usize;
-        let nb = (c / 32) as usize;
-        let count = ng * nb;
-        let mut data = Vec::with_capacity(count * 72);
-        let scale = f32_to_fp16_scalar(0.018).to_le_bytes();
-        for _ in 0..count {
-            for _ in 0..4 {
-                data.extend_from_slice(&scale);
+    let make_q4_4x8 =
+        |rng: &mut Rng, tensors: &mut Vec<TensorSpec>, name: String, r: u32, c: u32| {
+            let ng = (r / 4) as usize;
+            let nb = (c / 32) as usize;
+            let count = ng * nb;
+            let mut data = Vec::with_capacity(count * 72);
+            let scale = f32_to_fp16_scalar(0.018).to_le_bytes();
+            for _ in 0..count {
+                for _ in 0..4 {
+                    data.extend_from_slice(&scale);
+                }
+                for _ in 0..64 {
+                    data.push((rng.next_u64() & 0xFF) as u8);
+                }
             }
-            for _ in 0..64 {
-                data.push((rng.next_u64() & 0xFF) as u8);
-            }
-        }
-        tensors.push(TensorSpec {
-            name,
-            dtype: Dtype::Q4_0_4x8,
-            n_dims: 2,
-            d0: r,
-            d1: c,
-            data,
-        });
-    };
+            tensors.push(TensorSpec {
+                name,
+                dtype: Dtype::Q4_0_4x8,
+                n_dims: 2,
+                d0: r,
+                d1: c,
+                data,
+            });
+        };
 
     make_q8(&mut rng, &mut tensors, "tok_emb".into(), v, d);
     make_f32(&mut rng, &mut tensors, "final_norm".into(), d, 1, true);
     if use_ngram {
-        make_q4(&mut rng, &mut tensors, "ngram.table".into(), ng_buckets, ng_dim);
-        make_f32(&mut rng, &mut tensors, "ngram.proj".into(), d, 3 * ng_dim, false);
+        make_q4(
+            &mut rng,
+            &mut tensors,
+            "ngram.table".into(),
+            ng_buckets,
+            ng_dim,
+        );
+        make_f32(
+            &mut rng,
+            &mut tensors,
+            "ngram.proj".into(),
+            d,
+            3 * ng_dim,
+            false,
+        );
         make_f32(&mut rng, &mut tensors, "ngram.norm".into(), d, 1, true);
         tensors.push(TensorSpec {
             name: "ngram.gate".into(),
@@ -313,7 +368,14 @@ fn make_synthetic_sblm(
     for l in 0..n_layers {
         let p = format!("blk.{l}.");
         if use_conv {
-            make_f32(&mut rng, &mut tensors, format!("{p}canon"), conv_k, d, false);
+            make_f32(
+                &mut rng,
+                &mut tensors,
+                format!("{p}canon"),
+                conv_k,
+                d,
+                false,
+            );
         }
         make_f32(&mut rng, &mut tensors, format!("{p}norm1"), d, 1, true);
         make_q4_4x8(&mut rng, &mut tensors, format!("{p}wq"), d, d);
@@ -321,8 +383,22 @@ fn make_synthetic_sblm(
         make_q4_4x8(&mut rng, &mut tensors, format!("{p}wv"), kv_dim, d);
         make_q4_4x8(&mut rng, &mut tensors, format!("{p}wo"), d, d);
         if use_qk_norm {
-            make_f32(&mut rng, &mut tensors, format!("{p}q_norm"), head_dim, 1, true);
-            make_f32(&mut rng, &mut tensors, format!("{p}k_norm"), head_dim, 1, true);
+            make_f32(
+                &mut rng,
+                &mut tensors,
+                format!("{p}q_norm"),
+                head_dim,
+                1,
+                true,
+            );
+            make_f32(
+                &mut rng,
+                &mut tensors,
+                format!("{p}k_norm"),
+                head_dim,
+                1,
+                true,
+            );
         }
         make_f32(&mut rng, &mut tensors, format!("{p}norm2"), d, 1, true);
         make_q4_4x8(&mut rng, &mut tensors, format!("{p}w_gate"), f, d);
@@ -451,7 +527,10 @@ fn test_fp16_roundtrip() {
         let h = f32_to_fp16_scalar(v);
         let r = fp16_to_f32_scalar(h);
         let tol = 1e-4f32.max(v.abs() * 2e-3);
-        assert!((r - v).abs() <= tol, "fp16 roundtrip error for {v}: got {r}");
+        assert!(
+            (r - v).abs() <= tol,
+            "fp16 roundtrip error for {v}: got {r}"
+        );
     }
     let subnormals: [f32; 8] = [
         2.0f32.powi(-25),
@@ -526,14 +605,20 @@ fn test_scaled_fp16_and_canon_kernels() {
         Some((&c1, s1)),
         Some((&c2, s2)),
         Some((&c3, s3)),
-        &w0, &w1, &w2, &w3,
+        &w0,
+        &w1,
+        &w2,
+        &w3,
     );
     hw.canon_conv_add(
         &mut xm_hw,
         Some((&c1, s1)),
         Some((&c2, s2)),
         Some((&c3, s3)),
-        &w0, &w1, &w2, &w3,
+        &w0,
+        &w1,
+        &w2,
+        &w3,
     );
     for i in 0..n {
         let tol = 1e-3f32.max(xm_sc[i].abs() * 1e-5);
@@ -599,7 +684,10 @@ fn test_threadpool_worker_panic_propagates() {
             }
         });
     }));
-    assert!(res.is_err(), "worker panic must propagate to caller without hanging");
+    assert!(
+        res.is_err(),
+        "worker panic must propagate to caller without hanging"
+    );
 
     // Pool must remain usable after propagating a worker panic.
     let out: Vec<AtomicUsize> = (0..64).map(|_| AtomicUsize::new(0)).collect();
@@ -624,7 +712,13 @@ fn test_simd_vs_scalar_kernels() {
     let rows_q4 = 24usize;
     let rows_q8 = 25usize; // odd row count tests trailing odd row
 
-    let mut w4 = vec![BlockQ4_0_4x8 { d: [[0; 2]; 4], qs: [[0; 16]; 4] }; (rows_q4 / 4) * nb];
+    let mut w4 = vec![
+        BlockQ4_0_4x8 {
+            d: [[0; 2]; 4],
+            qs: [[0; 16]; 4]
+        };
+        (rows_q4 / 4) * nb
+    ];
     for blk in &mut w4 {
         for r in 0..4 {
             blk.d[r] = f32_to_fp16_scalar(0.03 * (r + 1) as f32).to_le_bytes();
@@ -633,7 +727,13 @@ fn test_simd_vs_scalar_kernels() {
             }
         }
     }
-    let mut w8 = vec![BlockQ8_0 { d: [0; 2], qs: [0; 32] }; rows_q8 * nb];
+    let mut w8 = vec![
+        BlockQ8_0 {
+            d: [0; 2],
+            qs: [0; 32]
+        };
+        rows_q8 * nb
+    ];
     for blk in &mut w8 {
         blk.d = f32_to_fp16_scalar(0.02).to_le_bytes();
         for q in &mut blk.qs {
@@ -660,7 +760,10 @@ fn test_simd_vs_scalar_kernels() {
         sc.gemm_q4_0_4x8(&w4, &a_sc, &mut y4_sc, 0, rows_q4 / 4, rows_q4, nb, m_count);
         hw.gemm_q4_0_4x8(&w4, &a_hw, &mut y4_hw, 0, rows_q4 / 4, rows_q4, nb, m_count);
         for i in 0..y4_sc.len() {
-            assert!((y4_sc[i] - y4_hw[i]).abs() < 1e-3, "gemm_q4 M={m_count} idx={i}");
+            assert!(
+                (y4_sc[i] - y4_hw[i]).abs() < 1e-3,
+                "gemm_q4 M={m_count} idx={i}"
+            );
         }
 
         let mut y8_sc = vec![0.0f32; m_count * rows_q8];
@@ -668,7 +771,10 @@ fn test_simd_vs_scalar_kernels() {
         sc.gemm_q8_0(&w8, &a_sc, &mut y8_sc, 0, rows_q8, rows_q8, nb, m_count);
         hw.gemm_q8_0(&w8, &a_hw, &mut y8_hw, 0, rows_q8, rows_q8, nb, m_count);
         for i in 0..y8_sc.len() {
-            assert!((y8_sc[i] - y8_hw[i]).abs() < 1e-3, "gemm_q8 M={m_count} idx={i}");
+            assert!(
+                (y8_sc[i] - y8_hw[i]).abs() < 1e-3,
+                "gemm_q8 M={m_count} idx={i}"
+            );
         }
     }
 
@@ -680,7 +786,13 @@ fn test_simd_vs_scalar_kernels() {
         assert!((dq_sc[i] - dq_hw[i]).abs() < 1e-6);
     }
 
-    let mut r4 = vec![BlockQ4_0 { d: f32_to_fp16_scalar(0.05).to_le_bytes(), qs: [0; 16] }; nb];
+    let mut r4 = vec![
+        BlockQ4_0 {
+            d: f32_to_fp16_scalar(0.05).to_le_bytes(),
+            qs: [0; 16]
+        };
+        nb
+    ];
     for blk in &mut r4 {
         for q in &mut blk.qs {
             *q = (rng.next_u64() & 0xFF) as u8;
@@ -694,7 +806,9 @@ fn test_simd_vs_scalar_kernels() {
 
     let x: Vec<f32> = (0..k).map(|_| rng.normal(1.0)).collect();
     let wn: Vec<f32> = (0..k).map(|_| 0.5 + rng.normal(1.0).abs()).collect();
-    let f16: Vec<u16> = (0..k).map(|_| f32_to_fp16_scalar(rng.normal(1.0))).collect();
+    let f16: Vec<u16> = (0..k)
+        .map(|_| f32_to_fp16_scalar(rng.normal(1.0)))
+        .collect();
     let mut n_sc = vec![0.0f32; k];
     let mut n_hw = vec![0.0f32; k];
     sc.rms_norm(&x, &wn, &mut n_sc, 1e-6);
@@ -746,7 +860,16 @@ fn test_tree_kv_cache_and_canon_and_ngram_parity() {
         for (i, &tok) in seq.iter().enumerate() {
             let c = sess.alloc_cell(tok, parent);
             let mut l = Vec::new();
-            assert_eq!(sess.eval_batch(&[BatchItem { cell: c, need_logits: true }], &mut l), 1);
+            assert_eq!(
+                sess.eval_batch(
+                    &[BatchItem {
+                        cell: c,
+                        need_logits: true
+                    }],
+                    &mut l
+                ),
+                1
+            );
             all_logits[i * v..(i + 1) * v].copy_from_slice(&l);
             parent = c;
         }
@@ -774,7 +897,10 @@ fn test_tree_kv_cache_and_canon_and_ngram_parity() {
     let mut p_cell = -1i32;
     for &t in &prefix {
         p_cell = tree_sess.alloc_cell(t, p_cell);
-        p_batch.push(BatchItem { cell: p_cell, need_logits: false });
+        p_batch.push(BatchItem {
+            cell: p_cell,
+            need_logits: false,
+        });
     }
     let mut dummy = Vec::new();
     assert_eq!(tree_sess.eval_batch(&p_batch, &mut dummy), 0);
@@ -788,13 +914,34 @@ fn test_tree_kv_cache_and_canon_and_ngram_parity() {
     let b17 = tree_sess.alloc_cell(17, b16);
 
     let tree_items = [
-        BatchItem { cell: c12, need_logits: true },
-        BatchItem { cell: a13, need_logits: true },
-        BatchItem { cell: a14, need_logits: true },
-        BatchItem { cell: a15, need_logits: true },
-        BatchItem { cell: b1, need_logits: true },
-        BatchItem { cell: b16, need_logits: true },
-        BatchItem { cell: b17, need_logits: true },
+        BatchItem {
+            cell: c12,
+            need_logits: true,
+        },
+        BatchItem {
+            cell: a13,
+            need_logits: true,
+        },
+        BatchItem {
+            cell: a14,
+            need_logits: true,
+        },
+        BatchItem {
+            cell: a15,
+            need_logits: true,
+        },
+        BatchItem {
+            cell: b1,
+            need_logits: true,
+        },
+        BatchItem {
+            cell: b16,
+            need_logits: true,
+        },
+        BatchItem {
+            cell: b17,
+            need_logits: true,
+        },
     ];
     let mut tree_logits = Vec::new();
     assert_eq!(tree_sess.eval_batch(&tree_items, &mut tree_logits), 7);
@@ -824,12 +971,25 @@ fn test_tree_kv_cache_and_canon_and_ngram_parity() {
     let c12_after = tree_sess.alloc_cell(12, p_cell);
     let mut after_logits = Vec::new();
     assert_eq!(
-        tree_sess.eval_batch(&[BatchItem { cell: c12_after, need_logits: true }], &mut after_logits),
+        tree_sess.eval_batch(
+            &[BatchItem {
+                cell: c12_after,
+                need_logits: true
+            }],
+            &mut after_logits
+        ),
         1
     );
     let r = &ref_a_hw[prefix.len() * v..(prefix.len() + 1) * v];
-    let trim_diff = after_logits.iter().zip(r).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
-    assert!(trim_diff < 1e-4, "trim broke active prefix KV cache: diff={trim_diff}");
+    let trim_diff = after_logits
+        .iter()
+        .zip(r)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        trim_diff < 1e-4,
+        "trim broke active prefix KV cache: diff={trim_diff}"
+    );
 
     // Ancestor chain generation guard
     let mut guard_sess = Session::new(Arc::clone(&model), 1, false, 16, None);
@@ -840,23 +1000,59 @@ fn test_tree_kv_cache_and_canon_and_ngram_parity() {
     assert_eq!(
         guard_sess.eval_batch(
             &[
-                BatchItem { cell: c0, need_logits: false },
-                BatchItem { cell: c1, need_logits: false },
-                BatchItem { cell: c2, need_logits: true },
+                BatchItem {
+                    cell: c0,
+                    need_logits: false
+                },
+                BatchItem {
+                    cell: c1,
+                    need_logits: false
+                },
+                BatchItem {
+                    cell: c2,
+                    need_logits: true
+                },
             ],
             &mut tmp
         ),
         1
     );
     guard_sess.free_cell(c1);
-    assert_eq!(guard_sess.eval_batch(&[BatchItem { cell: c2, need_logits: true }], &mut tmp), -1);
+    assert_eq!(
+        guard_sess.eval_batch(
+            &[BatchItem {
+                cell: c2,
+                need_logits: true
+            }],
+            &mut tmp
+        ),
+        -1
+    );
     let reused = guard_sess.alloc_cell(10, -1);
     assert_eq!(reused, c1);
-    assert_eq!(guard_sess.eval_batch(&[BatchItem { cell: c2, need_logits: true }], &mut tmp), -1);
+    assert_eq!(
+        guard_sess.eval_batch(
+            &[BatchItem {
+                cell: c2,
+                need_logits: true
+            }],
+            &mut tmp
+        ),
+        -1
+    );
     guard_sess.free_cell(reused);
     let reused_same_pos = guard_sess.alloc_cell(11, c0);
     assert_eq!(reused_same_pos, c1);
-    assert_eq!(guard_sess.eval_batch(&[BatchItem { cell: c2, need_logits: true }], &mut tmp), -1);
+    assert_eq!(
+        guard_sess.eval_batch(
+            &[BatchItem {
+                cell: c2,
+                need_logits: true
+            }],
+            &mut tmp
+        ),
+        -1
+    );
 }
 
 #[test]
@@ -965,7 +1161,9 @@ fn test_mmap_offset_and_wrappers() {
         let mut ja = JaLm::open(&zh_apk, 2, false, apk_offset, zh_bytes.len() as i64).unwrap();
         ja.prime("東京").unwrap();
         let sc = ja.score("東京", "あい", &s(&["あい", "東京"])).unwrap();
-        let sc_fast = ja.score_fast("東京", "あい", &s(&["あい", "東京"])).unwrap();
+        let sc_fast = ja
+            .score_fast("東京", "あい", &s(&["あい", "東京"]))
+            .unwrap();
         assert_eq!(sc.len(), 2);
         assert_eq!(sc_fast.len(), 2);
         assert!(((sc[0] - sc[1]) - (sc_fast[0] - sc_fast[1])).abs() < 1e-4);
@@ -976,7 +1174,9 @@ fn test_mmap_offset_and_wrappers() {
         assert!(pl[0].is_finite());
         let nw = ja.next_words("東京", 3).unwrap();
         assert!(!nw.is_empty());
-        let nwf = ja.next_words_fast("東京", &s(&["あい", "東京"]), 3).unwrap();
+        let nwf = ja
+            .next_words_fast("東京", &s(&["あい", "東京"]), 3)
+            .unwrap();
         assert!(!nwf.is_empty());
 
         ja.set_stale_check(|| true);
@@ -990,7 +1190,16 @@ fn test_mmap_offset_and_wrappers() {
     {
         let mut en = EnglishLm::open(&en_file, 2, false, 0, 0).unwrap();
         let sc = en
-            .score("hello", "helo", &s(&["hello", "world", "helo"]), false, None, false, None, None)
+            .score(
+                "hello",
+                "helo",
+                &s(&["hello", "world", "helo"]),
+                false,
+                None,
+                false,
+                None,
+                None,
+            )
             .unwrap();
         assert_eq!(sc.len(), 3);
         assert!(sc.iter().all(|v| v.is_finite()));
@@ -1107,7 +1316,9 @@ fn test_deep_context_window_normalization_and_arena() {
         }
         let max_typed = "a".repeat(64);
         let sc_alone = zh.score(&ctx256, &max_typed, &s(&["我们"])).unwrap();
-        let sc_mixed = zh.score(&ctx256, &max_typed, &[oversized, "我们".into()]).unwrap();
+        let sc_mixed = zh
+            .score(&ctx256, &max_typed, &[oversized, "我们".into()])
+            .unwrap();
         assert_eq!(sc_mixed.len(), 2);
         assert!(sc_mixed[0].is_infinite() && sc_mixed[0] < 0.0);
         assert!(sc_mixed[1].is_finite() && (sc_mixed[1] - sc_alone[0]).abs() < 1e-4);
@@ -1174,7 +1385,10 @@ fn test_deep_context_window_normalization_and_arena() {
         let sc = ja.score(&ctx256, "あいあいあいあい", &big_texts).unwrap();
         assert_eq!(sc.len(), 6);
         assert!(sc[0].is_finite() && sc[5].is_finite());
-        assert!(!ja.generate(&ctx256, "あいあいあいあい", 4, 8).unwrap().is_empty());
+        assert!(!ja
+            .generate(&ctx256, "あいあいあいあい", 4, 8)
+            .unwrap()
+            .is_empty());
         let pl = ja.plain(&ctx256, &s(&["東京", "あい"])).unwrap();
         assert_eq!(pl.len(), 2);
         assert!(pl[0].is_finite());
@@ -1185,8 +1399,12 @@ fn test_deep_context_window_normalization_and_arena() {
         }
         let max_typed = "a".repeat(64);
         let sc_alone = ja.score(&ctx256, &max_typed, &s(&["東京"])).unwrap();
-        let sc_mixed = ja.score(&ctx256, &max_typed, &[oversized.clone(), "東京".into()]).unwrap();
-        let sf_mixed = ja.score_fast(&ctx256, &max_typed, &[oversized, "東京".into()]).unwrap();
+        let sc_mixed = ja
+            .score(&ctx256, &max_typed, &[oversized.clone(), "東京".into()])
+            .unwrap();
+        let sf_mixed = ja
+            .score_fast(&ctx256, &max_typed, &[oversized, "東京".into()])
+            .unwrap();
         assert!(sc_mixed[0].is_infinite() && sc_mixed[0] < 0.0);
         assert!((sc_mixed[1] - sc_alone[0]).abs() < 1e-4);
         assert!(sf_mixed[0].is_infinite() && sf_mixed[0] < 0.0);
@@ -1226,10 +1444,28 @@ fn test_deep_context_window_normalization_and_arena() {
         let mut ps_newline = PieceScores::default();
         let mut ps_midline = PieceScores::default();
         let _ = en
-            .score("hello\n", "world", &s(&["world"]), false, None, false, None, Some(&mut ps_newline))
+            .score(
+                "hello\n",
+                "world",
+                &s(&["world"]),
+                false,
+                None,
+                false,
+                None,
+                Some(&mut ps_newline),
+            )
             .unwrap();
         let _ = en
-            .score("hello\nworld ", "the", &s(&["the"]), false, None, false, None, Some(&mut ps_midline))
+            .score(
+                "hello\nworld ",
+                "the",
+                &s(&["the"]),
+                false,
+                None,
+                false,
+                None,
+                Some(&mut ps_midline),
+            )
             .unwrap();
         let cap_world_tok = en.raw_model().tokenizer().find_piece("\u{2581}World");
         let low_the_tok = en.raw_model().tokenizer().find_piece("\u{2581}the");
@@ -1254,7 +1490,16 @@ fn test_deep_context_window_normalization_and_arena() {
         let adv = "a ".repeat(450);
         let mut ps_adv = PieceScores::default();
         let sc_adv = en
-            .score(&adv, "hello", &s(&["hello", "world"]), false, None, false, None, Some(&mut ps_adv))
+            .score(
+                &adv,
+                "hello",
+                &s(&["hello", "world"]),
+                false,
+                None,
+                false,
+                None,
+                Some(&mut ps_adv),
+            )
             .unwrap();
         assert_eq!(sc_adv.len(), 2);
         assert!(sc_adv[0].is_finite());
@@ -1263,12 +1508,23 @@ fn test_deep_context_window_normalization_and_arena() {
         let huge_typed = "a".repeat(120);
         let huge_cand = "q".repeat(250);
         let sc_huge = en
-            .score(&adv, &huge_typed, &[huge_cand.clone(), "hello".into(), "world".into()], false, None, false, None, None)
+            .score(
+                &adv,
+                &huge_typed,
+                &[huge_cand.clone(), "hello".into(), "world".into()],
+                false,
+                None,
+                false,
+                None,
+                None,
+            )
             .unwrap();
         assert_eq!(sc_huge.len(), 3);
         assert!(sc_huge[0].is_infinite() && sc_huge[0] < 0.0);
         assert!(sc_huge[1].is_finite() && sc_huge[2].is_finite());
-        let ic_huge = en.score_in_context(&adv, &[huge_cand, "hello".into()]).unwrap();
+        let ic_huge = en
+            .score_in_context(&adv, &[huge_cand, "hello".into()])
+            .unwrap();
         assert_eq!(ic_huge.len(), 2);
         assert!(ic_huge[0].is_infinite() && ic_huge[0] < 0.0);
         assert!(ic_huge[1].is_finite());
@@ -1308,7 +1564,9 @@ fn test_real_japanese_lm_suite() {
     let together = model.score(context, typed, &texts).unwrap();
     assert!(model.profile.decodes >= 1 && model.profile.tokens >= 260);
     for (t, text) in texts.iter().enumerate() {
-        let alone = model.score(context, typed, std::slice::from_ref(text)).unwrap()[0];
+        let alone = model
+            .score(context, typed, std::slice::from_ref(text))
+            .unwrap()[0];
         assert!(
             (together[t] - alone).abs() < 2.0f32.max(0.01 * alone.abs()),
             "text {t}: {} in tree vs {alone} alone",
@@ -1344,7 +1602,9 @@ fn test_real_japanese_lm_suite() {
     for g in &gen {
         assert!(all_japanese_chars(&g.text) && g.log_prob.is_finite());
     }
-    let rescored = model.score("日本語を", "べんきょう", &[gen[0].text.clone()]).unwrap()[0];
+    let rescored = model
+        .score("日本語を", "べんきょう", &[gen[0].text.clone()])
+        .unwrap()[0];
     assert!((rescored - gen[0].log_prob).abs() <= 0.25);
     for _ in 0..8 {
         let again = model.generate("日本語を", "べんきょう", 4, 8).unwrap();
@@ -1378,8 +1638,12 @@ fn test_real_japanese_lm_suite() {
     let b1 = s(&["橋", "箸", "端"]);
     let ref_score = model.score(c1, t1, &b1).unwrap();
     let ref_gen = model.generate(c1, t1, 2, 6).unwrap();
-    let _ = model.score_fast("音楽を", "きく", &s(&["聴く", "聞く", "効く"])).unwrap();
-    let _ = model.next_words_fast("今日は", &s(&["天気", "休み", "仕事"]), 3).unwrap();
+    let _ = model
+        .score_fast("音楽を", "きく", &s(&["聴く", "聞く", "効く"]))
+        .unwrap();
+    let _ = model
+        .next_words_fast("今日は", &s(&["天気", "休み", "仕事"]), 3)
+        .unwrap();
     let _ = model.plain("川に", &s(&["橋", "箸"])).unwrap();
     let after_fast = model.score_fast(c1, t1, &b1).unwrap();
     let after_score = model.score(c1, t1, &b1).unwrap();
@@ -1391,8 +1655,13 @@ fn test_real_japanese_lm_suite() {
     }
 
     // 8. next_words_fast() ranks candidates cleanly without dangling fragments
-    assert!(model.next_words_fast("今日は", &s(&["天気", "雨"]), 0).unwrap().is_empty());
-    let nw = model.next_words_fast("お世話になっており", &s(&["ます", "ました", "ません"]), 5).unwrap();
+    assert!(model
+        .next_words_fast("今日は", &s(&["天気", "雨"]), 0)
+        .unwrap()
+        .is_empty());
+    let nw = model
+        .next_words_fast("お世話になっており", &s(&["ます", "ました", "ません"]), 5)
+        .unwrap();
     assert!(!nw.is_empty() && nw.len() <= 5 && nw[0].text == "ます");
     for w in &nw {
         assert!(all_japanese_chars(&w.text) && w.log_prob.is_finite());
@@ -1400,9 +1669,18 @@ fn test_real_japanese_lm_suite() {
     }
 
     // 9. Multi-line normalization (matching current cjk_context.h)
-    assert_eq!(model.window("今日はいい天気\n散歩しよう"), "今日はいい天気。散歩しよう");
-    assert_eq!(model.window("今日はいい天気。\n散歩しよう"), "今日はいい天気。散歩しよう");
-    assert_eq!(model.window("今日はいい天気！\r\n\r\n散歩しよう\n"), "今日はいい天気！散歩しよう。");
+    assert_eq!(
+        model.window("今日はいい天気\n散歩しよう"),
+        "今日はいい天気。散歩しよう"
+    );
+    assert_eq!(
+        model.window("今日はいい天気。\n散歩しよう"),
+        "今日はいい天気。散歩しよう"
+    );
+    assert_eq!(
+        model.window("今日はいい天気！\r\n\r\n散歩しよう\n"),
+        "今日はいい天気！散歩しよう。"
+    );
     assert_eq!(model.window("今日はいい天気\n"), "今日はいい天気。");
 
     // 10. Hysteresis context windowing
@@ -1472,10 +1750,17 @@ fn test_real_models_simd_vs_scalar_and_rankings() {
 
         let l_sc = run_with(scalar_kernels());
         let l_hw = run_with(detect_kernels());
-        let max_diff = l_sc.iter().zip(&l_hw).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        let max_diff = l_sc
+            .iter()
+            .zip(&l_hw)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
         // 16-layer Q4/Q8 models have ~0.10-0.16 max logit drift between FMA SIMD and non-FMA scalar
         // (matching C++ scalar vs AVX2: 0.105 / 0.137 / 0.153); argmax must match identically.
-        assert!(max_diff < 0.25, "{file}: scalar vs SIMD max diff = {max_diff}");
+        assert!(
+            max_diff < 0.25,
+            "{file}: scalar vs SIMD max diff = {max_diff}"
+        );
         let argmax = |v: &[f32]| -> usize {
             v.iter()
                 .enumerate()
@@ -1483,7 +1768,11 @@ fn test_real_models_simd_vs_scalar_and_rankings() {
                 .unwrap()
                 .0
         };
-        assert_eq!(argmax(&l_sc), argmax(&l_hw), "{file}: scalar vs SIMD argmax mismatch");
+        assert_eq!(
+            argmax(&l_sc),
+            argmax(&l_hw),
+            "{file}: scalar vs SIMD argmax mismatch"
+        );
     }
 
     // Cross-language C++ vs Rust parity on chinese.sblm, japanese.sblm, english.sblm.
@@ -1493,7 +1782,10 @@ fn test_real_models_simd_vs_scalar_and_rankings() {
     // not auto-contract FMA identically to Clang) use 0.5 while enforcing top-1/ordering checks.
     #[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
     let score_tol = 1e-4f32;
-    #[cfg(all(target_arch = "x86_64", not(all(target_os = "linux", target_env = "gnu"))))]
+    #[cfg(all(
+        target_arch = "x86_64",
+        not(all(target_os = "linux", target_env = "gnu"))
+    ))]
     let score_tol = 0.1f32;
     #[cfg(not(target_arch = "x86_64"))]
     let score_tol = 0.5f32;
@@ -1512,35 +1804,73 @@ fn test_real_models_simd_vs_scalar_and_rankings() {
     // 1. Real Chinese model parity
     {
         let mut zh = ZhLm::open(repo_model_path("chinese.sblm"), 2, false, 0, 0).unwrap();
-        let sc1 = zh.score("今天天气", "henhao", &s(&["很好", "狠好", "恨好"])).unwrap();
-        assert_close("zh.score(1)", &sc1, &[-0.005276, -13.215444, -18.545532], score_tol);
+        let sc1 = zh
+            .score("今天天气", "henhao", &s(&["很好", "狠好", "恨好"]))
+            .unwrap();
+        assert_close(
+            "zh.score(1)",
+            &sc1,
+            &[-0.005276, -13.215444, -18.545532],
+            score_tol,
+        );
         assert!(sc1[0] > sc1[1] && sc1[1] > sc1[2]);
-        let sc2 = zh.score("你好", "women", &s(&["我们", "我门", "沃门"])).unwrap();
-        assert_close("zh.score(2)", &sc2, &[-0.007915, -11.651546, -12.375957], score_tol);
+        let sc2 = zh
+            .score("你好", "women", &s(&["我们", "我门", "沃门"]))
+            .unwrap();
+        assert_close(
+            "zh.score(2)",
+            &sc2,
+            &[-0.007915, -11.651546, -12.375957],
+            score_tol,
+        );
         assert!(sc2[0] > sc2[1] && sc2[0] > sc2[2]);
         let pl = zh.plain("今天天气", &s(&["很好", "狠好", "恨好"])).unwrap();
-        assert_close("zh.plain", &pl, &[-3.072095, -20.326118, -30.518484], score_tol);
+        assert_close(
+            "zh.plain",
+            &pl,
+            &[-3.072095, -20.326118, -30.518484],
+            score_tol,
+        );
         assert!(pl[0] > pl[1] && pl[1] > pl[2]);
         let gen = zh.generate("今天天气", "henhao", 4, 4).unwrap();
-        let want_gen = [("很好", -0.005276f32), ("真好", -5.639322), ("很好啊", -6.8817), ("甚好", -8.809658)];
+        let want_gen = [
+            ("很好", -0.005276f32),
+            ("真好", -5.639322),
+            ("很好啊", -6.8817),
+            ("甚好", -8.809658),
+        ];
         assert_eq!(gen.len(), want_gen.len());
         assert_eq!(gen[0].text, want_gen[0].0);
         #[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
         for (i, (g, &(wt, wl))) in gen.iter().zip(&want_gen).enumerate() {
             assert_eq!(g.text, wt, "zh.generate[{i}] text mismatch");
-            assert!((g.log_prob - wl).abs() <= 1e-4, "zh.generate[{i}] lp {} vs {wl}", g.log_prob);
+            assert!(
+                (g.log_prob - wl).abs() <= 1e-4,
+                "zh.generate[{i}] lp {} vs {wl}",
+                g.log_prob
+            );
         }
         #[cfg(not(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu")))]
         assert!((gen[0].log_prob - want_gen[0].1).abs() <= score_tol);
 
         let nw = zh.next_words("今天天气", 5).unwrap();
-        let want_nw = [("不错", -1.262941f32), ("好", -1.950573), ("真", -2.018997), ("很", -2.695932), ("挺", -3.167184)];
+        let want_nw = [
+            ("不错", -1.262941f32),
+            ("好", -1.950573),
+            ("真", -2.018997),
+            ("很", -2.695932),
+            ("挺", -3.167184),
+        ];
         assert_eq!(nw.len(), want_nw.len());
         assert_eq!(nw[0].text, want_nw[0].0);
         #[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
         for (i, (w, &(wt, wl))) in nw.iter().zip(&want_nw).enumerate() {
             assert_eq!(w.text, wt, "zh.next_words[{i}] text mismatch");
-            assert!((w.log_prob - wl).abs() <= 1e-4, "zh.next_words[{i}] lp {} vs {wl}", w.log_prob);
+            assert!(
+                (w.log_prob - wl).abs() <= 1e-4,
+                "zh.next_words[{i}] lp {} vs {wl}",
+                w.log_prob
+            );
         }
         #[cfg(not(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu")))]
         assert!((nw[0].log_prob - want_nw[0].1).abs() <= score_tol);
@@ -1550,22 +1880,48 @@ fn test_real_models_simd_vs_scalar_and_rankings() {
     {
         let mut ja = JaLm::open(repo_model_path("japanese.sblm"), 2, false, 0, 0).unwrap();
         let sc = ja.score("川に", "はし", &s(&["橋", "箸", "端"])).unwrap();
-        assert_close("ja.score", &sc, &[-0.127339, -10.732092, -5.564122], score_tol);
+        assert_close(
+            "ja.score",
+            &sc,
+            &[-0.127339, -10.732092, -5.564122],
+            score_tol,
+        );
         assert!(sc[0] > sc[2] && sc[2] > sc[1]);
-        let sf = ja.score_fast("川に", "はし", &s(&["橋", "箸", "端"])).unwrap();
-        assert_close("ja.score_fast", &sf, &[-0.127339, -10.732092, -5.564122], score_tol);
+        let sf = ja
+            .score_fast("川に", "はし", &s(&["橋", "箸", "端"]))
+            .unwrap();
+        assert_close(
+            "ja.score_fast",
+            &sf,
+            &[-0.127339, -10.732092, -5.564122],
+            score_tol,
+        );
         let pl = ja.plain("川に", &s(&["橋", "箸", "端"])).unwrap();
-        assert_close("ja.plain", &pl, &[-5.812685, -13.018755, -8.180531], score_tol);
+        assert_close(
+            "ja.plain",
+            &pl,
+            &[-5.812685, -13.018755, -8.180531],
+            score_tol,
+        );
         assert!(pl[0] > pl[2] && pl[2] > pl[1]);
         let gen = ja.generate("音楽を", "きく", 4, 8).unwrap();
-        let want_gen = [("聴く", -0.283041f32), ("聞く", -1.590801), ("聴くこと", -5.416274), ("きく", -5.446354)];
+        let want_gen = [
+            ("聴く", -0.283041f32),
+            ("聞く", -1.590801),
+            ("聴くこと", -5.416274),
+            ("きく", -5.446354),
+        ];
         assert_eq!(gen.len(), want_gen.len());
         assert_eq!(gen[0].text, want_gen[0].0);
         assert_eq!(gen[1].text, want_gen[1].0);
         #[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
         for (i, (g, &(wt, wl))) in gen.iter().zip(&want_gen).enumerate() {
             assert_eq!(g.text, wt, "ja.generate[{i}] text mismatch");
-            assert!((g.log_prob - wl).abs() <= 1e-4, "ja.generate[{i}] lp {} vs {wl}", g.log_prob);
+            assert!(
+                (g.log_prob - wl).abs() <= 1e-4,
+                "ja.generate[{i}] lp {} vs {wl}",
+                g.log_prob
+            );
         }
         #[cfg(not(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu")))]
         {
@@ -1575,25 +1931,47 @@ fn test_real_models_simd_vs_scalar_and_rankings() {
             assert!(gen[2].text == "聴くこと" || gen[2].text == "きく");
         }
         let nw = ja.next_words("お世話になっており", 5).unwrap();
-        let want_nw = [("ます", -1.602184f32), ("まし", -2.212121), ("お", -5.986053), ("大変", -6.647494), ("ま", -7.073935)];
+        let want_nw = [
+            ("ます", -1.602184f32),
+            ("まし", -2.212121),
+            ("お", -5.986053),
+            ("大変", -6.647494),
+            ("ま", -7.073935),
+        ];
         assert_eq!(nw.len(), want_nw.len());
         assert_eq!(nw[0].text, want_nw[0].0);
         #[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
         for (i, (w, &(wt, wl))) in nw.iter().zip(&want_nw).enumerate() {
             assert_eq!(w.text, wt, "ja.next_words[{i}] text mismatch");
-            assert!((w.log_prob - wl).abs() <= 1e-4, "ja.next_words[{i}] lp {} vs {wl}", w.log_prob);
+            assert!(
+                (w.log_prob - wl).abs() <= 1e-4,
+                "ja.next_words[{i}] lp {} vs {wl}",
+                w.log_prob
+            );
         }
         #[cfg(not(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu")))]
         assert!((nw[0].log_prob - want_nw[0].1).abs() <= score_tol);
 
-        let nwf = ja.next_words_fast("お世話になっており", &s(&["ます", "ました", "ません"]), 5).unwrap();
-        let want_nwf = [("ます", 8.657358f32), ("ました", 8.553386), ("ません", 8.492566), ("よ", 2.963599), ("か", 2.253562)];
+        let nwf = ja
+            .next_words_fast("お世話になっており", &s(&["ます", "ました", "ません"]), 5)
+            .unwrap();
+        let want_nwf = [
+            ("ます", 8.657358f32),
+            ("ました", 8.553386),
+            ("ません", 8.492566),
+            ("よ", 2.963599),
+            ("か", 2.253562),
+        ];
         assert_eq!(nwf.len(), want_nwf.len());
         assert_eq!(nwf[0].text, want_nwf[0].0);
         #[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
         for (i, (w, &(wt, wl))) in nwf.iter().zip(&want_nwf).enumerate() {
             assert_eq!(w.text, wt, "ja.next_words_fast[{i}] text mismatch");
-            assert!((w.log_prob - wl).abs() <= 1e-4, "ja.next_words_fast[{i}] lp {} vs {wl}", w.log_prob);
+            assert!(
+                (w.log_prob - wl).abs() <= 1e-4,
+                "ja.next_words_fast[{i}] lp {} vs {wl}",
+                w.log_prob
+            );
         }
         #[cfg(not(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu")))]
         assert!((nwf[0].log_prob - want_nwf[0].1).abs() <= score_tol);
@@ -1603,20 +1981,51 @@ fn test_real_models_simd_vs_scalar_and_rankings() {
     {
         let mut en = EnglishLm::open(repo_model_path("english.sblm"), 2, false, 0, 0).unwrap();
         let sc = en
-            .score("I am going to the ", "stote", &s(&["store", "state", "stove", "stote"]), false, None, false, None, None)
+            .score(
+                "I am going to the ",
+                "stote",
+                &s(&["store", "state", "stove", "stote"]),
+                false,
+                None,
+                false,
+                None,
+                None,
+            )
             .unwrap();
-        assert_close("en.score", &sc, &[-0.045478, -3.20413, -14.325842, -12.110591], score_tol);
+        assert_close(
+            "en.score",
+            &sc,
+            &[-0.045478, -3.20413, -14.325842, -12.110591],
+            score_tol,
+        );
         assert!(sc[0] > sc[1] && sc[1] > sc[3] && sc[3] > sc[2]);
-        let ic = en.score_in_context("I am going to the ", &s(&["store", "park", "beach"])).unwrap();
-        assert_close("en.score_in_context", &ic, &[-3.390995, -3.93662, -2.70993], score_tol);
+        let ic = en
+            .score_in_context("I am going to the ", &s(&["store", "park", "beach"]))
+            .unwrap();
+        assert_close(
+            "en.score_in_context",
+            &ic,
+            &[-3.390995, -3.93662, -2.70993],
+            score_tol,
+        );
         let nw = en.next_words("Thank you very ", 5).unwrap();
-        let want_nw = [("much", -0.000737f32), ("highly", -9.743616), ("little", -9.782454), ("very", -10.349752), ("often", -10.984496)];
+        let want_nw = [
+            ("much", -0.000737f32),
+            ("highly", -9.743616),
+            ("little", -9.782454),
+            ("very", -10.349752),
+            ("often", -10.984496),
+        ];
         assert_eq!(nw.len(), want_nw.len());
         assert_eq!(nw[0].word, want_nw[0].0);
         #[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
         for (i, (w, &(wt, wl))) in nw.iter().zip(&want_nw).enumerate() {
             assert_eq!(w.word, wt, "en.next_words[{i}] word mismatch");
-            assert!((w.log_prob - wl).abs() <= 1e-4, "en.next_words[{i}] lp {} vs {wl}", w.log_prob);
+            assert!(
+                (w.log_prob - wl).abs() <= 1e-4,
+                "en.next_words[{i}] lp {} vs {wl}",
+                w.log_prob
+            );
         }
         #[cfg(not(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu")))]
         assert!((nw[0].log_prob - want_nw[0].1).abs() <= score_tol);
@@ -1625,7 +2034,11 @@ fn test_real_models_simd_vs_scalar_and_rankings() {
             &mut en,
             "I am going to the ",
             "stote",
-            &[Candidate::new("store", 1.0), Candidate::new("state", 0.5), Candidate::new("stove", 0.4)],
+            &[
+                Candidate::new("store", 1.0),
+                Candidate::new("state", 0.5),
+                Candidate::new("stove", 0.4),
+            ],
             false,
             false,
         )
@@ -1685,7 +2098,10 @@ fn test_cpp_binary_logits_parity() {
         let mut p = -1;
         for &t in &ids {
             p = sess.alloc_cell(t, p);
-            batch.push(BatchItem { cell: p, need_logits: true });
+            batch.push(BatchItem {
+                cell: p,
+                need_logits: true,
+            });
         }
         let mut rs_logits = Vec::new();
         assert_eq!(sess.eval_batch(&batch, &mut rs_logits), 5);
@@ -1727,6 +2143,9 @@ fn test_cpp_binary_logits_parity() {
             "{name}.sblm C++ vs Rust bit-exact logit mismatch (max_diff={max_diff:.6e})"
         );
         #[cfg(not(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu")))]
-        assert!(max_diff < 0.1, "{name}.sblm C++ vs Rust max logit diff = {max_diff}");
+        assert!(
+            max_diff < 0.1,
+            "{name}.sblm C++ vs Rust max logit diff = {max_diff}"
+        );
     }
 }

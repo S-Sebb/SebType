@@ -39,11 +39,7 @@ impl PinyinLattice {
         let mut lone = false;
         let mut full = false;
         let mut last = "";
-        for tok in top
-            .preedit
-            .split([' ', '\''])
-            .filter(|t| !t.is_empty())
-        {
+        for tok in top.preedit.split([' ', '\'']).filter(|t| !t.is_empty()) {
             if !last.is_empty() {
                 if last.len() == 1 && !matches!(last.as_bytes()[0], b'a' | b'e' | b'o') {
                     lone = true;
@@ -145,7 +141,8 @@ impl PinyinLattice {
 
         let compact = strip_quotes(active_input);
         let is_common_single_syl = self.is_common_exact_single_syllable(&dag1, start0, n);
-        let summary = self.summarize_full_arcs(&lattice1[start0], &lattice2, start0, n, pass2_won, prev_wid);
+        let summary =
+            self.summarize_full_arcs(&lattice1[start0], &lattice2, start0, n, pass2_won, prev_wid);
 
         let top_syls = full.first().map_or(0, |f| {
             f.preedit
@@ -170,8 +167,7 @@ impl PinyinLattice {
         } else {
             let has_full_single_word =
                 summary.has_exact_single_word || summary.has_slip_single_word;
-            let pure_sentence =
-                full.first().is_some_and(|f| f.sentence) && !has_full_single_word;
+            let pure_sentence = full.first().is_some_and(|f| f.sentence) && !has_full_single_word;
             if pure_sentence {
                 if top_syls == 3 {
                     self.emit_pure_sentence_3syl(
@@ -213,15 +209,7 @@ impl PinyinLattice {
                     }
                 }
             } else {
-                self.emit_word_head(
-                    &summary,
-                    &full,
-                    n,
-                    prev_wid,
-                    max_cands,
-                    &mut out,
-                    &mut seen,
-                );
+                self.emit_word_head(&summary, &full, n, prev_wid, max_cands, &mut out, &mut seen);
             }
         }
 
@@ -240,8 +228,7 @@ impl PinyinLattice {
         let has_exact_multi_syl_parse_t3 = out
             .first()
             .is_some_and(|c| c.exact_full && c.raw_end == n && c.preedit.contains(' '));
-        let pure_sentence_t3 =
-            out.first().is_some_and(|c| c.sentence) && !is_common_single_syl;
+        let pure_sentence_t3 = out.first().is_some_and(|c| c.sentence) && !is_common_single_syl;
         if out.len() < max_cands {
             self.emit_tier3_full_span(
                 dict,
@@ -424,7 +411,6 @@ impl PinyinLattice {
         s
     }
 
-
     /// Typo/slip corrections (Pass 2 forced, requiring `>= 1` edit) for `Engine::corrections()`.
     pub fn decode_corrections(
         &self,
@@ -498,7 +484,10 @@ impl PinyinLattice {
             false,
             None,
         );
-        if best.first().is_none_or(|b| !b.has_slip || b.has_passthrough) {
+        if best
+            .first()
+            .is_none_or(|b| !b.has_slip || b.has_passthrough)
+        {
             return Vec::new();
         }
         best.retain(|c| c.has_slip && !c.has_passthrough);

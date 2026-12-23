@@ -585,12 +585,12 @@ fn main() {
         eprintln!("jabench: cannot open output: {}", args[3]);
         process::exit(1);
     }));
-    let mut keys_out = BufWriter::new(
-        File::create(format!("{}.keys", args[3])).unwrap_or_else(|_| {
+    let mut keys_out = BufWriter::new(File::create(format!("{}.keys", args[3])).unwrap_or_else(
+        |_| {
             eprintln!("jabench: cannot open output: {}", args[3]);
             process::exit(1);
-        }),
-    );
+        },
+    ));
     let _ = writeln!(keys_out, "startup {startup_us}");
 
     let mut prev_session = String::new();

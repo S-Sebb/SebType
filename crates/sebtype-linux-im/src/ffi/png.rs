@@ -41,10 +41,8 @@ impl Default for png_image {
 }
 
 extern "C" {
-    pub fn png_image_begin_read_from_file(
-        image: *mut png_image,
-        file_name: *const c_char,
-    ) -> c_int;
+    pub fn png_image_begin_read_from_file(image: *mut png_image, file_name: *const c_char)
+        -> c_int;
     pub fn png_image_finish_read(
         image: *mut png_image,
         background: *const c_void,

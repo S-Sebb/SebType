@@ -184,7 +184,10 @@ fn parse_ver4_unigram_meta(
             return None;
         }
         let off = ROOT_POS + idx * ENTRY_SIZE;
-        Some((read_be32(&buf[off..off + 4]), read_be24(&buf[off + 4..off + 7])))
+        Some((
+            read_be32(&buf[off..off + 4]),
+            read_be24(&buf[off + 4..off + 7]),
+        ))
     };
 
     let mut bitmap_stack: Vec<usize> = vec![0];
@@ -243,7 +246,13 @@ fn parse_ver4_unigram_meta(
                 let flags = ((encoded >> 8) & 0xFF) as u8;
                 let prob = (encoded & 0xFF) as u8;
                 if (flags & REJECT_FLAGS) == 0 && prob > 0 {
-                    meta_out.insert(f0, LegacyMeta { count: 1, valid: true });
+                    meta_out.insert(
+                        f0,
+                        LegacyMeta {
+                            count: 1,
+                            valid: true,
+                        },
+                    );
                 }
             }
         }
@@ -900,13 +909,7 @@ impl EnHistoryStore {
         false
     }
 
-    pub fn context_freq(
-        &self,
-        ctx: &NgramContext,
-        word: &str,
-        base_freq: u8,
-        now_sec: i64,
-    ) -> u8 {
+    pub fn context_freq(&self, ctx: &NgramContext, word: &str, base_freq: u8, now_sec: i64) -> u8 {
         let mut best = base_freq;
         let mut check_key = |key: &str, bonus: i32| {
             let Some(targets) = self.ngrams.get(key) else {
@@ -935,7 +938,12 @@ impl EnHistoryStore {
         best
     }
 
-    pub fn predict(&self, ctx: &NgramContext, max_results: usize, now_sec: i64) -> Vec<PredictedWord> {
+    pub fn predict(
+        &self,
+        ctx: &NgramContext,
+        max_results: usize,
+        now_sec: i64,
+    ) -> Vec<PredictedWord> {
         if max_results == 0 {
             return Vec::new();
         }
@@ -969,7 +977,10 @@ impl EnHistoryStore {
             let p0 = lower_ascii_and_latin(&ctx.prev[0]);
             collect(&p0, 0);
             if ctx.count >= 2 && !ctx.prev[1].is_empty() {
-                collect(&trigram_key(&lower_ascii_and_latin(&ctx.prev[1]), &p0), 10_000);
+                collect(
+                    &trigram_key(&lower_ascii_and_latin(&ctx.prev[1]), &p0),
+                    10_000,
+                );
             }
         }
 
@@ -1072,7 +1083,8 @@ impl EnHistoryStore {
             flat.truncate(Self::MAX_NGRAMS);
         }
 
-        let mut out = String::with_capacity(Self::HEADER.len() + (self.words.len() + flat.len()) * 36);
+        let mut out =
+            String::with_capacity(Self::HEADER.len() + (self.words.len() + flat.len()) * 36);
         out.push_str(Self::HEADER);
         for (w, e) in &self.words {
             out.push_str("W\t");

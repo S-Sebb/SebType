@@ -13,9 +13,7 @@ use std::sync::Arc;
 use self::types::{FuzzyTarget, NineKeyPartialPrefix, SlipTarget};
 use crate::dict::PinyinDict;
 
-pub use self::types::{
-    DecodedCandidate, LockedSyllable, NineKeyDecodeResult, NineKeySidebarEntry,
-};
+pub use self::types::{DecodedCandidate, LockedSyllable, NineKeyDecodeResult, NineKeySidebarEntry};
 
 /// Stateful Pinyin lattice decoder caching keyboard geometry, fuzzy rules, slip tables,
 /// and 9-key syllable indices derived from a loaded [`PinyinDict`].

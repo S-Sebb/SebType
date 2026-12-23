@@ -26,10 +26,8 @@ struct ScopedTempDir {
 impl ScopedTempDir {
     fn new() -> Self {
         let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "sebtype-wl-test-{}-{seq}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("sebtype-wl-test-{}-{seq}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).expect("create temp dir");
         Self { path }
@@ -60,8 +58,14 @@ fn test_app_opts(dir: &Path) -> AppOptions {
     let data_dir = dir.join("data");
     fs::create_dir_all(&data_dir).unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    link_or_copy(&root.join("../../data/chinese/zh.dict"), &data_dir.join("zh.dict"));
-    link_or_copy(&root.join("../../data/japanese/ja.dict"), &data_dir.join("ja.dict"));
+    link_or_copy(
+        &root.join("../../data/chinese/zh.dict"),
+        &data_dir.join("zh.dict"),
+    );
+    link_or_copy(
+        &root.join("../../data/japanese/ja.dict"),
+        &data_dir.join("ja.dict"),
+    );
     AppOptions {
         headless: true,
         config_dir: dir.join("cfg").to_string_lossy().into_owned(),
@@ -141,7 +145,10 @@ impl MockWaylandSink {
 
 impl WaylandContextSink for MockWaylandSink {
     fn send_commit_string(&self, serial: u32, text: &str) {
-        self.st.borrow_mut().commits.push((serial, text.to_string()));
+        self.st
+            .borrow_mut()
+            .commits
+            .push((serial, text.to_string()));
     }
 
     fn send_preedit_styling(&self, index: u32, length: u32, style: u32) {
@@ -228,10 +235,7 @@ impl WaylandContextSink for MockWaylandSink {
     }
 }
 
-fn new_session(
-    app: &Rc<SebTypeApp>,
-    sink: &Rc<MockWaylandSink>,
-) -> Rc<WaylandImSession> {
+fn new_session(app: &Rc<SebTypeApp>, sink: &Rc<MockWaylandSink>) -> Rc<WaylandImSession> {
     WaylandImSession::new(
         app.clone(),
         Rc::downgrade(&(sink.clone() as Rc<dyn WaylandContextSink>)),
@@ -390,21 +394,65 @@ fn bare_shift_tap_forwards_both_press_and_release_never_stuck_shift() {
     session.on_commit_state(7);
 
     let key_space = 57;
-    session.on_key(100, key_space, keysym::SPACE, modifier::SUPER, wayland::KEY_STATE_PRESSED, true);
-    session.on_key(110, key_space, keysym::SPACE, modifier::SUPER, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        100,
+        key_space,
+        keysym::SPACE,
+        modifier::SUPER,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
+    session.on_key(
+        110,
+        key_space,
+        keysym::SPACE,
+        modifier::SUPER,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     assert_eq!(app.with_core(|c| c.language()), Lang::Chinese);
     assert!(sink.st.borrow().forwarded_keys.is_empty());
 
     let key_left_shift = 42;
     assert!(!app.with_core_mut(|c| c.latin()));
-    session.on_key(200, key_left_shift, keysym::SHIFT_L, 0, wayland::KEY_STATE_PRESSED, false);
-    session.on_key(240, key_left_shift, keysym::SHIFT_L, modifier::SHIFT, wayland::KEY_STATE_RELEASED, false);
+    session.on_key(
+        200,
+        key_left_shift,
+        keysym::SHIFT_L,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        false,
+    );
+    session.on_key(
+        240,
+        key_left_shift,
+        keysym::SHIFT_L,
+        modifier::SHIFT,
+        wayland::KEY_STATE_RELEASED,
+        false,
+    );
 
     assert!(app.with_core_mut(|c| c.latin()));
     let fwds = &sink.st.borrow().forwarded_keys;
     assert_eq!(fwds.len(), 2);
-    assert_eq!(fwds[0], ForwardedKeyEvent { serial: 7, time: 200, key: key_left_shift, state: wayland::KEY_STATE_PRESSED });
-    assert_eq!(fwds[1], ForwardedKeyEvent { serial: 7, time: 240, key: key_left_shift, state: wayland::KEY_STATE_RELEASED });
+    assert_eq!(
+        fwds[0],
+        ForwardedKeyEvent {
+            serial: 7,
+            time: 200,
+            key: key_left_shift,
+            state: wayland::KEY_STATE_PRESSED
+        }
+    );
+    assert_eq!(
+        fwds[1],
+        ForwardedKeyEvent {
+            serial: 7,
+            time: 240,
+            key: key_left_shift,
+            state: wayland::KEY_STATE_RELEASED
+        }
+    );
 }
 
 #[test]
@@ -420,16 +468,44 @@ fn hotkeys_swallow_both_press_and_release() {
     app.select_language(Lang::Chinese);
     let key_f = 33;
     let alt_before = app.with_core_mut(|c| c.alternate());
-    session.on_key(10, key_f, b'F' as u32, modifier::CTRL | modifier::SHIFT, wayland::KEY_STATE_PRESSED, true);
-    session.on_key(20, key_f, b'F' as u32, modifier::CTRL | modifier::SHIFT, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        10,
+        key_f,
+        b'F' as u32,
+        modifier::CTRL | modifier::SHIFT,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
+    session.on_key(
+        20,
+        key_f,
+        b'F' as u32,
+        modifier::CTRL | modifier::SHIFT,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     assert_ne!(app.with_core_mut(|c| c.alternate()), alt_before);
     assert!(sink.st.borrow().forwarded_keys.is_empty());
 
     app.select_language(Lang::Japanese);
     let key_grave = 41;
     let ja_alt_before = app.with_core_mut(|c| c.alternate());
-    session.on_key(30, key_grave, b'`' as u32, modifier::ALT, wayland::KEY_STATE_PRESSED, true);
-    session.on_key(40, key_grave, b'`' as u32, modifier::ALT, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        30,
+        key_grave,
+        b'`' as u32,
+        modifier::ALT,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
+    session.on_key(
+        40,
+        key_grave,
+        b'`' as u32,
+        modifier::ALT,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     assert_ne!(app.with_core_mut(|c| c.alternate()), ja_alt_before);
     assert!(sink.st.borrow().forwarded_keys.is_empty());
 }
@@ -467,7 +543,14 @@ fn repeat_timer_arms_only_for_swallowed_keys_and_cancels_on_release_or_deactivat
     assert!(!session.repeat_active());
 
     let key_bs = 14;
-    session.on_key(50, key_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_PRESSED, true);
+    session.on_key(
+        50,
+        key_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
     assert!(sink.st.borrow().repeat_armed);
     session.on_deactivate();
     assert!(!sink.st.borrow().repeat_armed);
@@ -493,7 +576,14 @@ fn password_bypasses_ime_and_sensitive_disables_learning_only() {
 
     let key_a = 30;
     session.on_key(100, key_a, b'a' as u32, 0, wayland::KEY_STATE_PRESSED, true);
-    session.on_key(110, key_a, b'a' as u32, 0, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        110,
+        key_a,
+        b'a' as u32,
+        0,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     assert_eq!(sink.st.borrow().forwarded_keys.len(), 2);
     assert!(app.with_core_mut(|c| c.preedit().is_empty()));
 
@@ -505,7 +595,14 @@ fn password_bypasses_ime_and_sensitive_disables_learning_only() {
     assert!(!app.with_core(|c| c.field_learning()));
 
     session.on_key(200, key_a, b'a' as u32, 0, wayland::KEY_STATE_PRESSED, true);
-    session.on_key(210, key_a, b'a' as u32, 0, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        210,
+        key_a,
+        b'a' as u32,
+        0,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     assert!(sink.st.borrow().forwarded_keys.is_empty());
     assert!(!app.with_core_mut(|c| c.preedit().is_empty()));
 }
@@ -557,7 +654,13 @@ fn preedit_routing_and_surrounding_delete_utf8_conversion() {
     };
     session.apply_update(&del_upd);
     let st = sink.st.borrow();
-    assert_eq!(st.deletes, vec![DeleteSurroundingEvent { index: -6, length: 6 }]);
+    assert_eq!(
+        st.deletes,
+        vec![DeleteSurroundingEvent {
+            index: -6,
+            length: 6
+        }]
+    );
     assert_eq!(st.commits.len(), 1);
     assert_eq!(st.commits[0].1, "にほん");
 }
@@ -595,8 +698,16 @@ fn preedit_emits_when_cursor_or_styling_changes_with_identical_text() {
         preedit_in_panel: false,
         preedit: Preedit {
             segments: vec![
-                Segment { text: "日本".to_string(), underline: true, highlight: true },
-                Segment { text: "ご".to_string(), underline: true, highlight: false },
+                Segment {
+                    text: "日本".to_string(),
+                    underline: true,
+                    highlight: true,
+                },
+                Segment {
+                    text: "ご".to_string(),
+                    underline: true,
+                    highlight: false,
+                },
             ],
             cursor: 6,
         },
@@ -617,8 +728,16 @@ fn preedit_emits_when_cursor_or_styling_changes_with_identical_text() {
 
     let mut u3 = u2.clone();
     u3.preedit.segments = vec![
-        Segment { text: "日本".to_string(), underline: true, highlight: false },
-        Segment { text: "ご".to_string(), underline: true, highlight: true },
+        Segment {
+            text: "日本".to_string(),
+            underline: true,
+            highlight: false,
+        },
+        Segment {
+            text: "ご".to_string(),
+            underline: true,
+            highlight: true,
+        },
     ];
     session.apply_update(&u3);
     let st = sink.st.borrow();
@@ -648,7 +767,8 @@ fn chinese_inline_preedit_lifecycle_with_pinyin_row_enabled() {
     session.on_commit_state(9);
     app.select_language(Lang::Chinese);
 
-    let (k_n, k_i, k_h, k_a, k_o, k_space, k_bs, k_esc, k_lshift) = (49, 23, 35, 30, 24, 57, 14, 1, 42);
+    let (k_n, k_i, k_h, k_a, k_o, k_space, k_bs, k_esc, k_lshift) =
+        (49, 23, 35, 30, 24, 57, 14, 1, 42);
     let tap = |t: u32, kc: u32, sym: u32| {
         session.on_key(t, kc, sym, 0, wayland::KEY_STATE_PRESSED, true);
         session.on_key(t + 10, kc, sym, 0, wayland::KEY_STATE_RELEASED, true);
@@ -668,7 +788,10 @@ fn chinese_inline_preedit_lifecycle_with_pinyin_row_enabled() {
         assert_eq!(st.preedits.last().unwrap().text, "n");
         assert_eq!(st.preedits.last().unwrap().commit_text, "n");
         assert_eq!(st.preedits.last().unwrap().cursor, 0);
-        assert_eq!(st.preedits.last().unwrap().styles[0].style, wayland::PREEDIT_STYLE_UNDERLINE);
+        assert_eq!(
+            st.preedits.last().unwrap().styles[0].style,
+            wayland::PREEDIT_STYLE_UNDERLINE
+        );
         assert!(st.popup_updates.last().unwrap().preedit_in_panel);
     }
 
@@ -677,8 +800,18 @@ fn chinese_inline_preedit_lifecycle_with_pinyin_row_enabled() {
     tap(70, k_a, b'a' as u32);
     tap(90, k_o, b'o' as u32);
     assert_eq!(sink.st.borrow().preedits.last().unwrap().text, "ni hao");
-    assert_eq!(sink.st.borrow().preedits.last().unwrap().commit_text, "nihao");
-    assert!(sink.st.borrow().popup_updates.last().unwrap().preedit_in_panel);
+    assert_eq!(
+        sink.st.borrow().preedits.last().unwrap().commit_text,
+        "nihao"
+    );
+    assert!(
+        sink.st
+            .borrow()
+            .popup_updates
+            .last()
+            .unwrap()
+            .preedit_in_panel
+    );
 
     let preedits_before = sink.st.borrow().preedits.len();
     tap(110, k_space, keysym::SPACE);
@@ -708,8 +841,22 @@ fn chinese_inline_preedit_lifecycle_with_pinyin_row_enabled() {
     tap(230, k_n, b'n' as u32);
     tap(250, k_i, b'i' as u32);
     assert_eq!(sink.st.borrow().preedits.last().unwrap().text, "ni");
-    session.on_key(270, k_lshift, keysym::SHIFT_L, 0, wayland::KEY_STATE_PRESSED, false);
-    session.on_key(290, k_lshift, keysym::SHIFT_L, modifier::SHIFT, wayland::KEY_STATE_RELEASED, false);
+    session.on_key(
+        270,
+        k_lshift,
+        keysym::SHIFT_L,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        false,
+    );
+    session.on_key(
+        290,
+        k_lshift,
+        keysym::SHIFT_L,
+        modifier::SHIFT,
+        wayland::KEY_STATE_RELEASED,
+        false,
+    );
     assert!(app.with_core_mut(|c| c.latin()));
     assert!(app.with_core_mut(|c| c.preedit().is_empty()));
     assert_eq!(sink.st.borrow().preedits.last().unwrap().text, "");
@@ -717,8 +864,22 @@ fn chinese_inline_preedit_lifecycle_with_pinyin_row_enabled() {
     assert_eq!(sink.st.borrow().commits.last().unwrap().1, "ni");
     assert_eq!(sink.st.borrow().popup_updates.last().unwrap().notice, "abc");
 
-    session.on_key(310, k_lshift, keysym::SHIFT_L, 0, wayland::KEY_STATE_PRESSED, false);
-    session.on_key(330, k_lshift, keysym::SHIFT_L, modifier::SHIFT, wayland::KEY_STATE_RELEASED, false);
+    session.on_key(
+        310,
+        k_lshift,
+        keysym::SHIFT_L,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        false,
+    );
+    session.on_key(
+        330,
+        k_lshift,
+        keysym::SHIFT_L,
+        modifier::SHIFT,
+        wayland::KEY_STATE_RELEASED,
+        false,
+    );
     assert!(!app.with_core_mut(|c| c.latin()));
 
     sink.st.borrow_mut().commits.clear();
@@ -786,36 +947,120 @@ fn repeated_state_forwards_outside_composition() {
     session.on_commit_state(12);
 
     let key_bs = 14;
-    session.on_key(100, key_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_PRESSED, true);
-    session.on_key(350, key_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_REPEATED, true);
-    session.on_key(383, key_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_REPEATED, true);
-    session.on_key(420, key_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        100,
+        key_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
+    session.on_key(
+        350,
+        key_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_REPEATED,
+        true,
+    );
+    session.on_key(
+        383,
+        key_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_REPEATED,
+        true,
+    );
+    session.on_key(
+        420,
+        key_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
 
     assert!(!sink.st.borrow().repeat_armed);
     assert_eq!(sink.st.borrow().repeat_arm_count, 0);
     assert_eq!(
         sink.st.borrow().forwarded_keys,
         vec![
-            ForwardedKeyEvent { serial: 12, time: 100, key: key_bs, state: wayland::KEY_STATE_PRESSED },
-            ForwardedKeyEvent { serial: 12, time: 350, key: key_bs, state: wayland::KEY_STATE_REPEATED },
-            ForwardedKeyEvent { serial: 12, time: 383, key: key_bs, state: wayland::KEY_STATE_REPEATED },
-            ForwardedKeyEvent { serial: 12, time: 420, key: key_bs, state: wayland::KEY_STATE_RELEASED },
+            ForwardedKeyEvent {
+                serial: 12,
+                time: 100,
+                key: key_bs,
+                state: wayland::KEY_STATE_PRESSED
+            },
+            ForwardedKeyEvent {
+                serial: 12,
+                time: 350,
+                key: key_bs,
+                state: wayland::KEY_STATE_REPEATED
+            },
+            ForwardedKeyEvent {
+                serial: 12,
+                time: 383,
+                key: key_bs,
+                state: wayland::KEY_STATE_REPEATED
+            },
+            ForwardedKeyEvent {
+                serial: 12,
+                time: 420,
+                key: key_bs,
+                state: wayland::KEY_STATE_RELEASED
+            },
         ]
     );
 
     sink.st.borrow_mut().forwarded_keys.clear();
     app.select_language(Lang::Chinese);
     assert!(app.with_core_mut(|c| c.preedit().is_empty()));
-    session.on_key(500, key_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_PRESSED, true);
-    session.on_key(750, key_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_REPEATED, true);
-    session.on_key(800, key_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        500,
+        key_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
+    session.on_key(
+        750,
+        key_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_REPEATED,
+        true,
+    );
+    session.on_key(
+        800,
+        key_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
 
     assert_eq!(
         sink.st.borrow().forwarded_keys,
         vec![
-            ForwardedKeyEvent { serial: 12, time: 500, key: key_bs, state: wayland::KEY_STATE_PRESSED },
-            ForwardedKeyEvent { serial: 12, time: 750, key: key_bs, state: wayland::KEY_STATE_REPEATED },
-            ForwardedKeyEvent { serial: 12, time: 800, key: key_bs, state: wayland::KEY_STATE_RELEASED },
+            ForwardedKeyEvent {
+                serial: 12,
+                time: 500,
+                key: key_bs,
+                state: wayland::KEY_STATE_PRESSED
+            },
+            ForwardedKeyEvent {
+                serial: 12,
+                time: 750,
+                key: key_bs,
+                state: wayland::KEY_STATE_REPEATED
+            },
+            ForwardedKeyEvent {
+                serial: 12,
+                time: 800,
+                key: key_bs,
+                state: wayland::KEY_STATE_RELEASED
+            },
         ]
     );
 }
@@ -840,25 +1085,60 @@ fn repeated_state_respects_repeat_rate_and_in_session_transitions() {
     let preedit_press = app.with_core_mut(|c| c.preedit().text());
     assert!(!preedit_press.is_empty());
 
-    session.on_key(350, key_a, b'a' as u32, 0, wayland::KEY_STATE_REPEATED, true);
+    session.on_key(
+        350,
+        key_a,
+        b'a' as u32,
+        0,
+        wayland::KEY_STATE_REPEATED,
+        true,
+    );
     let preedit_rep1 = app.with_core_mut(|c| c.preedit().text());
     assert!(preedit_rep1.len() > preedit_press.len());
 
-    session.on_key(383, key_a, b'a' as u32, 0, wayland::KEY_STATE_REPEATED, true);
+    session.on_key(
+        383,
+        key_a,
+        b'a' as u32,
+        0,
+        wayland::KEY_STATE_REPEATED,
+        true,
+    );
     let preedit_rep2 = app.with_core_mut(|c| c.preedit().text());
     assert!(preedit_rep2.len() > preedit_rep1.len());
 
-    session.on_key(420, key_a, b'a' as u32, 0, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        420,
+        key_a,
+        b'a' as u32,
+        0,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     assert!(sink.st.borrow().forwarded_keys.is_empty());
 
     session.set_repeat_info(25, 400);
-    session.on_key(500, key_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_PRESSED, true);
+    session.on_key(
+        500,
+        key_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
     assert!(sink.st.borrow().repeat_armed);
     assert!(session.repeat_active());
     let preedit_bs1 = app.with_core_mut(|c| c.preedit().text());
     assert!(preedit_bs1.len() < preedit_rep2.len());
 
-    session.on_key(750, key_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_REPEATED, true);
+    session.on_key(
+        750,
+        key_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_REPEATED,
+        true,
+    );
     assert_eq!(app.with_core_mut(|c| c.preedit().text()), preedit_bs1);
     assert!(sink.st.borrow().repeat_armed);
     assert!(session.repeat_active());
@@ -871,16 +1151,36 @@ fn repeated_state_respects_repeat_rate_and_in_session_transitions() {
     assert!(app.with_core_mut(|c| c.preedit().is_empty()));
     assert!(sink.st.borrow().forwarded_keys.is_empty());
 
-    session.on_key(820, key_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_REPEATED, true);
+    session.on_key(
+        820,
+        key_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_REPEATED,
+        true,
+    );
     assert!(sink.st.borrow().forwarded_keys.is_empty());
     assert!(session.repeat_active());
 
     session.on_repeat_timer_tick();
     assert_eq!(sink.st.borrow().forwarded_keys.len(), 2);
-    assert_eq!(sink.st.borrow().forwarded_keys[0].state, wayland::KEY_STATE_PRESSED);
-    assert_eq!(sink.st.borrow().forwarded_keys[1].state, wayland::KEY_STATE_RELEASED);
+    assert_eq!(
+        sink.st.borrow().forwarded_keys[0].state,
+        wayland::KEY_STATE_PRESSED
+    );
+    assert_eq!(
+        sink.st.borrow().forwarded_keys[1].state,
+        wayland::KEY_STATE_RELEASED
+    );
 
-    session.on_key(900, key_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        900,
+        key_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     assert!(!sink.st.borrow().repeat_armed);
     assert!(!session.repeat_active());
     assert_eq!(sink.st.borrow().forwarded_keys.len(), 2);
@@ -901,18 +1201,66 @@ fn repeated_state_forwards_in_bypass_ime_fields() {
     assert!(session.content_policy().bypass_ime);
 
     let key_bs = 14;
-    session.on_key(100, key_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_PRESSED, true);
-    session.on_key(350, key_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_REPEATED, true);
-    session.on_key(383, key_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_REPEATED, true);
-    session.on_key(420, key_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        100,
+        key_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
+    session.on_key(
+        350,
+        key_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_REPEATED,
+        true,
+    );
+    session.on_key(
+        383,
+        key_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_REPEATED,
+        true,
+    );
+    session.on_key(
+        420,
+        key_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
 
     assert_eq!(
         sink.st.borrow().forwarded_keys,
         vec![
-            ForwardedKeyEvent { serial: 20, time: 100, key: key_bs, state: wayland::KEY_STATE_PRESSED },
-            ForwardedKeyEvent { serial: 20, time: 350, key: key_bs, state: wayland::KEY_STATE_REPEATED },
-            ForwardedKeyEvent { serial: 20, time: 383, key: key_bs, state: wayland::KEY_STATE_REPEATED },
-            ForwardedKeyEvent { serial: 20, time: 420, key: key_bs, state: wayland::KEY_STATE_RELEASED },
+            ForwardedKeyEvent {
+                serial: 20,
+                time: 100,
+                key: key_bs,
+                state: wayland::KEY_STATE_PRESSED
+            },
+            ForwardedKeyEvent {
+                serial: 20,
+                time: 350,
+                key: key_bs,
+                state: wayland::KEY_STATE_REPEATED
+            },
+            ForwardedKeyEvent {
+                serial: 20,
+                time: 383,
+                key: key_bs,
+                state: wayland::KEY_STATE_REPEATED
+            },
+            ForwardedKeyEvent {
+                serial: 20,
+                time: 420,
+                key: key_bs,
+                state: wayland::KEY_STATE_RELEASED
+            },
         ]
     );
     assert!(app.with_core_mut(|c| c.preedit().is_empty()));
@@ -925,15 +1273,44 @@ fn repeated_state_forwards_in_bypass_ime_fields() {
 
     let key_a = 30;
     session.on_key(500, key_a, b'a' as u32, 0, wayland::KEY_STATE_PRESSED, true);
-    session.on_key(750, key_a, b'a' as u32, 0, wayland::KEY_STATE_REPEATED, true);
-    session.on_key(800, key_a, b'a' as u32, 0, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        750,
+        key_a,
+        b'a' as u32,
+        0,
+        wayland::KEY_STATE_REPEATED,
+        true,
+    );
+    session.on_key(
+        800,
+        key_a,
+        b'a' as u32,
+        0,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
 
     assert_eq!(
         sink.st.borrow().forwarded_keys,
         vec![
-            ForwardedKeyEvent { serial: 21, time: 500, key: key_a, state: wayland::KEY_STATE_PRESSED },
-            ForwardedKeyEvent { serial: 21, time: 750, key: key_a, state: wayland::KEY_STATE_REPEATED },
-            ForwardedKeyEvent { serial: 21, time: 800, key: key_a, state: wayland::KEY_STATE_RELEASED },
+            ForwardedKeyEvent {
+                serial: 21,
+                time: 500,
+                key: key_a,
+                state: wayland::KEY_STATE_PRESSED
+            },
+            ForwardedKeyEvent {
+                serial: 21,
+                time: 750,
+                key: key_a,
+                state: wayland::KEY_STATE_REPEATED
+            },
+            ForwardedKeyEvent {
+                serial: 21,
+                time: 800,
+                key: key_a,
+                state: wayland::KEY_STATE_RELEASED
+            },
         ]
     );
     assert!(app.with_core_mut(|c| c.preedit().is_empty()));
@@ -959,46 +1336,134 @@ fn repeated_state_swallowed_to_forwarded_transition_balances_release() {
     assert!(!app.with_core_mut(|c| c.preedit().is_empty()));
     assert!(sink.st.borrow().forwarded_keys.is_empty());
 
-    session.on_key(100, k_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_PRESSED, true);
+    session.on_key(
+        100,
+        k_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
     assert!(!app.with_core_mut(|c| c.preedit().is_empty()));
     assert!(sink.st.borrow().forwarded_keys.is_empty());
 
-    session.on_key(350, k_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_REPEATED, true);
+    session.on_key(
+        350,
+        k_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_REPEATED,
+        true,
+    );
     assert!(app.with_core_mut(|c| c.preedit().is_empty()));
     assert!(sink.st.borrow().forwarded_keys.is_empty());
 
-    session.on_key(383, k_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_REPEATED, true);
-    session.on_key(416, k_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_REPEATED, true);
+    session.on_key(
+        383,
+        k_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_REPEATED,
+        true,
+    );
+    session.on_key(
+        416,
+        k_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_REPEATED,
+        true,
+    );
     assert_eq!(
         sink.st.borrow().forwarded_keys,
         vec![
-            ForwardedKeyEvent { serial: 15, time: 383, key: k_bs, state: wayland::KEY_STATE_PRESSED },
-            ForwardedKeyEvent { serial: 15, time: 416, key: k_bs, state: wayland::KEY_STATE_REPEATED },
+            ForwardedKeyEvent {
+                serial: 15,
+                time: 383,
+                key: k_bs,
+                state: wayland::KEY_STATE_PRESSED
+            },
+            ForwardedKeyEvent {
+                serial: 15,
+                time: 416,
+                key: k_bs,
+                state: wayland::KEY_STATE_REPEATED
+            },
         ]
     );
 
-    session.on_key(450, k_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        450,
+        k_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     assert_eq!(sink.st.borrow().forwarded_keys.len(), 3);
     assert_eq!(
         sink.st.borrow().forwarded_keys[2],
-        ForwardedKeyEvent { serial: 15, time: 450, key: k_bs, state: wayland::KEY_STATE_RELEASED }
+        ForwardedKeyEvent {
+            serial: 15,
+            time: 450,
+            key: k_bs,
+            state: wayland::KEY_STATE_RELEASED
+        }
     );
 
     sink.st.borrow_mut().forwarded_keys.clear();
     session.on_key(500, k_n, b'n' as u32, 0, wayland::KEY_STATE_PRESSED, true);
     session.on_key(510, k_n, b'n' as u32, 0, wayland::KEY_STATE_RELEASED, true);
-    session.on_key(520, k_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_PRESSED, true);
-    session.on_key(530, k_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        520,
+        k_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
+    session.on_key(
+        530,
+        k_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     assert!(app.with_core_mut(|c| c.preedit().is_empty()));
     assert!(sink.st.borrow().forwarded_keys.is_empty());
 
-    session.on_key(560, k_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_REPEATED, true);
-    session.on_key(580, k_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        560,
+        k_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_REPEATED,
+        true,
+    );
+    session.on_key(
+        580,
+        k_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     assert_eq!(
         sink.st.borrow().forwarded_keys,
         vec![
-            ForwardedKeyEvent { serial: 15, time: 560, key: k_bs, state: wayland::KEY_STATE_REPEATED },
-            ForwardedKeyEvent { serial: 15, time: 580, key: k_bs, state: wayland::KEY_STATE_RELEASED },
+            ForwardedKeyEvent {
+                serial: 15,
+                time: 560,
+                key: k_bs,
+                state: wayland::KEY_STATE_REPEATED
+            },
+            ForwardedKeyEvent {
+                serial: 15,
+                time: 580,
+                key: k_bs,
+                state: wayland::KEY_STATE_RELEASED
+            },
         ]
     );
 
@@ -1009,7 +1474,12 @@ fn repeated_state_swallowed_to_forwarded_transition_balances_release() {
     session.on_key(620, k_n, b'n' as u32, 0, wayland::KEY_STATE_RELEASED, true);
     assert_eq!(
         sink.st.borrow().forwarded_keys,
-        vec![ForwardedKeyEvent { serial: 15, time: 620, key: k_n, state: wayland::KEY_STATE_RELEASED }]
+        vec![ForwardedKeyEvent {
+            serial: 15,
+            time: 620,
+            key: k_n,
+            state: wayland::KEY_STATE_RELEASED
+        }]
     );
 }
 
@@ -1032,7 +1502,14 @@ fn repeat_timer_tick_continues_forwarding_after_preedit_empties() {
     session.on_key(40, k_i, b'i' as u32, 0, wayland::KEY_STATE_RELEASED, true);
     assert!(!app.with_core_mut(|c| c.preedit().is_empty()));
 
-    session.on_key(100, k_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_PRESSED, true);
+    session.on_key(
+        100,
+        k_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
     assert!(session.repeat_active());
     assert!(sink.st.borrow().repeat_armed);
     assert_eq!(sink.st.borrow().last_repeat_delay_ms, 500);
@@ -1052,8 +1529,18 @@ fn repeat_timer_tick_continues_forwarding_after_preedit_empties() {
     assert_eq!(
         sink.st.borrow().forwarded_keys,
         vec![
-            ForwardedKeyEvent { serial: 8, time: 650, key: k_bs, state: wayland::KEY_STATE_PRESSED },
-            ForwardedKeyEvent { serial: 8, time: 650, key: k_bs, state: wayland::KEY_STATE_RELEASED },
+            ForwardedKeyEvent {
+                serial: 8,
+                time: 650,
+                key: k_bs,
+                state: wayland::KEY_STATE_PRESSED
+            },
+            ForwardedKeyEvent {
+                serial: 8,
+                time: 650,
+                key: k_bs,
+                state: wayland::KEY_STATE_RELEASED
+            },
         ]
     );
 
@@ -1062,14 +1549,31 @@ fn repeat_timer_tick_continues_forwarding_after_preedit_empties() {
     assert_eq!(sink.st.borrow().forwarded_keys.len(), 4);
     assert_eq!(
         sink.st.borrow().forwarded_keys[2],
-        ForwardedKeyEvent { serial: 8, time: 700, key: k_bs, state: wayland::KEY_STATE_PRESSED }
+        ForwardedKeyEvent {
+            serial: 8,
+            time: 700,
+            key: k_bs,
+            state: wayland::KEY_STATE_PRESSED
+        }
     );
     assert_eq!(
         sink.st.borrow().forwarded_keys[3],
-        ForwardedKeyEvent { serial: 8, time: 700, key: k_bs, state: wayland::KEY_STATE_RELEASED }
+        ForwardedKeyEvent {
+            serial: 8,
+            time: 700,
+            key: k_bs,
+            state: wayland::KEY_STATE_RELEASED
+        }
     );
 
-    session.on_key(720, k_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        720,
+        k_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     assert!(!session.repeat_active());
     assert!(!sink.st.borrow().repeat_armed);
     assert_eq!(sink.st.borrow().forwarded_keys.len(), 4);
@@ -1097,24 +1601,73 @@ fn held_toggle_shortcut_toggles_once_and_releases_cleanly() {
 
     let key_f = 33;
     let alt_init = app.with_core_mut(|c| c.alternate());
-    session.on_key(100, key_f, b'F' as u32, modifier::CTRL | modifier::SHIFT, wayland::KEY_STATE_PRESSED, true);
+    session.on_key(
+        100,
+        key_f,
+        b'F' as u32,
+        modifier::CTRL | modifier::SHIFT,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
     assert_ne!(app.with_core_mut(|c| c.alternate()), alt_init);
-    session.on_key(350, key_f, b'F' as u32, modifier::CTRL | modifier::SHIFT, wayland::KEY_STATE_REPEATED, true);
-    session.on_key(383, key_f, b'F' as u32, modifier::CTRL | modifier::SHIFT, wayland::KEY_STATE_REPEATED, true);
-    session.on_key(416, key_f, b'F' as u32, modifier::CTRL | modifier::SHIFT, wayland::KEY_STATE_REPEATED, true);
+    session.on_key(
+        350,
+        key_f,
+        b'F' as u32,
+        modifier::CTRL | modifier::SHIFT,
+        wayland::KEY_STATE_REPEATED,
+        true,
+    );
+    session.on_key(
+        383,
+        key_f,
+        b'F' as u32,
+        modifier::CTRL | modifier::SHIFT,
+        wayland::KEY_STATE_REPEATED,
+        true,
+    );
+    session.on_key(
+        416,
+        key_f,
+        b'F' as u32,
+        modifier::CTRL | modifier::SHIFT,
+        wayland::KEY_STATE_REPEATED,
+        true,
+    );
     assert_ne!(app.with_core_mut(|c| c.alternate()), alt_init);
-    session.on_key(450, key_f, b'F' as u32, modifier::CTRL | modifier::SHIFT, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        450,
+        key_f,
+        b'F' as u32,
+        modifier::CTRL | modifier::SHIFT,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     assert!(sink.st.borrow().forwarded_keys.is_empty());
 
     session.set_repeat_info(20, 400);
     let alt_before_timer = app.with_core_mut(|c| c.alternate());
-    session.on_key(500, key_f, b'F' as u32, modifier::CTRL | modifier::SHIFT, wayland::KEY_STATE_PRESSED, true);
+    session.on_key(
+        500,
+        key_f,
+        b'F' as u32,
+        modifier::CTRL | modifier::SHIFT,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
     assert_ne!(app.with_core_mut(|c| c.alternate()), alt_before_timer);
     session.on_repeat_timer_tick();
     session.on_repeat_timer_tick();
     session.on_repeat_timer_tick();
     assert_ne!(app.with_core_mut(|c| c.alternate()), alt_before_timer);
-    session.on_key(700, key_f, b'F' as u32, modifier::CTRL | modifier::SHIFT, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        700,
+        key_f,
+        b'F' as u32,
+        modifier::CTRL | modifier::SHIFT,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     assert!(!session.repeat_active());
     assert!(sink.st.borrow().forwarded_keys.is_empty());
 
@@ -1123,13 +1676,41 @@ fn held_toggle_shortcut_toggles_once_and_releases_cleanly() {
     session.set_repeat_info(0, 250);
     let key_space = 57;
     let lang_before = app.with_core(|c| c.language());
-    session.on_key(800, key_space, keysym::SPACE, modifier::SUPER, wayland::KEY_STATE_PRESSED, true);
+    session.on_key(
+        800,
+        key_space,
+        keysym::SPACE,
+        modifier::SUPER,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
     let lang_after = app.with_core(|c| c.language());
     assert_ne!(lang_after, lang_before);
-    session.on_key(1050, key_space, keysym::SPACE, modifier::SUPER, wayland::KEY_STATE_REPEATED, true);
-    session.on_key(1083, key_space, keysym::SPACE, modifier::SUPER, wayland::KEY_STATE_REPEATED, true);
+    session.on_key(
+        1050,
+        key_space,
+        keysym::SPACE,
+        modifier::SUPER,
+        wayland::KEY_STATE_REPEATED,
+        true,
+    );
+    session.on_key(
+        1083,
+        key_space,
+        keysym::SPACE,
+        modifier::SUPER,
+        wayland::KEY_STATE_REPEATED,
+        true,
+    );
     assert_eq!(app.with_core(|c| c.language()), lang_after);
-    session.on_key(1120, key_space, keysym::SPACE, modifier::SUPER, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        1120,
+        key_space,
+        keysym::SPACE,
+        modifier::SUPER,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     assert!(sink.st.borrow().forwarded_keys.is_empty());
     assert!(!app.with_core_mut(|c| c.key(&Key::new(keysym::SPACE, 0, true))));
 }
@@ -1147,36 +1728,120 @@ fn compact_notice_pill_on_shift_tap_caps_lock_and_language_switch() {
     let (k_space, k_lshift, k_caps) = (57, 42, 58);
 
     sink.st.borrow_mut().popup_updates.clear();
-    session.on_key(100, k_space, keysym::SPACE, modifier::SUPER, wayland::KEY_STATE_PRESSED, true);
-    session.on_key(110, k_space, keysym::SPACE, modifier::SUPER, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        100,
+        k_space,
+        keysym::SPACE,
+        modifier::SUPER,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
+    session.on_key(
+        110,
+        k_space,
+        keysym::SPACE,
+        modifier::SUPER,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     assert_eq!(app.with_core(|c| c.language()), Lang::Chinese);
     assert_eq!(sink.st.borrow().popup_updates[0].notice, "中文");
 
     sink.st.borrow_mut().popup_updates.clear();
-    session.on_key(200, k_lshift, keysym::SHIFT_L, 0, wayland::KEY_STATE_PRESSED, false);
-    session.on_key(240, k_lshift, keysym::SHIFT_L, modifier::SHIFT, wayland::KEY_STATE_RELEASED, false);
+    session.on_key(
+        200,
+        k_lshift,
+        keysym::SHIFT_L,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        false,
+    );
+    session.on_key(
+        240,
+        k_lshift,
+        keysym::SHIFT_L,
+        modifier::SHIFT,
+        wayland::KEY_STATE_RELEASED,
+        false,
+    );
     assert!(app.with_core_mut(|c| c.latin()));
     assert_eq!(sink.last_non_empty_notice(), "abc");
 
     sink.st.borrow_mut().popup_updates.clear();
-    session.on_key(300, k_lshift, keysym::SHIFT_L, 0, wayland::KEY_STATE_PRESSED, false);
-    session.on_key(340, k_lshift, keysym::SHIFT_L, modifier::SHIFT, wayland::KEY_STATE_RELEASED, false);
+    session.on_key(
+        300,
+        k_lshift,
+        keysym::SHIFT_L,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        false,
+    );
+    session.on_key(
+        340,
+        k_lshift,
+        keysym::SHIFT_L,
+        modifier::SHIFT,
+        wayland::KEY_STATE_RELEASED,
+        false,
+    );
     assert!(!app.with_core_mut(|c| c.latin()));
     assert_eq!(sink.last_non_empty_notice(), "中文");
 
     sink.st.borrow_mut().popup_updates.clear();
-    session.on_key(400, k_caps, keysym::CAPS_LOCK, 0, wayland::KEY_STATE_PRESSED, false);
-    session.on_key(420, k_caps, keysym::CAPS_LOCK, modifier::LOCK, wayland::KEY_STATE_RELEASED, false);
+    session.on_key(
+        400,
+        k_caps,
+        keysym::CAPS_LOCK,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        false,
+    );
+    session.on_key(
+        420,
+        k_caps,
+        keysym::CAPS_LOCK,
+        modifier::LOCK,
+        wayland::KEY_STATE_RELEASED,
+        false,
+    );
     assert_eq!(sink.last_non_empty_notice(), "ABC");
 
     sink.st.borrow_mut().popup_updates.clear();
-    session.on_key(500, k_caps, keysym::CAPS_LOCK, modifier::LOCK, wayland::KEY_STATE_PRESSED, false);
-    session.on_key(520, k_caps, keysym::CAPS_LOCK, 0, wayland::KEY_STATE_RELEASED, false);
+    session.on_key(
+        500,
+        k_caps,
+        keysym::CAPS_LOCK,
+        modifier::LOCK,
+        wayland::KEY_STATE_PRESSED,
+        false,
+    );
+    session.on_key(
+        520,
+        k_caps,
+        keysym::CAPS_LOCK,
+        0,
+        wayland::KEY_STATE_RELEASED,
+        false,
+    );
     assert_eq!(sink.last_non_empty_notice(), "中文");
 
     sink.st.borrow_mut().popup_updates.clear();
-    session.on_key(600, k_space, keysym::SPACE, modifier::SUPER, wayland::KEY_STATE_PRESSED, true);
-    session.on_key(610, k_space, keysym::SPACE, modifier::SUPER, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        600,
+        k_space,
+        keysym::SPACE,
+        modifier::SUPER,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
+    session.on_key(
+        610,
+        k_space,
+        keysym::SPACE,
+        modifier::SUPER,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     assert_eq!(app.with_core(|c| c.language()), Lang::English);
     assert_eq!(sink.last_non_empty_notice(), "en");
 }
@@ -1206,9 +1871,23 @@ fn late_active_app_id_during_in_flight_shift_tap_preserves_switch() {
     assert!(!app.with_core_mut(|c| c.latin()));
 
     sink.st.borrow_mut().popup_updates.clear();
-    session.on_key(100, k_lshift, keysym::SHIFT_L, 0, wayland::KEY_STATE_PRESSED, false);
+    session.on_key(
+        100,
+        k_lshift,
+        keysym::SHIFT_L,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        false,
+    );
     session.set_active_app_id("com.t3tools.T3Code");
-    session.on_key(140, k_lshift, keysym::SHIFT_L, modifier::SHIFT, wayland::KEY_STATE_RELEASED, false);
+    session.on_key(
+        140,
+        k_lshift,
+        keysym::SHIFT_L,
+        modifier::SHIFT,
+        wayland::KEY_STATE_RELEASED,
+        false,
+    );
 
     assert_eq!(session.active_app_id(), "com.t3tools.T3Code");
     assert_eq!(app.with_core(|c| c.language()), Lang::Chinese);
@@ -1225,10 +1904,24 @@ fn late_active_app_id_during_in_flight_shift_tap_preserves_switch() {
     session.on_commit_state(2);
     assert_eq!(app.with_core(|c| c.language()), Lang::English);
 
-    session.on_key(200, k_lshift, keysym::SHIFT_L, 0, wayland::KEY_STATE_PRESSED, false);
+    session.on_key(
+        200,
+        k_lshift,
+        keysym::SHIFT_L,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        false,
+    );
     session.set_active_app_id("com.t3tools.T3Code");
     assert_eq!(app.with_core(|c| c.language()), Lang::Chinese);
-    session.on_key(240, k_lshift, keysym::SHIFT_L, modifier::SHIFT, wayland::KEY_STATE_RELEASED, false);
+    session.on_key(
+        240,
+        k_lshift,
+        keysym::SHIFT_L,
+        modifier::SHIFT,
+        wayland::KEY_STATE_RELEASED,
+        false,
+    );
 
     assert_eq!(session.active_app_id(), "com.t3tools.T3Code");
     assert_eq!(app.with_core(|c| c.language()), Lang::Chinese);
@@ -1262,8 +1955,22 @@ fn late_active_app_id_after_shift_tap_or_win_space_preserves_toggle_and_per_app_
     // 1. Late setActiveAppId AFTER a completed Shift tap must NOT undo Shift-English ("abc").
     session.on_activate(false);
     session.on_commit_state(10);
-    session.on_key(100, k_lshift, keysym::SHIFT_L, 0, wayland::KEY_STATE_PRESSED, false);
-    session.on_key(140, k_lshift, keysym::SHIFT_L, modifier::SHIFT, wayland::KEY_STATE_RELEASED, false);
+    session.on_key(
+        100,
+        k_lshift,
+        keysym::SHIFT_L,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        false,
+    );
+    session.on_key(
+        140,
+        k_lshift,
+        keysym::SHIFT_L,
+        modifier::SHIFT,
+        wayland::KEY_STATE_RELEASED,
+        false,
+    );
     assert!(app.with_core_mut(|c| c.latin()));
 
     let hides_before = sink.st.borrow().popup_hide_count;
@@ -1282,8 +1989,22 @@ fn late_active_app_id_after_shift_tap_or_win_space_preserves_toggle_and_per_app_
 
     session.on_activate(false);
     session.on_commit_state(11);
-    session.on_key(200, k_space, keysym::SPACE, modifier::SUPER, wayland::KEY_STATE_PRESSED, true);
-    session.on_key(210, k_space, keysym::SPACE, modifier::SUPER, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        200,
+        k_space,
+        keysym::SPACE,
+        modifier::SUPER,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
+    session.on_key(
+        210,
+        k_space,
+        keysym::SPACE,
+        modifier::SUPER,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     assert_eq!(app.with_core(|c| c.language()), Lang::English);
 
     session.set_active_app_id("com.t3tools.T3Code");
@@ -1319,8 +2040,22 @@ fn late_active_app_id_after_shift_tap_or_win_space_preserves_toggle_and_per_app_
     session.on_deactivate();
 
     session.on_activate(false);
-    session.on_key(300, k_lshift, keysym::SHIFT_L, 0, wayland::KEY_STATE_PRESSED, false);
-    session.on_key(340, k_lshift, keysym::SHIFT_L, modifier::SHIFT, wayland::KEY_STATE_RELEASED, false);
+    session.on_key(
+        300,
+        k_lshift,
+        keysym::SHIFT_L,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        false,
+    );
+    session.on_key(
+        340,
+        k_lshift,
+        keysym::SHIFT_L,
+        modifier::SHIFT,
+        wayland::KEY_STATE_RELEASED,
+        false,
+    );
     assert!(app.with_core_mut(|c| c.latin()));
     session.set_active_app_id("");
     session.set_active_app_id("com.t3tools.T3Code");
@@ -1343,19 +2078,47 @@ fn empty_preedit_reset_preserves_in_flight_shift_and_switch_notice_pill() {
 
     let hides_before = sink.st.borrow().popup_hide_count;
     sink.st.borrow_mut().popup_updates.clear();
-    session.on_key(100, k_lshift, keysym::SHIFT_L, 0, wayland::KEY_STATE_PRESSED, false);
+    session.on_key(
+        100,
+        k_lshift,
+        keysym::SHIFT_L,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        false,
+    );
     session.on_reset();
     assert_eq!(sink.st.borrow().popup_hide_count, hides_before);
 
-    session.on_key(140, k_lshift, keysym::SHIFT_L, modifier::SHIFT, wayland::KEY_STATE_RELEASED, false);
+    session.on_key(
+        140,
+        k_lshift,
+        keysym::SHIFT_L,
+        modifier::SHIFT,
+        wayland::KEY_STATE_RELEASED,
+        false,
+    );
     assert!(app.with_core_mut(|c| c.latin()));
     assert_eq!(sink.st.borrow().popup_updates.last().unwrap().notice, "abc");
 
     session.on_reset();
     assert_eq!(sink.st.borrow().popup_hide_count, hides_before);
 
-    session.on_key(200, k_lshift, keysym::SHIFT_L, 0, wayland::KEY_STATE_PRESSED, false);
-    session.on_key(240, k_lshift, keysym::SHIFT_L, modifier::SHIFT, wayland::KEY_STATE_RELEASED, false);
+    session.on_key(
+        200,
+        k_lshift,
+        keysym::SHIFT_L,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        false,
+    );
+    session.on_key(
+        240,
+        k_lshift,
+        keysym::SHIFT_L,
+        modifier::SHIFT,
+        wayland::KEY_STATE_RELEASED,
+        false,
+    );
     assert!(!app.with_core_mut(|c| c.latin()));
 
     session.on_key(300, k_n, b'n' as u32, 0, wayland::KEY_STATE_PRESSED, true);
@@ -1390,7 +2153,14 @@ fn empty_preedit_reset_preserves_in_flight_shift_and_switch_notice_pill() {
     session.on_key(500, k_n, b'n' as u32, 0, wayland::KEY_STATE_PRESSED, true);
     session.on_key(510, k_n, b'n' as u32, 0, wayland::KEY_STATE_RELEASED, true);
     assert!(!app.with_core_mut(|c| c.preedit().is_empty()));
-    session.on_key(520, k_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_PRESSED, true);
+    session.on_key(
+        520,
+        k_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
     assert!(app.with_core_mut(|c| c.preedit().is_empty()));
     assert!(session.repeat_active());
     assert!(sink.st.borrow().repeat_armed);
@@ -1400,7 +2170,14 @@ fn empty_preedit_reset_preserves_in_flight_shift_and_switch_notice_pill() {
     assert!(!session.repeat_active());
     assert!(!sink.st.borrow().repeat_armed);
     assert_eq!(sink.st.borrow().popup_hide_count, hides_before_rep);
-    session.on_key(560, k_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        560,
+        k_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
 }
 
 #[test]
@@ -1431,8 +2208,22 @@ fn mid_session_app_switch_after_synced_activation_or_grace_preserves_per_app_mem
     session.on_commit_state(1);
     assert_eq!(app.with_core(|c| c.language()), Lang::English);
 
-    session.on_key(100, k_space, keysym::SPACE, modifier::SUPER, wayland::KEY_STATE_PRESSED, true);
-    session.on_key(110, k_space, keysym::SPACE, modifier::SUPER, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        100,
+        k_space,
+        keysym::SPACE,
+        modifier::SUPER,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
+    session.on_key(
+        110,
+        k_space,
+        keysym::SPACE,
+        modifier::SUPER,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     assert_eq!(app.with_core(|c| c.language()), Lang::Chinese);
     session.on_key(120, k_n, b'n' as u32, 0, wayland::KEY_STATE_PRESSED, true);
     session.on_key(130, k_n, b'n' as u32, 0, wayland::KEY_STATE_RELEASED, true);
@@ -1452,8 +2243,22 @@ fn mid_session_app_switch_after_synced_activation_or_grace_preserves_per_app_mem
     session.set_active_app_id("app-b");
     session.on_activate(false);
     assert_eq!(app.with_core(|c| c.language()), Lang::English);
-    session.on_key(200, k_space, keysym::SPACE, modifier::SUPER, wayland::KEY_STATE_PRESSED, true);
-    session.on_key(210, k_space, keysym::SPACE, modifier::SUPER, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        200,
+        k_space,
+        keysym::SPACE,
+        modifier::SUPER,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
+    session.on_key(
+        210,
+        k_space,
+        keysym::SPACE,
+        modifier::SUPER,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     assert_eq!(app.with_core(|c| c.language()), Lang::Chinese);
 
     *now.borrow_mut() += Duration::from_millis(500);
@@ -1501,9 +2306,23 @@ fn completed_shift_tap_in_stale_english_replays_when_late_settled_app_is_chinese
 
     sink.st.borrow_mut().forwarded_keys.clear();
     sink.st.borrow_mut().popup_updates.clear();
-    session.on_key(100, k_lshift, keysym::SHIFT_L, 0, wayland::KEY_STATE_PRESSED, false);
+    session.on_key(
+        100,
+        k_lshift,
+        keysym::SHIFT_L,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        false,
+    );
     *now.borrow_mut() += Duration::from_millis(40);
-    session.on_key(140, k_lshift, keysym::SHIFT_L, modifier::SHIFT, wayland::KEY_STATE_RELEASED, false);
+    session.on_key(
+        140,
+        k_lshift,
+        keysym::SHIFT_L,
+        modifier::SHIFT,
+        wayland::KEY_STATE_RELEASED,
+        false,
+    );
     assert_eq!(sink.st.borrow().forwarded_keys.len(), 2);
 
     *now.borrow_mut() += Duration::from_millis(30);
@@ -1520,10 +2339,38 @@ fn completed_shift_tap_in_stale_english_replays_when_late_settled_app_is_chinese
     session.on_deactivate();
 
     session.on_activate(false);
-    session.on_key(200, k_lshift, keysym::SHIFT_L, 0, wayland::KEY_STATE_PRESSED, false);
-    session.on_key(210, k_a, b'A' as u32, modifier::SHIFT, wayland::KEY_STATE_PRESSED, true);
-    session.on_key(220, k_a, b'A' as u32, modifier::SHIFT, wayland::KEY_STATE_RELEASED, true);
-    session.on_key(230, k_lshift, keysym::SHIFT_L, modifier::SHIFT, wayland::KEY_STATE_RELEASED, false);
+    session.on_key(
+        200,
+        k_lshift,
+        keysym::SHIFT_L,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        false,
+    );
+    session.on_key(
+        210,
+        k_a,
+        b'A' as u32,
+        modifier::SHIFT,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
+    session.on_key(
+        220,
+        k_a,
+        b'A' as u32,
+        modifier::SHIFT,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
+    session.on_key(
+        230,
+        k_lshift,
+        keysym::SHIFT_L,
+        modifier::SHIFT,
+        wayland::KEY_STATE_RELEASED,
+        false,
+    );
     *now.borrow_mut() += Duration::from_millis(20);
     session.set_active_app_id("com.t3tools.T3Code");
     assert_eq!(app.with_core(|c| c.language()), Lang::Chinese);
@@ -1536,9 +2383,23 @@ fn completed_shift_tap_in_stale_english_replays_when_late_settled_app_is_chinese
     session.on_deactivate();
 
     session.on_activate(false);
-    session.on_key(300, k_lshift, keysym::SHIFT_L, 0, wayland::KEY_STATE_PRESSED, false);
+    session.on_key(
+        300,
+        k_lshift,
+        keysym::SHIFT_L,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        false,
+    );
     *now.borrow_mut() += Duration::from_millis(40);
-    session.on_key(340, k_lshift, keysym::SHIFT_L, modifier::SHIFT, wayland::KEY_STATE_RELEASED, false);
+    session.on_key(
+        340,
+        k_lshift,
+        keysym::SHIFT_L,
+        modifier::SHIFT,
+        wayland::KEY_STATE_RELEASED,
+        false,
+    );
     session.on_key(350, k_a, b'a' as u32, 0, wayland::KEY_STATE_PRESSED, true);
     session.on_key(360, k_a, b'a' as u32, 0, wayland::KEY_STATE_RELEASED, true);
     *now.borrow_mut() += Duration::from_millis(20);
@@ -1553,12 +2414,40 @@ fn completed_shift_tap_in_stale_english_replays_when_late_settled_app_is_chinese
     session.on_deactivate();
 
     session.on_activate(false);
-    session.on_key(400, k_lshift, keysym::SHIFT_L, 0, wayland::KEY_STATE_PRESSED, false);
+    session.on_key(
+        400,
+        k_lshift,
+        keysym::SHIFT_L,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        false,
+    );
     *now.borrow_mut() += Duration::from_millis(20);
-    session.on_key(420, k_lshift, keysym::SHIFT_L, modifier::SHIFT, wayland::KEY_STATE_RELEASED, false);
-    session.on_key(440, k_rshift, keysym::SHIFT_R, 0, wayland::KEY_STATE_PRESSED, false);
+    session.on_key(
+        420,
+        k_lshift,
+        keysym::SHIFT_L,
+        modifier::SHIFT,
+        wayland::KEY_STATE_RELEASED,
+        false,
+    );
+    session.on_key(
+        440,
+        k_rshift,
+        keysym::SHIFT_R,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        false,
+    );
     *now.borrow_mut() += Duration::from_millis(20);
-    session.on_key(460, k_rshift, keysym::SHIFT_R, modifier::SHIFT, wayland::KEY_STATE_RELEASED, false);
+    session.on_key(
+        460,
+        k_rshift,
+        keysym::SHIFT_R,
+        modifier::SHIFT,
+        wayland::KEY_STATE_RELEASED,
+        false,
+    );
     *now.borrow_mut() += Duration::from_millis(20);
     session.set_active_app_id("com.t3tools.T3Code");
     assert_eq!(app.with_core(|c| c.language()), Lang::Chinese);
@@ -1571,9 +2460,23 @@ fn completed_shift_tap_in_stale_english_replays_when_late_settled_app_is_chinese
     session.on_deactivate();
 
     session.on_activate(false);
-    session.on_key(500, k_lshift, keysym::SHIFT_L, 0, wayland::KEY_STATE_PRESSED, false);
+    session.on_key(
+        500,
+        k_lshift,
+        keysym::SHIFT_L,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        false,
+    );
     *now.borrow_mut() += Duration::from_millis(40);
-    session.on_key(540, k_lshift, keysym::SHIFT_L, modifier::SHIFT, wayland::KEY_STATE_RELEASED, false);
+    session.on_key(
+        540,
+        k_lshift,
+        keysym::SHIFT_L,
+        modifier::SHIFT,
+        wayland::KEY_STATE_RELEASED,
+        false,
+    );
     *now.borrow_mut() += Duration::from_millis(400);
     session.set_active_app_id("com.t3tools.T3Code");
     assert_eq!(app.with_core(|c| c.language()), Lang::Chinese);
@@ -1662,9 +2565,23 @@ fn mid_char_surrounding_cursor_never_panics_on_ctrl_backspace_or_delete_before()
     let k_bs = 14;
     session.set_repeat_info(20, 400);
     session.on_surrounding_text("你好", 1, 1);
-    session.on_key(10, k_bs, keysym::BACK_SPACE, modifier::CTRL, wayland::KEY_STATE_PRESSED, true);
+    session.on_key(
+        10,
+        k_bs,
+        keysym::BACK_SPACE,
+        modifier::CTRL,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
     session.on_repeat_timer_tick();
-    session.on_key(20, k_bs, keysym::BACK_SPACE, modifier::CTRL, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        20,
+        k_bs,
+        keysym::BACK_SPACE,
+        modifier::CTRL,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
 
     // Case 2: "你好" with mid-character cursor byte offset 4 (inside "好") + delete_before = 1.
     // Cursor 4 floors to char boundary 3 (after "你"), so deleting 1 code point removes "你" (3 bytes).
@@ -1677,7 +2594,10 @@ fn mid_char_surrounding_cursor_never_panics_on_ctrl_backspace_or_delete_before()
     session.apply_update(&del_upd);
     assert_eq!(
         sink.st.borrow().deletes,
-        vec![DeleteSurroundingEvent { index: -3, length: 3 }]
+        vec![DeleteSurroundingEvent {
+            index: -3,
+            length: 3
+        }]
     );
 
     // Also verify utf8_delete_bytes_before floors a direct mid-char offset cleanly.
@@ -1706,14 +2626,20 @@ fn trusted_scope_rejects_wayland_unknown_and_clears_on_deactivate() {
     assert!(app.with_core(|c| c.active_scope().is_empty()));
 
     session.set_active_app_id("org.mozilla.firefox.desktop");
-    assert_eq!(app.with_core(|c| c.active_scope().to_string()), "org.mozilla.firefox");
+    assert_eq!(
+        app.with_core(|c| c.active_scope().to_string()),
+        "org.mozilla.firefox"
+    );
 
     session.on_deactivate();
     assert!(app.with_core(|c| c.active_scope().is_empty()));
 
     session.on_activate(true);
     session.on_commit_state(2);
-    assert_eq!(app.with_core(|c| c.active_scope().to_string()), "org.mozilla.firefox");
+    assert_eq!(
+        app.with_core(|c| c.active_scope().to_string()),
+        "org.mozilla.firefox"
+    );
 
     session.on_deactivate();
     assert!(app.with_core(|c| c.active_scope().is_empty()));
@@ -1722,20 +2648,29 @@ fn trusted_scope_rejects_wayland_unknown_and_clears_on_deactivate() {
     assert_eq!(session.active_app_id(), "org.mozilla.firefox");
     assert!(app.with_core(|c| c.active_scope().is_empty()));
     session.set_active_app_id("org.mozilla.firefox.desktop");
-    assert_eq!(app.with_core(|c| c.active_scope().to_string()), "org.mozilla.firefox");
+    assert_eq!(
+        app.with_core(|c| c.active_scope().to_string()),
+        "org.mozilla.firefox"
+    );
 
     session.on_deactivate();
     session.on_activate(false);
     session.on_commit_state(4);
     assert!(app.with_core(|c| c.active_scope().is_empty()));
     session.set_active_app_id("org.kde.kate.desktop");
-    assert_eq!(app.with_core(|c| c.active_scope().to_string()), "org.kde.kate");
+    assert_eq!(
+        app.with_core(|c| c.active_scope().to_string()),
+        "org.kde.kate"
+    );
 
     session.clear_active_app_scope();
     assert_eq!(session.active_app_id(), "org.kde.kate");
     assert!(app.with_core(|c| c.active_scope().is_empty()));
     session.set_active_app_id("org.kde.kate.desktop");
-    assert_eq!(app.with_core(|c| c.active_scope().to_string()), "org.kde.kate");
+    assert_eq!(
+        app.with_core(|c| c.active_scope().to_string()),
+        "org.kde.kate"
+    );
 
     session.on_deactivate();
     session.set_active_app_id("wayland-unknown");
@@ -1743,11 +2678,28 @@ fn trusted_scope_rejects_wayland_unknown_and_clears_on_deactivate() {
     session.on_commit_state(5);
     assert!(app.with_core(|c| c.active_scope().is_empty()));
     let k_space = 57;
-    session.on_key(10, k_space, keysym::SPACE, modifier::SUPER, wayland::KEY_STATE_PRESSED, true);
-    session.on_key(20, k_space, keysym::SPACE, modifier::SUPER, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        10,
+        k_space,
+        keysym::SPACE,
+        modifier::SUPER,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
+    session.on_key(
+        20,
+        k_space,
+        keysym::SPACE,
+        modifier::SUPER,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     assert_eq!(app.with_core(|c| c.language()), Lang::Chinese);
     session.set_active_app_id("com.t3tools.T3Code");
-    assert_eq!(app.with_core(|c| c.active_scope().to_string()), "com.t3tools.T3Code");
+    assert_eq!(
+        app.with_core(|c| c.active_scope().to_string()),
+        "com.t3tools.T3Code"
+    );
 }
 
 #[test]
@@ -1785,7 +2737,10 @@ fn hybrid_surrounding_text_dedup_composing_and_password_gating() {
     let k_n = 49;
     session.on_key(100, k_n, b'n' as u32, 0, wayland::KEY_STATE_PRESSED, true);
     session.on_key(110, k_n, b'n' as u32, 0, wayland::KEY_STATE_RELEASED, true);
-    assert!(app.with_core_mut(|c| c.running(Lang::Chinese).map(|e| e.composing()).unwrap_or(false)));
+    assert!(app.with_core_mut(|c| c
+        .running(Lang::Chinese)
+        .map(|e| e.composing())
+        .unwrap_or(false)));
     session.on_surrounding_text("今天天气真好n", 19, 19);
     session.on_commit_state(6);
     assert_eq!(session.context_push_count(), 2);
@@ -1829,13 +2784,41 @@ fn commit_and_idle_key_clear_stale_surrounding_snapshot() {
     session.on_key(110, k_n, b'n' as u32, 0, wayland::KEY_STATE_RELEASED, true);
     assert_eq!(session.context_push_count(), 1);
 
-    session.on_key(120, k_esc, keysym::ESCAPE, 0, wayland::KEY_STATE_PRESSED, true);
-    session.on_key(130, k_esc, keysym::ESCAPE, 0, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        120,
+        k_esc,
+        keysym::ESCAPE,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
+    session.on_key(
+        130,
+        k_esc,
+        keysym::ESCAPE,
+        0,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     session.on_surrounding_text("你好世界", 12, 12);
     session.on_commit_state(3);
     assert_eq!(session.context_push_count(), 2);
-    session.on_key(140, k_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_PRESSED, true);
-    session.on_key(150, k_bs, keysym::BACK_SPACE, 0, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        140,
+        k_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
+    session.on_key(
+        150,
+        k_bs,
+        keysym::BACK_SPACE,
+        0,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     session.on_key(160, k_n, b'n' as u32, 0, wayland::KEY_STATE_PRESSED, true);
     session.on_key(170, k_n, b'n' as u32, 0, wayland::KEY_STATE_RELEASED, true);
     assert_eq!(session.context_push_count(), 2);
@@ -1868,13 +2851,41 @@ fn cancel_composition_preserves_surrounding_for_language_switch() {
     session.on_key(100, k_n, b'n' as u32, 0, wayland::KEY_STATE_PRESSED, true);
     session.on_key(110, k_n, b'n' as u32, 0, wayland::KEY_STATE_RELEASED, true);
     assert!(app.with_core_mut(|c| c.running(Lang::Chinese).unwrap().composing()));
-    session.on_key(120, k_esc, keysym::ESCAPE, 0, wayland::KEY_STATE_PRESSED, true);
-    session.on_key(130, k_esc, keysym::ESCAPE, 0, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        120,
+        k_esc,
+        keysym::ESCAPE,
+        0,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
+    session.on_key(
+        130,
+        k_esc,
+        keysym::ESCAPE,
+        0,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     assert!(!app.with_core_mut(|c| c.running(Lang::Chinese).unwrap().composing()));
     assert!(sink.st.borrow().commits.is_empty());
 
-    session.on_key(140, k_space, keysym::SPACE, modifier::SUPER, wayland::KEY_STATE_PRESSED, true);
-    session.on_key(150, k_space, keysym::SPACE, modifier::SUPER, wayland::KEY_STATE_RELEASED, true);
+    session.on_key(
+        140,
+        k_space,
+        keysym::SPACE,
+        modifier::SUPER,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
+    session.on_key(
+        150,
+        k_space,
+        keysym::SPACE,
+        modifier::SUPER,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
     assert_eq!(app.with_core(|c| c.language()), Lang::Japanese);
     assert_eq!(session.context_push_count(), 2);
 }
@@ -1899,7 +2910,9 @@ fn popup_controller_expanded_mode_navigation_paging_and_auto_collapse() {
             if u.hold_panel {
                 return;
             }
-            let (lang, alt, icon) = self.app.with_core_mut(|c| (c.language(), c.alternate(), c.icon()));
+            let (lang, alt, icon) = self
+                .app
+                .with_core_mut(|c| (c.language(), c.alternate(), c.icon()));
             self.popup.show_update(
                 PopupBackend::Wayland,
                 u,
@@ -1951,7 +2964,10 @@ fn popup_controller_expanded_mode_navigation_paging_and_auto_collapse() {
     assert!(popup.is_expanded());
     let exp_after_down = popup.with_renderer(|r| r.last_layout().clone());
     assert_eq!(exp_after_down.active_row, 1);
-    assert_eq!(exp_after_down.cells[exp_after_down.rows[1].start as usize].label, "1.");
+    assert_eq!(
+        exp_after_down.cells[exp_after_down.rows[1].start as usize].label,
+        "1."
+    );
     assert!(exp_after_down.cells[0].label.is_empty());
 
     // 3. Page forward via PageDown and back via scroll wheel up.
@@ -1976,8 +2992,9 @@ fn popup_controller_expanded_mode_navigation_paging_and_auto_collapse() {
     assert!(app.process_key(&Key::new(keysym::DOWN, 0, true), Some(&fe)));
     let exp_before_digit = popup.with_renderer(|r| r.last_layout().clone());
     assert!(exp_before_digit.rows[1].end - exp_before_digit.rows[1].start >= 2);
-    let expected_pick =
-        exp_before_digit.cells[(exp_before_digit.rows[1].start + 1) as usize].text.clone();
+    let expected_pick = exp_before_digit.cells[(exp_before_digit.rows[1].start + 1) as usize]
+        .text
+        .clone();
     assert!(app.process_key(&Key::new(b'2' as u32, 0, false), Some(&fe)));
     assert!(app.process_key(&Key::new(b'2' as u32, 0, true), Some(&fe)));
     assert!(!popup.is_expanded());
@@ -2033,7 +3050,13 @@ fn popup_controller_expanded_mode_navigation_paging_and_auto_collapse() {
     });
     app.select_language(Lang::Japanese);
     assert!(app.with_core_mut(|c| c.engine(Lang::Japanese).is_some()));
-    for sym in [b'k' as u32, b'a' as u32, b'n' as u32, b'j' as u32, b'i' as u32] {
+    for sym in [
+        b'k' as u32,
+        b'a' as u32,
+        b'n' as u32,
+        b'j' as u32,
+        b'i' as u32,
+    ] {
         app.process_key(&Key::new(sym, 0, false), Some(&fe));
         app.process_key(&Key::new(sym, 0, true), Some(&fe));
     }
@@ -2285,14 +3308,7 @@ mod display_source_tests {
                 got += r as usize;
             }
             let cb_id = req[2];
-            let reply: [u32; 6] = [
-                cb_id,
-                12 << 16,
-                1,
-                1,
-                (12 << 16) | 1,
-                cb_id,
-            ];
+            let reply: [u32; 6] = [cb_id, 12 << 16, 1, 1, (12 << 16) | 1, cb_id];
             // SAFETY: `reply` is a valid stack buffer of `size_of_val(&reply)` bytes.
             let _ = unsafe {
                 libc_sys::write(

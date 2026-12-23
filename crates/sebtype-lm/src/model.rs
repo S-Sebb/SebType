@@ -9,8 +9,8 @@ use crate::format::{
     FLAG_HAS_CANON_CONV, FLAG_HAS_NGRAM, FLAG_HAS_QK_NORM, FLAG_NGRAM_Q4, QUANT_GROUP,
     SBLM_HEADER_SIZE, SBLM_MAGIC, SBLM_TENSOR_DESC_SIZE, SBLM_VERSION,
 };
-use sebtype_core::mmap::MappedFile;
 use crate::tokenizer::Tokenizer;
+use sebtype_core::mmap::MappedFile;
 
 /// Byte offsets into `Model`'s read-only backing buffer for one transformer layer.
 #[derive(Debug, Clone, Copy, Default)]
@@ -125,7 +125,8 @@ impl Model {
     pub fn open_file(&mut self, path: impl AsRef<Path>, offset: i64, length: i64) -> bool {
         self.close();
         // SAFETY: `.sblm` model files and read-only APK assets are immutable while mapped.
-        let Some(backing) = (unsafe { MappedFile::open_region_clamped(path.as_ref(), offset, length) })
+        let Some(backing) =
+            (unsafe { MappedFile::open_region_clamped(path.as_ref(), offset, length) })
         else {
             return false;
         };
@@ -291,16 +292,21 @@ impl Model {
         let hd = hdr.head_dim;
 
         let f32_bytes = |elems: u64| elems * 4;
-        let q8_bytes = |r: u64, c: u64| r * (c / QUANT_GROUP as u64) * std::mem::size_of::<BlockQ8_0>() as u64;
-        let q4_bytes = |r: u64, c: u64| r * (c / QUANT_GROUP as u64) * std::mem::size_of::<BlockQ4_0>() as u64;
+        let q8_bytes =
+            |r: u64, c: u64| r * (c / QUANT_GROUP as u64) * std::mem::size_of::<BlockQ8_0>() as u64;
+        let q4_bytes =
+            |r: u64, c: u64| r * (c / QUANT_GROUP as u64) * std::mem::size_of::<BlockQ4_0>() as u64;
         let q4_4x8_bytes = |r: u64, c: u64| {
             (r / 4) * (c / QUANT_GROUP as u64) * std::mem::size_of::<BlockQ4_0_4x8>() as u64
         };
 
-        let Some(tok_emb_off) = find_tensor("tok_emb", Dtype::Q8_0, v, d, q8_bytes(v as u64, d as u64)) else {
+        let Some(tok_emb_off) =
+            find_tensor("tok_emb", Dtype::Q8_0, v, d, q8_bytes(v as u64, d as u64))
+        else {
             return false;
         };
-        let Some(final_norm_off) = find_tensor("final_norm", Dtype::F32, d, 1, f32_bytes(d as u64)) else {
+        let Some(final_norm_off) = find_tensor("final_norm", Dtype::F32, d, 1, f32_bytes(d as u64))
+        else {
             return false;
         };
         self.tok_emb_off = tok_emb_off;
@@ -321,9 +327,21 @@ impl Model {
                 return false;
             }
             let tbl_off = if ngram_is_q4 {
-                find_tensor("ngram.table", Dtype::Q4_0, b, nd, q4_bytes(b as u64, nd as u64))
+                find_tensor(
+                    "ngram.table",
+                    Dtype::Q4_0,
+                    b,
+                    nd,
+                    q4_bytes(b as u64, nd as u64),
+                )
             } else {
-                find_tensor("ngram.table", Dtype::Q8_0, b, nd, q8_bytes(b as u64, nd as u64))
+                find_tensor(
+                    "ngram.table",
+                    Dtype::Q8_0,
+                    b,
+                    nd,
+                    q8_bytes(b as u64, nd as u64),
+                )
             };
             let proj_off = find_tensor(
                 "ngram.proj",
@@ -368,27 +386,65 @@ impl Model {
                 None
             };
 
-            let Some(norm1) = find_tensor(&format!("{p}norm1"), Dtype::F32, d, 1, f32_bytes(d as u64)) else {
+            let Some(norm1) =
+                find_tensor(&format!("{p}norm1"), Dtype::F32, d, 1, f32_bytes(d as u64))
+            else {
                 return false;
             };
-            let Some(wq) = find_tensor(&format!("{p}wq"), Dtype::Q4_0_4x8, d, d, q4_4x8_bytes(d as u64, d as u64)) else {
+            let Some(wq) = find_tensor(
+                &format!("{p}wq"),
+                Dtype::Q4_0_4x8,
+                d,
+                d,
+                q4_4x8_bytes(d as u64, d as u64),
+            ) else {
                 return false;
             };
-            let Some(wk) = find_tensor(&format!("{p}wk"), Dtype::Q4_0_4x8, kvd, d, q4_4x8_bytes(kvd as u64, d as u64)) else {
+            let Some(wk) = find_tensor(
+                &format!("{p}wk"),
+                Dtype::Q4_0_4x8,
+                kvd,
+                d,
+                q4_4x8_bytes(kvd as u64, d as u64),
+            ) else {
                 return false;
             };
-            let Some(wv) = find_tensor(&format!("{p}wv"), Dtype::Q4_0_4x8, kvd, d, q4_4x8_bytes(kvd as u64, d as u64)) else {
+            let Some(wv) = find_tensor(
+                &format!("{p}wv"),
+                Dtype::Q4_0_4x8,
+                kvd,
+                d,
+                q4_4x8_bytes(kvd as u64, d as u64),
+            ) else {
                 return false;
             };
-            let Some(wo) = find_tensor(&format!("{p}wo"), Dtype::Q4_0_4x8, d, d, q4_4x8_bytes(d as u64, d as u64)) else {
+            let Some(wo) = find_tensor(
+                &format!("{p}wo"),
+                Dtype::Q4_0_4x8,
+                d,
+                d,
+                q4_4x8_bytes(d as u64, d as u64),
+            ) else {
                 return false;
             };
 
             let (q_norm, k_norm) = if has_qk_norm {
-                let Some(qn) = find_tensor(&format!("{p}q_norm"), Dtype::F32, hd, 1, f32_bytes(hd as u64)) else {
+                let Some(qn) = find_tensor(
+                    &format!("{p}q_norm"),
+                    Dtype::F32,
+                    hd,
+                    1,
+                    f32_bytes(hd as u64),
+                ) else {
                     return false;
                 };
-                let Some(kn) = find_tensor(&format!("{p}k_norm"), Dtype::F32, hd, 1, f32_bytes(hd as u64)) else {
+                let Some(kn) = find_tensor(
+                    &format!("{p}k_norm"),
+                    Dtype::F32,
+                    hd,
+                    1,
+                    f32_bytes(hd as u64),
+                ) else {
                     return false;
                 };
                 (Some(qn), Some(kn))
@@ -396,16 +452,36 @@ impl Model {
                 (None, None)
             };
 
-            let Some(norm2) = find_tensor(&format!("{p}norm2"), Dtype::F32, d, 1, f32_bytes(d as u64)) else {
+            let Some(norm2) =
+                find_tensor(&format!("{p}norm2"), Dtype::F32, d, 1, f32_bytes(d as u64))
+            else {
                 return false;
             };
-            let Some(w_gate) = find_tensor(&format!("{p}w_gate"), Dtype::Q4_0_4x8, f, d, q4_4x8_bytes(f as u64, d as u64)) else {
+            let Some(w_gate) = find_tensor(
+                &format!("{p}w_gate"),
+                Dtype::Q4_0_4x8,
+                f,
+                d,
+                q4_4x8_bytes(f as u64, d as u64),
+            ) else {
                 return false;
             };
-            let Some(w_up) = find_tensor(&format!("{p}w_up"), Dtype::Q4_0_4x8, f, d, q4_4x8_bytes(f as u64, d as u64)) else {
+            let Some(w_up) = find_tensor(
+                &format!("{p}w_up"),
+                Dtype::Q4_0_4x8,
+                f,
+                d,
+                q4_4x8_bytes(f as u64, d as u64),
+            ) else {
                 return false;
             };
-            let Some(w_down) = find_tensor(&format!("{p}w_down"), Dtype::Q4_0_4x8, d, f, q4_4x8_bytes(d as u64, f as u64)) else {
+            let Some(w_down) = find_tensor(
+                &format!("{p}w_down"),
+                Dtype::Q4_0_4x8,
+                d,
+                f,
+                q4_4x8_bytes(d as u64, f as u64),
+            ) else {
                 return false;
             };
 

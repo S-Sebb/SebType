@@ -17,10 +17,8 @@ struct ScopedTempDir {
 impl ScopedTempDir {
     fn new(prefix: &str) -> Self {
         let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "sebtype-{prefix}-{}-{seq}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("sebtype-{prefix}-{}-{seq}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).expect("create temp dir");
         Self { path }
@@ -102,12 +100,24 @@ fn content_type_password_and_incognito_policies() {
     assert_eq!(ibus::content_policy_from_ibus(0, 1u32 << 6), normal);
 
     // Password (8), PIN (9), and HIDDEN_TEXT (1<<12) bypass IME completely.
-    assert_eq!(ibus::content_policy_from_ibus(ibus::PURPOSE_PASSWORD, 0), password);
-    assert_eq!(ibus::content_policy_from_ibus(ibus::PURPOSE_PIN, 0), password);
-    assert_eq!(ibus::content_policy_from_ibus(0, ibus::HINT_HIDDEN_TEXT), password);
+    assert_eq!(
+        ibus::content_policy_from_ibus(ibus::PURPOSE_PASSWORD, 0),
+        password
+    );
+    assert_eq!(
+        ibus::content_policy_from_ibus(ibus::PURPOSE_PIN, 0),
+        password
+    );
+    assert_eq!(
+        ibus::content_policy_from_ibus(0, ibus::HINT_HIDDEN_TEXT),
+        password
+    );
 
     // PRIVATE (1<<11) keeps IME active while disabling learning.
-    assert_eq!(ibus::content_policy_from_ibus(0, ibus::HINT_PRIVATE), private);
+    assert_eq!(
+        ibus::content_policy_from_ibus(0, ibus::HINT_PRIVATE),
+        private
+    );
     // Password takes precedence over PRIVATE.
     assert_eq!(
         ibus::content_policy_from_ibus(ibus::PURPOSE_PASSWORD, ibus::HINT_PRIVATE),
@@ -284,7 +294,10 @@ fn trusted_scope_and_hybrid_surrounding_text() {
     app.select_language(Lang::Chinese);
     app.with_core_mut(|c| c.stop(Lang::Chinese));
     assert!(app.with_core_mut(|c| c.running(Lang::Chinese).is_none()));
-    assert_eq!(app.with_core(|c| c.active_scope().to_string()), "ibus-pid:1001");
+    assert_eq!(
+        app.with_core(|c| c.active_scope().to_string()),
+        "ibus-pid:1001"
+    );
     wechat.on_surrounding_text("未启动时的上下文".to_string(), 8, 8);
     assert!(app.with_core_mut(|c| c.running(Lang::Chinese).is_none()));
     assert_eq!(wechat.context_push_count(), 0);
@@ -295,7 +308,10 @@ fn trusted_scope_and_hybrid_surrounding_text() {
     wechat.on_surrounding_text("你好世界".to_string(), 2, 2);
     assert_eq!(wechat.context_push_count(), 0); // not focused yet
     portal.focus_context(&wechat);
-    assert_eq!(app.with_core(|c| c.active_scope().to_string()), "ibus-pid:1001");
+    assert_eq!(
+        app.with_core(|c| c.active_scope().to_string()),
+        "ibus-pid:1001"
+    );
     assert_eq!(wechat.context_push_count(), 1);
 
     // Duplicate surrounding text while idle is deduplicated.
@@ -330,7 +346,10 @@ fn trusted_scope_and_hybrid_surrounding_text() {
 
     // Another process claiming clientName="wechat" gets its own PID scope, never PID 1001's.
     portal.focus_context(&spoofed_wechat);
-    assert_eq!(app.with_core(|c| c.active_scope().to_string()), "ibus-pid:2002");
+    assert_eq!(
+        app.with_core(|c| c.active_scope().to_string()),
+        "ibus-pid:2002"
+    );
 
     // Unauthenticated client (PID lookup failed) receives no scope even with a valid clientName.
     portal.focus_context(&unauthenticated_ctx);

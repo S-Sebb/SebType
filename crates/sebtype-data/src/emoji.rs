@@ -213,9 +213,7 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
                 .to_string(),
         );
     }
-    let read = |p: &str| {
-        fs::read_to_string(p).map_err(|e| format!("failed to read {p}: {e}"))
-    };
+    let read = |p: &str| fs::read_to_string(p).map_err(|e| format!("failed to read {p}: {e}"));
     let out_text = generate_emoji_text(
         &read(&args[1])?,
         &read(&args[2])?,

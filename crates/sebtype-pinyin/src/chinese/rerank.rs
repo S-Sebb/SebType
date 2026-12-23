@@ -15,8 +15,8 @@ use super::types::{
     DISABLED_FUZZY_RESCUE_COND_GAP, DISABLED_FUZZY_RESCUE_PLAIN_GAP, EDIT_COND_FLOOR,
     EDIT_COND_GAP, EDIT_COND_PER_CHAR, EDIT_EXACT_PLAIN_PER_CHAR, EDIT_WEAK_PLAIN_GAIN,
     EXTRA_TAIL_MAX_RANK, FIX_FLOOR, LM_DOUBLE_FUZZY_CLAUSE_EXTRA, LM_EDIT_PENALTY,
-    LM_FUZZY_CLAUSE_PENALTY, LM_FUZZY_PENALTY, OWN_PLAIN_WEIGHT, OWN_RANK, PLAIN_TOP,
-    PLAIN_WEIGHT, RANK_WEIGHT, REAL_WORD_GEN_PLAIN_MARGIN, REAL_WORD_GEN_PLAIN_PER_CHAR,
+    LM_FUZZY_CLAUSE_PENALTY, LM_FUZZY_PENALTY, OWN_PLAIN_WEIGHT, OWN_RANK, PLAIN_TOP, PLAIN_WEIGHT,
+    RANK_WEIGHT, REAL_WORD_GEN_PLAIN_MARGIN, REAL_WORD_GEN_PLAIN_PER_CHAR,
     SENTENCE_CLONE_COND_MARGIN, SENTENCE_CLONE_LM_MARGIN, SENTENCE_CLONE_PLAIN_MARGIN,
     SENTENCE_CLONE_PLAIN_PER_CHAR, SENTENCE_CLONE_SECONDARY_COND_MARGIN,
     SENTENCE_CLONE_SECONDARY_PLAIN_PER_CHAR, SESSION_BOOST, SYNTHETIC_SENTENCE_PENALTY,
@@ -222,9 +222,8 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         }
     }
 
-    let session_weight_of = |simp: &str| -> f32 {
-        job.session_weights.get(simp).copied().unwrap_or(0.0)
-    };
+    let session_weight_of =
+        |simp: &str| -> f32 { job.session_weights.get(simp).copied().unwrap_or(0.0) };
 
     let mut session_injected: Vec<(usize, String, f32, MatchResult)> = Vec::new();
     for (simp, w) in &job.session_inject {
@@ -503,9 +502,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             continue;
         }
         if let Some(cache) = plain_cache.as_deref_mut() {
-            cache
-                .entry(pool[idx].item.simplified.clone())
-                .or_insert(ps);
+            cache.entry(pool[idx].item.simplified.clone()).or_insert(ps);
         }
         pool[idx].plain = Some(ps);
     }
@@ -522,7 +519,13 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
     }
 
     order[..head_count].sort_by(|&a, &b| desc_f32(pool[a].score, pool[b].score));
-    promote_tail_candidates(&mut pool, &mut order, head_count, active_count, check_clones);
+    promote_tail_candidates(
+        &mut pool,
+        &mut order,
+        head_count,
+        active_count,
+        check_clones,
+    );
 
     // Apply typo-fix floor / page-end placement.
     if let Some(f_idx) = fix_item_idx.filter(|&fi| !pool[fi].item.misread && !order.is_empty()) {
@@ -752,10 +755,7 @@ fn demote_low_confidence_edits(
     let mut demoted_any = false;
     for &i in order.iter() {
         let s = &mut pool[i];
-        if s.item.rime.is_some()
-            || s.item.misread
-            || s.is_real_word
-            || (s.is_fix && !fix_sentence)
+        if s.item.rime.is_some() || s.item.misread || s.is_real_word || (s.is_fix && !fix_sentence)
         {
             continue;
         }

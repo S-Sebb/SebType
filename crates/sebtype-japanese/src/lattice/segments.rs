@@ -92,8 +92,15 @@ impl JaLattice {
         }
         let next_bonus = Self::build_next_bonus_map(store, use_history, prev.surface);
         let by_start = self.build_lattice(reading, &sl, store, use_history, self.touch);
-        let mut best =
-            self.run_viterbi(&by_start, sl.m, prev.rid, 0, prev.entry_id, Some(&next_bonus), true);
+        let mut best = self.run_viterbi(
+            &by_start,
+            sl.m,
+            prev.rid,
+            0,
+            prev.entry_id,
+            Some(&next_bonus),
+            true,
+        );
 
         let has_fallback = best.nodes.iter().any(|n| n.is_fallback);
         let fragmented = sl.m >= 3
@@ -228,8 +235,7 @@ impl JaLattice {
         if !self.touch && (2..=18).contains(&m) {
             let (best_cost, best_nodes, has_fallback, _) =
                 extract_best_stats(&by_start, &h_cost, false);
-            let fragmented =
-                m >= 3 && best_nodes * 2 >= m && best_cost > (m as i32) * 1400 + 1200;
+            let fragmented = m >= 3 && best_nodes * 2 >= m && best_cost > (m as i32) * 1400 + 1200;
             if has_fallback || fragmented || best_cost > (m as i32) * 1750 + 1500 {
                 let typo_lat = self.build_lattice(reading, &sl, store, use_history, true);
                 let typo_h = self.compute_backward(&typo_lat, m, 0);
@@ -569,8 +575,7 @@ impl JaLattice {
         } else {
             let seg_sl = Self::slice_reading(seg_read);
             let seg_lat = self.build_lattice(seg_read, &seg_sl, store, use_history, false);
-            let seg_path =
-                self.run_viterbi(&seg_lat, seg_sl.m, prev_rid, 0, u32::MAX, None, false);
+            let seg_path = self.run_viterbi(&seg_lat, seg_sl.m, prev_rid, 0, u32::MAX, None, false);
             if !seg_path.nodes.is_empty() {
                 for n in &seg_path.nodes {
                     resized.surface.push_str(&n.surface);
@@ -606,8 +611,7 @@ impl JaLattice {
                 let tail_rid = segments.last().unwrap().rid;
                 let tail_path =
                     self.run_viterbi(&tail_lat, tail_sl.m, tail_rid, 0, u32::MAX, None, false);
-                let tail_segs =
-                    self.group_bunsetsu(&tail_path.nodes, &tail_sl, tail_read, new_end);
+                let tail_segs = self.group_bunsetsu(&tail_path.nodes, &tail_sl, tail_read, new_end);
                 segments.extend(tail_segs);
             }
         }

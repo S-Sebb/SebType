@@ -54,7 +54,10 @@ pub fn mode_label(lang: Lang, icon: &str) -> &'static str {
 /// Builds the Chinese / Japanese tray menu from the server's `MenuItem` list. When
 /// `include_configurator` is true (normal non-elevated, non-AppContainer host), appends a
 /// separator (only when switch items exist) and "Open SebType Configurator".
-pub fn build_lang_bar_menu(server_menu: &[MenuItem], include_configurator: bool) -> Vec<TrayMenuEntry> {
+pub fn build_lang_bar_menu(
+    server_menu: &[MenuItem],
+    include_configurator: bool,
+) -> Vec<TrayMenuEntry> {
     let mut entries = Vec::new();
     let mut has_switch = false;
     for (i, item) in server_menu.iter().enumerate() {
@@ -188,9 +191,7 @@ pub(crate) mod win {
     use std::ptr;
     use std::sync::OnceLock;
 
-    use super::{
-        parent_dir_of, resolve_install_exe_path, TrayMenuAction, TrayMenuEntry,
-    };
+    use super::{parent_dir_of, resolve_install_exe_path, TrayMenuAction, TrayMenuEntry};
     use crate::com::ITfMenu;
     use crate::win32::*;
 

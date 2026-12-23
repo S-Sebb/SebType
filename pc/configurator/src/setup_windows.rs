@@ -127,8 +127,12 @@ mod win32 {
 
     #[link(name = "user32")]
     extern "system" {
-        fn SystemParametersInfoW(action: u32, param: u32, pv_param: *mut c_void, win_ini: u32)
-            -> i32;
+        fn SystemParametersInfoW(
+            action: u32,
+            param: u32,
+            pv_param: *mut c_void,
+            win_ini: u32,
+        ) -> i32;
     }
 
     #[link(name = "kernel32")]
@@ -206,14 +210,28 @@ mod win32 {
         let mut ty: u32 = 0;
         let mut len: u32 = 0;
         let rc = unsafe {
-            RegQueryValueExW(key.0, wn.as_ptr(), ptr::null(), &mut ty, ptr::null_mut(), &mut len)
+            RegQueryValueExW(
+                key.0,
+                wn.as_ptr(),
+                ptr::null(),
+                &mut ty,
+                ptr::null_mut(),
+                &mut len,
+            )
         };
         if rc != ERROR_SUCCESS || (ty != REG_SZ && ty != REG_EXPAND_SZ) {
             return None;
         }
         let mut buf = vec![0u8; len as usize];
         let rc = unsafe {
-            RegQueryValueExW(key.0, wn.as_ptr(), ptr::null(), &mut ty, buf.as_mut_ptr(), &mut len)
+            RegQueryValueExW(
+                key.0,
+                wn.as_ptr(),
+                ptr::null(),
+                &mut ty,
+                buf.as_mut_ptr(),
+                &mut len,
+            )
         };
         if rc != ERROR_SUCCESS {
             return None;
@@ -580,14 +598,22 @@ fn run_machine(undo: bool, want: &[String]) -> Result<(), String> {
 
     // Remove legacy SebType-installed Weasel (before #190)
     if let (Some(root), true) = (
-        win32::reg_get_string(HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Rime\Weasel", "WeaselRoot"),
+        win32::reg_get_string(
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\WOW6432Node\Rime\Weasel",
+            "WeaselRoot",
+        ),
         win32::reg_key_exists(HKEY_LOCAL_MACHINE, WEASEL_UNINST),
     ) {
-        if let Some(sebtype_mark) = win32::reg_get_string(HKEY_LOCAL_MACHINE, WEASEL_UNINST, "SebType") {
+        if let Some(sebtype_mark) =
+            win32::reg_get_string(HKEY_LOCAL_MACHINE, WEASEL_UNINST, "SebType")
+        {
             if !sebtype_mark.is_empty() {
                 println!("removing SebType's Weasel {sebtype_mark}");
                 stop_weasel_server();
-                if let Some(uninst) = win32::reg_get_string(HKEY_LOCAL_MACHINE, WEASEL_UNINST, "UninstallString") {
+                if let Some(uninst) =
+                    win32::reg_get_string(HKEY_LOCAL_MACHINE, WEASEL_UNINST, "UninstallString")
+                {
                     let exe = uninst.replace('"', "");
                     let _ = Command::new(exe)
                         .arg("/S")
@@ -606,8 +632,14 @@ fn run_machine(undo: bool, want: &[String]) -> Result<(), String> {
                 if win32::reg_key_exists(HKEY_LOCAL_MACHINE, WEASEL_UNINST) {
                     return Err("Weasel's uninstaller didn't remove Weasel".into());
                 }
-                win32::reg_delete_tree(HKEY_LOCAL_MACHINE, &format!(r"SOFTWARE\Classes\CLSID\{WIN_WEASEL_CLSID}"));
-                win32::reg_delete_tree(HKEY_LOCAL_MACHINE, &format!(r"SOFTWARE\Microsoft\CTF\TIP\{WIN_WEASEL_CLSID}"));
+                win32::reg_delete_tree(
+                    HKEY_LOCAL_MACHINE,
+                    &format!(r"SOFTWARE\Classes\CLSID\{WIN_WEASEL_CLSID}"),
+                );
+                win32::reg_delete_tree(
+                    HKEY_LOCAL_MACHINE,
+                    &format!(r"SOFTWARE\Microsoft\CTF\TIP\{WIN_WEASEL_CLSID}"),
+                );
                 win32::reg_delete_tree(HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Rime");
                 if let Some(parent) = Path::new(&root).parent() {
                     let _ = remove_dir_if_empty(parent);
@@ -630,7 +662,10 @@ fn run_machine(undo: bool, want: &[String]) -> Result<(), String> {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
-            if find_mozc_product_code().map_err(|e| e.to_string())?.is_some() {
+            if find_mozc_product_code()
+                .map_err(|e| e.to_string())?
+                .is_some()
+            {
                 return Err("Mozc is still installed".into());
             }
             win32::reg_delete_value(HKEY_LOCAL_MACHINE, MACHINE_KEY, "Mozc");
@@ -935,8 +970,14 @@ fn cleanup_removed_languages(
     }
     if removed.iter().any(|r| r == "zh") {
         stop_server(&paths.app);
-        let (words, k) = remove_zh_words(state, &paths.zh_user, &paths.rime_user, &paths.unsynced, unsent)
-            .map_err(|e| e.to_string())?;
+        let (words, k) = remove_zh_words(
+            state,
+            &paths.zh_user,
+            &paths.rime_user,
+            &paths.unsynced,
+            unsent,
+        )
+        .map_err(|e| e.to_string())?;
         kept |= k;
         win32::reg_delete_tree(
             HKEY_CURRENT_USER,
@@ -954,8 +995,14 @@ fn cleanup_removed_languages(
     if removed.iter().any(|r| r == "ja") {
         stop_server(&paths.app);
         stop_mozc(&paths.app);
-        let (words, k) = remove_ja_words(state, &paths.ja_user, &paths.mozc_user, &paths.unsynced, unsent)
-            .map_err(|e| e.to_string())?;
+        let (words, k) = remove_ja_words(
+            state,
+            &paths.ja_user,
+            &paths.mozc_user,
+            &paths.unsynced,
+            unsent,
+        )
+        .map_err(|e| e.to_string())?;
         kept |= k;
         win32::reg_delete_tree(
             HKEY_CURRENT_USER,
@@ -1030,17 +1077,38 @@ fn run_user_apply(want: &[String], unsent: bool, redeploy: bool) -> Result<i32, 
 
     // Enable SebType TSF profiles for chosen languages
     let profiles: [(&str, String); 3] = [
-        ("en", format!(r"Software\Microsoft\CTF\TIP\{WIN_EN_CLSID}\LanguageProfile\0x00000409\{WIN_EN_PROFILE}")),
-        ("zh", format!(r"Software\Microsoft\CTF\TIP\{WIN_CLSID}\LanguageProfile\0x00000804\{WIN_ZH_PROFILE}")),
-        ("ja", format!(r"Software\Microsoft\CTF\TIP\{WIN_CLSID}\LanguageProfile\0x00000411\{WIN_JA_PROFILE}")),
+        (
+            "en",
+            format!(
+                r"Software\Microsoft\CTF\TIP\{WIN_EN_CLSID}\LanguageProfile\0x00000409\{WIN_EN_PROFILE}"
+            ),
+        ),
+        (
+            "zh",
+            format!(
+                r"Software\Microsoft\CTF\TIP\{WIN_CLSID}\LanguageProfile\0x00000804\{WIN_ZH_PROFILE}"
+            ),
+        ),
+        (
+            "ja",
+            format!(
+                r"Software\Microsoft\CTF\TIP\{WIN_CLSID}\LanguageProfile\0x00000411\{WIN_JA_PROFILE}"
+            ),
+        ),
     ];
     for (id, key) in &profiles {
         if want.iter().any(|w| w == id) {
             win32::reg_set_dword(HKEY_CURRENT_USER, key, "Enable", 1).map_err(|e| e.to_string())?;
         }
     }
-    win32::reg_delete_tree(HKEY_CURRENT_USER, &format!(r"Software\Microsoft\CTF\TIP\{WIN_WEASEL_CLSID}"));
-    win32::reg_delete_tree(HKEY_CURRENT_USER, &format!(r"Software\Microsoft\CTF\TIP\{WIN_MOZC_CLSID}"));
+    win32::reg_delete_tree(
+        HKEY_CURRENT_USER,
+        &format!(r"Software\Microsoft\CTF\TIP\{WIN_WEASEL_CLSID}"),
+    );
+    win32::reg_delete_tree(
+        HKEY_CURRENT_USER,
+        &format!(r"Software\Microsoft\CTF\TIP\{WIN_MOZC_CLSID}"),
+    );
 
     let removed = compute_removed_languages(&state.chosen, want);
     let kept = cleanup_removed_languages(&paths, &state, &removed, unsent)?;
@@ -1167,8 +1235,14 @@ fn run_user_undo(unsent: bool) -> Result<i32, String> {
     };
 
     // Clean up legacy Weasel/Mozc TIP keys and every language SebType had set up.
-    win32::reg_delete_tree(HKEY_CURRENT_USER, &format!(r"Software\Microsoft\CTF\TIP\{WIN_WEASEL_CLSID}"));
-    win32::reg_delete_tree(HKEY_CURRENT_USER, &format!(r"Software\Microsoft\CTF\TIP\{WIN_MOZC_CLSID}"));
+    win32::reg_delete_tree(
+        HKEY_CURRENT_USER,
+        &format!(r"Software\Microsoft\CTF\TIP\{WIN_WEASEL_CLSID}"),
+    );
+    win32::reg_delete_tree(
+        HKEY_CURRENT_USER,
+        &format!(r"Software\Microsoft\CTF\TIP\{WIN_MOZC_CLSID}"),
+    );
     let kept = cleanup_removed_languages(&paths, &state, &state.chosen, unsent)?;
 
     // Import backed-up registry keys and prune any TIP subkeys not present before SebType
@@ -1179,7 +1253,10 @@ fn run_user_undo(unsent: bool) -> Result<i32, String> {
         .map_err(|e| e.to_string())?
     {
         if !state.tip_keys.iter().any(|k| k.eq_ignore_ascii_case(&sub)) {
-            win32::reg_delete_tree(HKEY_CURRENT_USER, &format!(r"Software\Microsoft\CTF\TIP\{sub}"));
+            win32::reg_delete_tree(
+                HKEY_CURRENT_USER,
+                &format!(r"Software\Microsoft\CTF\TIP\{sub}"),
+            );
         }
     }
 
@@ -1188,7 +1265,8 @@ fn run_user_undo(unsent: bool) -> Result<i32, String> {
     for name in WIN_TOGGLE_NAMES {
         match state.toggle.get(name).and_then(|v| v.as_deref()) {
             Some(val) => {
-                let _ = win32::reg_set_string(HKEY_CURRENT_USER, r"Keyboard Layout\Toggle", name, val);
+                let _ =
+                    win32::reg_set_string(HKEY_CURRENT_USER, r"Keyboard Layout\Toggle", name, val);
             }
             None => {
                 win32::reg_delete_value(HKEY_CURRENT_USER, r"Keyboard Layout\Toggle", name);
@@ -1199,10 +1277,11 @@ fn run_user_undo(unsent: bool) -> Result<i32, String> {
 
     // Remove sync & update scheduled tasks, Credential Manager login, and sync/update files
     let schedule_lock_path = paths.state_dir.join("schedule.lock");
-    let (lock_handle, unlocked_err) = match acquire_schedule_lock(&paths.state_dir, &schedule_lock_path) {
-        Ok(h) => (h, None),
-        Err(e) => (None, Some(e)),
-    };
+    let (lock_handle, unlocked_err) =
+        match acquire_schedule_lock(&paths.state_dir, &schedule_lock_path) {
+            Ok(h) => (h, None),
+            Err(e) => (None, Some(e)),
+        };
     delete_task("SebType sync");
     win32::cred_delete_generic("login.SebType sync");
     delete_task("SebType update check");
@@ -1279,7 +1358,9 @@ fn run_user_undo(unsent: bool) -> Result<i32, String> {
 
 pub fn run_cli(args: &[String]) -> i32 {
     let Some(sub) = args.first().map(String::as_str) else {
-        eprintln!("--setup-windows: expected machine | user-save | user-prepare | user-apply | user-undo");
+        eprintln!(
+            "--setup-windows: expected machine | user-save | user-prepare | user-apply | user-undo"
+        );
         return 2;
     };
     let rest = &args[1..];

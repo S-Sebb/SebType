@@ -321,7 +321,12 @@ impl MenuItem {
         Self::default()
     }
 
-    pub fn language(lang: Lang, label: impl Into<String>, icon: impl Into<String>, checked: bool) -> Self {
+    pub fn language(
+        lang: Lang,
+        label: impl Into<String>,
+        icon: impl Into<String>,
+        checked: bool,
+    ) -> Self {
         Self {
             kind: MenuItemKind::Language,
             label: label.into(),

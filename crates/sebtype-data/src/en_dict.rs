@@ -316,7 +316,10 @@ fn capitalize_python(w: &str) -> String {
 
 /// Runs `cmd` while feeding `input` to its stdin on a background thread so large
 /// stdin/stdout streams cannot deadlock when pipe buffers fill.
-pub fn run_piped_command(cmd: &mut Command, input: Vec<u8>) -> Result<std::process::Output, String> {
+pub fn run_piped_command(
+    cmd: &mut Command,
+    input: Vec<u8>,
+) -> Result<std::process::Output, String> {
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -598,8 +601,8 @@ pub fn build_en_dict(
             fs::create_dir_all(p).map_err(|e| format!("create_dir_all({}): {e}", p.display()))?;
         }
     }
-    let out_file =
-        File::create(out_combined).map_err(|e| format!("create({}): {e}", out_combined.display()))?;
+    let out_file = File::create(out_combined)
+        .map_err(|e| format!("create({}): {e}", out_combined.display()))?;
     let mut gz = GzEncoder::new(out_file, Compression::default());
     let hdr_line = attrs
         .iter()
@@ -634,7 +637,11 @@ pub fn build_en_dict(
 }
 
 /// Runs the dictionary-only English benchmark (#40).
-pub fn run_bench(chat_path: &Path, misspellings_path: &Path, dicts: &[PathBuf]) -> Result<(), String> {
+pub fn run_bench(
+    chat_path: &Path,
+    misspellings_path: &Path,
+    dicts: &[PathBuf],
+) -> Result<(), String> {
     if dicts.is_empty() {
         return Err("en-bench requires at least one dictionary path".to_string());
     }

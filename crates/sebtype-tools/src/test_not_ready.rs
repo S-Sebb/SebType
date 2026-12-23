@@ -255,7 +255,11 @@ pub fn run(args: &[String]) -> i32 {
     let _ = key(0xFF1B);
     thread::sleep(Duration::from_millis(1500));
     shot("zh");
-    result("chinese-ready", ready == "sebtype-zh", &format!("key {ready}"));
+    result(
+        "chinese-ready",
+        ready == "sebtype-zh",
+        &format!("key {ready}"),
+    );
 
     if let Ok(mut g) = typed.lock() {
         g.clear();
@@ -364,5 +368,9 @@ pub fn run(args: &[String]) -> i32 {
         }
     }
 
-    if failed > 0 { 1 } else { 0 }
+    if failed > 0 {
+        1
+    } else {
+        0
+    }
 }

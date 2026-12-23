@@ -220,11 +220,19 @@ fn check_runner_skips_failed_deps_and_records_times() {
     ];
     let prefixes = parse_prefixes("c");
     let wanted = resolve_wanted(&specs, &prefixes, "all");
-    let mut runner =
-        CheckRunner::new(results.clone(), times.clone(), dir.clone(), prefixes, 2, wanted)
-            .unwrap();
+    let mut runner = CheckRunner::new(
+        results.clone(),
+        times.clone(),
+        dir.clone(),
+        prefixes,
+        2,
+        wanted,
+    )
+    .unwrap();
 
-    runner.run_check("a", &[], None, |_| Ok("ok-a".into())).unwrap();
+    runner
+        .run_check("a", &[], None, |_| Ok("ok-a".into()))
+        .unwrap();
     runner
         .run_check("b", &["a"], None, |_| Err(Error::fail("boom")))
         .unwrap();
@@ -236,11 +244,7 @@ fn check_runner_skips_failed_deps_and_records_times() {
     let lines: Vec<&str> = res_text.lines().collect();
     assert_eq!(
         lines,
-        vec![
-            "PASS a: ok-a",
-            "FAIL b: boom",
-            "SKIP c: needs b",
-        ]
+        vec!["PASS a: ok-a", "FAIL b: boom", "SKIP c: needs b",]
     );
     let times_text = fs::read_to_string(&times).unwrap();
     assert!(times_text.contains("a: "));
@@ -418,13 +422,21 @@ fn compare_screens_and_settings_html_generation() {
     fs::write(dir.join("home-today-light.png"), b"png").unwrap();
     fs::write(dir.join("wizard-new-dark.png"), b"png").unwrap();
     let mut failed_settings = HashMap::new();
-    failed_settings.insert("home-new-light".to_string(), "no 'About' on the screen".to_string());
+    failed_settings.insert(
+        "home-new-light".to_string(),
+        "no 'About' on the screen".to_string(),
+    );
 
     let settings_html = compare_settings::render_html(&dir, &failed_settings);
     assert!(settings_html.contains("<h2>home · light</h2>"));
-    assert!(settings_html.contains("<img src=\"home-today-light.png\"><figcaption>today's app</figcaption>"));
-    assert!(settings_html.contains("<figcaption>new: not taken: no 'About' on the screen</figcaption>"));
-    assert!(settings_html.contains("<img src=\"wizard-new-dark.png\"><figcaption>new app</figcaption>"));
+    assert!(settings_html
+        .contains("<img src=\"home-today-light.png\"><figcaption>today's app</figcaption>"));
+    assert!(
+        settings_html.contains("<figcaption>new: not taken: no 'About' on the screen</figcaption>")
+    );
+    assert!(
+        settings_html.contains("<img src=\"wizard-new-dark.png\"><figcaption>new app</figcaption>")
+    );
 
     let _ = fs::remove_dir_all(dir);
 }
@@ -684,13 +696,9 @@ exit 0
     );
 
     let adb = Adb::with_bin(&fake_adb, "emu-retry", None);
-    let bounds = compare_settings::wait_for_label_with_interval(
-        &adb,
-        "About",
-        5,
-        Duration::from_millis(10),
-    )
-    .expect("should recover after transient dump errors");
+    let bounds =
+        compare_settings::wait_for_label_with_interval(&adb, "About", 5, Duration::from_millis(10))
+            .expect("should recover after transient dump errors");
     assert_eq!(
         bounds,
         Bounds {
@@ -804,7 +812,12 @@ fn raw_screencap_picnic_colour_share_and_bounds() {
     // Truncated frames, unsupported pixel formats, and short headers return Err instead of panicking.
     assert!(raw_screencap_colour_share(&[0, 1, 2], None, settings::PICNIC).is_err());
     assert!(raw_screencap_colour_share(&raw12[..raw12.len() - 4], None, settings::PICNIC).is_err());
-    assert!(raw_screencap_colour_share(&raw16_rgba[..raw16_rgba.len() - 1], None, settings::PICNIC).is_err());
+    assert!(raw_screencap_colour_share(
+        &raw16_rgba[..raw16_rgba.len() - 1],
+        None,
+        settings::PICNIC
+    )
+    .is_err());
     let bad_fmt = make_raw(16, 4); // RGB_565 unsupported
     assert!(raw_screencap_colour_share(&bad_fmt, None, settings::PICNIC).is_err());
 }
@@ -835,7 +848,8 @@ fn datastore_prefs_protobuf_roundtrip_and_malformed_rejection() {
     assert!(settings::prefs_entries(&[0x0a, 0x20, 0x0a, 0x03]).is_err());
     assert!(settings::prefs_entries(&[0x12, 0x04, 0x0a, 0x02, b'a', b'b']).is_err()); // bad outer tag
     assert!(settings::prefs_entries(&[0x0a, 0x04, 0x12, 0x02, b'a', b'b']).is_err()); // bad key tag
-    assert!(settings::prefs_entries(&[0x0a, 0x06, 0x0a, 0x01, b'k', 0x1a, 0x01, 0x00]).is_err()); // bad value tag
+    assert!(settings::prefs_entries(&[0x0a, 0x06, 0x0a, 0x01, b'k', 0x1a, 0x01, 0x00]).is_err());
+    // bad value tag
 }
 
 #[test]
@@ -905,7 +919,11 @@ fn zip_rewrite_preserves_deflated_and_data_descriptor_entries() {
     fs::create_dir_all(payload_dir.join("rime/user")).unwrap();
     let original_text = "hello deflated backup ".repeat(200);
     fs::write(payload_dir.join("datastore.preferences_pb"), &original_text).unwrap();
-    fs::write(payload_dir.join("rime/user/keep.txt"), "keep-me-compressed ".repeat(100)).unwrap();
+    fs::write(
+        payload_dir.join("rime/user/keep.txt"),
+        "keep-me-compressed ".repeat(100),
+    )
+    .unwrap();
 
     // Streaming `zip -q -r - .` writes DEFLATED entries with bit-3 data descriptors (like Android ZipOutputStream).
     let src = dir.join("streamed.backup");
@@ -928,7 +946,10 @@ fn zip_rewrite_preserves_deflated_and_data_descriptor_entries() {
         &dst,
         &[
             ("datastore.preferences_pb", Some(b"replaced-pb")),
-            ("rime/user/installation.yaml", Some(b"installation_id: \"x\"\n")),
+            (
+                "rime/user/installation.yaml",
+                Some(b"installation_id: \"x\"\n"),
+            ),
         ],
     )
     .unwrap();
@@ -999,7 +1020,8 @@ fn settings_english_strings_and_check_specs() {
     assert!(!incog_wanted.contains("settings-locale-back"));
 
     // Locale-changing runs auto-include settings-locale-back.
-    let ja_wanted = settings::resolve_settings_wanted(&parse_prefixes("settings-japanese")).unwrap();
+    let ja_wanted =
+        settings::resolve_settings_wanted(&parse_prefixes("settings-japanese")).unwrap();
     assert!(ja_wanted.contains("settings-japanese"));
     assert!(ja_wanted.contains("settings-locale-back"));
     assert!(settings::resolve_settings_wanted(&[]).is_none());
@@ -1338,8 +1360,7 @@ mod settings_helpers {
         let device = FakeDevice::new();
         let recovery = Rc::new(RefCell::new(RecoveryState::new(dir.clone())));
         let mut runner =
-            CheckRunner::new(results.clone(), times.clone(), dir.clone(), vec![], 1, None)
-                .unwrap();
+            CheckRunner::new(results.clone(), times.clone(), dir.clone(), vec![], 1, None).unwrap();
 
         run_settings_check(&mut runner, &device, &recovery, "plain", &[], || {
             Ok("fine".into())
@@ -1415,8 +1436,8 @@ mod settings_helpers {
             .map(str::to_string)
             .collect();
         assert_eq!(lines.len(), 1);
-        let re = Regex::new(r"^FAIL settings-en-forget: SebType .*Process: dev\.sebb\.sebtype")
-            .unwrap();
+        let re =
+            Regex::new(r"^FAIL settings-en-forget: SebType .*Process: dev\.sebb\.sebtype").unwrap();
         assert!(re.is_match(&lines[0]), "line={}", lines[0]);
         assert!(!device.has_call(&["shell", "am", "force-stop", PKG]));
 

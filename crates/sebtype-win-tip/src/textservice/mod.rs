@@ -842,8 +842,7 @@ impl TextService {
             let typed = to_wide_units(&typed_str);
             if self.leaving.get() || !typed.is_empty() {
                 let mut range: *mut ITfRange = ptr::null_mut();
-                if succeeded(ITfComposition::get_range(composition, &mut range))
-                    && !range.is_null()
+                if succeeded(ITfComposition::get_range(composition, &mut range)) && !range.is_null()
                 {
                     let ptr_text = if typed.is_empty() {
                         [0u16; 1].as_ptr()

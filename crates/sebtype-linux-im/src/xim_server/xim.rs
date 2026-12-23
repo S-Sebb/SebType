@@ -501,12 +501,11 @@ pub fn lookup_core_keysym(
     };
 
     let group = ((state >> 13) & 0x03) as usize;
-    let col_base =
-        if group > 0 && group * 2 < syms_per_keycode as usize && sym_at(group * 2) != 0 {
-            group * 2
-        } else {
-            0
-        };
+    let col_base = if group > 0 && group * 2 < syms_per_keycode as usize && sym_at(group * 2) != 0 {
+        group * 2
+    } else {
+        0
+    };
 
     let col0 = sym_at(col_base);
     let col1 = sym_at(col_base + 1);
@@ -523,7 +522,11 @@ pub fn lookup_core_keysym(
         return if shifted { col0 } else { col1 };
     }
     if shifted {
-        return if col1 != 0 { col1 } else { keysym_to_upper(col0) };
+        return if col1 != 0 {
+            col1
+        } else {
+            keysym_to_upper(col0)
+        };
     }
     if locked {
         return keysym_to_upper(col0);
@@ -589,28 +592,116 @@ pub(crate) const IM_ATTRS: &[AttrSpec] = &[AttrSpec {
 }];
 
 pub(crate) const IC_ATTRS: &[AttrSpec] = &[
-    AttrSpec { id: IC_ATTR_INPUT_STYLE, attr_type: TYPE_LONG, name: "inputStyle" },
-    AttrSpec { id: IC_ATTR_CLIENT_WINDOW, attr_type: TYPE_WINDOW, name: "clientWindow" },
-    AttrSpec { id: IC_ATTR_FOCUS_WINDOW, attr_type: TYPE_WINDOW, name: "focusWindow" },
-    AttrSpec { id: IC_ATTR_FILTER_EVENTS, attr_type: TYPE_LONG, name: "filterEvents" },
-    AttrSpec { id: IC_ATTR_PREEDIT_ATTRIBUTES, attr_type: TYPE_NESTED_LIST, name: "preeditAttributes" },
-    AttrSpec { id: IC_ATTR_STATUS_ATTRIBUTES, attr_type: TYPE_NESTED_LIST, name: "statusAttributes" },
-    AttrSpec { id: IC_ATTR_SPOT_LOCATION, attr_type: TYPE_X_POINT, name: "spotLocation" },
-    AttrSpec { id: IC_ATTR_AREA, attr_type: TYPE_X_RECTANGLE, name: "area" },
-    AttrSpec { id: IC_ATTR_AREA_NEEDED, attr_type: TYPE_X_RECTANGLE, name: "areaNeeded" },
-    AttrSpec { id: IC_ATTR_FONT_SET, attr_type: TYPE_X_FONT_SET, name: "fontSet" },
-    AttrSpec { id: IC_ATTR_FOREGROUND, attr_type: TYPE_LONG, name: "foreground" },
-    AttrSpec { id: IC_ATTR_BACKGROUND, attr_type: TYPE_LONG, name: "background" },
-    AttrSpec { id: IC_ATTR_LINE_SPACE, attr_type: TYPE_LONG, name: "lineSpace" },
-    AttrSpec { id: IC_ATTR_SEPARATOR_OF_NESTED_LIST, attr_type: TYPE_SEPARATOR_OF_NESTED_LIST, name: "separatorofNestedList" },
-    AttrSpec { id: IC_ATTR_PREEDIT_STATE, attr_type: TYPE_PREEDIT_STATE, name: "preeditState" },
-    AttrSpec { id: IC_ATTR_RESET_STATE, attr_type: TYPE_RESET_STATE, name: "resetState" },
-    AttrSpec { id: IC_ATTR_COLOR_MAP, attr_type: TYPE_LONG, name: "colorMap" },
-    AttrSpec { id: IC_ATTR_STD_COLOR_MAP, attr_type: TYPE_LONG, name: "stdColorMap" },
-    AttrSpec { id: IC_ATTR_BACKGROUND_PIXMAP, attr_type: TYPE_LONG, name: "backgroundPixmap" },
-    AttrSpec { id: IC_ATTR_CURSOR, attr_type: TYPE_LONG, name: "cursor" },
-    AttrSpec { id: IC_ATTR_RESOURCE_NAME, attr_type: TYPE_CHAR, name: "resourceName" },
-    AttrSpec { id: IC_ATTR_RESOURCE_CLASS, attr_type: TYPE_CHAR, name: "resourceClass" },
+    AttrSpec {
+        id: IC_ATTR_INPUT_STYLE,
+        attr_type: TYPE_LONG,
+        name: "inputStyle",
+    },
+    AttrSpec {
+        id: IC_ATTR_CLIENT_WINDOW,
+        attr_type: TYPE_WINDOW,
+        name: "clientWindow",
+    },
+    AttrSpec {
+        id: IC_ATTR_FOCUS_WINDOW,
+        attr_type: TYPE_WINDOW,
+        name: "focusWindow",
+    },
+    AttrSpec {
+        id: IC_ATTR_FILTER_EVENTS,
+        attr_type: TYPE_LONG,
+        name: "filterEvents",
+    },
+    AttrSpec {
+        id: IC_ATTR_PREEDIT_ATTRIBUTES,
+        attr_type: TYPE_NESTED_LIST,
+        name: "preeditAttributes",
+    },
+    AttrSpec {
+        id: IC_ATTR_STATUS_ATTRIBUTES,
+        attr_type: TYPE_NESTED_LIST,
+        name: "statusAttributes",
+    },
+    AttrSpec {
+        id: IC_ATTR_SPOT_LOCATION,
+        attr_type: TYPE_X_POINT,
+        name: "spotLocation",
+    },
+    AttrSpec {
+        id: IC_ATTR_AREA,
+        attr_type: TYPE_X_RECTANGLE,
+        name: "area",
+    },
+    AttrSpec {
+        id: IC_ATTR_AREA_NEEDED,
+        attr_type: TYPE_X_RECTANGLE,
+        name: "areaNeeded",
+    },
+    AttrSpec {
+        id: IC_ATTR_FONT_SET,
+        attr_type: TYPE_X_FONT_SET,
+        name: "fontSet",
+    },
+    AttrSpec {
+        id: IC_ATTR_FOREGROUND,
+        attr_type: TYPE_LONG,
+        name: "foreground",
+    },
+    AttrSpec {
+        id: IC_ATTR_BACKGROUND,
+        attr_type: TYPE_LONG,
+        name: "background",
+    },
+    AttrSpec {
+        id: IC_ATTR_LINE_SPACE,
+        attr_type: TYPE_LONG,
+        name: "lineSpace",
+    },
+    AttrSpec {
+        id: IC_ATTR_SEPARATOR_OF_NESTED_LIST,
+        attr_type: TYPE_SEPARATOR_OF_NESTED_LIST,
+        name: "separatorofNestedList",
+    },
+    AttrSpec {
+        id: IC_ATTR_PREEDIT_STATE,
+        attr_type: TYPE_PREEDIT_STATE,
+        name: "preeditState",
+    },
+    AttrSpec {
+        id: IC_ATTR_RESET_STATE,
+        attr_type: TYPE_RESET_STATE,
+        name: "resetState",
+    },
+    AttrSpec {
+        id: IC_ATTR_COLOR_MAP,
+        attr_type: TYPE_LONG,
+        name: "colorMap",
+    },
+    AttrSpec {
+        id: IC_ATTR_STD_COLOR_MAP,
+        attr_type: TYPE_LONG,
+        name: "stdColorMap",
+    },
+    AttrSpec {
+        id: IC_ATTR_BACKGROUND_PIXMAP,
+        attr_type: TYPE_LONG,
+        name: "backgroundPixmap",
+    },
+    AttrSpec {
+        id: IC_ATTR_CURSOR,
+        attr_type: TYPE_LONG,
+        name: "cursor",
+    },
+    AttrSpec {
+        id: IC_ATTR_RESOURCE_NAME,
+        attr_type: TYPE_CHAR,
+        name: "resourceName",
+    },
+    AttrSpec {
+        id: IC_ATTR_RESOURCE_CLASS,
+        attr_type: TYPE_CHAR,
+        name: "resourceClass",
+    },
 ];
 
 pub(crate) fn append_attr_spec_list(w: &mut WireWriter, specs: &[AttrSpec]) {

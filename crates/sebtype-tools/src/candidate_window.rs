@@ -73,7 +73,12 @@ pub(crate) fn capture_bgra(
     Ok(reply.data)
 }
 
-pub(crate) fn write_rgb_png(path: &Path, width: u32, height: u32, rgb: &[u8]) -> Result<(), String> {
+pub(crate) fn write_rgb_png(
+    path: &Path,
+    width: u32,
+    height: u32,
+    rgb: &[u8],
+) -> Result<(), String> {
     let file = File::create(path).map_err(|e| format!("create {}: {e}", path.display()))?;
     let w = BufWriter::new(file);
     let mut encoder = png::Encoder::new(w, width, height);

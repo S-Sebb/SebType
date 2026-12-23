@@ -5,9 +5,7 @@ use std::mem;
 
 use sebtype_core::{Candidate, Engine, Field, Key, Lang, RecentContext};
 
-use super::pinyin_detect::{
-    is_exact_pinyin, is_leading_z_pinyin, is_z_prefixed_pinyin,
-};
+use super::pinyin_detect::{is_exact_pinyin, is_leading_z_pinyin, is_z_prefixed_pinyin};
 use super::{WubiEngine, LM_MAX_SCORED, LM_RANK_WEIGHT, MAX_CONTEXT_BYTES, SESSION_BOOST};
 use crate::dict::{is_all_han, is_valid_wubi_code, is_valid_wubi_pattern, unpack_code};
 
@@ -159,7 +157,8 @@ impl WubiEngine {
             if let Some(ref recent) = self.recent {
                 for (i, sw) in session_weights.iter_mut().enumerate() {
                     let simp = &exact_dict[i].text;
-                    let mut w = recent.recency_weight(&self.recent_scope, simp, Some(Lang::Chinese));
+                    let mut w =
+                        recent.recency_weight(&self.recent_scope, simp, Some(Lang::Chinese));
                     if self.traditional {
                         let trad = self.to_traditional(simp);
                         if trad != *simp {

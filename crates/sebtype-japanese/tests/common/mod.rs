@@ -182,12 +182,42 @@ impl MiniJaDictBuilder {
             sknj_variants: Vec::new(),
             symbols: Vec::new(),
             user_pos: vec![
-                UsrpSpec { pos_type: 0, lid: 1, rid: 1, cost: 2500 },
-                UsrpSpec { pos_type: 1, lid: 1, rid: 1, cost: 2500 },
-                UsrpSpec { pos_type: 4, lid: 5, rid: 5, cost: 1500 },
-                UsrpSpec { pos_type: 12, lid: 1, rid: 1, cost: 1000 },
-                UsrpSpec { pos_type: 13, lid: 1, rid: 1, cost: 2500 },
-                UsrpSpec { pos_type: 44, lid: 1, rid: 1, cost: 1000 },
+                UsrpSpec {
+                    pos_type: 0,
+                    lid: 1,
+                    rid: 1,
+                    cost: 2500,
+                },
+                UsrpSpec {
+                    pos_type: 1,
+                    lid: 1,
+                    rid: 1,
+                    cost: 2500,
+                },
+                UsrpSpec {
+                    pos_type: 4,
+                    lid: 5,
+                    rid: 5,
+                    cost: 1500,
+                },
+                UsrpSpec {
+                    pos_type: 12,
+                    lid: 1,
+                    rid: 1,
+                    cost: 1000,
+                },
+                UsrpSpec {
+                    pos_type: 13,
+                    lid: 1,
+                    rid: 1,
+                    cost: 2500,
+                },
+                UsrpSpec {
+                    pos_type: 44,
+                    lid: 1,
+                    rid: 1,
+                    cost: 1000,
+                },
             ],
         };
         b.conn[0] = 0;
@@ -231,8 +261,18 @@ impl MiniJaDictBuilder {
             sknj_variants: Vec::new(),
             symbols: Vec::new(),
             user_pos: vec![
-                UsrpSpec { pos_type: 0, lid: 1, rid: 1, cost: 2500 },
-                UsrpSpec { pos_type: 1, lid: 1, rid: 1, cost: 2500 },
+                UsrpSpec {
+                    pos_type: 0,
+                    lid: 1,
+                    rid: 1,
+                    cost: 2500,
+                },
+                UsrpSpec {
+                    pos_type: 1,
+                    lid: 1,
+                    rid: 1,
+                    cost: 2500,
+                },
             ],
         };
         b.conn[0] = 0;
@@ -278,7 +318,10 @@ impl MiniJaDictBuilder {
     }
 
     pub fn add_bigram(&mut self, prev_id: u32, next_id: u32, delta: i16) {
-        self.bigrams.entry(prev_id).or_default().push((next_id, delta));
+        self.bigrams
+            .entry(prev_id)
+            .or_default()
+            .push((next_id, delta));
     }
 
     pub fn add_suffix(&mut self, reading: &str, surface: &str, lid: u16, rid: u16, cost: i16) {
@@ -300,11 +343,13 @@ impl MiniJaDictBuilder {
     }
 
     pub fn add_single_kanji(&mut self, reading: &str, chars: &str) {
-        self.sknj_readings.push((reading.to_owned(), chars.to_owned()));
+        self.sknj_readings
+            .push((reading.to_owned(), chars.to_owned()));
     }
 
     pub fn add_variant(&mut self, target: &str, desc: &str) {
-        self.sknj_variants.push((target.to_owned(), desc.to_owned()));
+        self.sknj_variants
+            .push((target.to_owned(), desc.to_owned()));
     }
 
     pub fn add_symbol(&mut self, reading: &str, val: &str, desc: &str, kind: u8, cursor_off: i8) {

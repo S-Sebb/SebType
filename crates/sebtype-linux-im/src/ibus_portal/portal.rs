@@ -453,8 +453,7 @@ impl IbusPortal {
 
         let mut client_name: *const c_char = ptr::null();
         // SAFETY: `m` has method signature `"s"` per `PORTAL_VTABLE`.
-        let r =
-            unsafe { sd_bus_message_read(m, c"s".as_ptr(), &mut client_name) };
+        let r = unsafe { sd_bus_message_read(m, c"s".as_ptr(), &mut client_name) };
         if r < 0 {
             return r;
         }
@@ -526,8 +525,11 @@ impl IbusPortal {
     ) -> c_int {
         // SAFETY: `userdata` is the live `IbusPortal` registered with `sd_bus_match_signal`.
         let this = unsafe { &*(userdata as *const Self) };
-        let (mut name, mut old_owner, mut new_owner): (*const c_char, *const c_char, *const c_char) =
-            (ptr::null(), ptr::null(), ptr::null());
+        let (mut name, mut old_owner, mut new_owner): (
+            *const c_char,
+            *const c_char,
+            *const c_char,
+        ) = (ptr::null(), ptr::null(), ptr::null());
         // SAFETY: `NameOwnerChanged` carries signature `"sss"`.
         if unsafe {
             sd_bus_message_read(

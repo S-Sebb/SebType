@@ -356,7 +356,8 @@ pub fn find_repo_root() -> PathBuf {
         }
     }
     let has_marker = |d: &Path| {
-        d.join("android/test/chinese-lm/sets/manifest.tsv").is_file()
+        d.join("android/test/chinese-lm/sets/manifest.tsv")
+            .is_file()
             || (d.join("Cargo.toml").is_file() && d.join("android/test").is_dir())
     };
     if let Ok(cwd) = std::env::current_dir() {
@@ -388,11 +389,7 @@ pub struct PyRandom {
 
 impl PyRandom {
     pub fn seed_u32(seed: u32) -> Self {
-        let key = if seed == 0 {
-            vec![0u32]
-        } else {
-            vec![seed]
-        };
+        let key = if seed == 0 { vec![0u32] } else { vec![seed] };
         Self::init_by_array(&key)
     }
 
@@ -415,8 +412,8 @@ impl PyRandom {
         while k > 0 {
             rng.mt[i] = (rng.mt[i]
                 ^ ((rng.mt[i - 1] ^ (rng.mt[i - 1] >> 30)).wrapping_mul(1664525)))
-                .wrapping_add(init_key[j])
-                .wrapping_add(j as u32);
+            .wrapping_add(init_key[j])
+            .wrapping_add(j as u32);
             i += 1;
             j += 1;
             if i >= 624 {
@@ -431,7 +428,7 @@ impl PyRandom {
         for _ in 0..623 {
             rng.mt[i] = (rng.mt[i]
                 ^ ((rng.mt[i - 1] ^ (rng.mt[i - 1] >> 30)).wrapping_mul(1566083941)))
-                .wrapping_sub(i as u32);
+            .wrapping_sub(i as u32);
             i += 1;
             if i >= 624 {
                 rng.mt[0] = rng.mt[623];
