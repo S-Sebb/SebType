@@ -1106,7 +1106,7 @@ impl UserStore {
             if atomic_write_str(&forg_path, &Self::format_forgotten(&self.forgotten)).is_err() {
                 self.forget_error = format!("{}: write failed", forg_path.display());
             }
-            for name in ["zh_learned.tsv", "zh_learned.wal"] {
+            for name in ["zh_learned.tsv", "zh_learned.tsv.tmp", "zh_learned.wal"] {
                 let p = dir.join(name);
                 if let Err(e) = fs::remove_file(&p) {
                     if e.kind() != std::io::ErrorKind::NotFound && self.forget_error.is_empty() {

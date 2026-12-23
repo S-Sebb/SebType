@@ -293,7 +293,9 @@ impl PinyinDict {
         if path.as_os_str().is_empty() {
             return false;
         }
-        let Some(mapping) = MappedFile::open_region(path, offset, length).map(|m| m.into_aligned(4))
+        // SAFETY: `zh.dict` and read-only APK/container assets are immutable while mapped.
+        let Some(mapping) =
+            (unsafe { MappedFile::open_region(path, offset, length) }).map(|m| m.into_aligned(4))
         else {
             return false;
         };

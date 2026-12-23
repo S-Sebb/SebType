@@ -1,13 +1,13 @@
-//! Safe file reading and crash-safe atomic write (unique temp file + fsync + rename).
+//! Safe file reading and crash-safe atomic write (`<path>.tmp` + fsync + rename).
+//!
+//! Callers serialize concurrent writes to the same profile file via [`super::ProfileLock`],
+//! allowing deterministic `<path>.tmp` naming so `forget()` can also clean up crashed temp files.
 //!
 //! Apache-2.0, SebType.
 
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Reads `path` as raw bytes, returning `Ok(None)` when the file does not exist and `Err` for
 /// directories or any other I/O failure so callers can fail closed without clobbering state.
@@ -22,11 +22,10 @@ pub fn read_file_bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-fn unique_temp_path(path: &Path) -> PathBuf {
-    let pid = std::process::id();
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+/// Returns the sibling staging path `<path>.tmp` used by [`atomic_write_bytes`].
+pub fn temp_path_for(path: &Path) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
-    os.push(format!(".{pid}.{seq}.tmp"));
+    os.push(".tmp");
     PathBuf::from(os)
 }
 
@@ -62,15 +61,15 @@ fn rename_replace(tmp: &Path, dst: &Path) -> io::Result<()> {
     }
 }
 
-/// Atomically writes `data` to `path` via a unique sibling temp file, `flush` + `sync_all`, and
-/// rename. Always removes the temporary file if any step fails.
+/// Atomically writes `data` to `path` via `<path>.tmp`, `flush` + `sync_all`, and rename.
+/// Always removes the temporary file if any step fails.
 pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
         }
     }
-    let tmp = unique_temp_path(path);
+    let tmp = temp_path_for(path);
     let write_res = (|| -> io::Result<()> {
         let mut f = File::create(&tmp)?;
         f.write_all(data)?;

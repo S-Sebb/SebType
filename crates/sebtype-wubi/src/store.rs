@@ -242,7 +242,8 @@ impl WubiStore {
         }
 
         let dir = PathBuf::from(&self.user_dir);
-        let _lock = ProfileLock::acquire(&self.user_dir, LOCK_NAME).ok();
+        let lock_res = ProfileLock::acquire(&self.user_dir, LOCK_NAME);
+        let lock_ok = lock_res.is_ok();
 
         // 1. Forgotten watermarks: read into a local result first so a transient I/O error
         //    preserves existing in-memory watermarks instead of reviving forgotten entries.
@@ -272,9 +273,10 @@ impl WubiStore {
                 merge_entry_into(&mut self.own, e);
             }
         }
-        if had_wal && forg_res.is_ok() && tsv_res.is_ok() && wal_res.is_ok() {
+        if lock_ok && had_wal && forg_res.is_ok() && tsv_res.is_ok() && wal_res.is_ok() {
             self.save_locked();
         }
+        drop(lock_res);
 
         // 3. Synced devices' wb86_learned.txt (follows symlinked device dirs, matching C++ fs::is_directory)
         let sync_root = dir.join("sync");
@@ -507,7 +509,9 @@ impl WubiStore {
         if self.user_dir.is_empty() {
             return;
         }
-        let _lock = ProfileLock::acquire(&self.user_dir, LOCK_NAME).ok();
+        let Ok(_lock) = ProfileLock::acquire(&self.user_dir, LOCK_NAME) else {
+            return;
+        };
         let wal = Path::new(&self.user_dir).join("wb86_learned.wal");
         let line = format!(
             "{}\t{}\t{}\t{}\t{}\n",
@@ -529,7 +533,9 @@ impl WubiStore {
         if self.user_dir.is_empty() {
             return;
         }
-        let _lock = ProfileLock::acquire(&self.user_dir, LOCK_NAME).ok();
+        let Ok(_lock) = ProfileLock::acquire(&self.user_dir, LOCK_NAME) else {
+            return;
+        };
         self.save_locked();
     }
 
@@ -777,7 +783,13 @@ impl WubiStore {
 
     pub fn forget(&mut self) {
         self.forget_error.clear();
-        let _lock = ProfileLock::acquire(&self.user_dir, LOCK_NAME).ok();
+        let _lock = match ProfileLock::acquire(&self.user_dir, LOCK_NAME) {
+            Ok(lock) => lock,
+            Err(err) => {
+                self.forget_error = format!("lock {LOCK_NAME}: {err}");
+                return;
+            }
+        };
         let now = self.now_sec();
         let max_valid_time = now.saturating_add(Self::MAX_FUTURE_SKEW);
         let mut max_own_time = now;
@@ -855,6 +867,7 @@ impl WubiStore {
                 }
             };
             remove_file(dir.join("wb86_learned.tsv"));
+            remove_file(dir.join("wb86_learned.tsv.tmp"));
             remove_file(dir.join("wb86_learned.wal"));
             if atomic_write_str(
                 &dir.join("wb86_learned.forgotten"),

@@ -381,7 +381,11 @@ mod windows {
 }
 
 enum Backing {
-    Owned(Vec<u8>),
+    Owned {
+        buf: Vec<u8>,
+        offset: usize,
+        len: usize,
+    },
     #[cfg(unix)]
     Mmap(unix::MmapRegion),
     #[cfg(windows)]
@@ -414,24 +418,49 @@ impl fmt::Debug for MappedFile {
 impl MappedFile {
     /// Creates an empty read-only view.
     pub fn empty() -> Self {
-        Self(Backing::Owned(Vec::new()))
+        Self(Backing::Owned {
+            buf: Vec::new(),
+            offset: 0,
+            len: 0,
+        })
     }
 
     /// Wraps an owned byte vector without copying.
     pub fn from_vec(bytes: Vec<u8>) -> Self {
-        Self(Backing::Owned(bytes))
+        let len = bytes.len();
+        Self(Backing::Owned {
+            buf: bytes,
+            offset: 0,
+            len,
+        })
     }
 
     /// Maps an entire file read-only. Empty files succeed and return an empty view.
-    pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
-        Self::open_range(path, 0, None)
+    ///
+    /// # Safety
+    ///
+    /// The underlying file must not be modified or truncated while the returned [`MappedFile`] is
+    /// alive (on Unix, concurrent mutation causes data races on `&[u8]` and truncation can raise
+    /// `SIGBUS`).
+    pub unsafe fn open(path: impl AsRef<Path>) -> io::Result<Self> {
+        // SAFETY: Preconditions are forwarded directly to the caller.
+        unsafe { Self::open_range(path, 0, None) }
     }
 
     /// Maps `[offset, offset + len)` read-only from `path` (or to EOF when `length` is `None`).
     ///
     /// Returns `Err(InvalidInput)` if `offset` or `offset + len` exceeds the file length.
     /// Zero-length resolved ranges succeed and return an empty owned view.
-    pub fn open_range(path: impl AsRef<Path>, offset: u64, length: Option<u64>) -> io::Result<Self> {
+    ///
+    /// # Safety
+    ///
+    /// The underlying file must not be modified or truncated while the returned [`MappedFile`] is
+    /// alive.
+    pub unsafe fn open_range(
+        path: impl AsRef<Path>,
+        offset: u64,
+        length: Option<u64>,
+    ) -> io::Result<Self> {
         let file = open_readonly_file(path.as_ref())?;
         let file_len = file.metadata()?.len();
         if offset > file_len {
@@ -469,13 +498,19 @@ impl MappedFile {
 
     /// Maps a non-empty strict sub-region `[offset, offset + length)` (or to EOF when `length == 0`)
     /// for dictionary loaders. Returns `None` on invalid bounds, empty files/regions, or I/O errors.
-    pub fn open_region(path: impl AsRef<Path>, offset: i64, length: i64) -> Option<Self> {
+    ///
+    /// # Safety
+    ///
+    /// The underlying file must not be modified or truncated while the returned [`MappedFile`] is
+    /// alive.
+    pub unsafe fn open_region(path: impl AsRef<Path>, offset: i64, length: i64) -> Option<Self> {
         let path = path.as_ref();
         if path.as_os_str().is_empty() || offset < 0 || length < 0 {
             return None;
         }
         let req = if length > 0 { Some(length as u64) } else { None };
-        let mapped = Self::open_range(path, offset as u64, req).ok()?;
+        // SAFETY: Preconditions are forwarded directly to the caller.
+        let mapped = unsafe { Self::open_range(path, offset as u64, req) }.ok()?;
         if mapped.is_empty() {
             return None;
         }
@@ -485,7 +520,16 @@ impl MappedFile {
     /// Maps a non-empty sub-region `[offset, offset + min(length, avail))` (or to EOF when
     /// `length == 0`) for container/APK model loaders. Returns `None` on invalid bounds, empty
     /// regions, or I/O errors.
-    pub fn open_region_clamped(path: impl AsRef<Path>, offset: i64, length: i64) -> Option<Self> {
+    ///
+    /// # Safety
+    ///
+    /// The underlying file must not be modified or truncated while the returned [`MappedFile`] is
+    /// alive.
+    pub unsafe fn open_region_clamped(
+        path: impl AsRef<Path>,
+        offset: i64,
+        length: i64,
+    ) -> Option<Self> {
         let path = path.as_ref();
         if path.as_os_str().is_empty() || offset < 0 || length < 0 {
             return None;
@@ -522,26 +566,45 @@ impl MappedFile {
             f.seek(SeekFrom::Start(offset))?;
             let mut buf = vec![0u8; data_len];
             f.read_exact(&mut buf)?;
-            Ok(Self(Backing::Owned(buf)))
+            Ok(Self(Backing::Owned {
+                buf,
+                offset: 0,
+                len: data_len,
+            }))
         }
     }
 
     /// Ensures the backing slice pointer is aligned to `align` bytes (power of two).
-    /// Zero-copy when already aligned (normal files and 4-byte-aligned APK offsets); copies to an
-    /// owned buffer only for unaligned sub-file container offsets.
+    ///
+    /// Zero-copy when already aligned (normal files and aligned APK offsets). Otherwise copies into
+    /// an overallocated owned buffer whose slice start is guaranteed `0 mod align`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `align > 1` is not a power of two or if `self.len() + align` overflows `usize`.
     pub fn into_aligned(self, align: usize) -> Self {
-        if align <= 1 || (self.as_slice().as_ptr() as usize) % align == 0 {
-            self
-        } else {
-            Self(Backing::Owned(self.as_slice().to_vec()))
+        let src = self.as_slice();
+        if align <= 1 || (src.as_ptr() as usize) % align == 0 {
+            return self;
         }
+        assert!(align.is_power_of_two(), "alignment must be a power of two");
+        let len = src.len();
+        let alloc_len = len
+            .checked_add(align)
+            .expect("aligned buffer length overflow");
+        let mut buf = vec![0u8; alloc_len];
+        let rem = (buf.as_ptr() as usize) % align;
+        let offset = if rem == 0 { 0 } else { align - rem };
+        buf[offset..offset + len].copy_from_slice(src);
+        debug_assert_eq!((buf[offset..offset + len].as_ptr() as usize) % align, 0);
+        Self(Backing::Owned { buf, offset, len })
     }
 
     /// Returns the mapped bytes as a shared slice.
     #[inline]
     pub fn as_slice(&self) -> &[u8] {
         match &self.0 {
-            Backing::Owned(v) => v.as_slice(),
+            Backing::Owned { buf, offset, len } => &buf[*offset..*offset + *len],
             #[cfg(any(unix, windows))]
             Backing::Mmap(r) => r.as_slice(),
         }
@@ -563,7 +626,7 @@ impl MappedFile {
     #[inline]
     pub fn is_mmapped(&self) -> bool {
         match &self.0 {
-            Backing::Owned(_) => false,
+            Backing::Owned { .. } => false,
             #[cfg(any(unix, windows))]
             Backing::Mmap(_) => true,
         }

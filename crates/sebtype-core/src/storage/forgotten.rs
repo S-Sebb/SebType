@@ -106,32 +106,4 @@ impl ForgottenState {
         self.devices
             .retain(|_, &mut t| t >= 0 && t != i64::MAX && (now <= 0 || t < max_stamp));
     }
-
-    /// Merges higher watermarks from `other` into `self`, optionally filtering out timestamps
-    /// exceeding `max_valid_time` (inclusive when `strict_lt` is `false`, strict `<` when `true`).
-    pub fn merge_from(&mut self, other: &Self, now: i64, strict_lt: bool) {
-        let max_stamp = max_valid_timestamp(now);
-        let ok = |t: i64| -> bool {
-            if t < 0 || t == i64::MAX {
-                return false;
-            }
-            if now <= 0 {
-                return true;
-            }
-            if strict_lt {
-                t < max_stamp
-            } else {
-                t <= max_stamp
-            }
-        };
-        if ok(other.here) {
-            self.here = self.here.max(other.here);
-        }
-        for (dev, &t) in &other.devices {
-            if t > 0 && ok(t) {
-                let slot = self.devices.entry(dev.clone()).or_insert(0);
-                *slot = (*slot).max(t);
-            }
-        }
-    }
 }

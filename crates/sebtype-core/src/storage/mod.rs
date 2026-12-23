@@ -10,7 +10,7 @@ pub mod forgotten;
 pub mod lock;
 pub mod wal;
 
-pub use atomic::{atomic_write_bytes, atomic_write_str, read_file_bytes};
+pub use atomic::{atomic_write_bytes, atomic_write_str, read_file_bytes, temp_path_for};
 pub use clock::{
     clamp_timestamp, is_valid_timestamp, max_valid_timestamp, now_sec, now_unix_sec,
     system_now_sec, StoreClock, EARLIEST_VALID_TIMESTAMP, MAX_FUTURE_SKEW_SECS,

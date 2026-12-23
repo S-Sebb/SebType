@@ -30,28 +30,26 @@ pub fn append_wal_line(path: &Path, line: &str) -> io::Result<()> {
     })?;
 
     let len = f.seek(SeekFrom::End(0))?;
-    if len > 0 && f.seek(SeekFrom::End(-1)).is_ok() {
+    if len > 0 {
+        f.seek(SeekFrom::End(-1))?;
         let mut last = [0u8; 1];
-        if matches!(f.read_exact(&mut last), Ok(()) if last[0] != b'\n') {
+        f.read_exact(&mut last)?;
+        if last[0] != b'\n' {
             let mut trim_to = 0u64;
             let mut pos = len;
             let mut chunk = [0u8; 4096];
             while pos > 0 {
-                let read_len = (pos as usize).min(chunk.len());
+                let read_len = pos.min(chunk.len() as u64) as usize;
                 pos -= read_len as u64;
-                if f.seek(SeekFrom::Start(pos)).is_err()
-                    || f.read_exact(&mut chunk[..read_len]).is_err()
-                {
-                    trim_to = len;
-                    break;
-                }
+                f.seek(SeekFrom::Start(pos))?;
+                f.read_exact(&mut chunk[..read_len])?;
                 if let Some(rel) = chunk[..read_len].iter().rposition(|&b| b == b'\n') {
                     trim_to = pos + rel as u64 + 1;
                     break;
                 }
             }
             if trim_to < len {
-                let _ = f.set_len(trim_to);
+                f.set_len(trim_to)?;
             }
         }
     }

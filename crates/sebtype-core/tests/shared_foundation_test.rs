@@ -56,15 +56,19 @@ fn mapped_file_empty_nonempty_nonexistent_and_advise() {
 
     // 1. Nonexistent file fails with NotFound.
     let missing = tmp.path.join("does_not_exist.bin");
-    let err = MappedFile::open(&missing).expect_err("missing file must error");
+    // SAFETY: Test files in this temporary directory are not mutated while mapped.
+    let err = unsafe { MappedFile::open(&missing) }.expect_err("missing file must error");
     assert_eq!(err.kind(), ErrorKind::NotFound);
-    assert!(MappedFile::open_region(&missing, 0, 0).is_none());
-    assert!(MappedFile::open_region_clamped(&missing, 0, 0).is_none());
+    // SAFETY: Nonexistent file returns `None`.
+    assert!(unsafe { MappedFile::open_region(&missing, 0, 0) }.is_none());
+    // SAFETY: Nonexistent file returns `None`.
+    assert!(unsafe { MappedFile::open_region_clamped(&missing, 0, 0) }.is_none());
 
     // 2. Empty file maps cleanly as an empty view via `open`, while dict/LM `open_region*` reject empty.
     let empty_path = tmp.path.join("empty.bin");
     fs::write(&empty_path, b"").unwrap();
-    let empty = MappedFile::open(&empty_path).expect("empty file should open");
+    // SAFETY: `empty_path` is immutable for the lifetime of `empty`.
+    let empty = unsafe { MappedFile::open(&empty_path) }.expect("empty file should open");
     assert!(empty.is_empty());
     assert_eq!(empty.len(), 0);
     assert_eq!(&*empty, b"");
@@ -73,8 +77,10 @@ fn mapped_file_empty_nonempty_nonexistent_and_advise() {
     empty.advise_random();
     empty.advise_willneed();
     empty.advise_dontneed();
-    assert!(MappedFile::open_region(&empty_path, 0, 0).is_none());
-    assert!(MappedFile::open_region_clamped(&empty_path, 0, 0).is_none());
+    // SAFETY: `empty_path` is immutable during the test.
+    assert!(unsafe { MappedFile::open_region(&empty_path, 0, 0) }.is_none());
+    // SAFETY: `empty_path` is immutable during the test.
+    assert!(unsafe { MappedFile::open_region_clamped(&empty_path, 0, 0) }.is_none());
 
     // 3. Non-empty file across multiple pages: deref, slice, mmapped, and all advise calls.
     let big_len = page_size() * 2 + 37;
@@ -82,7 +88,8 @@ fn mapped_file_empty_nonempty_nonexistent_and_advise() {
     let data_path = tmp.path.join("payload.bin");
     fs::write(&data_path, &payload).unwrap();
 
-    let mapped = MappedFile::open(&data_path).expect("non-empty file should map");
+    // SAFETY: `data_path` is not modified or truncated while `mapped` is live.
+    let mapped = unsafe { MappedFile::open(&data_path) }.expect("non-empty file should map");
     assert_eq!(mapped.len(), payload.len());
     assert!(!mapped.is_empty());
     assert_eq!(mapped.as_slice(), payload.as_slice());
@@ -110,36 +117,57 @@ fn mapped_file_ranges_clamping_and_alignment() {
     // Unaligned sub-range spanning across a page boundary.
     let off = (page_size() + 13) as u64;
     let len = 517u64;
-    let slice = MappedFile::open_range(&path, off, Some(len)).expect("range should map");
+    // SAFETY: `path` is immutable for the duration of this test.
+    let slice = unsafe { MappedFile::open_range(&path, off, Some(len)) }.expect("range should map");
     assert_eq!(
         slice.as_slice(),
         &payload[off as usize..(off + len) as usize]
     );
 
-    // `into_aligned(4)` copies unaligned views into an owned 4-byte-aligned buffer.
-    let aligned = slice.into_aligned(4);
+    // `into_aligned(4)`, `into_aligned(64)`, and `into_aligned(4096)` genuinely guarantee alignment.
+    let aligned4 = slice.into_aligned(4);
     assert_eq!(
-        aligned.as_slice(),
+        aligned4.as_slice(),
         &payload[off as usize..(off + len) as usize]
     );
-    assert_eq!((aligned.as_slice().as_ptr() as usize) % 4, 0);
+    assert_eq!((aligned4.as_slice().as_ptr() as usize) % 4, 0);
+
+    let aligned64 = aligned4.into_aligned(64);
+    assert_eq!(
+        aligned64.as_slice(),
+        &payload[off as usize..(off + len) as usize]
+    );
+    assert_eq!((aligned64.as_slice().as_ptr() as usize) % 64, 0);
+
+    let aligned4096 = aligned64.into_aligned(4096);
+    assert_eq!(
+        aligned4096.as_slice(),
+        &payload[off as usize..(off + len) as usize]
+    );
+    assert_eq!((aligned4096.as_slice().as_ptr() as usize) % 4096, 0);
 
     // Zero-length range within file succeeds as empty.
-    let zero = MappedFile::open_range(&path, off, Some(0)).expect("zero-length range ok");
+    // SAFETY: `path` is immutable for the duration of this test.
+    let zero = unsafe { MappedFile::open_range(&path, off, Some(0)) }.expect("zero-length range ok");
     assert!(zero.is_empty());
 
     // Strict `open_region` rejects out-of-bounds length, while `open_region_clamped` clamps to EOF.
     let tail_off = (total - 20) as i64;
-    assert!(MappedFile::open_region(&path, tail_off, 100).is_none());
-    let clamped = MappedFile::open_region_clamped(&path, tail_off, 100)
+    // SAFETY: `path` is immutable for the duration of this test.
+    assert!(unsafe { MappedFile::open_region(&path, tail_off, 100) }.is_none());
+    // SAFETY: `path` is immutable for the duration of this test.
+    let clamped = unsafe { MappedFile::open_region_clamped(&path, tail_off, 100) }
         .expect("clamped region should succeed");
     assert_eq!(clamped.as_slice(), &payload[total - 20..]);
 
     // Negative offset/length rejected.
-    assert!(MappedFile::open_region(&path, -1, 10).is_none());
-    assert!(MappedFile::open_region(&path, 0, -1).is_none());
-    assert!(MappedFile::open_region_clamped(&path, -1, 10).is_none());
-    assert!(MappedFile::open_region_clamped(&path, 0, -1).is_none());
+    // SAFETY: Invalid bounds return `None` before mapping.
+    unsafe {
+        assert!(MappedFile::open_region(&path, -1, 10).is_none());
+        assert!(MappedFile::open_region(&path, 0, -1).is_none());
+        assert!(MappedFile::open_region_clamped(&path, -1, 10).is_none());
+        assert!(MappedFile::open_region_clamped(&path, 0, -1).is_none());
+    }
 }
 
 // --- storage::ProfileLock tests ---

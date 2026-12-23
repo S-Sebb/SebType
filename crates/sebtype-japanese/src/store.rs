@@ -1753,8 +1753,10 @@ impl JaStore {
                 }
             };
             rm_file(udir.join("ja_learned.tsv"));
+            rm_file(udir.join("ja_learned.tsv.tmp"));
             rm_file(udir.join("ja_learned.wal"));
             rm_file(udir.join("ja_bigrams.tsv"));
+            rm_file(udir.join("ja_bigrams.tsv.tmp"));
         }
         self.rebuild_index();
     }

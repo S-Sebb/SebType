@@ -662,7 +662,8 @@ impl JaDict {
         if path.as_os_str().is_empty() || offset < 0 || length < 0 {
             return false;
         }
-        let Some(mapping) = MappedFile::open_region(path, offset, length) else {
+        // SAFETY: `ja.dict` and read-only APK/container assets are immutable while mapped.
+        let Some(mapping) = (unsafe { MappedFile::open_region(path, offset, length) }) else {
             return false;
         };
         let Some(sec) = Self::parse_mapped(mapping.as_slice()) else {

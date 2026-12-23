@@ -124,7 +124,9 @@ impl Model {
 
     pub fn open_file(&mut self, path: impl AsRef<Path>, offset: i64, length: i64) -> bool {
         self.close();
-        let Some(backing) = MappedFile::open_region_clamped(path.as_ref(), offset, length) else {
+        // SAFETY: `.sblm` model files and read-only APK assets are immutable while mapped.
+        let Some(backing) = (unsafe { MappedFile::open_region_clamped(path.as_ref(), offset, length) })
+        else {
             return false;
         };
         let align_mod4 = (backing.as_slice().as_ptr() as usize) & 3;

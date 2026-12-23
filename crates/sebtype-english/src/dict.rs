@@ -176,7 +176,8 @@ impl EnDict {
         if path.as_os_str().is_empty() || offset < 0 || length < 0 {
             return false;
         }
-        let Some(mapping) = MappedFile::open_region(path, offset, length) else {
+        // SAFETY: `en_US.dict` and read-only APK/container assets are immutable while mapped.
+        let Some(mapping) = (unsafe { MappedFile::open_region(path, offset, length) }) else {
             return false;
         };
         self.open_mapping(mapping)
