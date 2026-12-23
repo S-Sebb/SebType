@@ -1,5 +1,5 @@
 //! Shared helpers for SebType's offline evaluation harnesses and LM parity binaries (#870).
-//! Zero external dependencies. Apache-2.0, SebType.
+//! Uses only workspace crates and workspace-locked serde_json. Apache-2.0, SebType.
 
 pub mod difflib;
 pub mod en_score;

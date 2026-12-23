@@ -3,10 +3,10 @@
 test.py RUN_DIR      (it reads RUN_DIR/data/tokenizer.model, and samples RUN_DIR/data/corpus for MIX's check)
 """
 
-import contextlib
-import io
 import json
+import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,14 +14,65 @@ from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE), str(HERE.parents[1] / "android/test/english")]
+REPO = HERE.parents[1]
+sys.path[:0] = [str(HERE), str(REPO / "android/test/english")]
 import corpus
 import noise
 import numpy as np
 import pack
-import score
 import torch
 import train
+
+_SCORE_BIN: str | None = None
+
+
+def _sebtype_score_bin() -> str:
+    global _SCORE_BIN
+    if _SCORE_BIN is not None:
+        return _SCORE_BIN
+    target_env = os.environ.get("CARGO_TARGET_DIR")
+    if target_env:
+        target_dir = Path(target_env)
+        if not target_dir.is_absolute():
+            target_dir = REPO / target_dir
+    else:
+        target_dir = REPO / "target"
+    binary = target_dir / "release" / "sebtype-score"
+    search_paths = [
+        str(Path.home() / ".cargo/bin"),
+        *(
+            [str(Path(os.environ["SEBTYPE_ANDROID_RUST"]) / "bin")]
+            if os.environ.get("SEBTYPE_ANDROID_RUST")
+            else []
+        ),
+        os.environ.get("PATH", ""),
+    ]
+    cargo = shutil.which("cargo", path=os.pathsep.join(search_paths))
+    if cargo is not None:
+        env = dict(os.environ, CARGO_TARGET_DIR=str(target_dir))
+        subprocess.run(
+            [
+                cargo,
+                "build",
+                "--release",
+                "--locked",
+                "-q",
+                "-p",
+                "sebtype-bench",
+                "--bin",
+                "sebtype-score",
+            ],
+            cwd=REPO,
+            env=env,
+            check=True,
+        )
+    elif not binary.is_file():
+        raise RuntimeError(
+            f"sebtype-score not found at {binary} and cargo not found on PATH"
+        )
+    _SCORE_BIN = str(binary)
+    return _SCORE_BIN
+
 
 run = sys.argv[1]
 pack.init(run, typos=False)
@@ -420,26 +471,20 @@ good["capitals"].update({"lowercased": 53, "lowercased I": 50})
 
 
 # A lost capital, "I'M" for "I'm" (a gained one, not lowercased I) and "i" for "I" (both).
-with (
-    tempfile.TemporaryDirectory() as d,
-    contextlib.redirect_stdout(io.StringIO()) as out,
-):
+with tempfile.TemporaryDirectory() as d:
     rows = [("bob", "Bob", "bob"), ("im", "I'm", "I'M"), ("i", "I", "i")]
     (Path(d) / "core.capitals.tsv").write_text(
         "".join("\t".join(r) + "\t\t1\n" for r in rows)
     )
-    score.main(d)
-got = json.loads(out.getvalue())["core"]["capitals"]
+    out = subprocess.check_output([_sebtype_score_bin(), "en-score", d], text=True)
+got = json.loads(out)["core"]["capitals"]
 got = [got[k] for k in ("capitalised", "lowercased", "lowercased I")]
 check(
     "score: lowercased I counts only I's forms that lost a capital",
     got == [1, 2, 1],
     got,
 )
-with (
-    tempfile.TemporaryDirectory() as d,
-    contextlib.redirect_stdout(io.StringIO()) as out,
-):
+with tempfile.TemporaryDirectory() as d:
     rows = [
         ("thomas", "Thomas", "Thoma's"),
         ("dont", "don't", "don't"),
@@ -456,8 +501,8 @@ with (
         (Path(d) / f"core.{name}.tsv").write_text(
             "".join("\t".join(r) + "\t\t1\t0\n" for r in rows)
         )
-    score.main(d)
-got = json.loads(out.getvalue())["core"]
+    out = subprocess.check_output([_sebtype_score_bin(), "en-score", d], text=True)
+got = json.loads(out)["core"]
 got = [got[n]["gained apostrophes"] for n in sets]
 check(
     "score: gained apostrophes, on clean too, not text-typos' its",
@@ -471,9 +516,14 @@ def passes(change):
     as the failures here are meant."""
     core = json.loads(json.dumps(good))
     change(core)
-    with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
-        (Path(d) / "s.json").write_text(json.dumps({"core": core}))
-        return score.bar(Path(d) / "s.json", today_path)
+    with tempfile.TemporaryDirectory() as d:
+        s_path = Path(d) / "s.json"
+        s_path.write_text(json.dumps({"core": core}))
+        res = subprocess.run(
+            [_sebtype_score_bin(), "en-score", "--bar", str(s_path), str(today_path)],
+            capture_output=True,
+        )
+        return res.returncode == 0
 
 
 check("bar: a keyboard that passes", passes(lambda c: None))

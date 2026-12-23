@@ -49,17 +49,25 @@ step "$run/dev/dev-typo.tsv" $harness/make_sets.py common.py "$d/readings.tsv.st
 corpus() { $py corpus.py "$run" && $py overlap.py "$run"; }
 # Keep the dev slips and committed curated dev sets in the overlap filter before building the corpus.
 make_dev_slips() {
-  local repo build
+  local repo target_dir build
   repo=$(realpath ../..)
-  build=${CARGO_TARGET_DIR:-$repo/target}/release
-  if [[ ! -x $build/sebtype-score ]]; then
-    (
-      cd "$repo"
-      source tools/lib.sh
-      PATH="$HOME/.cargo/bin:${SEBTYPE_ANDROID_RUST:+$SEBTYPE_ANDROID_RUST/bin:}$PATH" \
-        cargo build --release --locked -q -p sebtype-bench --bin sebtype-score
-    )
+  if [[ -n ${CARGO_TARGET_DIR:-} ]]; then
+    if [[ $CARGO_TARGET_DIR == /* ]]; then
+      target_dir=$CARGO_TARGET_DIR
+    else
+      target_dir=$repo/$CARGO_TARGET_DIR
+    fi
+  else
+    target_dir=$repo/target
   fi
+  build=$target_dir/release
+  (
+    cd "$repo"
+    source tools/lib.sh
+    CARGO_TARGET_DIR="$target_dir" \
+      PATH="$HOME/.cargo/bin:${SEBTYPE_ANDROID_RUST:+$SEBTYPE_ANDROID_RUST/bin:}$PATH" \
+      cargo build --release --locked -q -p sebtype-bench --bin sebtype-score
+  )
   "$build/sebtype-score" zh-make-slips --dev "$run/dev"
 }
 step "$run/dev/dev-slips-pc.tsv" ../../crates/sebtype-bench/src/zh_tools.rs ../../crates/sebtype-bench/src/py_compat.rs -- \

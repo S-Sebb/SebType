@@ -708,7 +708,7 @@ mod tests {
         let committed = find_repo_root().join("android/test/chinese-lm/sets/slips-pc.tsv");
         if committed.is_file() {
             assert_eq!(
-                fs::read_to_string(&committed).unwrap(),
+                fs::read_to_string(&committed).unwrap().replace("\r\n", "\n"),
                 fs::read_to_string(h.join("slips-pc.tsv")).unwrap()
             );
         }

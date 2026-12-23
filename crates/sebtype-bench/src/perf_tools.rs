@@ -62,7 +62,8 @@ pub fn run_opens(kind: &str, path: &Path) -> Result<String, String> {
 pub fn run_textdiff(tapped: &str, field_path: &Path, filler_chars: usize) -> Result<(String, i32), String> {
     let field_raw = fs::read_to_string(field_path)
         .map_err(|e| format!("{}: {}", field_path.display(), e))?;
-    let field = field_raw.trim_end_matches('\n');
+    let field_norm = field_raw.replace("\r\n", "\n");
+    let field = field_norm.trim_end_matches('\n');
     let mut filler = String::new();
     while filler.len() < filler_chars {
         filler.push_str("The quick brown fox jumps over the lazy dog. ");
@@ -84,7 +85,7 @@ pub fn run_textdiff(tapped: &str, field_path: &Path, filler_chars: usize) -> Res
 
     let mut diffs = Vec::new();
     while let Some(op) = ops.pop_front() {
-        let start_ctx = filler_len.max(op.i1.saturating_sub(12));
+        let start_ctx = filler_len.max(op.i1.saturating_sub(12)).min(op.i1);
         let pos = op.i1 as isize - filler_len as isize + 1;
         let at = format!("at {} after {}", pos, py_repr(&slice_str(&want, start_ctx, op.i1)));
 
@@ -878,8 +879,8 @@ pub fn run_table(work: &Path, results_path: &Path) -> Result<String, String> {
         ("Fast typing", &fast, "fast", "100 ms per key"),
         ("Long field", &long_, "long", "20,000 characters, 100 ms per key"),
     ] {
-        let jank: f64 = column(ph, "app_jank").into_iter().sum();
-        let frames: f64 = column(ph, "frames").into_iter().sum();
+        let jank: f64 = column(ph, "app_jank").into_iter().sum::<f64>() + 0.0;
+        let frames: f64 = column(ph, "frames").into_iter().sum::<f64>() + 0.0;
         row(
             &format!("{}: janky frames keyboard / field (gfxinfo)", name),
             format!(
@@ -997,6 +998,29 @@ mod tests {
         let (out, code) = run_textdiff("hello", &f, 0).unwrap();
         assert_eq!(code, 1);
         assert!(out.contains("out of order: 'he' became 'eh'"), "got: {out}");
+
+        // Missing filler must not panic on backward slice; reports missing text and exits 1.
+        fs::write(&f, "").unwrap();
+        let (out, code) = run_textdiff("abc", &f, 1).unwrap();
+        assert_eq!(code, 1);
+        assert!(out.contains("missing") && out.contains("after ''"), "got: {out}");
+
+        // CRLF line endings match Python universal newlines (no false extra '\r').
+        fs::write(&f, "Hello\r\nworld\r\n").unwrap();
+        assert_eq!(run_textdiff("hello\nworld", &f, 0).unwrap(), ("ok\n".to_owned(), 0));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn table_missing_frames_formats_positive_zero() {
+        let d = temp_dir("table-zero");
+        let work = d.join("run");
+        fs::create_dir_all(&work).unwrap();
+        let results = d.join("results.txt");
+        fs::write(&results, "PASS fast: ok\nPASS long: ok\n").unwrap();
+        let md = run_table(&work, &results).unwrap();
+        assert!(md.contains("| Fast typing: frames late because of the app (frame timeline) | 0 of 0 |"), "got:\n{md}");
+        assert!(!md.contains("-0 of -0"), "got:\n{md}");
         let _ = fs::remove_dir_all(&d);
     }
 
