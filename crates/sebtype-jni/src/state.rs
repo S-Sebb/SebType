@@ -84,12 +84,9 @@ pub(crate) fn lock_state() -> MutexGuard<'static, BridgeState> {
 }
 
 pub(crate) fn hw_model_threads() -> usize {
-    match thread::available_parallelism().map_or(1, |n| n.get()) {
-        0..=1 => 1,
-        2..=3 => 2,
-        4..=5 => 3,
-        _ => 4,
-    }
+    thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, 4)
 }
 
 pub(crate) fn make_engine(paths: &Arc<Mutex<EnginePaths>>, lang: Lang) -> Option<Box<dyn Engine>> {
