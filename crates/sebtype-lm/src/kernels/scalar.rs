@@ -2,8 +2,10 @@
 //!
 //! # Safety Contract
 //! All `unsafe fn` kernels in this module are dispatched exclusively through [`KernelOps`], whose
-//! callers (`KernelOps` safe wrappers and `Session::eval_batch`) guarantee valid non-overlapping
-//! input/output pointer ranges matching the documented dimensions.
+//! callers (`KernelOps` safe wrappers and `Session::eval_batch`) guarantee valid input/output
+//! pointer ranges matching the documented dimensions. Buffers are non-overlapping except that
+//! `rms_norm` explicitly supports in-place execution (`out == x`, used by QK-Norm in
+//! `Session::eval_batch`).
 //! Apache-2.0, SebType.
 
 use crate::format::{

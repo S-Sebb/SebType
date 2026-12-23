@@ -3,7 +3,8 @@
 //! # Safety Contract
 //! All `unsafe fn` kernels in this module require AVX2 + FMA + F16C (enforced by
 //! [`crate::kernels::detect_kernels`]) and valid, properly sized input/output buffers guaranteed
-//! by [`KernelOps`] and `Session::eval_batch`.
+//! by [`KernelOps`] and `Session::eval_batch`. Buffers are non-overlapping except that `rms_norm`
+//! explicitly supports in-place execution (`out == x`, used by QK-Norm in `Session::eval_batch`).
 //! Apache-2.0, SebType.
 
 use std::arch::x86_64::*;

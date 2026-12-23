@@ -1349,7 +1349,7 @@ fn pc_hybrid_digit_selection_paging_and_async_conversion_catch_up() {
         };
         let mp = JapaneseModelPaths {
             model: ja_model_path(),
-            threads: 2,
+            threads: 1,
             rank_delay: Duration::from_millis(30),
             synchronous: false,
             require_model: true,
@@ -1394,7 +1394,7 @@ fn pc_hybrid_digit_selection_paging_and_async_conversion_catch_up() {
         };
         let mp = JapaneseModelPaths {
             model: ja_model_path(),
-            threads: 2,
+            threads: 1,
             rank_delay: Duration::from_millis(100),
             synchronous: false,
             require_model: true,

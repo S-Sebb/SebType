@@ -555,9 +555,10 @@ impl Engine for JapaneseModel {
             return self.highlight;
         }
         let h = self.base.as_engine_mut().highlighted();
-        if h >= 0 {
+        if h >= -1 {
+            let target = usize::try_from(h).ok();
             for (i, it) in self.shown.iter().enumerate() {
-                if it.base_idx == Some(h as usize) {
+                if it.base_idx == target {
                     return i as i32;
                 }
             }

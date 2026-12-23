@@ -4,6 +4,8 @@
 //! Baseline kernels require AArch64 NEON (mandatory on `aarch64`); `*_dotprod` kernels require
 //! ARMv8.2-A `dotprod` (enforced by [`crate::kernels::detect_kernels`]). All kernels rely on
 //! valid, properly sized input/output buffers guaranteed by [`KernelOps`] and `Session::eval_batch`.
+//! Buffers are non-overlapping except that `rms_norm` explicitly supports in-place execution
+//! (`out == x`, used by QK-Norm in `Session::eval_batch`).
 //! Apache-2.0, SebType.
 
 use std::arch::aarch64::*;
