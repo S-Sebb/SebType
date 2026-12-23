@@ -201,11 +201,39 @@ impl PinyinLattice {
         let ambig_edge =
             !hard_suspect && !trailing_init && self.has_ambiguous_edge_tap(active_input, taps);
         let soft_trigger = trailing_init || ambig_edge;
+        let soft_pass1_best = if soft_trigger {
+            full.first()
+                .filter(|f| !f.has_passthrough && f.exact_full)
+                .cloned()
+        } else {
+            None
+        };
+        let mut soft_promoted = false;
         if hard_suspect || soft_trigger {
             dag2 = self.parse_syllables(active_input, taps, true, ambig_edge);
-            lattice2 =
-                self.build_word_lattice(active_input, &dag2, store, true, 1, false, prev_wid);
-            let corr = self.run_viterbi_n_best(active_input, &lattice2, 4, Some(2), true, prev_wid);
+            let pass2_word_edits = if hard_suspect && (7..=16).contains(&n) {
+                2
+            } else {
+                1
+            };
+            lattice2 = self.build_word_lattice(
+                active_input,
+                &dag2,
+                store,
+                true,
+                pass2_word_edits,
+                false,
+                prev_wid,
+            );
+            let pass2_max_edits = if hard_suspect && n >= 11 { 3 } else { 2 };
+            let corr = self.run_viterbi_n_best(
+                active_input,
+                &lattice2,
+                4,
+                Some(pass2_max_edits),
+                true,
+                prev_wid,
+            );
             if !corr.is_empty() {
                 let p1_exact = full
                     .first()
@@ -228,6 +256,7 @@ impl PinyinLattice {
                     if let Some(best_corr) = corr.into_iter().next() {
                         if best_corr.score > full[0].score + margin {
                             full.insert(0, best_corr);
+                            soft_promoted = true;
                         }
                     }
                 } else {
@@ -340,6 +369,23 @@ impl PinyinLattice {
             }
         }
 
+        // Always preserve the clean Pass-1 best parse immediately behind any soft spatial/trailing
+        // trigger win so exact multi-syllable parses are never dropped by sentence/word head caps.
+        if soft_promoted {
+            if let Some(p1) = soft_pass1_best {
+                if !seen.contains(&p1.text) {
+                    let ins = 1usize.min(out.len());
+                    seen.insert(p1.text.clone());
+                    out.insert(ins, p1);
+                    if out.len() > max_cands {
+                        if let Some(removed) = out.pop() {
+                            seen.remove(&removed.text);
+                        }
+                    }
+                }
+            }
+        }
+
         // Compute split-aligned prefix candidates for Tier 4.
         let prefixes = Self::partition_prefix_arcs(
             active_input,
@@ -379,20 +425,23 @@ impl PinyinLattice {
             );
         }
 
-        // Tier 4: Prefix candidates in strictly descending character length.
+        // Tier 4 & Tier 5: Prefix candidates in strictly descending character length, with deep
+        // full-span compositional recall placed after the common prefixes and before obscure
+        // first-syllable tail homophones so rare multi-char phrases aren't starved on deep pages.
         if out.len() < max_cands {
-            Self::emit_tier4_prefixes(
+            self.emit_tier4_prefixes(
                 dict,
                 active_input,
                 &dag1,
                 &dag2,
                 &prefixes,
-                full,
+                &full,
                 start0,
                 n,
                 pass2_won,
                 has_exact_multi_syl_parse_t3,
                 is_common_single_syl,
+                prev_wid,
                 max_cands,
                 &mut out,
                 &mut seen,
@@ -616,7 +665,7 @@ impl PinyinLattice {
             }
         }
         let prev_wid = (prev_word_id != u32::MAX).then_some(prev_word_id);
-        let max_edits = if compact.len() >= 14 { 3 } else { 2 };
+        let max_edits = if compact.len() >= 11 { 3 } else { 2 };
         let has_ambig = self.has_ambiguous_edge_tap(active_input, taps);
         let has_strong_border = has_ambig && self.has_strong_border_tap(active_input, taps);
         let max_cands = max_candidates as usize;
@@ -663,12 +712,21 @@ impl PinyinLattice {
             prev_wid,
         );
         best.retain(|c| c.has_slip && !c.has_passthrough);
+        let has_real_taps = self.touch_layout.valid
+            && taps.len() == active_input.len()
+            && taps.iter().any(Option::is_some);
         if let Some(zero_score) = best_zero {
             let margin = if has_ambig {
                 if compact.len() >= 14 {
                     6.0
                 } else {
                     4.0
+                }
+            } else if has_real_taps {
+                if compact.len() >= 14 {
+                    2.2
+                } else {
+                    1.6
                 }
             } else if compact.len() >= 14 {
                 4.5
@@ -680,7 +738,15 @@ impl PinyinLattice {
             best.retain(|c| c.score >= zero_score - margin);
         }
         if let Some(top_score) = best.first().map(|c| c.score) {
-            best.retain(|c| c.score >= top_score - 4.0);
+            let spread = if best_zero.is_some() && !has_ambig && has_real_taps {
+                2.5
+            } else {
+                4.0
+            };
+            best.retain(|c| c.score >= top_score - spread);
+        }
+        if best_zero.is_some() && !has_ambig && has_real_taps && best.len() > 2 {
+            best.truncate(2);
         }
 
         if spatial_best.is_empty() {

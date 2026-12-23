@@ -445,6 +445,23 @@ impl PinyinLattice {
 
         let compact = strip_quotes(input);
         let is_common_single_syl = self.is_common_exact_single_syllable(syl_dag, start0, n);
+        let has_full_exact_path = if corrections_only {
+            true
+        } else {
+            let mut exact_reach = vec![false; n + 1];
+            exact_reach[start0] = true;
+            for pos in start0..n {
+                if !exact_reach[pos] {
+                    continue;
+                }
+                for sa in &syl_dag[pos] {
+                    if sa.kind == ArcKind::Exact && (sa.next_pos as usize) <= n {
+                        exact_reach[sa.next_pos as usize] = true;
+                    }
+                }
+            }
+            exact_reach[n]
+        };
 
         for start_pos in start0..n {
             if !reachable[start_pos] || bytes[start_pos] == b'\'' {
@@ -485,9 +502,18 @@ impl PinyinLattice {
                 start0,
                 start_pos,
                 is_common_single_syl,
+                !has_full_exact_path && !corrections_only && n >= 6,
                 &mut lattice,
             );
             Self::add_fallback_and_passthrough_arcs(dict, input, syl_dag, start_pos, &mut lattice);
+        }
+
+        if !corrections_only
+            && !has_full_exact_path
+            && !is_common_single_syl
+            && (6..=20).contains(&n)
+        {
+            Self::walk_mixed_trie_arcs(dict, input, syl_dag, start0, n, &mut lattice);
         }
 
         if !corrections_only && !compact.is_empty() {
@@ -498,6 +524,269 @@ impl PinyinLattice {
             Self::add_ge_split_arcs(dict, input, syl_dag, start0, n, &mut lattice);
         }
 
+        lattice
+    }
+
+    /// Walks mixed full-syllable + initial-abbreviation dictionary entries (e.g. `yifanfs` ->
+    /// `一帆风顺`, `wsruyi` -> `万事如意`, `xinxiangsc` -> `心想事成`) when the input has no pure
+    /// exact full-syllable parse.
+    fn walk_mixed_trie_arcs(
+        dict: &PinyinDict,
+        input: &str,
+        syl_dag: &[Vec<SylArc>],
+        start0: usize,
+        n: usize,
+        lattice: &mut [Vec<WordArc>],
+    ) {
+        struct MixedFrame {
+            trie_target: u32,
+            pos: usize,
+            depth: u8,
+            has_exact: bool,
+            has_init: bool,
+            cost: f32,
+            preedit: String,
+            code: String,
+        }
+        let mut stack = vec![MixedFrame {
+            trie_target: 0,
+            pos: start0,
+            depth: 0,
+            has_exact: false,
+            has_init: false,
+            cost: 0.0,
+            preedit: String::new(),
+            code: String::new(),
+        }];
+        let mut visits = 0usize;
+        const MAX_VISITS: usize = 384;
+        while let Some(f) = stack.pop() {
+            if f.pos == n {
+                if f.depth >= 3 && f.has_exact && f.has_init {
+                    let (pstart, pcount) = dict.postings_range(f.trie_target);
+                    for i in 0..pcount.min(6) {
+                        let packed = dict.posting_at(pstart + i);
+                        let wid = posting_word_id(packed);
+                        let uni = dict.word_unigram(wid);
+                        let rpen = posting_reading_penalty(packed);
+                        add_word_arc(
+                            lattice,
+                            start0,
+                            WordArc {
+                                end: n as u16,
+                                next_pos: n as u16,
+                                word_id: Some(wid),
+                                text: dict.word_text(wid),
+                                preedit: f.preedit.clone(),
+                                canonical_code: f.code.clone(),
+                                unigram: uni,
+                                extra_cost: f.cost + rpen,
+                                syl_count: f.depth,
+                                ..Default::default()
+                            },
+                        );
+                    }
+                }
+                continue;
+            }
+            if f.pos >= n
+                || f.depth >= 4
+                || (f.trie_target & TRIE_LEAF_BIT) != 0
+                || visits >= MAX_VISITS
+            {
+                continue;
+            }
+            for sa in &syl_dag[f.pos] {
+                if visits >= MAX_VISITS {
+                    break;
+                }
+                if sa.kind == ArcKind::Exact {
+                    let Some(next_tgt) = dict.trie_step(f.trie_target, sa.syl_id) else {
+                        continue;
+                    };
+                    visits += 1;
+                    let raw_span = &input[sa.start as usize..sa.end as usize];
+                    let syl_txt = dict.syllable_text(sa.syl_id);
+                    let next_pre = if f.preedit.is_empty() {
+                        raw_span.to_owned()
+                    } else {
+                        format!("{} {}", f.preedit, raw_span)
+                    };
+                    let next_code = if f.code.is_empty() {
+                        syl_txt.to_owned()
+                    } else {
+                        format!("{} {}", f.code, syl_txt)
+                    };
+                    stack.push(MixedFrame {
+                        trie_target: next_tgt,
+                        pos: sa.next_pos as usize,
+                        depth: f.depth + 1,
+                        has_exact: true,
+                        has_init: f.has_init,
+                        cost: f.cost,
+                        preedit: next_pre,
+                        code: next_code,
+                    });
+                } else if sa.kind == ArcKind::Initial {
+                    let raw_span = &input[sa.start as usize..sa.end as usize];
+                    let (lo, hi) = dict.syllable_prefix_range(raw_span);
+                    if lo > hi {
+                        continue;
+                    }
+                    let next_pre = if f.preedit.is_empty() {
+                        raw_span.to_owned()
+                    } else {
+                        format!("{} {}", f.preedit, raw_span)
+                    };
+                    dict.trie_range(f.trie_target, lo, hi, |sid, next_tgt| {
+                        if visits >= MAX_VISITS {
+                            return;
+                        }
+                        visits += 1;
+                        let syl_txt = dict.syllable_text(sid);
+                        let next_code = if f.code.is_empty() {
+                            syl_txt.to_owned()
+                        } else {
+                            format!("{} {}", f.code, syl_txt)
+                        };
+                        stack.push(MixedFrame {
+                            trie_target: next_tgt,
+                            pos: sa.next_pos as usize,
+                            depth: f.depth + 1,
+                            has_exact: f.has_exact,
+                            has_init: true,
+                            cost: f.cost + 0.95,
+                            preedit: next_pre.clone(),
+                            code: next_code,
+                        });
+                    });
+                }
+            }
+        }
+    }
+
+    /// Lightweight exact-only word lattice with wider dictionary posting caps for Tier 5 deep recall.
+    pub(super) fn build_exact_deep_lattice(
+        &self,
+        input: &str,
+        syl_dag: &[Vec<SylArc>],
+        single_cap: usize,
+        multi_cap: usize,
+    ) -> Vec<Vec<WordArc>> {
+        let bytes = input.as_bytes();
+        let n = bytes.len();
+        let mut lattice = vec![Vec::new(); n + 1];
+        let Some(dict) = self.dict() else {
+            return lattice;
+        };
+        if n == 0 {
+            return lattice;
+        }
+        let start0 = skip_quotes(bytes, 0);
+        let mut reachable = vec![false; n + 1];
+        reachable[start0] = true;
+        for pos in start0..n {
+            if !reachable[pos] {
+                continue;
+            }
+            for sa in &syl_dag[pos] {
+                if sa.kind == ArcKind::Exact && (sa.next_pos as usize) <= n {
+                    reachable[sa.next_pos as usize] = true;
+                }
+            }
+        }
+        if !reachable[n] {
+            return lattice;
+        }
+
+        struct WalkFrame {
+            trie_target: u32,
+            pos: usize,
+            depth: u8,
+            preedit: String,
+            code: String,
+        }
+        let mut stack = Vec::with_capacity(64);
+        for start_pos in start0..n {
+            if !reachable[start_pos] || bytes[start_pos] == b'\'' {
+                continue;
+            }
+            stack.clear();
+            stack.push(WalkFrame {
+                trie_target: 0,
+                pos: start_pos,
+                depth: 0,
+                preedit: String::new(),
+                code: String::new(),
+            });
+            while let Some(f) = stack.pop() {
+                if f.pos >= n || f.depth >= MAX_WORD_SYLS || (f.trie_target & TRIE_LEAF_BIT) != 0 {
+                    continue;
+                }
+                for sa in &syl_dag[f.pos] {
+                    if sa.kind != ArcKind::Exact {
+                        continue;
+                    }
+                    let Some(next_target) = dict.trie_step(f.trie_target, sa.syl_id) else {
+                        continue;
+                    };
+                    let raw_span = &input[sa.start as usize..sa.end as usize];
+                    let syl_txt = dict.syllable_text(sa.syl_id);
+                    let next_pre = if f.preedit.is_empty() {
+                        raw_span.to_owned()
+                    } else {
+                        format!("{} {}", f.preedit, raw_span)
+                    };
+                    let next_code = if f.code.is_empty() {
+                        syl_txt.to_owned()
+                    } else {
+                        format!("{} {}", f.code, syl_txt)
+                    };
+                    let next_depth = f.depth + 1;
+                    let (pstart, pcount) = dict.postings_range(next_target);
+                    let cap = if next_depth == 1 {
+                        single_cap
+                    } else {
+                        multi_cap
+                    };
+                    for i in 0..pcount.min(cap) {
+                        let packed = dict.posting_at(pstart + i);
+                        let wid = posting_word_id(packed);
+                        let uni = dict.word_unigram(wid);
+                        let rpen = posting_reading_penalty(packed);
+                        add_word_arc(
+                            &mut lattice,
+                            start_pos,
+                            WordArc {
+                                end: sa.end,
+                                next_pos: sa.next_pos,
+                                word_id: bigram_word_id(wid, next_depth, rpen),
+                                text: dict.word_text(wid),
+                                preedit: next_pre.clone(),
+                                canonical_code: next_code.clone(),
+                                unigram: uni,
+                                extra_cost: rpen,
+                                syl_count: next_depth,
+                                exact_full: true,
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    if (next_target & TRIE_LEAF_BIT) == 0
+                        && next_depth < MAX_WORD_SYLS
+                        && (sa.next_pos as usize) < n
+                    {
+                        stack.push(WalkFrame {
+                            trie_target: next_target,
+                            pos: sa.next_pos as usize,
+                            depth: next_depth,
+                            preedit: next_pre,
+                            code: next_code,
+                        });
+                    }
+                }
+            }
+        }
         lattice
     }
 
@@ -925,6 +1214,7 @@ impl PinyinLattice {
         start0: usize,
         start_pos: usize,
         is_common_single_syl: bool,
+        wide_mixed_abbr: bool,
         lattice: &mut [Vec<WordArc>],
     ) {
         let n = input.len();
@@ -982,9 +1272,20 @@ impl PinyinLattice {
                         } else {
                             0.0
                         };
-                        let abbr_cost =
-                            (if nxt_len >= 3 { 2.0 } else { ABBR_PENALTY }) + split_extra;
-                        for i in 0..acount.min(6) {
+                        let base_abbr_cost = if nxt_len >= 3 {
+                            2.0
+                        } else if wide_mixed_abbr && split_extra == 0.0 {
+                            2.2
+                        } else {
+                            ABBR_PENALTY
+                        };
+                        let abbr_cost = base_abbr_cost + split_extra;
+                        let abbr_cap = if wide_mixed_abbr && split_extra == 0.0 {
+                            28
+                        } else {
+                            6
+                        };
+                        for i in 0..acount.min(abbr_cap) {
                             let wid = dict.abbr_word_at(astart + i);
                             add_word_arc(
                                 lattice,

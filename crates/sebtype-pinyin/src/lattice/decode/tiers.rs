@@ -486,17 +486,19 @@ impl PinyinLattice {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_tier4_prefixes(
+        &self,
         dict: &PinyinDict,
         active_input: &str,
         dag1: &[Vec<SylArc>],
         dag2: &[Vec<SylArc>],
         prefixes: &PrefixPartition<'_>,
-        full: Vec<DecodedCandidate>,
+        full: &[DecodedCandidate],
         start0: usize,
         n: usize,
         pass2_won: bool,
         has_exact_multi_syl_parse_t3: bool,
         is_common_single_syl: bool,
+        prev_wid: Option<u32>,
         max_cands: usize,
         out: &mut Vec<DecodedCandidate>,
         seen: &mut HashSet<String>,
@@ -614,9 +616,72 @@ impl PinyinLattice {
         }
         max_prefix_len = max_prefix_len.min(max_allowed_prefix_len);
 
+        // Synthesize a natural 2-char compositional prefix from the top full-span sentence ONLY
+        // when its word segmentation genuinely starts with two 1-syllable words not stored as a
+        // single 2-char dictionary entry (e.g. `woxiangchifan` -> `我`+`想`+`吃饭` offers `我想`,
+        // while `qiaokelidangao` -> `巧克力`+`蛋糕` and `aodaliyadaxue` -> `澳大利亚`+`大学` never
+        // cut a multi-syllable leading word in half).
+        let top_comp_prefix2: Option<DecodedCandidate> = out.first().and_then(|top| {
+            if is_common_single_syl
+                || !top.exact_full
+                || top.raw_end != n
+                || top.first_word_syls != 1
+                || top.second_word_syls != 1
+            {
+                return None;
+            }
+            let mut chars = top.text.chars();
+            let c0 = chars.next()?;
+            let c1 = chars.next()?;
+            if chars.clone().count() < 2 {
+                return None;
+            }
+            let pre_toks: Vec<&str> = top
+                .preedit
+                .split([' ', '\''])
+                .filter(|t| !t.is_empty())
+                .collect();
+            let code_toks: Vec<&str> = top
+                .canonical_code
+                .split(' ')
+                .filter(|t| !t.is_empty())
+                .collect();
+            if pre_toks.len() < 4 || code_toks.len() < 4 {
+                return None;
+            }
+            let bytes = active_input.as_bytes();
+            let p1 = skip_quotes(bytes, start0 + pre_toks[0].len());
+            let p2 = skip_quotes(bytes, p1 + pre_toks[1].len());
+            if p2 >= n {
+                return None;
+            }
+            let mut text = String::with_capacity(c0.len_utf8() + c1.len_utf8());
+            text.push(c0);
+            text.push(c1);
+            Some(DecodedCandidate {
+                text,
+                preedit: format!("{} {}", pre_toks[0], pre_toks[1]),
+                canonical_code: format!("{} {}", code_toks[0], code_toks[1]),
+                raw_end: p2,
+                score: top.score,
+                exact_full: true,
+                ..Default::default()
+            })
+        });
+        if top_comp_prefix2.is_some() {
+            max_prefix_len = max_prefix_len.max(2).min(max_allowed_prefix_len);
+        }
+
         for len in (2..=max_prefix_len).rev() {
             if out.len() >= max_cands {
                 break;
+            }
+            if len == 2 {
+                if let Some(ref p2) = top_comp_prefix2 {
+                    if !prefixes.aligned.iter().any(|a| a.text == p2.text) {
+                        push_unique(out, seen, max_cands, p2.clone());
+                    }
+                }
             }
             for a in prefixes
                 .aligned
@@ -667,8 +732,9 @@ impl PinyinLattice {
         }
         let mut deep_first_idx = 0usize;
         let mut deep_first_added = 0usize;
+        let common_first_cap = if self.touch { 32 } else { 16 };
         while deep_first_idx < deep_first_syl.len()
-            && deep_first_added < 16
+            && deep_first_added < common_first_cap
             && deep_first_syl[deep_first_idx].score >= deep_first_floor
         {
             if out.len() >= max_cands {
@@ -693,6 +759,21 @@ impl PinyinLattice {
             cand.has_slip = false;
             push_unique(out, seen, max_cands, cand);
         }
+        // On touch keyboards, insert Tier 5 deep full-span recall after common prefixes and
+        // before obscure first-syllable tail homophones (PC mode preserves strictly monotonic
+        // non-increasing character length across pages).
+        if self.touch && !is_common_single_syl && out.len() < max_cands {
+            self.emit_tier5_deep_recall(
+                active_input,
+                dag1,
+                full,
+                n,
+                prev_wid,
+                max_cands,
+                out,
+                seen,
+            );
+        }
         for c in deep_first_syl.into_iter().skip(deep_first_idx) {
             if out.len() >= max_cands {
                 break;
@@ -707,7 +788,51 @@ impl PinyinLattice {
                 if out.len() >= max_cands {
                     break;
                 }
-                push_unique(out, seen, max_cands, c);
+                push_unique(out, seen, max_cands, c.clone());
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn emit_tier5_deep_recall(
+        &self,
+        active_input: &str,
+        dag1: &[Vec<SylArc>],
+        full: &[DecodedCandidate],
+        n: usize,
+        prev_wid: Option<u32>,
+        max_cands: usize,
+        out: &mut Vec<DecodedCandidate>,
+        seen: &mut HashSet<String>,
+    ) {
+        if out.len() >= max_cands {
+            return;
+        }
+        // 1. Emit any remaining exact full-span candidates already computed by Pass-1 Viterbi.
+        for c in full {
+            if out.len() >= max_cands {
+                return;
+            }
+            if c.exact_full && !c.has_passthrough {
+                push_unique(out, seen, max_cands, c.clone());
+            }
+        }
+        // 2. Run a wider exact-only lattice + Viterbi/A* pass whenever Tier 1-4 did not already
+        // fill `max_cands` on short/medium exact inputs (`n <= 18`) and deeper candidate windows
+        // (`max_cands >= 33`), keeping memory flat on long sentences while maintaining prefix
+        // consistency between 33 and 128 candidate windows.
+        if out.len() < max_cands && max_cands >= 33 && n <= 18 {
+            let deep_lat = self.build_exact_deep_lattice(active_input, dag1, 36, 28);
+            let deep_k = (max_cands + 48).max(160);
+            let deep_cands =
+                self.run_viterbi_n_best_wide(active_input, &deep_lat, deep_k, prev_wid);
+            for c in deep_cands {
+                if out.len() >= max_cands {
+                    break;
+                }
+                if c.exact_full && !c.has_passthrough {
+                    push_unique(out, seen, max_cands, c);
+                }
             }
         }
     }

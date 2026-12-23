@@ -7,7 +7,8 @@ use sebtype_core::{fuzzy, Layout};
 
 use super::types::{
     desc_f32, FuzzyTarget, NineKeyPartialPrefix, SlipTarget, TouchKey, TouchLayout, FUZZY_COST,
-    TOUCH_AMBIG_NEIGHBOR_D2, TOUCH_AMBIG_TYPED_D2, TOUCH_BASE_SLIP_PRIOR, TOUCH_DEADZONE_SQ,
+    TOUCH_AMBIG_NEIGHBOR_D2, TOUCH_AMBIG_TYPED_D2, TOUCH_BASE_SLIP_PRIOR, TOUCH_BIAS_ALPHA,
+    TOUCH_BIAS_MAX, TOUCH_BIAS_MIN_SAMPLES, TOUCH_BIAS_OUTLIER, TOUCH_DEADZONE_SQ,
     TOUCH_DIST_SCALE,
 };
 use super::PinyinLattice;
@@ -38,11 +39,55 @@ impl TouchLayout {
             }
         }
         next.valid = next.keys.iter().any(|k| k.valid);
-        if next == *self {
+        if next.valid == self.valid && next.keys == self.keys {
             return false;
         }
+        // Geometry changed (portrait/landscape/resize): replace layout and reset thumb-offset EWMA.
         *self = next;
         true
+    }
+
+    pub(super) fn reset_bias(&mut self) {
+        self.dx_bias = 0.0;
+        self.dy_bias = 0.0;
+        self.bias_samples = 0;
+    }
+
+    pub(super) fn observe_clean_taps(&mut self, raw: &str, taps: &[Option<(i32, i32)>]) {
+        if !self.valid || taps.len() != raw.len() {
+            return;
+        }
+        for (&b, &tap) in raw.as_bytes().iter().zip(taps.iter()) {
+            if !b.is_ascii_lowercase() {
+                continue;
+            }
+            let Some((tx, ty)) = tap else {
+                continue;
+            };
+            let k = &self.keys[(b - b'a') as usize];
+            if !k.valid {
+                continue;
+            }
+            let rx = (tx as f32 - k.cx) * k.inv_w;
+            let ry = (ty as f32 - k.cy) * k.inv_h;
+            if rx.abs() > TOUCH_BIAS_OUTLIER || ry.abs() > TOUCH_BIAS_OUTLIER {
+                continue;
+            }
+            self.dx_bias = (self.dx_bias * (1.0 - TOUCH_BIAS_ALPHA) + rx * TOUCH_BIAS_ALPHA)
+                .clamp(-TOUCH_BIAS_MAX, TOUCH_BIAS_MAX);
+            self.dy_bias = (self.dy_bias * (1.0 - TOUCH_BIAS_ALPHA) + ry * TOUCH_BIAS_ALPHA)
+                .clamp(-TOUCH_BIAS_MAX, TOUCH_BIAS_MAX);
+            self.bias_samples = self.bias_samples.saturating_add(1);
+        }
+    }
+
+    #[inline]
+    fn effective_bias(&self) -> (f32, f32) {
+        if self.bias_samples >= TOUCH_BIAS_MIN_SAMPLES {
+            (self.dx_bias, self.dy_bias)
+        } else {
+            (0.0, 0.0)
+        }
     }
 
     #[inline]
@@ -51,8 +96,9 @@ impl TouchLayout {
         if !k.valid {
             return None;
         }
-        let dx = (x as f32 - k.cx) * k.inv_w;
-        let dy = (y as f32 - k.cy) * k.inv_h;
+        let (bx, by) = self.effective_bias();
+        let dx = (x as f32 - k.cx) * k.inv_w - bx;
+        let dy = (y as f32 - k.cy) * k.inv_h - by;
         Some(dx * dx + dy * dy)
     }
 
@@ -83,12 +129,13 @@ impl TouchLayout {
         if d2_typed < TOUCH_AMBIG_TYPED_D2 {
             return false;
         }
+        let (bx, by) = self.effective_bias();
         for (other, k) in self.keys.iter().enumerate() {
             if other == typed_idx || !k.valid {
                 continue;
             }
-            let dx = (x as f32 - k.cx) * k.inv_w;
-            let dy = (y as f32 - k.cy) * k.inv_h;
+            let dx = (x as f32 - k.cx) * k.inv_w - bx;
+            let dy = (y as f32 - k.cy) * k.inv_h - by;
             if dx * dx + dy * dy <= super::types::TOUCH_SPATIAL_NEIGHBOR_D2 {
                 return true;
             }
@@ -106,12 +153,13 @@ impl TouchLayout {
         if d2_typed <= TOUCH_AMBIG_TYPED_D2 {
             return false;
         }
+        let (bx, by) = self.effective_bias();
         for (other, k) in self.keys.iter().enumerate() {
             if other == typed_idx || !k.valid {
                 continue;
             }
-            let dx = (x as f32 - k.cx) * k.inv_w;
-            let dy = (y as f32 - k.cy) * k.inv_h;
+            let dx = (x as f32 - k.cx) * k.inv_w - bx;
+            let dy = (y as f32 - k.cy) * k.inv_h - by;
             if dx * dx + dy * dy < TOUCH_AMBIG_NEIGHBOR_D2 {
                 return true;
             }

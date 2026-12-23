@@ -72,7 +72,7 @@ pub(super) const EDIT_BLOWOUT_PLAIN_PER_CHAR: f32 = -5.5;
 
 #[inline]
 pub(super) fn max_typos_for_len(raw_len: usize) -> i32 {
-    if raw_len >= 14 {
+    if raw_len >= 11 {
         3
     } else {
         TYPOS

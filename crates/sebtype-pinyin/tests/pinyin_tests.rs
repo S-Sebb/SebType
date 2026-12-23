@@ -3150,3 +3150,149 @@ fn off_center_clean_taps_do_not_flood_or_evict_and_set_layout_clears_stale_taps(
         "stale portrait tap survived set_layout geometry change: {after_resize:?}"
     );
 }
+
+#[test]
+fn per_session_thumb_offset_bias_adapts_and_resets_on_layout_or_forget() {
+    let real_path = real_zh_dict_path();
+    assert!(real_path.exists());
+    let tmp = TempDir::new("thumb_offset_bias");
+    let mut eng = make_pinyin(&PinyinPaths {
+        dict_file: real_path.to_string_lossy().into_owned(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: tmp.str(),
+        touch: true,
+    });
+    assert!(eng.available());
+
+    let portrait = make_qwerty_layout();
+    eng.set_layout(&portrait);
+
+    // Helper: type `fongzuo` with the first tap `f` landing at `fx - 4` (nearly dead-center on
+    // `f`, where without thumb-offset adaptation the higher-unigram `工作` wins over `动作`).
+    let probe_fongzuo = |e: &mut dyn Engine, layout: &Layout| -> Vec<String> {
+        e.clear();
+        let (fx, fy) = key_center(layout, b'f');
+        for (i, &b) in b"fongzuo".iter().enumerate() {
+            let (cx, cy) = key_center(layout, b);
+            press_at(
+                e,
+                b,
+                if i == 0 { fx - 4 } else { cx },
+                if i == 0 { fy } else { cy },
+            );
+        }
+        e.candidates(6).into_iter().map(|c| c.text).collect()
+    };
+
+    // Before adaptation: unbiased tap at `fx - 4` favors `工作`.
+    let before = probe_fongzuo(&mut *eng, &portrait);
+    assert_eq!(
+        before[0], "工作",
+        "expected unbiased fongzuo tap at fx-4 to favor 工作, got {before:?}"
+    );
+
+    // Commit 5 clean exact words with a consistent +0.20w (+22 px on 108 px key) rightward thumb offset.
+    for word in ["nihao", "jintian", "mingtian", "zhongguo", "pengyou"] {
+        eng.clear();
+        for &b in word.as_bytes() {
+            let (cx, cy) = key_center(&portrait, b);
+            press_at(&mut *eng, b, cx + 22, cy);
+        }
+        eng.select_at(0);
+        let _ = eng.take_commit();
+    }
+
+    // After adaptation: the same tap at `fx - 4` now reflects a user aiming ~0.24w to the left
+    // (toward `d`) whose +0.20w rightward thumb bias landed on `f`, shifting top-1 to `动作`!
+    let adapted = probe_fongzuo(&mut *eng, &portrait);
+    assert_eq!(
+        adapted[0], "动作",
+        "expected +0.20w thumb-offset bias to shift fongzuo tap at fx-4 to 动作, got {adapted:?}"
+    );
+
+    // `forget()` must reset the in-memory thumb-offset EWMA back to (0, 0).
+    eng.forget();
+    let after_forget = probe_fongzuo(&mut *eng, &portrait);
+    assert_eq!(
+        after_forget[0], "工作",
+        "expected forget() to reset thumb-offset bias back to 工作, got {after_forget:?}"
+    );
+
+    // Re-adapt, then verify `set_layout` geometry change also resets the bias.
+    for word in ["nihao", "jintian", "mingtian", "zhongguo", "pengyou"] {
+        eng.clear();
+        for &b in word.as_bytes() {
+            let (cx, cy) = key_center(&portrait, b);
+            press_at(&mut *eng, b, cx + 22, cy);
+        }
+        eng.select_at(0);
+        let _ = eng.take_commit();
+    }
+    assert_eq!(probe_fongzuo(&mut *eng, &portrait)[0], "动作");
+
+    let resized = Layout {
+        width: 1080,
+        height: 480,
+        keys: portrait
+            .keys
+            .iter()
+            .map(|k| KeyRect {
+                code: k.code,
+                x: k.x,
+                y: k.y + 10,
+                width: k.width,
+                height: k.height,
+            })
+            .collect(),
+    };
+    eng.set_layout(&resized);
+    let after_layout = probe_fongzuo(&mut *eng, &resized);
+    assert_eq!(
+        after_layout[0], "工作",
+        "expected set_layout geometry change to reset thumb bias back to 工作, got {after_layout:?}"
+    );
+}
+
+#[test]
+fn compositional_two_char_prefix_requires_two_single_syl_leading_words() {
+    let real_path = real_zh_dict_path();
+    assert!(real_path.exists());
+    let tmp = TempDir::new("comp_prefix2_boundary");
+    let mut eng = make_pinyin(&PinyinPaths {
+        dict_file: real_path.to_string_lossy().into_owned(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: tmp.str(),
+        touch: true,
+    });
+    assert!(eng.available());
+
+    let query = |e: &mut dyn Engine, py: &str| -> Vec<String> {
+        e.clear();
+        for &b in py.as_bytes() {
+            e.key(&Key::press(b as u32, 0));
+        }
+        e.candidates(16).into_iter().map(|c| c.text).collect()
+    };
+
+    // `woxiangchifan` starts with two 1-syllable words (`我` + `想` + `吃饭`), so `我想` is offered.
+    let woxiang = query(&mut *eng, "woxiangchifan");
+    assert!(
+        woxiang.iter().any(|c| c == "我想"),
+        "expected compositional prefix 我想 for woxiangchifan, got {woxiang:?}"
+    );
+
+    // `qiaokelidangao` (`巧克力` + `蛋糕`) and `aodaliyadaxue` (`澳大利亚` + `大学`) start with
+    // multi-syllable words and must NOT synthesize broken fragments `巧克` or `澳大`.
+    let qiaokeli = query(&mut *eng, "qiaokelidangao");
+    assert!(
+        !qiaokeli.iter().any(|c| c == "巧克"),
+        "must not synthesize broken prefix 巧克 for qiaokelidangao, got {qiaokeli:?}"
+    );
+    let aodaliya = query(&mut *eng, "aodaliyadaxue");
+    assert!(
+        !aodaliya.iter().any(|c| c == "澳大"),
+        "must not synthesize broken prefix 澳大 for aodaliyadaxue, got {aodaliya:?}"
+    );
+}

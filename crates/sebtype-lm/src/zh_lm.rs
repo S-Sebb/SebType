@@ -663,6 +663,11 @@ impl ZhLm {
         out
     }
 
+    pub fn clear_guesses(&mut self) {
+        self.guesses.clear();
+        self.guesses_prefix.clear();
+    }
+
     pub fn prime(&mut self, context: &str) -> Result<(), String> {
         self.guesses.clear();
         self.guesses_prefix.clear();
@@ -717,7 +722,7 @@ impl ZhLm {
             self.guesses_prefix.clear();
         }
         if extends_prev {
-            for g in &self.guesses {
+            if let Some(g) = self.guesses.first() {
                 if !followers.contains(g) {
                     followers.push(g.clone());
                 }
@@ -1056,8 +1061,11 @@ impl ZhLm {
             done.sort_by(|a, b| desc_f32(a.log_prob, b.log_prob));
             self.profile.us[ProfileStep::BeamNorm as usize] += t_norm.elapsed().as_secs_f64() * 1e6;
 
+            // Heuristic early-stop: prune remaining partial beams once the best active partial
+            // lags the top completed candidate by more than 10.5 nats.
             if options.is_empty()
                 || (done.len() >= width && done[width - 1].log_prob > options[0].log_prob)
+                || (!done.is_empty() && options[0].log_prob < done[0].log_prob - 10.5)
             {
                 break;
             }
