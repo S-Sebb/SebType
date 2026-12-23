@@ -210,9 +210,12 @@ pub(super) fn worker_loop(
             let threads = if paths.threads > 0 {
                 paths.threads
             } else {
-                thread::available_parallelism()
-                    .map_or(1, |n| n.get())
-                    .clamp(1, 4)
+                match thread::available_parallelism().map_or(1, |n| n.get()) {
+                    0..=1 => 1,
+                    2..=3 => 2,
+                    4..=5 => 3,
+                    _ => 4,
+                }
             };
             match EnglishLm::open(
                 &paths.model,
