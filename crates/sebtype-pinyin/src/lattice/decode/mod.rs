@@ -36,10 +36,14 @@ impl PinyinLattice {
         if top.has_passthrough {
             return true;
         }
+        let multi_tok = top.preedit.contains(' ');
         let mut lone = false;
         let mut full = false;
         let mut last = "";
         for tok in top.preedit.split([' ', '\'']).filter(|t| !t.is_empty()) {
+            if multi_tok && matches!(tok, "ng" | "hm" | "hng") {
+                return true;
+            }
             if !last.is_empty() {
                 if (last.len() == 1 && !matches!(last.as_bytes()[0], b'a' | b'e' | b'o'))
                     || matches!(last, "zh" | "ch" | "sh")
@@ -387,6 +391,8 @@ impl PinyinLattice {
         }
 
         // Compute split-aligned prefix candidates for Tier 4.
+        let has_full_leading_syls =
+            Self::has_full_leading_syllables(active_input, &dag1, &out, start0, n);
         let prefixes = Self::partition_prefix_arcs(
             active_input,
             &lattice1,
@@ -395,6 +401,8 @@ impl PinyinLattice {
             start0,
             n,
             pass2_won,
+            has_full_leading_syls,
+            is_common_single_syl,
         );
 
         // Tier 3: Remaining full-span candidates before any shorter prefixes.
@@ -417,6 +425,7 @@ impl PinyinLattice {
                 top_syls,
                 pass2_won,
                 has_exact_multi_syl_parse_t3,
+                is_common_single_syl,
                 pure_sentence_t3,
                 prev_wid,
                 max_cands,
@@ -439,6 +448,7 @@ impl PinyinLattice {
                 n,
                 pass2_won,
                 has_exact_multi_syl_parse_t3,
+                has_full_leading_syls,
                 is_common_single_syl,
                 max_cands,
                 &mut out,

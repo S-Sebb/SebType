@@ -2,14 +2,15 @@
 
 use std::collections::HashMap;
 
+use super::nine_key::is_separable_vo;
 use super::types::{
     desc_f32, expand_abbr_init, skip_quotes, strip_quotes, ArcKind, SylArc, WordArc, ABBR_PENALTY,
     BRUSH_INSERT_EXTRA, CN_EN_ASCII_COST, CN_EN_HYBRID_COST, CONTEXT_BIGRAM_MAX_BONUS,
     CONTEXT_BIGRAM_WEIGHT, CURATED_LATN_MIN_SCORE, LEARNED_BONUS, MAX_MULTI_POSTINGS,
-    MAX_SINGLE_POSTINGS, MAX_WORD_SYLS, MID_ABBR_SPLIT_EXTRA, MY_WORD_BONUS, NON_VERB_START,
-    PARTIAL_LAST_COST, PASSTHROUGH_PENALTY, SUB_SPAN_LEARNED_BASE, SUB_SPAN_MY_WORD_BONUS,
-    SUB_SPAN_USER_WORD_BONUS, TOUCH_AMBIG_NEIGHBOR_D2, TOUCH_AMBIG_TYPED_D2, TOUCH_NEIGHBOR_MAX_D2,
-    TOUCH_OPPOSITE_MAX_D2, USER_WORD_BONUS,
+    MAX_SINGLE_POSTINGS, MAX_WORD_SYLS, MID_ABBR_SPLIT_EXTRA, MY_WORD_BONUS, PARTIAL_LAST_COST,
+    PASSTHROUGH_PENALTY, SUB_SPAN_LEARNED_BASE, SUB_SPAN_MY_WORD_BONUS, SUB_SPAN_USER_WORD_BONUS,
+    TOUCH_AMBIG_NEIGHBOR_D2, TOUCH_AMBIG_TYPED_D2, TOUCH_NEIGHBOR_MAX_D2, TOUCH_OPPOSITE_MAX_D2,
+    USER_WORD_BONUS,
 };
 use super::PinyinLattice;
 use crate::dict::{
@@ -502,6 +503,7 @@ impl PinyinLattice {
                 start0,
                 start_pos,
                 is_common_single_syl,
+                has_full_exact_path,
                 !has_full_exact_path && !corrections_only && n >= 6,
                 &mut lattice,
             );
@@ -1089,6 +1091,7 @@ impl PinyinLattice {
         start0: usize,
         start_pos: usize,
         is_common_single_syl: bool,
+        has_full_exact_path: bool,
         wide_mixed_abbr: bool,
         lattice: &mut [Vec<WordArc>],
     ) {
@@ -1124,7 +1127,19 @@ impl PinyinLattice {
                 };
                 let nxt_pos = sa.next_pos as usize;
 
-                if nxt_len >= 2 {
+                // Never split a sub-span exact 2-letter syllable (`ne`, `ka`, `fa`, `he`, `ha`,
+                // `me`, `wo`, `ge`) into a 2-char initial abbreviation inside a longer input, and
+                // never emit 2-letter abbr arcs inside multi-syllable exact parses.
+                let is_subspan = start_pos > start0 || nxt_pos < n;
+                let skip_subspan_abbr = nxt_len == 2
+                    && is_subspan
+                    && ((has_full_exact_path && !is_common_single_syl)
+                        || ({
+                            let pair = &input[start_pos..sa.end as usize];
+                            !pair.contains('\'') && dict.find_syllable(pair) != 0
+                        }));
+
+                if nxt_len >= 2 && !skip_subspan_abbr {
                     let mut opts = [[0u8; 2]; 4];
                     let mut cnt = [1usize; 4];
                     for i in 0..nxt_len as usize {
@@ -1175,6 +1190,7 @@ impl PinyinLattice {
                                     unigram: dict.word_unigram(wid),
                                     extra_cost: abbr_cost,
                                     syl_count: nxt_len,
+                                    is_abbr: true,
                                     ..Default::default()
                                 },
                             );
@@ -1215,6 +1231,7 @@ impl PinyinLattice {
                                             user_bonus,
                                             syl_count: nxt_len,
                                             learned,
+                                            is_abbr: true,
                                             ..Default::default()
                                         },
                                     );
@@ -1439,75 +1456,86 @@ impl PinyinLattice {
                 });
             }
         }
+        let mut best_splits: HashMap<String, WordArc> = HashMap::new();
         for seq in &full34 {
-            for i in 1..seq.sids.len().saturating_sub(1) {
-                if seq.sids[i] != ge_id {
+            if seq.sids.len() < 3 || seq.sids[1] != ge_id {
+                continue;
+            }
+            let mut target = 0u32;
+            let mut ok = true;
+            for (j, &sid) in seq.sids.iter().enumerate() {
+                if j == 1 {
                     continue;
                 }
-                let mut target = 0u32;
-                let mut ok = true;
-                for (j, &sid) in seq.sids.iter().enumerate() {
-                    if j == i {
-                        continue;
-                    }
-                    if (target & TRIE_LEAF_BIT) != 0 {
+                if (target & TRIE_LEAF_BIT) != 0 {
+                    ok = false;
+                    break;
+                }
+                match dict.trie_step(target, sid) {
+                    Some(t) => target = t,
+                    None => {
                         ok = false;
                         break;
                     }
-                    match dict.trie_step(target, sid) {
-                        Some(t) => target = t,
-                        None => {
-                            ok = false;
-                            break;
-                        }
-                    }
-                }
-                if !ok {
-                    continue;
-                }
-                let (pstart, pcount) = dict.postings_range(target);
-                for p in 0..pcount.min(10) {
-                    let packed = dict.posting_at(pstart + p);
-                    let wid = posting_word_id(packed);
-                    if dict.word_char_len(wid) as usize != seq.sids.len() - 1 {
-                        continue;
-                    }
-                    let base_text = dict.word_text(wid);
-                    let cps: Vec<char> = base_text.chars().collect();
-                    if cps.len() != seq.sids.len() - 1 || NON_VERB_START.contains(&cps[0]) {
-                        continue;
-                    }
-                    let mut split_text = String::with_capacity(base_text.len() + 3);
-                    for (k, &ch) in cps.iter().enumerate() {
-                        if k == i {
-                            split_text.push('个');
-                        }
-                        split_text.push(ch);
-                    }
-                    let code: String = seq
-                        .sids
-                        .iter()
-                        .map(|&sid| dict.syllable_text(sid))
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    add_word_arc(
-                        lattice,
-                        start0,
-                        WordArc {
-                            end: n as u16,
-                            next_pos: n as u16,
-                            text: split_text,
-                            preedit: seq.preedit.clone(),
-                            canonical_code: code,
-                            unigram: dict.word_unigram(wid),
-                            extra_cost: posting_reading_penalty(packed) + 0.35,
-                            syl_count: seq.sids.len() as u8,
-                            exact_full: true,
-                            ..Default::default()
-                        },
-                    );
                 }
             }
+            if !ok {
+                continue;
+            }
+            let (pstart, pcount) = dict.postings_range(target);
+            for p in 0..pcount.min(6) {
+                let packed = dict.posting_at(pstart + p);
+                let wid = posting_word_id(packed);
+                if dict.word_char_len(wid) as usize != seq.sids.len() - 1 {
+                    continue;
+                }
+                let base_text = dict.word_text(wid);
+                if !is_separable_vo(&base_text) {
+                    continue;
+                }
+                let mut chars = base_text.chars();
+                let Some(first_ch) = chars.next() else {
+                    continue;
+                };
+                let mut split_text = String::with_capacity(base_text.len() + 3);
+                split_text.push(first_ch);
+                split_text.push('个');
+                split_text.extend(chars);
+                let code: String = seq
+                    .sids
+                    .iter()
+                    .map(|&sid| dict.syllable_text(sid))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let arc = WordArc {
+                    end: n as u16,
+                    next_pos: n as u16,
+                    text: split_text.clone(),
+                    preedit: seq.preedit.clone(),
+                    canonical_code: code,
+                    unigram: dict.word_unigram(wid),
+                    extra_cost: posting_reading_penalty(packed) + 0.85,
+                    syl_count: seq.sids.len() as u8,
+                    exact_full: true,
+                    ..Default::default()
+                };
+                match best_splits.get_mut(&split_text) {
+                    Some(existing) if arc.effective_score() > existing.effective_score() => {
+                        *existing = arc;
+                    }
+                    None => {
+                        best_splits.insert(split_text, arc);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut ranked: Vec<WordArc> = best_splits.into_values().collect();
+        ranked.sort_by(|a, b| {
+            desc_f32(a.effective_score(), b.effective_score()).then_with(|| a.text.cmp(&b.text))
+        });
+        for arc in ranked.into_iter().take(2) {
+            add_word_arc(lattice, start0, arc);
         }
     }
 }

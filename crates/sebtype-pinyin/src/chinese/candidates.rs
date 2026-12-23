@@ -438,6 +438,19 @@ impl Chinese {
                 &mut misread,
             );
         }
+        let top_full_len = if model_present {
+            items
+                .first()
+                .filter(|it| {
+                    !it.candidate.partial
+                        && !it.candidate.text.is_empty()
+                        && it.candidate.text.chars().all(han)
+                })
+                .map(|it| it.candidate.text.chars().count())
+                .unwrap_or_else(|| if after.is_some() { n_syls } else { 0 })
+        } else {
+            0
+        };
         let mut entered_prefixes = false;
         for (i, rc) in rime.iter().enumerate() {
             if rc.partial && !entered_prefixes {
@@ -485,10 +498,11 @@ impl Chinese {
                     && items.len() < page_size as usize
                     && !rc.partial
                     && rc.sentence
-                    && same_stem_on_page1(&items, &rc.text)
+                    && (same_stem_on_page1(&items, &rc.text)
+                        || (top_full_len >= 2 && rc.text.chars().count() > top_full_len))
                 {
-                    // Defer unscored base-engine synthetic tail-char clones (differing only in the
-                    // final character from an already-shown Page-1 candidate) to Page 2+.
+                    // Defer unscored base-engine synthetic tail-char clones and extra-char
+                    // abbr-expanded sentences (`char_count > n_syls` / `top_full_len`) off Page 1.
                     deferred.push(Item {
                         candidate: rc.clone(),
                         rime: Some(rime_idx),

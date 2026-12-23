@@ -90,11 +90,6 @@ pub(super) struct TouchLayout {
     pub bias_samples: u32,
 }
 
-pub(super) const NON_VERB_START: &[char] = &[
-    '不', '没', '很', '太', '最', '更', '都', '就', '也', '才', '再', '又', '还', '已', '大', '小',
-    '这', '那',
-];
-
 /// Classification of a syllable-level DAG edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ArcKind {
@@ -250,6 +245,7 @@ pub(super) struct WordArc {
     pub user_last_time: i64,
     pub user_weight: i32,
     pub is_latin: bool,
+    pub is_abbr: bool,
 }
 
 impl WordArc {
@@ -380,7 +376,21 @@ pub(super) fn push_unique(
     }
 }
 
-/// Inserts emoji candidates associated with `out[0]` at slot 1 and slots 4+.
+/// Returns `true` for gendered ZWJ emoji variants (`🙇‍♂️`, `🙇‍♀️`, `👩‍❤️‍👨`, etc.) so the
+/// neutral base emoji is always preferred as the single primary emoji.
+fn is_gendered_zwj_variant(emo: &str) -> bool {
+    emo.ends_with("\u{200D}\u{2642}\u{FE0F}")
+        || emo.ends_with("\u{200D}\u{2640}\u{FE0F}")
+        || emo.ends_with("\u{200D}\u{2642}")
+        || emo.ends_with("\u{200D}\u{2640}")
+        || (emo.contains('\u{200D}') && emo.contains('\u{2764}'))
+}
+
+/// Inserts at most one primary emoji associated with `out[0]`:
+/// - For 1-char / single-syllable inputs, placed at slot `#6` (index 5) so top homophones stay
+///   uninterrupted on Page 1.
+/// - For multi-char inputs, placed cleanly after the top full-span words (before shorter prefixes
+///   begin, capped at slots `#2..=#5`) so prefix groups are never split in half.
 pub(super) fn insert_emoji_candidates(
     dict: &PinyinDict,
     out: &mut Vec<DecodedCandidate>,
@@ -394,31 +404,41 @@ pub(super) fn insert_emoji_candidates(
     if emojis.is_empty() {
         return;
     }
+    let top_chars = utf8_cp_count(&top.text);
     let top_pre = top.preedit.clone();
     let top_raw_end = top.raw_end;
     let top_score = top.score;
-    let mut inserted = 0usize;
-    for emo in emojis {
-        if !seen.insert(emo.clone()) {
-            continue;
-        }
-        let insert_at = if inserted == 0 {
-            1usize.min(out.len())
-        } else {
-            (4 + inserted - 1).min(out.len())
-        };
-        out.insert(
-            insert_at,
-            DecodedCandidate {
-                text: emo,
-                preedit: top_pre.clone(),
-                raw_end: top_raw_end,
-                score: top_score - 0.1,
-                ..Default::default()
-            },
-        );
-        inserted += 1;
+
+    let Some(emo) = emojis
+        .iter()
+        .find(|e| !seen.contains(*e) && !is_gendered_zwj_variant(e))
+        .or_else(|| emojis.iter().find(|e| !seen.contains(*e)))
+        .cloned()
+    else {
+        return;
+    };
+    if !seen.insert(emo.clone()) {
+        return;
     }
+    let insert_at = if top_chars <= 1 {
+        5usize.min(out.len())
+    } else {
+        let first_prefix = out
+            .iter()
+            .position(|c| c.raw_end < top_raw_end)
+            .unwrap_or(out.len());
+        first_prefix.clamp(1, 4).min(out.len())
+    };
+    out.insert(
+        insert_at,
+        DecodedCandidate {
+            text: emo,
+            preedit: top_pre,
+            raw_end: top_raw_end,
+            score: top_score - 0.1,
+            ..Default::default()
+        },
+    );
     if out.len() > max_cands {
         out.truncate(max_cands);
     }

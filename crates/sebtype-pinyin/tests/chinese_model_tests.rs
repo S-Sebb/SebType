@@ -518,19 +518,11 @@ fn unified_scoring_fuzzy_guard_one_two_and_clone_hygiene() {
         let zw_off = query_eng(&mut *eng, "", "zouwei", 12);
         assert!(rank_of(&zw_off, "走位").unwrap() < 3, "{zw_off:?}");
         assert!(rank_of(&zw_off, "周围").is_none(), "{zw_off:?}");
-        if touch {
-            assert!(rank_of(&zw_off, "作为").is_none(), "{zw_off:?}");
-        } else {
-            assert!(rank_of(&zw_off, "作为").unwrap() >= 3, "{zw_off:?}");
-        }
+        assert!(rank_of(&zw_off, "作为").is_none(), "{zw_off:?}");
 
         let ds = query_eng(&mut *eng, "", "doushao", 12);
         assert_eq!(ds[0], "都少", "{ds:?}");
-        if touch {
-            assert!(rank_of(&ds, "多少").is_none(), "{ds:?}");
-        } else {
-            assert!(rank_of(&ds, "多少").unwrap() >= 3, "{ds:?}");
-        }
+        assert!(rank_of(&ds, "多少").is_none(), "{ds:?}");
 
         let sx = query_eng(&mut *eng, "", "suanxiang", 12);
         assert_eq!(sx[0], "蒜香", "{sx:?}");
@@ -561,7 +553,7 @@ fn unified_scoring_fuzzy_guard_one_two_and_clone_hygiene() {
         assert!(rank_of(&query_eng(&mut *eng, "", "sanban", 12), "上班").is_none());
 
         let xh = query_eng(&mut *eng, "", "xihua", 12);
-        assert!(rank_of(&xh, "喜欢").unwrap() >= 3, "{xh:?}");
+        assert!(not_in_top_3(&xh, "喜欢"), "{xh:?}");
         assert!(not_in_top_3(
             &query_eng(&mut *eng, "", "wozidaole", 12),
             "我知道了"
@@ -1728,14 +1720,12 @@ fn pc_misread_and_two_char_alternatives_preserved() {
         let mut eng = with_chinese_model(base, zh_paths, None);
         eng.apply_settings(&s, true);
 
-        // 2-char alternatives must remain surfaced by `generate()` on both PC and touch.
+        // Exact 2-char alternatives must remain surfaced by `generate()` on both PC and touch.
         for (typed, expected) in [
             ("meiyou", "没油"),
             ("zhende", "真得"),
             ("gongzuo", "共作"),
             ("renshi", "人是"),
-            ("bangong", "帮工"),
-            ("yinhang", "隐藏"),
         ] {
             let cands = query_eng(&mut *eng, "", typed, 24);
             assert!(
@@ -1744,21 +1734,24 @@ fn pc_misread_and_two_char_alternatives_preserved() {
             );
         }
 
-        // PC mode must preserve full-span `misread` corrections even when fewer than `page_size`
-        // exact full-span candidates precede the prefixes (touch mode drops them at the prefix
-        // boundary to avoid both Page-1 hijack and multi-char candidates after 1-char prefixes).
+        // On PC mode, clean exact words (`tuijian` -> `推荐`, `bangong` -> `办公`) drop
+        // speculative `misread` items (`体检`, `帮工`) instead of dumping them onto Page 1,
+        // while genuine typos where the exact parse is obscure or missing (`jinyian`, `xianzia`)
+        // still preserve full-span typo recovery.
         if !touch {
             let tuijian = query_eng(&mut *eng, "", "tuijian", 24);
             assert!(
-                tuijian.iter().any(|c| c == "体检"),
-                "PC mode dropped misread correction for tuijian: {tuijian:?}"
+                !tuijian.iter().any(|c| c == "体检"),
+                "PC mode leaked speculative misread 体检 on clean tuijian: {tuijian:?}"
             );
             let jinyian = query_eng(&mut *eng, "", "jinyian", 24);
+            assert_eq!(jinyian[0], "今天", "PC mode typo jinyian: {jinyian:?}");
             assert!(
                 jinyian.iter().any(|c| c == "近一半" || c == "近一年"),
                 "PC mode dropped misread correction for jinyian: {jinyian:?}"
             );
             let xianzia = query_eng(&mut *eng, "", "xianzia", 24);
+            assert_eq!(xianzia[0], "现在", "PC mode typo xianzia: {xianzia:?}");
             assert!(
                 xianzia.iter().any(|c| c == "闲暇"),
                 "PC mode dropped misread correction for xianzia: {xianzia:?}"

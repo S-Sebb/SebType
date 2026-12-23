@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use sebtype_core::{fuzzy, Engine};
 
-use super::types::{MatchResult, Variant};
+use super::types::{MatchResult, Variant, RARE_READING_PENALTY_THRESHOLD};
+use crate::dict::PinyinDict;
 
 const CANONICAL_SYLLABLES: &str =
     "a ai an ang ao ba bai ban bang bao bei ben beng bi bian biao bie bin bing bo bu ca cai can cang cao ce cen \
@@ -56,15 +57,20 @@ fn near_key(a: u8, b: u8) -> bool {
 }
 
 pub(super) struct Readings {
-    of: HashMap<char, Vec<String>>,
+    of: HashMap<char, Vec<(String, f32)>>,
     pub syllables: BTreeSet<String>,
     engine: Option<Arc<Mutex<Box<dyn Engine>>>>,
-    cache: HashMap<char, Vec<String>>,
+    dict: Option<Arc<PinyinDict>>,
+    cache: HashMap<char, Vec<(String, f32)>>,
 }
 
 impl Readings {
-    pub(super) fn new(path: &str, fallback: Arc<Mutex<Box<dyn Engine>>>) -> Self {
-        let mut of: HashMap<char, Vec<String>> = HashMap::new();
+    pub(super) fn new(
+        path: &str,
+        fallback: Arc<Mutex<Box<dyn Engine>>>,
+        dict: Option<Arc<PinyinDict>>,
+    ) -> Self {
+        let mut of: HashMap<char, Vec<(String, f32)>> = HashMap::new();
         let mut syllables: BTreeSet<String> = BTreeSet::new();
         if path.is_empty() {
             syllables.extend(CANONICAL_SYLLABLES.split(' ').map(str::to_owned));
@@ -72,6 +78,7 @@ impl Readings {
                 of,
                 syllables,
                 engine: Some(fallback),
+                dict,
                 cache: HashMap::new(),
             };
         }
@@ -86,7 +93,7 @@ impl Readings {
                         continue;
                     };
                     let r = r.trim_end_matches('\r').to_owned();
-                    of.entry(cp).or_default().push(r.clone());
+                    of.entry(cp).or_default().push((r.clone(), 0.0));
                     syllables.insert(r);
                 }
             }
@@ -98,19 +105,30 @@ impl Readings {
             of,
             syllables,
             engine: None,
+            dict: None,
             cache: HashMap::new(),
         }
     }
 
-    fn lookup(&mut self, cp: char) -> Option<&[String]> {
+    fn lookup(&mut self, cp: char) -> Option<&[(String, f32)]> {
         let Some(ref engine) = self.engine else {
             return self.of.get(&cp).map(Vec::as_slice);
         };
+        let dict = self.dict.as_ref();
         let entry = self.cache.entry(cp).or_insert_with(|| {
+            if let Some(d) = dict {
+                let with_pen = d.char_readings_with_penalty(cp);
+                if !with_pen.is_empty() {
+                    return with_pen;
+                }
+            }
             engine
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .char_readings(cp)
+                .into_iter()
+                .map(|r| (r, 0.0))
+                .collect()
         });
         (!entry.is_empty()).then_some(entry.as_slice())
     }
@@ -240,11 +258,11 @@ impl Readings {
             return false;
         }
         for (i, &cp) in cps.iter().enumerate() {
-            let Some(rd) = self.lookup(cp).map(<[String]>::to_vec) else {
+            let Some(rd) = self.lookup(cp).map(<[(String, f32)]>::to_vec) else {
                 return false;
             };
             let whole = self.syllables.contains(&syl[i]);
-            let exact = rd.iter().any(|r| {
+            let exact = rd.iter().any(|(r, _)| {
                 if whole {
                     r == &syl[i]
                 } else {
@@ -257,7 +275,7 @@ impl Readings {
             if !whole || fuzzy_mask == 0 {
                 return false;
             }
-            let fuzzy_hit = Self::variants(&rd, fuzzy_mask)
+            let fuzzy_hit = Self::variants(cp, &rd, fuzzy_mask)
                 .iter()
                 .any(|v| v.disabled_fuzzy == 0 && v.text == syl[i]);
             if !fuzzy_hit {
@@ -274,11 +292,11 @@ impl Readings {
         let mut reachable = 1u128;
         let mask = (1u128 << (target_len + 1)) - 1;
         for cp in text.chars() {
-            let Some(rd) = self.lookup(cp).map(<[String]>::to_vec) else {
+            let Some(rd) = self.lookup(cp).map(<[(String, f32)]>::to_vec) else {
                 return false;
             };
             let mut next = 0u128;
-            for r in rd {
+            for (r, _) in rd {
                 if !r.is_empty() && r.len() <= target_len {
                     next |= (reachable << r.len()) & mask;
                 }
@@ -330,10 +348,11 @@ impl Readings {
     ) -> MatchResult {
         let tb = typed.as_bytes();
         let n = tb.len();
-        const EDIT_SHIFT: u32 = 44;
-        const CUT_SHIFT: u32 = 36;
-        const DIS_SHIFT: u32 = 28;
-        const DIS_DBL_SHIFT: u32 = 20;
+        const EDIT_SHIFT: u32 = 48;
+        const CUT_SHIFT: u32 = 42;
+        const DIS_SHIFT: u32 = 36;
+        const DIS_DBL_SHIFT: u32 = 30;
+        const RARE_SHIFT: u32 = 20;
         const DBL_SHIFT: u32 = 12;
         const SWAP_SHIFT: u32 = 6;
         const INF: u64 = 1u64 << 56;
@@ -376,21 +395,30 @@ impl Readings {
                     || (prev == b'c' && (fuzzy_mask & fuzzy::C_CH) == 0)
                     || (prev == b's' && (fuzzy_mask & fuzzy::S_SH) == 0);
             }
-            if ch == b'g' && j >= 3 && tb[j - 2] == b'n' {
-                if j >= 4 && &tb[j - 4..j - 1] == b"ian" {
-                    return (fuzzy_mask & fuzzy::IAN_IANG) == 0;
-                }
-                if j >= 4 && &tb[j - 4..j - 1] == b"uan" {
-                    return (fuzzy_mask & fuzzy::UAN_UANG) == 0;
-                }
-                if &tb[j - 3..j - 1] == b"an" {
-                    return (fuzzy_mask & fuzzy::AN_ANG) == 0;
-                }
-                if &tb[j - 3..j - 1] == b"en" {
-                    return (fuzzy_mask & fuzzy::EN_ENG) == 0;
-                }
-                if &tb[j - 3..j - 1] == b"in" {
-                    return (fuzzy_mask & fuzzy::IN_ING) == 0;
+            if ch == b'g' {
+                let ng_g = if j >= 3 && tb[j - 2] == b'n' {
+                    Some(j - 1)
+                } else if j >= 4 && tb[j - 2] == b'g' && tb[j - 3] == b'n' {
+                    Some(j - 2)
+                } else {
+                    None
+                };
+                if let Some(g_idx) = ng_g {
+                    if g_idx >= 3 && &tb[g_idx - 3..g_idx] == b"ian" {
+                        return (fuzzy_mask & fuzzy::IAN_IANG) == 0;
+                    }
+                    if g_idx >= 3 && &tb[g_idx - 3..g_idx] == b"uan" {
+                        return (fuzzy_mask & fuzzy::UAN_UANG) == 0;
+                    }
+                    if g_idx >= 2 && &tb[g_idx - 2..g_idx] == b"an" {
+                        return (fuzzy_mask & fuzzy::AN_ANG) == 0;
+                    }
+                    if g_idx >= 2 && &tb[g_idx - 2..g_idx] == b"en" {
+                        return (fuzzy_mask & fuzzy::EN_ENG) == 0;
+                    }
+                    if g_idx >= 2 && &tb[g_idx - 2..g_idx] == b"in" {
+                        return (fuzzy_mask & fuzzy::IN_ING) == 0;
+                    }
                 }
             }
             false
@@ -411,7 +439,7 @@ impl Readings {
 
         for c in text.chars() {
             let mut next = blank();
-            let rd_opt = self.lookup(c).map(<[String]>::to_vec);
+            let rd_opt = self.lookup(c).map(<[(String, f32)]>::to_vec);
             match rd_opt {
                 None => {
                     for j in 0..n {
@@ -423,12 +451,13 @@ impl Readings {
                     excess(&mut next);
                 }
                 Some(rd) => {
-                    for v in Self::variants(&rd, fuzzy_mask) {
+                    for v in Self::variants(c, &rd, fuzzy_mask) {
                         if !allow_disabled_fuzzy && v.disabled_fuzzy > 0 {
                             continue;
                         }
                         let fuzzy_delta = ((v.disabled_fuzzy as u64) << DIS_SHIFT)
                             + ((v.disabled_double_fuzzy as u64) << DIS_DBL_SHIFT)
+                            + (v.rare_reading_q4 << RARE_SHIFT)
                             + ((v.double_fuzzy as u64) << DBL_SHIFT)
                             + (v.enabled_fuzzy as u64);
                         let mut skip = at.clone();
@@ -504,23 +533,23 @@ impl Readings {
                         }
                     }
 
-                    let cut_delta = if block_trailing_ng {
-                        1u64 << CUT_SHIFT
-                    } else {
-                        0
-                    };
-                    for r in &rd {
-                        let rb = r.as_bytes();
-                        for len in 1..rb.len() {
-                            let is_ng_fuzzy_cut =
-                                len + 1 == rb.len() && r.ends_with("ng") && !r.ends_with("ong");
-                            for j in len..=n {
-                                if is_ng_fuzzy_cut && (j < n || block_trailing_ng) {
-                                    continue;
-                                }
-                                if tb[j - len..j] == rb[..len] {
-                                    let v = add_cost(least(&at, j - len), cut_delta);
-                                    next.in_row[j] = next.in_row[j].min(v);
+                    // Only allow `cut_short` prefix matching on incomplete/partial/abbr inputs;
+                    // complete exact full-syllable inputs must never split `fan` -> `fa`+`n`
+                    // (`饭呢`) or match `ni` -> `nian` (`年`) with 0 edits.
+                    if !block_trailing_ng {
+                        for (r, _) in &rd {
+                            let rb = r.as_bytes();
+                            for len in 1..rb.len() {
+                                let is_ng_fuzzy_cut =
+                                    len + 1 == rb.len() && r.ends_with("ng") && !r.ends_with("ong");
+                                for j in len..=n {
+                                    if is_ng_fuzzy_cut && j < n {
+                                        continue;
+                                    }
+                                    if tb[j - len..j] == rb[..len] {
+                                        let v = least(&at, j - len);
+                                        next.in_row[j] = next.in_row[j].min(v);
+                                    }
                                 }
                             }
                         }
@@ -549,11 +578,12 @@ impl Readings {
         MatchResult {
             edits: e as i32,
             swaps: ((best >> SWAP_SHIFT) & 0x3f) as i32,
-            cut_short: ((best >> CUT_SHIFT) & 0xff) as i32,
+            cut_short: ((best >> CUT_SHIFT) & 0x3f) as i32,
             enabled_fuzzy: (best & 0x3f) as i32,
             double_fuzzy: ((best >> DBL_SHIFT) & 0xff) as i32,
-            disabled_fuzzy: ((best >> DIS_SHIFT) & 0xff) as i32,
-            disabled_double_fuzzy: ((best >> DIS_DBL_SHIFT) & 0xff) as i32,
+            disabled_fuzzy: ((best >> DIS_SHIFT) & 0x3f) as i32,
+            disabled_double_fuzzy: ((best >> DIS_DBL_SHIFT) & 0x3f) as i32,
+            rare_reading_penalty: (((best >> RARE_SHIFT) & 0x3ff) as f32) * 0.25,
         }
     }
 
@@ -568,17 +598,18 @@ impl Readings {
             .edits
     }
 
-    fn variants(readings: &[String], fuzzy_mask: u16) -> Vec<Variant> {
+    fn variants(cp: char, readings: &[(String, f32)], fuzzy_mask: u16) -> Vec<Variant> {
         let mut out: Vec<Variant> = Vec::new();
-        let mut add = |s: String, en: i32, dbl: i32, dis: i32, dis_dbl: i32| {
+        let mut add = |s: String, en: i32, dbl: i32, dis: i32, dis_dbl: i32, rare_q4: u64| {
             if s.is_empty() {
                 return;
             }
             if let Some(v) = out.iter_mut().find(|v| v.text == s) {
-                if (dis, dis_dbl, dbl, en)
+                if (dis, dis_dbl, rare_q4, dbl, en)
                     < (
                         v.disabled_fuzzy,
                         v.disabled_double_fuzzy,
+                        v.rare_reading_q4,
                         v.double_fuzzy,
                         v.enabled_fuzzy,
                     )
@@ -587,6 +618,7 @@ impl Readings {
                     v.double_fuzzy = dbl;
                     v.disabled_fuzzy = dis;
                     v.disabled_double_fuzzy = dis_dbl;
+                    v.rare_reading_q4 = rare_q4;
                 }
                 return;
             }
@@ -596,6 +628,7 @@ impl Readings {
                 double_fuzzy: dbl,
                 disabled_fuzzy: dis,
                 disabled_double_fuzzy: dis_dbl,
+                rare_reading_q4: rare_q4,
             });
         };
 
@@ -609,13 +642,20 @@ impl Readings {
             (fuzzy::K_G, "k", "g", false),
         ];
 
-        for r in readings {
+        for &(ref r, pen) in readings {
+            let is_common_particle = (cp == '地' && r == "de") || (cp == '得' && r == "dei");
+            let rare_q4 = if !is_common_particle && pen >= RARE_READING_PENALTY_THRESHOLD {
+                ((pen * 4.0).round() as u64).min(64)
+            } else {
+                0
+            };
             let mut init_vars = vec![Variant {
                 text: r.clone(),
                 enabled_fuzzy: 0,
                 double_fuzzy: 0,
                 disabled_fuzzy: 0,
                 disabled_double_fuzzy: 0,
+                rare_reading_q4: rare_q4,
             }];
             let mut try_swap_prefix =
                 |from: &str, to: &str, enabled: bool, allow_disabled: bool| {
@@ -635,6 +675,7 @@ impl Readings {
                             double_fuzzy: 0,
                             disabled_fuzzy: i32::from(!enabled),
                             disabled_double_fuzzy: 0,
+                            rare_reading_q4: rare_q4,
                         });
                     }
                 };
@@ -651,6 +692,7 @@ impl Readings {
                     iv.double_fuzzy,
                     iv.disabled_fuzzy,
                     iv.disabled_double_fuzzy,
+                    iv.rare_reading_q4,
                 );
                 let mut try_final = |from: &str, to: &str, enabled: bool| {
                     if let Some(stem) = iv.text.strip_suffix(from) {
@@ -662,6 +704,7 @@ impl Readings {
                             i32::from(!any_disabled && swapped_init),
                             i32::from(any_disabled),
                             i32::from(any_disabled && swapped_init),
+                            iv.rare_reading_q4,
                         );
                     }
                 };
@@ -699,12 +742,12 @@ mod tests {
     use super::*;
 
     fn test_readings(entries: &[(&str, &[&str])]) -> Readings {
-        let mut of: HashMap<char, Vec<String>> = HashMap::new();
+        let mut of: HashMap<char, Vec<(String, f32)>> = HashMap::new();
         let mut syllables = BTreeSet::new();
         for &(ch_s, rds) in entries {
             let ch = ch_s.chars().next().unwrap();
-            let list: Vec<String> = rds.iter().map(|&s| s.to_owned()).collect();
-            for s in &list {
+            let list: Vec<(String, f32)> = rds.iter().map(|&s| (s.to_owned(), 0.0)).collect();
+            for (s, _) in &list {
                 syllables.insert(s.clone());
             }
             of.insert(ch, list);
@@ -713,6 +756,7 @@ mod tests {
             of,
             syllables,
             engine: None,
+            dict: None,
             cache: HashMap::new(),
         }
     }

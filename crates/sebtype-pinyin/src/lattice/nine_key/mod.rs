@@ -3,6 +3,8 @@
 mod segment;
 mod sidebar;
 
+pub(super) use segment::is_separable_vo;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::dict::{

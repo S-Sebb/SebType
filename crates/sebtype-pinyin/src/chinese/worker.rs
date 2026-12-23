@@ -16,6 +16,7 @@ use super::types::{
     max_typos_for_len, whole_input, ChineseRankDump, DumpFixCandidate, Item, Job, Shared,
     WorkerConfig, NEXT_WORDS_COUNT,
 };
+use crate::dict::PinyinDict;
 
 pub(super) fn make_own<F: Fn(&str) -> String>(text: &str, traditional: bool, s2t: &F) -> Item {
     Item {
@@ -36,6 +37,7 @@ pub(super) fn make_own<F: Fn(&str) -> String>(text: &str, traditional: bool, s2t
 
 pub(super) fn worker_loop(
     rime: Arc<Mutex<Box<dyn Engine>>>,
+    dict: Option<Arc<PinyinDict>>,
     shared: Arc<Shared>,
     cfg: WorkerConfig,
     ready: Option<Box<dyn Fn() + Send>>,
@@ -71,7 +73,7 @@ pub(super) fn worker_loop(
             .unwrap_or_else(|e| e.into_inner())
             .to_simplified(s)
     };
-    let mut readings = Readings::new(&cfg.readings, Arc::clone(&rime));
+    let mut readings = Readings::new(&cfg.readings, Arc::clone(&rime), dict);
 
     let mut model: Option<ZhLm> = None;
     {
@@ -161,11 +163,31 @@ pub(super) fn worker_loop(
         let has_dump = dump.is_some();
         let mut items: Vec<Item> = if job.input.is_empty() {
             let _trace = TraceSection::new(c"SebType zh next");
-            match model.next_words(&context, NEXT_WORDS_COUNT) {
-                Ok(words) => words
-                    .into_iter()
-                    .map(|w| make_own(&w.text, job.traditional, &s2t))
-                    .collect(),
+            match model.next_words(&context, NEXT_WORDS_COUNT + 4) {
+                Ok(words) => {
+                    let mut out: Vec<Item> = Vec::with_capacity(NEXT_WORDS_COUNT);
+                    for w in words {
+                        let w_chars = w.text.chars().count();
+                        let dup_or_suffix = out.iter().any(|ex| {
+                            let ex_chars = ex.simplified.chars().count();
+                            ex.simplified == w.text
+                                || (w_chars >= 2
+                                    && ex.simplified.len() > w.text.len()
+                                    && ex.simplified.ends_with(&w.text))
+                                || (ex_chars >= 2
+                                    && w.text.len() > ex.simplified.len()
+                                    && w.text.ends_with(&ex.simplified))
+                        });
+                        if dup_or_suffix {
+                            continue;
+                        }
+                        out.push(make_own(&w.text, job.traditional, &s2t));
+                        if out.len() >= NEXT_WORDS_COUNT {
+                            break;
+                        }
+                    }
+                    out
+                }
                 Err(e) => {
                     let _ = writeln!(io::stderr(), "sebtype: {e}");
                     Vec::new()

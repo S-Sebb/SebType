@@ -3,9 +3,9 @@
 mod datetime;
 mod punct;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::mem;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use sebtype_core::{
     keysym, modifier, Candidate, Engine, Field, Key, Keys, Layout, Preedit, RecentContext, Segment,
@@ -1273,7 +1273,34 @@ impl Engine for PinyinEngine {
     }
 }
 
+fn engine_dict_registry() -> &'static Mutex<HashMap<usize, Weak<PinyinDict>>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<usize, Weak<PinyinDict>>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn lookup_engine_dict(engine_ptr: usize) -> Option<Arc<PinyinDict>> {
+    let reg = engine_dict_registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    reg.get(&engine_ptr).and_then(Weak::upgrade)
+}
+
+impl Drop for PinyinEngine {
+    fn drop(&mut self) {
+        let ptr = (self as *const Self) as usize;
+        if let Ok(mut reg) = engine_dict_registry().lock() {
+            reg.remove(&ptr);
+        }
+    }
+}
+
 /// Constructs a boxed [`PinyinEngine`] ready for use as a [`sebtype_core::Engine`].
 pub fn make_pinyin(paths: &PinyinPaths) -> Box<dyn Engine> {
-    Box::new(PinyinEngine::new(paths))
+    let boxed = Box::new(PinyinEngine::new(paths));
+    let ptr = (&*boxed as *const PinyinEngine) as usize;
+    engine_dict_registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(ptr, Arc::downgrade(&boxed.dict));
+    boxed
 }

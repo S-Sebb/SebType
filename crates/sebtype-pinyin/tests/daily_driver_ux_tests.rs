@@ -1,0 +1,718 @@
+// Regression tests for the Chinese Daily-Driver UX Polish Pass covering
+// C1, C2, C3, QWERTY C4, H1, H2, H3, H4, H5, M1, M2, M3, M4, M5, and M6.
+// Apache-2.0, SebType.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use sebtype_core::{fuzzy, Engine, Key, KeyRect, Layout, Settings};
+use sebtype_pinyin::{make_pinyin, with_chinese_model, ChineseModelPaths, PinyinPaths};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let id = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "sebtype_zh_ux_{}_{}_{}",
+            tag,
+            std::process::id(),
+            id
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Self { path: dir }
+    }
+
+    fn str(&self) -> String {
+        self.path.to_string_lossy().into_owned()
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn repo_file(rel: &str) -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(rel)
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn zh_dict() -> String {
+    if let Ok(p) = std::env::var("SEBTYPE_TEST_ZH_DICT") {
+        if !p.is_empty() {
+            return p;
+        }
+    }
+    repo_file("data/chinese/zh.dict")
+}
+
+fn zh_model() -> String {
+    if let Ok(p) = std::env::var("SEBTYPE_TEST_ZH_MODEL") {
+        if !p.is_empty() {
+            return p;
+        }
+    }
+    repo_file("engines/sebtype-lm/chinese.sblm")
+}
+
+fn make_qwerty_layout() -> Layout {
+    const ROWS: [&[u8]; 3] = [b"qwertyuiop", b"asdfghjkl", b"zxcvbnm"];
+    const INDENT: [i32; 3] = [0, 54, 162];
+    const W: i32 = 108;
+    const H: i32 = 160;
+    let mut keys = Vec::new();
+    for (r, row) in ROWS.iter().enumerate() {
+        for (i, &b) in row.iter().enumerate() {
+            keys.push(KeyRect {
+                code: b as u32,
+                x: INDENT[r] + (i as i32) * W,
+                y: (r as i32) * H,
+                width: W,
+                height: H,
+            });
+        }
+    }
+    Layout {
+        width: 1080,
+        height: 480,
+        keys,
+    }
+}
+
+fn key_center(layout: &Layout, ch: u8) -> (i32, i32) {
+    let kr = layout
+        .keys
+        .iter()
+        .find(|k| k.code == ch as u32)
+        .expect("missing key in layout");
+    (kr.x + kr.width / 2, kr.y + kr.height / 2)
+}
+
+fn press_at(eng: &mut dyn Engine, ch: u8, x: i32, y: i32) {
+    let mut k = Key::press(ch as u32, 0);
+    k.x = x;
+    k.y = y;
+    eng.key(&k);
+}
+
+fn make_engine(tag: &str, touch: bool, emoji: bool, fuzzy_mask: u16) -> (Box<dyn Engine>, TempDir) {
+    let tmp = TempDir::new(tag);
+    let mut base = make_pinyin(&PinyinPaths {
+        dict_file: zh_dict(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: tmp.str(),
+        touch,
+    });
+    assert!(base.available());
+    let s = Settings {
+        page_size: 6,
+        emoji: Some(emoji),
+        fuzzy_pinyin: fuzzy_mask,
+        ..Settings::default()
+    };
+    base.apply_settings(&s, true);
+
+    let zh_paths = ChineseModelPaths {
+        model: zh_model(),
+        threads: 1,
+        synchronous: true,
+        next_words: touch,
+        ..Default::default()
+    };
+    let mut eng = with_chinese_model(base, zh_paths, None);
+    if touch {
+        eng.set_layout(&make_qwerty_layout());
+    }
+    (eng, tmp)
+}
+
+fn query(eng: &mut dyn Engine, input: &str, max: i32) -> Vec<String> {
+    eng.clear();
+    eng.set_context("", "", false);
+    for b in input.bytes() {
+        let _ = eng.key(&Key::press(b as u32, 0));
+    }
+    eng.candidates(max).into_iter().map(|c| c.text).collect()
+}
+
+fn is_emoji_text(s: &str) -> bool {
+    !s.is_empty() && !s.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)) && !s.is_ascii()
+}
+
+#[test]
+fn c1_no_extra_char_abbr_hallucinations_on_exact_sentences() {
+    let (mut touch, _t1) = make_engine("c1_touch", true, false, 0);
+    let (mut pc, _t2) = make_engine("c1_pc", false, false, 0);
+
+    for (label, eng) in [("touch", touch.as_mut()), ("pc", pc.as_mut())] {
+        let ceshi = query(eng, "ceshiwozaidazine", 6);
+        assert_eq!(ceshi[0], "测试我在打字呢", "{label}: {ceshi:?}");
+        for bad in ["测试我在大字女儿", "测试我在大字哪儿", "测试我在打字女儿"]
+        {
+            assert!(
+                !ceshi.iter().any(|c| c == bad),
+                "{label} C1 leak {bad}: {ceshi:?}"
+            );
+        }
+
+        let shouji = query(eng, "gangcaishoujikale", 6);
+        assert_eq!(shouji[0], "刚才手机卡了", "{label}: {shouji:?}");
+        assert!(
+            !shouji.iter().any(|c| c == "刚才手机可爱了"),
+            "{label} C1 leak 可爱: {shouji:?}"
+        );
+
+        let chifa = query(eng, "woxiangchifa", 6);
+        assert!(
+            !chifa.iter().any(|c| c == "我想吃方案" || c == "我想吃法案"),
+            "{label} C1 leak 方案/法案: {chifa:?}"
+        );
+
+        let tianqi_he = query(eng, "jintiantianqihe", 6);
+        for bad in ["今天天气花儿", "今天天气活儿", "今天天气孩儿"] {
+            assert!(
+                !tianqi_he.iter().any(|c| c == bad),
+                "{label} C1 leak {bad}: {tianqi_he:?}"
+            );
+        }
+
+        let tianqi_ha = query(eng, "jintiantianqihenha", 6);
+        for bad in ["今天天气很黑暗", "今天天气很海岸", "今天天气很胡安"] {
+            assert!(
+                !tianqi_ha.iter().any(|c| c == bad),
+                "{label} C1 leak {bad}: {tianqi_ha:?}"
+            );
+        }
+
+        let buha = query(eng, "buha", 6);
+        assert!(
+            !buha.iter().any(|c| c == "不黑暗"),
+            "{label} C1 leak 不黑暗: {buha:?}"
+        );
+    }
+}
+
+#[test]
+fn c2_m5_m6_no_progressive_erhua_or_fuzzy_abbr_clutter() {
+    let (mut touch, _t1) = make_engine("c2_m5", true, false, 0);
+
+    for inp in ["woxiangc", "woxiangch", "woxiangchif"] {
+        let p1 = query(&mut *touch, inp, 6);
+        for bad in ["玩偶", "围殴", "王鸥", "薇欧"] {
+            assert!(
+                !p1.iter().any(|c| c == bad),
+                "C2 abbr leak {bad} on {inp}: {p1:?}"
+            );
+        }
+    }
+
+    for inp in ["ceshiw", "ceshiwoz", "ceshiwozaid", "ceshiwozaidaz"] {
+        let p1 = query(&mut *touch, inp, 6);
+        for bad in ["尺蛾属", "蔡鄂生", "陈恩硕", "齿鳄属"] {
+            assert!(
+                !p1.iter().any(|c| c == bad),
+                "C2 abbr leak {bad} on {inp}: {p1:?}"
+            );
+        }
+    }
+
+    // M5: `yidianr` must not dump unaligned `yi di` words (`异地`/`一滴`/`伊迪`) before `以`/`一`.
+    let yd = query(&mut *touch, "yidianr", 32);
+    assert_eq!(yd[0], "一点儿", "{yd:?}");
+    for bad in ["异地", "一滴", "伊迪", "易地"] {
+        assert!(
+            !yd.iter().any(|c| c == bad),
+            "M5 unaligned prefix leak {bad} on yidianr: {yd:?}"
+        );
+    }
+
+    // M6: Fuzzy ON `senme`/`penyou` must not leak abbr prefixes (`生名额`/`事儿`/`数额`/`十二`/`平儿`).
+    let (mut fuzzy_eng, _t2) = make_engine("m6_fuzzy", true, true, fuzzy::ALL);
+    let senme = query(&mut *fuzzy_eng, "senme", 6);
+    assert_eq!(senme[0], "什么", "{senme:?}");
+    for bad in ["生名额", "事儿", "数额", "十二"] {
+        assert!(
+            !senme.iter().any(|c| c == bad),
+            "M6 fuzzy abbr leak {bad} on senme: {senme:?}"
+        );
+    }
+    let penyou = query(&mut *fuzzy_eng, "penyou", 6);
+    assert_eq!(penyou[0], "朋友", "{penyou:?}");
+    assert!(
+        !penyou.iter().any(|c| c == "平儿"),
+        "M6 fuzzy abbr leak 平儿 on penyou: {penyou:?}"
+    );
+}
+
+#[test]
+fn c3_pc_mode_no_speculative_hallucinations_and_preserves_typos() {
+    let (mut pc, _t) = make_engine("c3_pc", false, false, 0);
+
+    let chifan = query(&mut *pc, "woxiangchifan", 6);
+    assert_eq!(chifan[0], "我想吃饭", "{chifan:?}");
+    assert!(
+        !chifan.iter().any(|c| c == "我想吃饭呢"),
+        "C3 extra-char leak on PC woxiangchifan: {chifan:?}"
+    );
+
+    let tianqi = query(&mut *pc, "jintiantianqihenhao", 6);
+    assert_eq!(tianqi[0], "今天天气很好", "{tianqi:?}");
+    for bad in ["今天天气很好啊", "今天天气真好"] {
+        assert!(
+            !tianqi.iter().any(|c| c == bad),
+            "C3 leak {bad} on PC jintiantianqihenhao: {tianqi:?}"
+        );
+    }
+
+    let cases: &[(&str, &str, &[&str])] = &[
+        ("pingan", "平安", &["平凡"]),
+        ("yinggai", "应该", &["因该", "因改"]),
+        ("tuijian", "推荐", &["体检"]),
+        ("fangan", "方案", &["方言"]),
+        ("lianai", "恋爱", &["连载"]),
+        ("nihao", "你好", &["您好", "你还"]),
+    ];
+    for &(inp, expect0, banned) in cases {
+        let p1 = query(&mut *pc, inp, 6);
+        assert_eq!(p1[0], expect0, "PC {inp}: {p1:?}");
+        for &bad in banned {
+            assert!(
+                !p1.iter().any(|c| c == bad),
+                "C3 speculative misread {bad} on PC {inp}: {p1:?}"
+            );
+        }
+    }
+
+    // Genuine PC typo recovery must still work when exact parse is missing or obscure.
+    let jinyian = query(&mut *pc, "jinyian", 6);
+    assert_eq!(jinyian[0], "今天", "PC typo jinyian: {jinyian:?}");
+    let xianzia = query(&mut *pc, "xianzia", 6);
+    assert_eq!(xianzia[0], "现在", "PC typo xianzia: {xianzia:?}");
+}
+
+#[test]
+fn qwerty_c4_ge_split_uses_separable_vo_allowlist() {
+    let (mut touch, _t1) = make_engine("qwerty_c4_touch", true, false, 0);
+    let (mut pc, _t2) = make_engine("qwerty_c4_pc", false, false, 0);
+
+    for (label, eng) in [("touch", touch.as_mut()), ("pc", pc.as_mut())] {
+        let xigean = query(eng, "xigean", 12);
+        for bad in ["西个岸", "西个安", "醯个胺", "锡个安", "希个安"] {
+            assert!(
+                !xigean.iter().any(|c| c == bad),
+                "{label} QWERTY C4 nonsense ge-split {bad} on xigean: {xigean:?}"
+            );
+        }
+
+        let valid_vo = [
+            ("xigezao", "洗个澡"),
+            ("shuigejiao", "睡个觉"),
+            ("chigefan", "吃个饭"),
+            ("xigeshou", "洗个手"),
+            ("daogeshui", "倒个水"),
+            ("suogemen", "锁个门"),
+            ("hegeying", "合个影"),
+            ("dinggezuo", "订个座"),
+        ];
+        for (inp, want) in valid_vo {
+            let p1 = query(eng, inp, 6);
+            assert!(
+                p1.iter().any(|c| c == want),
+                "{label} expected valid VO ge-split {want} for {inp}, got {p1:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn h1_clean_unaligned_single_char_prefixes_and_unsplit_deep_first_syl() {
+    let (mut touch, _t1) = make_engine("h1_touch", true, false, 0);
+    let (mut pc, _t2) = make_engine("h1_pc", false, false, 0);
+
+    for (label, eng) in [("touch", touch.as_mut()), ("pc", pc.as_mut())] {
+        let zenme = query(eng, "zenmehuishi", 12);
+        assert_eq!(zenme[0], "怎么回事", "{label}: {zenme:?}");
+        for bad in ["则", "责", "泽", "择"] {
+            assert!(
+                !zenme.iter().take(6).any(|c| c == bad),
+                "{label} H1 ze-char {bad} on Page 1 of zenmehuishi: {zenme:?}"
+            );
+        }
+
+        let jiang = query(eng, "jiangdaoli", 64);
+        assert_eq!(jiang[0], "讲道理", "{label}: {jiang:?}");
+        for bad in ["间", "见", "家", "加", "及", "即", "机", "给"] {
+            assert!(
+                !jiang.iter().any(|c| c == bad),
+                "{label} H1 unaligned {bad} inside jiangdaoli: {jiang:?}"
+            );
+        }
+
+        let shui = query(eng, "shui", 48);
+        for bad in ["属", "书", "数", "术", "树"] {
+            assert!(
+                !shui.iter().any(|c| c == bad),
+                "{label} H1 unaligned shu-char {bad} inside shui: {shui:?}"
+            );
+        }
+
+        // Vowel-boundary surnames (`许`/`徐` on `xuanlan`/`xuanran`, `李` on `lianjie`) must
+        // remain available after `deep_first_syl` so names can be typed char-by-char.
+        for inp in ["xuanlan", "xuanran"] {
+            let list = query(eng, inp, 80);
+            for surname in ["许", "徐"] {
+                assert!(
+                    list.iter().any(|c| c == surname),
+                    "{label} H1 missing vowel-boundary surname {surname} on {inp}: {list:?}"
+                );
+            }
+        }
+        let lianjie = query(eng, "lianjie", 80);
+        assert!(
+            lianjie.iter().any(|c| c == "李"),
+            "{label} H1 missing vowel-boundary surname 李 on lianjie: {lianjie:?}"
+        );
+    }
+
+    // PC `jiaoan`: common `jiao` chars (`校`, `嚼`) must NOT be split behind `jia`/`ji` chars.
+    let jiaoan = query(&mut *pc, "jiaoan", 80);
+    let xiao_pos = jiaoan.iter().position(|c| c == "校").expect("校 in jiaoan");
+    let jiao_pos = jiaoan.iter().position(|c| c == "嚼").expect("嚼 in jiaoan");
+    for fallback in ["家", "及"] {
+        if let Some(fb_pos) = jiaoan.iter().position(|c| c == fallback) {
+            assert!(
+                xiao_pos < fb_pos && jiao_pos < fb_pos,
+                "PC H1 {fallback} ({fb_pos}) split 校 ({xiao_pos}) / 嚼 ({jiao_pos}): {jiaoan:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn h2_emoji_placement_single_syl_and_multichar() {
+    let (mut touch, _t) = make_engine("h2_emoji", true, true, 0);
+
+    // Single-syllable inputs: at most 1 emoji on Page 1, placed at slot #6 (index 5), never
+    // evicting common homophones in slots #1..#5.
+    let single_cases: &[(&str, &[&str])] = &[
+        ("xia", &["下", "夏"]),
+        ("jia", &["家", "加", "甲", "架", "假"]),
+        ("si", &["四", "死", "斯", "司", "思"]),
+        ("xi", &["西", "系", "习", "希", "喜"]),
+        ("shi", &["是", "时", "使", "十", "事"]),
+    ];
+    for &(inp, must_on_p1) in single_cases {
+        let p1 = query(&mut *touch, inp, 6);
+        let emo_indices: Vec<usize> = p1
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| is_emoji_text(c))
+            .map(|(i, _)| i)
+            .collect();
+        assert!(
+            emo_indices.len() <= 1,
+            "H2 >1 emoji on Page 1 of {inp}: {p1:?}"
+        );
+        if let Some(&idx) = emo_indices.first() {
+            assert_eq!(
+                idx, 5,
+                "H2 single-syl emoji should be at slot #6 for {inp}: {p1:?}"
+            );
+        }
+        for &ch in must_on_p1 {
+            assert!(
+                p1.iter().any(|c| c == ch),
+                "H2 common char {ch} evicted from Page 1 of {inp}: {p1:?}"
+            );
+        }
+    }
+
+    // Multi-char words: at most 1 primary emoji, never splitting 1-char prefixes or emitting
+    // redundant ZWJ gender variants.
+    for inp in ["xihuan", "haode", "lianai", "buhaoyisi", "keyi"] {
+        let list = query(&mut *touch, inp, 12);
+        let emo_positions: Vec<(usize, &String)> = list
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| is_emoji_text(c))
+            .collect();
+        assert!(
+            emo_positions.len() <= 1,
+            "H2 >1 emoji on multi-char {inp}: {list:?}"
+        );
+        for &zwj in &["🙇‍♂️", "🙇‍♀️", "👩‍❤️‍👨", "👨‍❤️‍👨", "🙆‍♂️", "🙆‍♀️"]
+        {
+            assert!(
+                !list.iter().any(|c| c == zwj),
+                "H2 redundant ZWJ variant {zwj} on {inp}: {list:?}"
+            );
+        }
+        if let Some(&(emo_idx, _)) = emo_positions.first() {
+            let had_single_han_before = list[..emo_idx]
+                .iter()
+                .any(|c| c.chars().count() == 1 && !is_emoji_text(c));
+            assert!(
+                !had_single_han_before,
+                "H2 emoji split 1-char prefix group on {inp}: {list:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn h3_polyphone_reading_penalties_and_shui_fix_guard() {
+    let (mut touch, _t1) = make_engine("h3_poly_touch", true, false, 0);
+    let (mut pc, _t2) = make_engine("h3_poly_pc", false, false, 0);
+
+    // `shui`: archaic `说` (`shuì`) must rank behind `谁`, `睡`, `税` on BOTH Touch and PC,
+    // while real multi-char compounds (`弄堂`, `游说`) and legitimate 0-edit fixes (`zher` ->
+    // `这儿`, `senme` fuzzy OFF -> `什么`) stay intact.
+    for (label, eng) in [("touch", touch.as_mut()), ("pc", pc.as_mut())] {
+        let shui = query(eng, "shui", 10);
+        assert_eq!(shui[0], "水", "{label}: {shui:?}");
+        let shuo_pos = shui.iter().position(|c| c == "说");
+        for common in ["谁", "睡", "税"] {
+            let pos = shui.iter().position(|c| c == common).expect(common);
+            assert!(
+                shuo_pos.is_none_or(|sp| pos < sp),
+                "{label} H3 说 ranked ahead of {common} on shui: {shui:?}"
+            );
+        }
+
+        let longtang = query(eng, "longtang", 6);
+        assert_eq!(longtang[0], "弄堂", "{label}: {longtang:?}");
+        let youshui = query(eng, "youshui", 6);
+        assert_eq!(youshui[0], "游说", "{label}: {youshui:?}");
+
+        let zher = query(eng, "zher", 6);
+        assert_eq!(zher[0], "这儿", "{label} zher: {zher:?}");
+
+        let senme = query(eng, "senme", 6);
+        let shenme_pos = senme.iter().position(|c| c == "什么");
+        let zenme_pos = senme.iter().position(|c| c == "怎么");
+        assert!(
+            shenme_pos.is_some_and(|sp| zenme_pos.is_none_or(|zp| sp < zp)),
+            "{label} senme (fuzzy OFF) should prefer 什么 over 怎么: {senme:?}"
+        );
+    }
+
+    // `woxianzaimeilong` with border tap on the `k`-side edge of `l` must rank `我现在没空` #1
+    // instead of letting rare dialect `弄=lòng` (`我现在没弄`) crush it.
+    let layout = make_qwerty_layout();
+    touch.clear();
+    touch.set_context("", "", false);
+    let inp = "woxianzaimeilong";
+    let (lx, ly) = key_center(&layout, b'l');
+    let (kx, _) = key_center(&layout, b'k');
+    let border_x = lx - (lx - kx) * 42 / 100;
+    for (idx, b) in inp.bytes().enumerate() {
+        if idx == 12 && b == b'l' {
+            press_at(&mut *touch, b, border_x, ly);
+        } else {
+            let (cx, cy) = key_center(&layout, b);
+            press_at(&mut *touch, b, cx, cy);
+        }
+    }
+    let meilong: Vec<String> = touch.candidates(12).into_iter().map(|c| c.text).collect();
+    assert_eq!(
+        meilong[0], "我现在没空",
+        "H3 border tap woxianzaimeilong should rank 我现在没空 #1, got {meilong:?}"
+    );
+}
+
+#[test]
+fn h4_single_syllable_browsing_clean_no_cut_short_or_gei_abbrs() {
+    let (mut touch, _t) = make_engine("h4_single", true, false, 0);
+
+    let gei = query(&mut *touch, "gei", 12);
+    assert_eq!(gei[0], "给", "{gei:?}");
+    for bad in ["孤儿", "高额", "高二", "感恩", "嘿", "黑"] {
+        assert!(
+            !gei.iter().any(|c| c == bad),
+            "H4 leak {bad} on gei: {gei:?}"
+        );
+    }
+
+    // Single syllables must not inject `cut_short` wrong-syllable LM guesses.
+    let cut_short_cases: &[(&str, &[&str])] = &[
+        ("ni", &["年"]),
+        ("ji", &["就"]),
+        ("yu", &["月", "元"]),
+        ("de", &["等"]),
+        ("zhe", &["真"]),
+        ("le", &["类"]),
+    ];
+    for &(syl, banned) in cut_short_cases {
+        let list = query(&mut *touch, syl, 20);
+        for &bad in banned {
+            assert!(
+                !list.iter().any(|c| c == bad),
+                "H4 cut_short leak {bad} on {syl}: {list:?}"
+            );
+        }
+    }
+
+    // `jiang`: common exact 1-char homophones (`将..蒋 疆 酱`) grouped before 2-char `监管`/`建国`.
+    let jiang = query(&mut *touch, "jiang", 24);
+    let jiang_2char = jiang
+        .iter()
+        .position(|c| c == "监管" || c == "建国")
+        .unwrap_or(usize::MAX);
+    for ch in ["将", "奖", "讲", "江", "姜", "降", "蒋", "疆", "酱"] {
+        let pos = jiang.iter().position(|c| c == ch).expect(ch);
+        assert!(
+            pos < jiang_2char,
+            "H4 1-char {ch} (pos {pos}) behind PartialLast ({jiang_2char}) on jiang: {jiang:?}"
+        );
+    }
+
+    // `xian`: keeps genuine exact 2-syl `西安`, while common 1-char homophones precede `侠女`/`夏娜`.
+    let xian = query(&mut *touch, "xian", 32);
+    assert!(xian.iter().take(12).any(|c| c == "西安"), "{xian:?}");
+    let xian_partial = xian
+        .iter()
+        .position(|c| c == "侠女" || c == "夏娜")
+        .unwrap_or(usize::MAX);
+    for ch in ["先", "现", "线", "县", "显", "限", "鲜", "仙", "贤", "陷"] {
+        let pos = xian.iter().position(|c| c == ch).expect(ch);
+        assert!(
+            pos < xian_partial,
+            "H4 1-char {ch} (pos {pos}) behind PartialLast ({xian_partial}) on xian: {xian:?}"
+        );
+    }
+}
+
+#[test]
+fn h5_candidates_max_strictly_honored() {
+    let (mut touch, _t) = make_engine("h5_max", true, true, 0);
+    for inp in ["jiangdaoli", "nihao", "ceshiwozaidazine", "yidianr"] {
+        touch.clear();
+        for b in inp.bytes() {
+            let _ = touch.key(&Key::press(b as u32, 0));
+        }
+        assert!(
+            touch.candidates(0).is_empty(),
+            "H5 candidates(0) should be empty on {inp}"
+        );
+        assert!(
+            touch.candidates(-1).is_empty(),
+            "H5 candidates(-1) should be empty on {inp}"
+        );
+        let p1 = touch.candidates(6);
+        assert!(p1.len() <= 6, "H5 candidates(6) exceeded 6 on {inp}");
+        assert!(
+            touch.candidates(128).len() <= 128,
+            "H5 candidates(128) exceeded 128 on {inp}"
+        );
+        let expected = p1[0].text.clone();
+        touch.select_at(0);
+        let committed = touch.take_commit();
+        assert_eq!(committed, expected, "H5 pick(0) on {inp}");
+    }
+}
+
+#[test]
+fn m1_m2_m3_m4_clause_blowout_prefixes_typo_mashups_and_next_words() {
+    let (mut touch, _t1) = make_engine("m1_m4_touch", true, false, 0);
+    let (mut pc, _t2) = make_engine("m1_m4_pc", false, false, 0);
+
+    // M1: Blowout clauses (`womengyiqiquba`, `shengme`, `shengmeshihou`) recover cleanly even
+    // with Fuzzy OFF on BOTH Touch and PC, while short fuzzy-off words remain protected.
+    for (label, eng) in [("touch", touch.as_mut()), ("pc", pc.as_mut())] {
+        let womeng = query(eng, "womengyiqiquba", 6);
+        assert_eq!(womeng[0], "我们一起去吧", "{label} M1: {womeng:?}");
+        let shengme = query(eng, "shengme", 6);
+        assert_eq!(shengme[0], "什么", "{label} shengme: {shengme:?}");
+        let shengmeshihou = query(eng, "shengmeshihou", 6);
+        assert_eq!(
+            shengmeshihou[0], "什么时候",
+            "{label} shengmeshihou: {shengmeshihou:?}"
+        );
+        for &(inp, banned) in &[("zidao", "知道"), ("cifan", "吃饭"), ("mintian", "明天")] {
+            let p1 = query(eng, inp, 6);
+            assert_ne!(
+                p1[0], banned,
+                "{label} M1 short fuzzy-off word {inp} must stay protected: {p1:?}"
+            );
+        }
+    }
+
+    // M2: Obscure 2-char prefixes cutting `out[0]`'s second word in half stay off Page 1, while
+    // high-frequency common 2-char prefixes (`tiantianqihenhao` -> `天天`) stay available.
+    let meikong = query(&mut *touch, "woxianzaimeikong", 6);
+    assert_eq!(meikong[0], "我现在没空", "{meikong:?}");
+    assert!(
+        !meikong.iter().any(|c| c == "涡线"),
+        "M2 涡线 on woxianzaimeikong: {meikong:?}"
+    );
+    let fule = query(&mut *touch, "wozhendefule", 6);
+    assert_eq!(fule[0], "我真的服了", "{fule:?}");
+    assert!(
+        !fule.iter().any(|c| c == "窝镇" || c == "沃镇"),
+        "M2 窝镇/沃镇 on wozhendefule: {fule:?}"
+    );
+    let nidao = query(&mut *touch, "nidaojialema", 6);
+    assert_eq!(nidao[0], "你到家了吗", "{nidao:?}");
+    for bad in ["尼岛", "逆道", "泥刀"] {
+        assert!(
+            !nidao.iter().any(|c| c == bad),
+            "M2 {bad} on nidaojialema: {nidao:?}"
+        );
+    }
+    let tiantian = query(&mut *touch, "tiantianqihenhao", 12);
+    assert!(
+        tiantian.iter().any(|c| c == "天天"),
+        "M2 high-freq prefix 天天 missing on tiantianqihenhao: {tiantian:?}"
+    );
+
+    // M3: High-confidence typo corrections suppress Pass-1 abbr Frankenstein mashups off Page 1.
+    let meikomg = query(&mut *touch, "woxianzaimeikomg", 6);
+    assert_eq!(meikomg[0], "我现在没空", "{meikomg:?}");
+    for bad in ["我现在没可欧米伽", "我现在没可欧买尬"] {
+        assert!(
+            !meikomg.iter().any(|c| c == bad),
+            "M3 Frankenstein {bad} on woxianzaimeikomg: {meikomg:?}"
+        );
+    }
+    let yijimg = query(&mut *touch, "woyijimgchufale", 6);
+    for bad in ["我以及曼谷出发了", "我以及美国出发了"] {
+        assert!(
+            !yijimg.iter().any(|c| c == bad),
+            "M3 Frankenstein {bad} on woyijimgchufale: {yijimg:?}"
+        );
+    }
+    let ksn = query(&mut *touch, "bangwoksnyixia", 6);
+    assert!(
+        !ksn.iter().any(|c| c == "帮我库什纳一下"),
+        "M3 Frankenstein 帮我库什纳一下 on bangwoksnyixia: {ksn:?}"
+    );
+    let slr = query(&mut *touch, "zhenshitaigangslr", 6);
+    for bad in ["真是太刚孙立人", "真是太刚十六日", "真是太刚胜利日"] {
+        assert!(
+            !slr.iter().any(|c| c == bad),
+            "M3 Frankenstein {bad} on zhenshitaigangslr: {slr:?}"
+        );
+    }
+
+    // M4: Next-word prediction returns 6 items and deduplicates sub-suffix overlaps (`一把汗`/`把汗`).
+    touch.clear();
+    touch.set_context("测试我在打字捏", "", false);
+    let next_nie: Vec<String> = touch.candidates(6).into_iter().map(|c| c.text).collect();
+    assert_eq!(next_nie.len(), 6, "M4 expected 6 next words: {next_nie:?}");
+    assert!(
+        !(next_nie.iter().any(|c| c == "一把汗") && next_nie.iter().any(|c| c == "把汗")),
+        "M4 duplicate sub-suffix 一把汗/把汗: {next_nie:?}"
+    );
+}

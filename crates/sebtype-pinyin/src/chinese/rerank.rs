@@ -21,7 +21,8 @@ use super::types::{
     EDIT_COND_PER_CHAR, EDIT_EXACT_PLAIN_PER_CHAR, EDIT_WEAK_PLAIN_GAIN, EXTRA_TAIL_MAX_RANK,
     FIX_FLOOR, LEARNED_FIX_BOOST, LM_DOUBLE_FUZZY_CLAUSE_EXTRA, LM_EDIT_PENALTY,
     LM_FUZZY_CLAUSE_PENALTY, LM_FUZZY_PENALTY, OBSCURE_EXACT_COND, OBSCURE_EXACT_PLAIN_PER_CHAR,
-    OWN_PLAIN_WEIGHT, OWN_RANK, PLAIN_TOP, PLAIN_WEIGHT, RANK_WEIGHT, REAL_WORD_GEN_PLAIN_MARGIN,
+    OWN_PLAIN_WEIGHT, OWN_RANK, PLAIN_TOP, PLAIN_WEIGHT, RANK_WEIGHT,
+    RARE_READING_PENALTY_THRESHOLD, RARE_READING_PENALTY_WEIGHT, REAL_WORD_GEN_PLAIN_MARGIN,
     REAL_WORD_GEN_PLAIN_PER_CHAR, SENTENCE_CLONE_COND_MARGIN, SENTENCE_CLONE_LM_MARGIN,
     SENTENCE_CLONE_PLAIN_MARGIN, SENTENCE_CLONE_PLAIN_PER_CHAR,
     SENTENCE_CLONE_SECONDARY_COND_MARGIN, SENTENCE_CLONE_SECONDARY_PLAIN_PER_CHAR, SESSION_BOOST,
@@ -50,6 +51,11 @@ impl ScoredItem {
     #[inline]
     fn is_own_gen(&self) -> bool {
         self.item.rime.is_none() && !self.is_fix
+    }
+
+    #[inline]
+    fn is_exempt_multi_word(&self) -> bool {
+        self.is_real_word && self.item.simplified.chars().count() >= 2
     }
 
     #[inline]
@@ -457,7 +463,13 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
                 });
             }
         }
-        if fix_match.edits <= max_typos {
+        // Drop 0-edit lattice fixes that rely on a heavily penalized rare reading (e.g. archaic
+        // `说=shuì` on `shui`), while preserving legitimate 0-edit fixes like `zher` -> `这儿`
+        // and `senme` -> `什么`.
+        let is_rare_zero_edit_fix = fix_match.edits == 0
+            && fix_match.cut_short == 0
+            && fix_match.rare_reading_penalty >= RARE_READING_PENALTY_THRESHOLD;
+        if fix_match.edits <= max_typos && !is_rare_zero_edit_fix {
             let dup_rime_idx = texts[..rime_count].iter().position(|t| *t == fix_simp);
             let text_idx = if dup_rime_idx.is_none() {
                 let idx = texts.len();
@@ -531,7 +543,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
     };
     let fix_penalty = RANK_WEIGHT * OWN_RANK.ln_1p();
 
-    let mismatch_penalty = |m: &MatchResult| -> f32 {
+    let mismatch_penalty = |m: &MatchResult, is_real_word: bool| -> f32 {
         let mut p = 0.0f32;
         if guard_misread {
             p += LM_FUZZY_PENALTY * (m.enabled_fuzzy as f32);
@@ -543,6 +555,9 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         }
         if all_full_syls && (m.edits + m.cut_short) > 0 {
             p += LM_EDIT_PENALTY * ((m.edits + m.cut_short) as f32);
+        }
+        if !is_real_word && m.rare_reading_penalty >= RARE_READING_PENALTY_THRESHOLD {
+            p += RARE_READING_PENALTY_WEIGHT * m.rare_reading_penalty;
         }
         p
     };
@@ -569,7 +584,9 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             max_typos,
         );
         let c = raw_score[i];
-        let mut sc = c - rank_weight * (eff_rank as f32).ln_1p() - mismatch_penalty(&m);
+        let exempt_rare = real_word && texts[i].chars().count() >= 2;
+        let mut sc =
+            c - rank_weight * (eff_rank as f32).ln_1p() - mismatch_penalty(&m, exempt_rare);
         if job.has_whole_word && !real_word {
             sc -= SYNTHETIC_SENTENCE_PENALTY;
         }
@@ -628,7 +645,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
                 && pf.matched.disabled_fuzzy == 0;
             let mut it = make_own(&pf.simp, job.traditional, s2t);
             it.misread = misread;
-            let mut fix_sc = c - fix_penalty - mismatch_penalty(&pf.matched);
+            let mut fix_sc = c - fix_penalty - mismatch_penalty(&pf.matched, false);
             if learned_fix {
                 fix_sc += LEARNED_FIX_BOOST;
             }
@@ -671,7 +688,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             pool.push(ScoredItem {
                 item: make_own(&simp, job.traditional, s2t),
                 cond: c,
-                score: c + SESSION_BOOST * sw - mismatch_penalty(&m),
+                score: c + SESSION_BOOST * sw - mismatch_penalty(&m, false),
                 is_real_word: false,
                 is_fix: false,
                 is_fix_sentence: false,
@@ -792,7 +809,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         }
         let mut it = make_own(&g.text, job.traditional, s2t);
         it.misread = misread;
-        let mut sc = g.log_prob - gen_own_penalty - mismatch_penalty(&m);
+        let mut sc = g.log_prob - gen_own_penalty - mismatch_penalty(&m, false);
         if job.has_whole_word && all_full_syls && m.edits == 0 && m.cut_short == 0 {
             sc -= SYNTHETIC_SENTENCE_PENALTY;
         }
@@ -1118,7 +1135,13 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         && clean_count > 0
         && !order.is_empty()
     {
-        demote_disabled_fuzzy(&mut pool, &mut order, &mut clean_count, job.syllables.len());
+        demote_disabled_fuzzy(
+            &mut pool,
+            &mut order,
+            &mut clean_count,
+            job.syllables.len(),
+            job.has_whole_word,
+        );
     }
 
     // Cap visible typo fixes to at most 1 best surviving fix and enforce `FIX_FLOOR` / `page_end`
@@ -1138,14 +1161,36 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         defer_dominated_clones(&mut pool, &order);
     }
 
+    let top_is_strong_exact = order.first().is_some_and(|&top| {
+        let s = &pool[top];
+        !s.item.misread
+            && s.matched.is_exact_or_enabled_fuzzy()
+            && (s.is_exempt_multi_word()
+                || s.matched.rare_reading_penalty < RARE_READING_PENALTY_THRESHOLD)
+            && (s.cond >= -2.5 || (job.word && s.cond >= -4.0))
+    });
+    let drop_pc_speculative_misread = !cfg.next_words
+        && canon_syls.is_empty()
+        && all_full_syls
+        && clean_count > 0
+        && top_is_strong_exact;
+    let drop_single_syl_misread = spell_syls.len() == 1 && all_full_syls && clean_count > 0;
+
     let mut out: Vec<Item> = Vec::with_capacity(order.len());
     for (pos, &i) in order.iter().enumerate() {
         if pool[i].is_extra_tail && pos >= EXTRA_TAIL_MAX_RANK {
             continue;
         }
-        if guard_misread && clean_count > 0 && pool[i].item.misread {
-            let wrong_length = pool[i].item.simplified.chars().count() != spell_syls.len();
-            if wrong_length || pool[i].matched.disabled_fuzzy > 0 {
+        if pool[i].item.misread && clean_count > 0 {
+            if drop_single_syl_misread || drop_pc_speculative_misread {
+                continue;
+            }
+            let char_cnt = pool[i].item.simplified.chars().count();
+            let wrong_length = char_cnt != spell_syls.len();
+            if all_full_syls && char_cnt > spell_syls.len() {
+                continue;
+            }
+            if guard_misread && (wrong_length || pool[i].matched.disabled_fuzzy > 0) {
                 continue;
             }
         }
@@ -1446,7 +1491,11 @@ fn apply_spatial_fix_credit(pool: &mut [ScoredItem], order: &[usize], clean_coun
     let mut best_exact_plain = f32::NEG_INFINITY;
     for &idx in order.iter().take(clean_count) {
         let s = &pool[idx];
-        if !s.item.misread && s.matched.is_exact_or_enabled_fuzzy() {
+        if !s.item.misread
+            && s.matched.is_exact_or_enabled_fuzzy()
+            && (s.is_exempt_multi_word()
+                || s.matched.rare_reading_penalty < RARE_READING_PENALTY_THRESHOLD)
+        {
             best_exact_cond = best_exact_cond.max(s.cond);
             if let Some(ps) = s.plain {
                 best_exact_plain = best_exact_plain.max(ps);
@@ -1686,7 +1735,11 @@ fn demote_low_confidence_edits(
     let mut best_exact_chars = 0usize;
     for &i in order.iter() {
         let s = &pool[i];
-        if !s.item.misread && s.matched.is_exact_or_enabled_fuzzy() {
+        if !s.item.misread
+            && s.matched.is_exact_or_enabled_fuzzy()
+            && (s.is_exempt_multi_word()
+                || s.matched.rare_reading_penalty < RARE_READING_PENALTY_THRESHOLD)
+        {
             best_exact_cond = best_exact_cond.max(s.cond);
             let char_cnt = s.item.simplified.chars().count().max(1);
             let chars = char_cnt as f32;
@@ -1772,10 +1825,12 @@ fn demote_disabled_fuzzy(
     order: &mut Vec<usize>,
     clean_count: &mut usize,
     syl_count: usize,
+    has_whole_word: bool,
 ) {
     let mut top_exact_pos: Option<usize> = None;
     let mut best_exact_cond = f32::NEG_INFINITY;
     let mut best_exact_plain = f32::NEG_INFINITY;
+    let mut best_exact_plain_per_char = f32::NEG_INFINITY;
     for (pos, &idx) in order.iter().enumerate() {
         let s = &pool[idx];
         if !s.item.misread && s.matched.is_exact_or_enabled_fuzzy() {
@@ -1783,6 +1838,8 @@ fn demote_disabled_fuzzy(
             best_exact_cond = best_exact_cond.max(s.cond);
             if let Some(ps) = s.plain {
                 best_exact_plain = best_exact_plain.max(ps);
+                let chars = s.item.simplified.chars().count().max(1) as f32;
+                best_exact_plain_per_char = best_exact_plain_per_char.max(ps / chars);
             }
         }
     }
@@ -1803,11 +1860,24 @@ fn demote_disabled_fuzzy(
     for (pos, &idx) in order.iter().enumerate() {
         let s = &mut pool[idx];
         if s.item.rime.is_none() && !s.item.misread && s.matched.disabled_fuzzy > 0 {
-            let rescue_garbled = pos < exact_pos
-                && (s.cond - best_exact_cond >= need_cond)
+            let clause_blowout = s.cond >= -0.5
+                && best_exact_cond < -6.5
+                && (s.cond - best_exact_cond >= 6.5)
                 && s.plain.is_some_and(|ps| {
-                    best_exact_plain.is_finite() && (ps - best_exact_plain >= need_plain)
+                    best_exact_plain.is_finite()
+                        && ((syl_count >= 5 && (ps - best_exact_plain >= 10.0))
+                            || (syl_count == 4 && (ps - best_exact_plain >= 12.5))
+                            || (!has_whole_word
+                                && syl_count <= 3
+                                && best_exact_plain_per_char < -8.5
+                                && (ps - best_exact_plain >= 9.5)))
                 });
+            let rescue_garbled = pos < exact_pos
+                && (clause_blowout
+                    || ((s.cond - best_exact_cond >= need_cond)
+                        && s.plain.is_some_and(|ps| {
+                            best_exact_plain.is_finite() && (ps - best_exact_plain >= need_plain)
+                        })));
             if !rescue_garbled {
                 s.item.misread = true;
                 s.item.after_page1 = true;
@@ -1849,19 +1919,26 @@ fn defer_dominated_clones(pool: &mut [ScoredItem], order: &[usize]) {
         kept_stem_best.insert((top_chars, st0), (best_cond, best_score, top_plain));
     }
 
+    let top_is_strong_fix = !pool[top].item.misread
+        && best_cond >= -2.5
+        && (pool[top].is_fix || pool[top].matched.edits > 0);
     for (pos_after_top, &idx) in order.iter().skip(1).enumerate() {
         let is_runner_up = pos_after_top == 0;
         if pool[idx].item.misread || pool[idx].is_real_word {
             continue;
         }
         let is_exact = pool[idx].matched.is_exact();
+        let char_cnt = pool[idx].item.simplified.chars().count();
+        let cond_gap = best_cond - pool[idx].cond;
+        if top_is_strong_fix && pool[idx].item.rime.is_some() && char_cnt > top_chars {
+            pool[idx].item.deferred = true;
+            continue;
+        }
         if (pool[top].is_fix || pool[top].matched.edits > 0) && is_exact {
             continue;
         }
         let is_own_gen = pool[idx].is_own_gen();
         let is_rime_zero = pool[idx].item.rime == Some(0);
-        let cond_gap = best_cond - pool[idx].cond;
-        let char_cnt = pool[idx].item.simplified.chars().count();
         let p = prefix2(&pool[idx].item.simplified).to_owned();
         let st_s = stem_except_last(&pool[idx].item.simplified).to_owned();
 
