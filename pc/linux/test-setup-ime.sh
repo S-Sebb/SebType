@@ -777,15 +777,16 @@ undo_all_04x_rollback() {
 }
 check undo-all-04x-rollback undo_all_04x_rollback
 
-# perf-compare.py must skip reference rows cleanly when perf-reference/<machine>.tsv does not exist.
+# sebtype-tools perf-compare must skip reference rows cleanly when perf-reference/<machine>.tsv does not exist.
 perf_compare_no_ref() {
-  local pw=$fake/perf-work o
+  local pw=$fake/perf-work o tools_bin
+  tools_bin=$(sebtype_tools_bin) || return 1
   mkdir -p "$pw"
   for run in 1 2; do
     printf 'start_rss_kb=20000\nja_rss_kb=220000\nfirst_hwm_kb=230000\nzh_keys_us=5000,6000\nja_keys_us=3000,4000\nzh_cpu_ms=40\n' > "$pw/sebtype-sebtype-$run.out"
     printf 'start_rss_kb=20000\nja_rss_kb=60000\nfirst_hwm_kb=70000\nzh_keys_us=1000,1500\nja_keys_us=3000,4000\nzh_cpu_ms=10\n' > "$pw/sebtype-sebtype-pinyin-$run.out"
   done
-  o=$(python3 -I ./perf-compare.py "$pw" 2 ./perf-baseline.tsv "$pw/nonexistent-ref.tsv" nobara-pc abc123 100000000) || return 1
+  o=$("$tools_bin" perf-compare "$pw" 2 ./perf-baseline.tsv "$pw/nonexistent-ref.tsv" nobara-pc abc123 100000000) || return 1
   echo "$o"
   grep -q $'^noref\t' <<<"$o" &&
     grep -q $'^model\tmodel-zh-p50\t' <<<"$o" &&

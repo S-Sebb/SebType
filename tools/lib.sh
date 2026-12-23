@@ -228,3 +228,14 @@ stop_sandbox() {
   echo "still running after KILL: $(ps -o pid=,comm= -p "${left[*]}" | xargs)"
   return 1
 }
+
+# sebtype_tools_bin: builds target/release/sebtype-tools if missing or stale and prints its path (#870).
+sebtype_tools_bin() {
+  local root bin
+  root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+  bin=${CARGO_TARGET_DIR:-$root/target}/release/sebtype-tools
+  if [[ ! -x $bin || -n $(find "$root/crates/sebtype-tools" "$root/Cargo.toml" "$root/Cargo.lock" -type f -newer "$bin" -print -quit 2>/dev/null) ]]; then
+    "$root/tools/build.sh" 15 "sebtype-tools" cargo build --release --locked -p sebtype-tools > /dev/null || return 1
+  fi
+  echo "$bin"
+}

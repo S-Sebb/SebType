@@ -32,6 +32,7 @@ if [[ ! -x $sync_server || -n $(find ../../sync-server -type f -newer "$sync_ser
   ../../tools/build.sh 15 "sebtype-sync for test-upgrade" cargo build --release -p sebtype-sync > /dev/null 2> "$out/sync-build.log" ||
     { echo "preflight: sebtype-sync build failed (see $out/sync-build.log)"; exit 1; }
 fi
+tools_bin=$(sebtype_tools_bin) || { echo "preflight: sebtype-tools build failed"; exit 1; }
 session=$(kde-emu start) || { echo "preflight: kde-emu start failed"; exit 1; }
 trap 'kde-emu "$session" stop >/dev/null 2>&1' EXIT
 trap 'exit 143' TERM
@@ -44,10 +45,10 @@ $3" > "$out/$1.log" 2>&1; then echo "PASS $1" | tee -a "$results"
   else failed=$1; echo "FAIL $1: see $out/$1.log" | tee -a "$results"; fi
 }
 helpers="set -euo pipefail
-out=$out installer=$installer wizard=$PWD/setup-wizard.py server=$sync_server"'
+out=$out installer=$installer tools_bin=$tools_bin server=$sync_server"'
 app=~/.local/share/sebtype/configurator/sebtype-configurator
 url=http://127.0.0.1:8765 user=sebtype-upgrade-test
-texts() { python3 "$wizard" texts; }
+texts() { "$tools_bin" setup-wizard texts; }
 # Waits up to $2 s for the wizard to show $1.
 shows() { for _ in $(seq "$2"); do texts | grep -qxF "$1" && return; sleep 1; done; echo "no \"$1\" in $2 s; it shows:"; texts; return 1; }
 # The installer in the background, as a person starts it; its exit code in $out/$1.exit once it ends.
@@ -85,7 +86,7 @@ setsid "$server" serve --data "$out/sync-server" --port 8765 > "$out/sync-server
 for _ in $(seq 30); do (: < /dev/tcp/127.0.0.1/8765) 2>/dev/null && exit 0; sleep 1; done; echo "no sync server"; exit 1'
 check new-account-shows-wizard 900 'start fresh
 shows "Hi! Let'"'"'s set up SebType" 60
-python3 "$wizard" click Install
+"$tools_bin" setup-wizard click Install
 shows "Common settings" 600
 texts
 # Installed by now: the person quits here, setup half done (its own pages: pc/configurator/test.sh).

@@ -87,8 +87,9 @@ mark() { echo "$(date +%T) +$(( $(date +%s) - t0 ))s $*" >> "$out/times.txt"; }
 mark start
 
 missing= kept=
-command -v gamescope >/dev/null && command -v xfreerdp >/dev/null && command -v magick >/dev/null && python3 -c 'import Xlib' 2>/dev/null ||
-  missing='needs gamescope, xfreerdp, ImageMagick and python3-xlib'
+command -v gamescope >/dev/null && command -v xfreerdp >/dev/null && command -v magick >/dev/null ||
+  missing='needs gamescope, xfreerdp and ImageMagick'
+tools_bin=$(sebtype_tools_bin) || missing=${missing:-'sebtype-tools build failed'}
 # The setup CI built from this commit, else one built here into build/ (ISCC under Wine, from CI's other
 # artifacts) while CI's Mozc build still runs.
 head=$(git -C "$repo" rev-parse HEAD)
@@ -269,7 +270,7 @@ EOF
   mapfile -t versions < "$out/versions.txt"
   # Unread, they would leave the stored numbers unchecked (or store an error as a version)
   [ "${#versions[@]}" = 3 ] || { echo "BLOCKED preflight: the Windows build and the references' versions not read ($(paste -sd' ' "$out/versions.txt"))"; exit 1; }
-  stale=$(python3 -I "$here/compare-table.py" stale "$reference" TCSBackEnd "${versions[@]}")
+  stale=$("$tools_bin" compare-table stale "$reference" TCSBackEnd "${versions[@]}")
   [ "${PERF_REFERENCE:-}" = 1 ] && stale=${stale:-PERF_REFERENCE=1}
   if [ -n "$stale" ]; then
     reference_info="INFO compare-reference: stale (${stale//$'\n'/; }): Weixin IME and the Microsoft Japanese IME run too"
@@ -344,8 +345,8 @@ if [ -n "${logon:-}" ]; then
   # logon may take longer than FreeRDP's 9 s wait for the session's activation (#694's runs, from 1 December).
   rdp_start() {
     rdp_tries=$((${rdp_tries:-0} + 1))
-    gamescope --backend headless -W 1280 -H 800 -- bash -c 'python3 "$1" 47812 >"$2" 2>&1 & shift 2; exec xfreerdp "$@"' \
-      _ "$here/rdp-keys.py" "$out/rdp-keys.log" /v:127.0.0.1:13389 /u:"$(sed -n 1p <<<"$logon")" \
+    gamescope --backend headless -W 1280 -H 800 -- bash -c '"$1" rdp-keys 47812 >"$2" 2>&1 & shift 2; exec xfreerdp "$@"' \
+      _ "$tools_bin" "$out/rdp-keys.log" /v:127.0.0.1:13389 /u:"$(sed -n 1p <<<"$logon")" \
       /p:"$(sed -n 2p <<<"$logon")" /cert:ignore /timeout:60000 /size:1280x800 /scale-desktop:"${SCALE:-100}" /audio-mode:none -clipboard \
       >>"$out/freerdp.log" 2>&1 & rdp=$!
   }
@@ -359,8 +360,8 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
   # FreeRDP gone before the test is done (its connection failed or dropped, as on a VPN gap): connected again,
   # up to 3 times, with its keys server. Without it the test user never logs on and test.ps1 waits 50 minutes.
   if [ -n "$rdp" ] && ! kill -0 "$rdp" 2>/dev/null && [ "$rdp_tries" -lt 4 ]; then
-    pkill -f "$here/rdp-keys.py"
-    for i in $(seq 1 25); do pgrep -f "$here/rdp-keys.py" >/dev/null || break; sleep 0.2; done  # its port is bound again
+    pkill -f "$tools_bin rdp-keys 47812"
+    for i in $(seq 1 25); do pgrep -f "$tools_bin rdp-keys 47812" >/dev/null || break; sleep 0.2; done  # its port is bound again
     # A VPN gap of over 2 minutes ends the tunnel too (ServerAlive): FreeRDP would find only a dead port.
     kill -0 "$tunnel" 2>/dev/null || { mark 'tunnel ended: started again'; tunnel_start; }
     mark "Remote Desktop ended: started again (try $((rdp_tries + 1)))"
@@ -368,7 +369,7 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
   fi
   sleep 5
 done
-[ -n "$rdp" ] && { pkill -f "$here/rdp-keys.py"; pkill -P "$rdp" 2>/dev/null; kill "$rdp" 2>/dev/null; }
+[ -n "$rdp" ] && { pkill -f "$tools_bin rdp-keys 47812"; pkill -P "$rdp" 2>/dev/null; kill "$rdp" 2>/dev/null; }
 [ -n "$tunnel" ] && kill "$tunnel" 2>/dev/null
 
 mark 'test.ps1 done'
@@ -400,8 +401,8 @@ if [ "${ONLY:-}" = compare ]; then
   # A stale reference is compared with this run's reference runs, and stored from them.
   measured=(); [ -n "$stale" ] && measured=(measured TCSBackEnd "${versions[@]}" "$harness" "COMPARE_RUNS=${COMPARE_RUNS:-5}")
   echo "$reference_info" >> "$out/results.txt"  # shown at the start already
-  { python3 -I "$here/compare-table.py" "$out/logs" "$out/compare.md" "$reference" "${measured[@]}" || [ -s "$out/compare.md" ] ||
-    echo "FAIL compare-table: compare-table.py wrote no table (logs: $out/logs)"; } | tee -a "$out/results.txt"
+  { "$tools_bin" compare-table "$out/logs" "$out/compare.md" "$reference" "${measured[@]}" || [ -s "$out/compare.md" ] ||
+    echo "FAIL compare-table: sebtype-tools compare-table wrote no table (logs: $out/logs)"; } | tee -a "$out/results.txt"
   cp "$out/compare.md" "$TASK_OUT/compare-windows-$stamp.md" 2>/dev/null
 fi
 mark 'logs fetched'

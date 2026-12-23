@@ -35,7 +35,7 @@ check() { # name, timeout seconds, command or exported function...
 for c in dbus-run-session kwin_wayland spectacle desktop-file-validate; do
   command -v "$c" >/dev/null || { echo "preflight: $c missing"; exit 1; }
 done
-python3 -c 'import dbus, Xlib, PIL, numpy' 2>/dev/null || { echo "preflight: python3-dbus, python3-xlib, python3-pillow and python3-numpy needed"; exit 1; }
+python3 -c 'import PIL, numpy' 2>/dev/null || { echo "preflight: python3-pillow and python3-numpy needed"; exit 1; }
 command -v xrdb >/dev/null || { echo "preflight: xrdb missing"; exit 1; }
 # SebType's standalone daemon (#190, #789), built once and cached, runs uninstalled below.
 # shellcheck source=../../linux/versions.sh
@@ -66,7 +66,8 @@ export own_env
 root=$(cd ../.. && pwd)
 bin=$root/target/release/sebtype-configurator tests=$root/target/release/sebtype-configurator-test
 sync_server=$root/target/release/sebtype-sync
-export sync_server
+tools_bin=$root/target/release/sebtype-tools
+export sync_server tools_bin
 check unit-tests 900 "$tests"
 check every-string-translated 300 "$tests" every_string_is_translated
 # The release build finds every library it links here (on yanglab16 it is built in the pinned Fedora).
@@ -222,7 +223,7 @@ check private-sebtype 300 private_sebtype
 picnic_window() {
   cat > "$sb/picnic.sh" <<'SH'
 #!/usr/bin/env bash
-here=$1 sb=$2 out=$3
+here=$1 sb=$2 out=$3 tools_bin=$4
 exec >> "$out/configurator-picnic.status" 2>&1  # KWin doesn't pass its client's output on
 unset WAYLAND_DISPLAY  # sebtype-im draws its X11Popup on Xwayland, where the window can be read back
 echo "Xft.dpi: 96" | xrdb -merge
@@ -236,7 +237,7 @@ for o in horizontal vertical no-pinyin-row ja switch switch-en switch-ja switch-
   for _ in $(seq 100); do busctl --user status dev.sebb.SebType >/dev/null 2>&1 && break; sleep 0.1; done
   sleep 1
   case $o in ja) keys=("nihongo  " ja) ;; switch) keys=("" zh) ;; switch-en | switch-ja) keys=("" "${o#switch-}") ;; *) keys=(nihao zh) ;; esac  # Windows' test's keys
-  read -r size pink flat gap border fill icon round < <([[ $o == switch-then-type ]] && export SWITCH=1; python3 "$here/candidate-window.py" "$out/configurator-picnic-$o.png" "${keys[@]}")
+  read -r size pink flat gap border fill icon round < <([[ $o == switch-then-type ]] && export SWITCH=1; "$tools_bin" candidate-window "$out/configurator-picnic-$o.png" "${keys[@]}")
   kill $f; wait $f
   # The switch popup is a pill, the language with Windows' margin round it and no pig's room, in the box's
   # cream with a border of the tray key's colour, as pc/icons/build.py wrote it for Rust (#476, #870).
@@ -256,7 +257,7 @@ SH
   # shellcheck disable=SC2086  # own_env is split
   private_dbus "$sb" -u WAYLAND_DISPLAY -u DISPLAY $own_env HOME="$sb" XDG_CONFIG_HOME="$sb/config" XDG_DATA_HOME="$sb/data" -- \
     kwin_wayland --virtual --xwayland --no-lockscreen --socket "wp$$" --width 1000 --height 700 --exit-with-session \
-    "$sb/picnic.sh $PWD $sb $out" > "$out/configurator-picnic-kwin.log" 2>&1
+    "$sb/picnic.sh $PWD $sb $out $tools_bin" > "$out/configurator-picnic-kwin.log" 2>&1
   cat "$out/configurator-picnic.status"; [[ $(grep -c ' ok: ' "$out/configurator-picnic.status") == 8 ]]
 }
 export -f picnic_window
@@ -299,7 +300,7 @@ private_forget() {
   rm -rf "$d/data/sebtype/japanese"
   rm -f "$out/forget-results.txt"
   private_dbus "$sb" -i PATH="$PATH" $own_env HOME="$d" XDG_CONFIG_HOME="$d/config" XDG_DATA_HOME="$d/data" \
-    -- python3 ../linux/test-forget.py "$out" "$tests" "$bin"
+    -- "$tools_bin" test-forget "$out" "$tests" "$bin"
 }
 export -f private_forget
 check private-forget 600 private_forget
@@ -317,14 +318,14 @@ private_learned_sync() {
   port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
   private_dbus "$sb" -i PATH="$PATH" $own_env HOME="$d" XDG_CONFIG_HOME="$d/config" XDG_DATA_HOME="$d/data" \
     -- bash -c '
-      d=$1 here=$2 port=$3 out=$4 server=$5 tests=$6 bin=$7
+      d=$1 here=$2 port=$3 out=$4 server=$5 tests=$6 bin=$7 tools_bin=$8
       SEBTYPE_TEST_SYNC_PASSWORD=$(head -c 18 /dev/urandom | base64)
       printf "%s\n" "$SEBTYPE_TEST_SYNC_PASSWORD" | "$server" adduser --data "$d/server" --password-stdin sebtype-test || exit 1
       "$server" serve --data "$d/server" --port "$port" > "$d/server.log" 2>&1 & s=$!
       head -c 18 /dev/urandom | base64 | gnome-keyring-daemon --unlock --components=secrets --daemonize > /dev/null
       export SEBTYPE_TEST_SYNC_SERVER=http://127.0.0.1:$port SEBTYPE_TEST_SYNC_USER=sebtype-test SEBTYPE_TEST_SYNC_PASSWORD
-      python3 "$here/../linux/test-learned-sync.py" "$out" "$tests" "$bin"
-      rc=$?; kill $s; wait $s; exit $rc' _ "$d" "$PWD" "$port" "$out" "$sync_server" "$tests" "$bin"
+      "$tools_bin" test-learned-sync "$out" "$tests" "$bin"
+      rc=$?; kill $s; wait $s; exit $rc' _ "$d" "$PWD" "$port" "$out" "$sync_server" "$tests" "$bin" "$tools_bin"
 }
 export -f private_learned_sync
 check private-learned-sync 600 private_learned_sync
@@ -458,7 +459,7 @@ update_check() {
   local d=$sb/update-account
   mkdir -p "$d/config" "$d/data"
   private_dbus "$sb" -u WAYLAND_DISPLAY -u DISPLAY -i PATH="$PATH" HOME="$d" XDG_CONFIG_HOME="$d/config" XDG_DATA_HOME="$d/data" \
-    XDG_CACHE_HOME="$d/cache" -- python3 test-update.py "$bin-update-test" "$bin"
+    XDG_CACHE_HOME="$d/cache" -- "$tools_bin" test-update "$bin-update-test" "$bin"
 }
 export -f update_check
 check update-check 300 update_check
