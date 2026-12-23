@@ -1,9 +1,7 @@
-// Headless Xvfb + real libX11.so.6 end-to-end XIM integration test for /usr/bin/sebtype-im.
-// Ported from linux/test/xim_xvfb_test.py into pure Rust with zero third-party deps and zero C code.
-// Apache-2.0, SebType.
-//
-// Run inside an environment with libsystemd + libX11.so.6 + Xvfb + dbus-run-session (e.g. Fedora container):
-//   cargo test -p sebtype-linux-im --test xim_xvfb_test -- --ignored --nocapture
+//! Headless Xvfb + real `libX11.so.6` end-to-end XIM integration test for `sebtype-im`.
+//!
+//! Run inside an environment with `libsystemd` + `libX11.so.6` + `Xvfb` + `dbus-run-session`:
+//! `cargo test -p sebtype-linux-im --test xim_xvfb_test -- --ignored --nocapture`
 #![cfg(has_system_libs)]
 
 mod common;

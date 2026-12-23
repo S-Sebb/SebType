@@ -2064,22 +2064,23 @@ mod display_source_tests {
     #[test]
     fn display_source_repeated_prepare_across_non_wayland_wakeups_does_not_deadlock() {
         let mut fds = [-1i32; 2];
-        assert_eq!(
-            unsafe {
-                libc_sys::socketpair(
-                    libc_sys::AF_UNIX,
-                    libc_sys::SOCK_STREAM | libc_sys::SOCK_NONBLOCK | libc_sys::SOCK_CLOEXEC,
-                    0,
-                    fds.as_mut_ptr(),
-                )
-            },
-            0
-        );
+        // SAFETY: `fds` is a writable 2-element array for `socketpair(2)`.
+        let sp_rc = unsafe {
+            libc_sys::socketpair(
+                libc_sys::AF_UNIX,
+                libc_sys::SOCK_STREAM | libc_sys::SOCK_NONBLOCK | libc_sys::SOCK_CLOEXEC,
+                0,
+                fds.as_mut_ptr(),
+            )
+        };
+        assert_eq!(sp_rc, 0);
 
+        // SAFETY: `fds[0]` is a valid connected socket fd; ownership transfers to `wl_display`.
         let display = unsafe { wl::wl_display_connect_to_fd(fds[0]) };
         assert!(!display.is_null());
 
         let mut event: *mut sd_event = ptr::null_mut();
+        // SAFETY: `event` receives a newly allocated `sd_event` loop unreffed before test exit.
         assert!(unsafe { sd_event_new(&mut event) } >= 0);
 
         struct State {
@@ -2102,10 +2103,13 @@ mod display_source_tests {
         assert!(source.attach(
             event,
             display,
-            Rc::new(move || unsafe {
-                let s = &mut *(st_ptr as *mut State);
-                s.disconnected = true;
-                sd_event_exit(s.event, 0);
+            Rc::new(move || {
+                // SAFETY: `st` lives on the test stack until after `sd_event_loop` returns.
+                unsafe {
+                    let s = &mut *(st_ptr as *mut State);
+                    s.disconnected = true;
+                    sd_event_exit(s.event, 0);
+                }
             })
         ));
 
@@ -2151,6 +2155,7 @@ mod display_source_tests {
         }
 
         let mut watchdog: *mut sd_event_source = ptr::null_mut();
+        // SAFETY: `event` and `st` remain live until after `sd_event_loop` exits and timers are unreffed.
         unsafe {
             let mut now: u64 = 0;
             sd_event_now(event, libc_sys::CLOCK_MONOTONIC, &mut now);
@@ -2174,12 +2179,14 @@ mod display_source_tests {
             );
         }
 
+        // SAFETY: Runs the live `sd_event` loop with all callbacks and state pinned on this thread.
         let rc = unsafe { sd_event_loop(event) };
         assert_eq!(rc, 0);
         assert!(st.ticks >= 6);
         assert!(st.disconnected);
 
         source.detach();
+        // SAFETY: Releases each owned timer, socket fd, `wl_display`, and `sd_event` once.
         unsafe {
             if !st.timer.is_null() {
                 sd_event_source_unref(st.timer);
@@ -2198,22 +2205,23 @@ mod display_source_tests {
     #[test]
     fn display_source_sync_while_read_prepared_completes_and_times_out_without_deadlock() {
         let mut fds = [-1i32; 2];
-        assert_eq!(
-            unsafe {
-                libc_sys::socketpair(
-                    libc_sys::AF_UNIX,
-                    libc_sys::SOCK_STREAM | libc_sys::SOCK_NONBLOCK | libc_sys::SOCK_CLOEXEC,
-                    0,
-                    fds.as_mut_ptr(),
-                )
-            },
-            0
-        );
+        // SAFETY: `fds` is a writable 2-element array for `socketpair(2)`.
+        let sp_rc = unsafe {
+            libc_sys::socketpair(
+                libc_sys::AF_UNIX,
+                libc_sys::SOCK_STREAM | libc_sys::SOCK_NONBLOCK | libc_sys::SOCK_CLOEXEC,
+                0,
+                fds.as_mut_ptr(),
+            )
+        };
+        assert_eq!(sp_rc, 0);
 
+        // SAFETY: `fds[0]` is a valid connected socket fd; ownership transfers to `wl_display`.
         let display = unsafe { wl::wl_display_connect_to_fd(fds[0]) };
         assert!(!display.is_null());
 
         let mut event: *mut sd_event = ptr::null_mut();
+        // SAFETY: `event` receives a newly allocated `sd_event` loop unreffed before test exit.
         assert!(unsafe { sd_event_new(&mut event) } >= 0);
 
         let disconnected = Rc::new(std::cell::Cell::new(false));
@@ -2226,6 +2234,7 @@ mod display_source_tests {
                 display,
                 Rc::new(move || {
                     disc.set(true);
+                    // SAFETY: `event` remains live until after `sd_event_loop` returns.
                     unsafe {
                         sd_event_exit(ev_addr as *mut sd_event, 0);
                     }
@@ -2244,9 +2253,11 @@ mod display_source_tests {
                     events: libc_sys::POLLIN,
                     revents: 0,
                 };
+                // SAFETY: `pfd` is a valid stack-allocated `pollfd` for `peer_fd`.
                 if unsafe { libc_sys::poll(&mut pfd, 1, 1000) } <= 0 {
                     return;
                 }
+                // SAFETY: `got < req_bytes`, so the destination slice is within `req`.
                 let r = unsafe {
                     libc_sys::read(
                         peer_fd,
@@ -2268,6 +2279,7 @@ mod display_source_tests {
                 (12 << 16) | 1,
                 cb_id,
             ];
+            // SAFETY: `reply` is a valid stack buffer of `size_of_val(&reply)` bytes.
             let _ = unsafe {
                 libc_sys::write(
                     peer_fd,
@@ -2307,6 +2319,7 @@ mod display_source_tests {
         }
 
         let mut timer: *mut sd_event_source = ptr::null_mut();
+        // SAFETY: `event` and `st` remain live until after `sd_event_loop` exits and `timer` is unreffed.
         unsafe {
             let mut now: u64 = 0;
             sd_event_now(event, libc_sys::CLOCK_MONOTONIC, &mut now);
@@ -2321,6 +2334,7 @@ mod display_source_tests {
             );
         }
 
+        // SAFETY: Runs the live `sd_event` loop with all callbacks and state pinned on this thread.
         assert_eq!(unsafe { sd_event_loop(event) }, 0);
         peer.join().unwrap();
 
@@ -2331,6 +2345,7 @@ mod display_source_tests {
         assert!(source.attached());
 
         source.detach();
+        // SAFETY: Releases each owned timer, socket fd, `wl_display`, and `sd_event` once.
         unsafe {
             if !timer.is_null() {
                 sd_event_source_unref(timer);

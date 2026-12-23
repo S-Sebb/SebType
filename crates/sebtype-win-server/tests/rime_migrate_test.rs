@@ -1,8 +1,6 @@
-// Tests ported from windows/test/rime_migrate_test.cpp:
-// legacy Rime custom_phrase.txt, *.userdb.txt snapshots, multi-device sync snapshots, deletion
-// tombstone resolution (verified through real sebtype_pinyin::UserStore), fail-closed corrupt
-// SSTable handling, legacy menu/page_size migration, and uncompressed LevelDB SSTable + WAL.
-// Runs on BOTH Linux and Windows. Apache-2.0, SebType.
+//! Tests for legacy Rime `custom_phrase.txt`, `*.userdb.txt` snapshots, multi-device sync,
+//! deletion tombstone resolution, fail-closed corrupt SSTable handling, legacy menu/page_size
+//! migration, and uncompressed LevelDB SSTable + WAL parsing (portable across Linux and Windows).
 
 use std::fs;
 use std::path::{Path, PathBuf};

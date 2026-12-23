@@ -1196,18 +1196,13 @@ fn spawn_message_window_and_event_hook() {
 }
 
 /// RAII guard for a Win32 mutex held by the current thread; calls `ReleaseMutex` before closing.
-struct OwnedMutex {
-    handle: OwnedHandle,
-    locked: bool,
-}
+struct OwnedMutex(OwnedHandle);
 
 impl Drop for OwnedMutex {
     fn drop(&mut self) {
-        if self.locked {
-            // SAFETY: `self.handle` is a live Win32 mutex currently owned by this thread.
-            unsafe {
-                ReleaseMutex(self.handle.raw());
-            }
+        // SAFETY: `self.0` is a live Win32 mutex currently owned by this thread.
+        unsafe {
+            ReleaseMutex(self.0.raw());
         }
     }
 }
@@ -1525,10 +1520,7 @@ pub fn main_entry() -> i32 {
             }
         }
         if mine {
-            let guard = OwnedMutex {
-                handle: single,
-                locked: true,
-            };
+            let guard = OwnedMutex(single);
             return match run_offline_cli_op(&q, arg, guard) {
                 Ok(()) => 0,
                 Err((code, msg)) => failed(code, &msg, 0),

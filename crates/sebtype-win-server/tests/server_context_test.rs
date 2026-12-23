@@ -1,8 +1,6 @@
-// Tests ported from windows/test/server_context_test.cpp:
-// Windows protocol `has_before` round-trip, trusted PID scoping, hybrid TSF surrounding-text
-// forwarding into sebtype_core::Core (#815), expanded candidate box (#849), tray/menu/state
-// language handling, and Win11 24H2 shell chrome classification (#872).
-// Runs on BOTH Linux and Windows. Apache-2.0, SebType.
+//! Tests for Windows protocol `has_before` round-trip, trusted PID scoping, hybrid TSF
+//! surrounding-text forwarding into `sebtype_core::Core`, expanded candidate box, tray/menu/state
+//! language handling, and Windows 11 24H2 shell chrome classification.
 
 use std::sync::{Arc, Mutex};
 

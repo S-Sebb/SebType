@@ -327,32 +327,33 @@ impl IbusContext {
         } else {
             b"UpdatePreeditText\0"
         };
-        if let Some(sig) = self.new_context_signal(sig_name) {
-            // SAFETY: `bus` is live and `sig` is an owned signal message.
-            unsafe {
-                let mut r = append_ibus_text_variant(sig.as_ptr(), &data.text, &data.attrs);
-                let vis: c_int = if data.visible { 1 } else { 0 };
-                if r >= 0 {
-                    if client_commit {
-                        r = sd_bus_message_append(
-                            sig.as_ptr(),
-                            b"ubu\0".as_ptr() as *const c_char,
-                            data.cursor_pos,
-                            vis,
-                            ibus::PREEDIT_COMMIT,
-                        );
-                    } else {
-                        r = sd_bus_message_append(
-                            sig.as_ptr(),
-                            b"ub\0".as_ptr() as *const c_char,
-                            data.cursor_pos,
-                            vis,
-                        );
-                    }
+        let Some(sig) = self.new_context_signal(sig_name) else {
+            return;
+        };
+        // SAFETY: `bus` is live and `sig` is an owned signal message.
+        unsafe {
+            let mut r = append_ibus_text_variant(sig.as_ptr(), &data.text, &data.attrs);
+            let vis: c_int = if data.visible { 1 } else { 0 };
+            if r >= 0 {
+                if client_commit {
+                    r = sd_bus_message_append(
+                        sig.as_ptr(),
+                        b"ubu\0".as_ptr() as *const c_char,
+                        data.cursor_pos,
+                        vis,
+                        ibus::PREEDIT_COMMIT,
+                    );
+                } else {
+                    r = sd_bus_message_append(
+                        sig.as_ptr(),
+                        b"ub\0".as_ptr() as *const c_char,
+                        data.cursor_pos,
+                        vis,
+                    );
                 }
-                if r >= 0 {
-                    sd_bus_send(bus, sig.as_ptr(), ptr::null_mut());
-                }
+            }
+            if r >= 0 {
+                sd_bus_send(bus, sig.as_ptr(), ptr::null_mut());
             }
         }
         if data.visible && !was_visible {
@@ -387,21 +388,22 @@ impl IbusContext {
             .upgrade()
             .map(|p| p.app().with_core(|c| c.settings().page_size.max(1) as u32))
             .unwrap_or(6);
-        if let Some(sig) = self.new_context_signal(b"UpdateLookupTable\0") {
-            // SAFETY: `bus` is live and `sig` is an owned signal message.
-            unsafe {
-                let mut r = append_ibus_lookup_table_variant(sig.as_ptr(), page, page_size);
-                let vis: c_int = 1;
-                if r >= 0 {
-                    r = sd_bus_message_append_basic(
-                        sig.as_ptr(),
-                        b'b' as c_char,
-                        (&vis as *const c_int) as *const c_void,
-                    );
-                }
-                if r >= 0 {
-                    sd_bus_send(bus, sig.as_ptr(), ptr::null_mut());
-                }
+        let Some(sig) = self.new_context_signal(b"UpdateLookupTable\0") else {
+            return;
+        };
+        // SAFETY: `bus` is live and `sig` is an owned signal message.
+        unsafe {
+            let mut r = append_ibus_lookup_table_variant(sig.as_ptr(), page, page_size);
+            let vis: c_int = 1;
+            if r >= 0 {
+                r = sd_bus_message_append_basic(
+                    sig.as_ptr(),
+                    b'b' as c_char,
+                    (&vis as *const c_int) as *const c_void,
+                );
+            }
+            if r >= 0 {
+                sd_bus_send(bus, sig.as_ptr(), ptr::null_mut());
             }
         }
         if !was_visible {
@@ -435,21 +437,22 @@ impl IbusContext {
             st.aux_visible = true;
             (st.bus, was)
         };
-        if let Some(sig) = self.new_context_signal(b"UpdateAuxiliaryText\0") {
-            // SAFETY: `bus` is live and `sig` is an owned signal message.
-            unsafe {
-                let mut r = append_ibus_text_variant(sig.as_ptr(), text, &[]);
-                let vis: c_int = 1;
-                if r >= 0 {
-                    r = sd_bus_message_append_basic(
-                        sig.as_ptr(),
-                        b'b' as c_char,
-                        (&vis as *const c_int) as *const c_void,
-                    );
-                }
-                if r >= 0 {
-                    sd_bus_send(bus, sig.as_ptr(), ptr::null_mut());
-                }
+        let Some(sig) = self.new_context_signal(b"UpdateAuxiliaryText\0") else {
+            return;
+        };
+        // SAFETY: `bus` is live and `sig` is an owned signal message.
+        unsafe {
+            let mut r = append_ibus_text_variant(sig.as_ptr(), text, &[]);
+            let vis: c_int = 1;
+            if r >= 0 {
+                r = sd_bus_message_append_basic(
+                    sig.as_ptr(),
+                    b'b' as c_char,
+                    (&vis as *const c_int) as *const c_void,
+                );
+            }
+            if r >= 0 {
+                sd_bus_send(bus, sig.as_ptr(), ptr::null_mut());
             }
         }
         if !was_visible {

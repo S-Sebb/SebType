@@ -1,9 +1,7 @@
-// Headless D-Bus end-to-end integration test for /usr/bin/sebtype-im.
-// Ported from linux/test/daemon_integration_test.py into pure Rust with zero third-party deps.
-// Apache-2.0, SebType.
-//
-// Run inside an environment with libsystemd + dbus-run-session (e.g. Fedora container):
-//   cargo test -p sebtype-linux-im --test daemon_integration_test -- --ignored --nocapture
+//! Headless D-Bus end-to-end integration test for `sebtype-im`.
+//!
+//! Run inside an environment with `libsystemd` + `dbus-run-session` (e.g. Fedora container):
+//! `cargo test -p sebtype-linux-im --test daemon_integration_test -- --ignored --nocapture`
 #![cfg(has_system_libs)]
 
 mod common;

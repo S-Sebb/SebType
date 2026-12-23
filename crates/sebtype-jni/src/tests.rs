@@ -12,7 +12,7 @@ use crate::jni_sys::{
     JniNativeInterface, JniNativeMethod, Jobject, JobjectArray, Jsize, Jstring, JValue, JNI_FALSE,
     JNI_OK, JNI_TRUE,
 };
-use crate::lifecycle::init_vm_handles;
+use crate::lifecycle::{init_vm_handles, Java_dev_sebb_sebtype_core_NativeCore_setContext};
 use crate::marshal::{
     build_state_with_handles, decode_field, decode_keys, decode_lang, extract_english_options,
     to_jstring_array_with_class,
@@ -81,6 +81,9 @@ struct MockJniState {
     new_string_calls: usize,
     fail_get_obj_elem_on_call: Option<usize>,
     get_obj_elem_calls: usize,
+    fail_get_string_chars_on_call: Option<usize>,
+    get_string_chars_calls: usize,
+    get_string_length_calls: usize,
     fail_static_method_name: Option<&'static str>,
     new_object_calls: usize,
 }
@@ -243,8 +246,9 @@ unsafe extern "C" fn mock_new_string(
 
 unsafe extern "C" fn mock_get_string_length(_env: *mut JniEnv, s: Jstring) -> Jsize {
     MOCK.with(|m| {
-        let st = m.borrow();
+        let mut st = m.borrow_mut();
         st.assert_no_pending("GetStringLength");
+        st.get_string_length_calls += 1;
         let idx = MockJniState::idx(s);
         match st.objects[idx].as_ref().unwrap() {
             MockObj::Str(u) => u.len() as Jsize,
@@ -259,8 +263,13 @@ unsafe extern "C" fn mock_get_string_chars(
     _is_copy: *mut Jboolean,
 ) -> *const Jchar {
     MOCK.with(|m| {
-        let st = m.borrow();
+        let mut st = m.borrow_mut();
         st.assert_no_pending("GetStringChars");
+        st.get_string_chars_calls += 1;
+        if st.fail_get_string_chars_on_call == Some(st.get_string_chars_calls) {
+            st.pending_exception = true;
+            return ptr::null();
+        }
         let idx = MockJniState::idx(s);
         match st.objects[idx].as_ref().unwrap() {
             MockObj::Str(u) => Box::into_raw(u.clone().into_boxed_slice()) as *const Jchar,
@@ -690,5 +699,48 @@ fn init_vm_handles_bails_and_frees_refs_on_missing_callback_method() {
             st.live_globals, 0,
             "global refs must be cleaned up on failure"
         );
+    });
+}
+
+#[test]
+fn set_context_bails_immediately_when_first_from_jstring_throws() {
+    reset_mock();
+    let vtable = make_mock_vtable();
+    let mut env = JniEnv { functions: &vtable };
+
+    let before = MOCK.with(|m| {
+        m.borrow_mut()
+            .alloc_local(MockObj::Str("before".encode_utf16().collect()))
+    }) as Jstring;
+    let after = MOCK.with(|m| {
+        m.borrow_mut()
+            .alloc_local(MockObj::Str("after".encode_utf16().collect()))
+    }) as Jstring;
+
+    // Throw OOM on the first GetStringChars call (`before`); `after` must never touch JNI.
+    MOCK.with(|m| m.borrow_mut().fail_get_string_chars_on_call = Some(1));
+
+    // SAFETY: Mock `JniEnv` and string handles were allocated in `MOCK` above.
+    unsafe {
+        Java_dev_sebb_sebtype_core_NativeCore_setContext(
+            &mut env,
+            ptr::null_mut(),
+            before,
+            after,
+            JNI_FALSE,
+        );
+    }
+
+    MOCK.with(|m| {
+        let st = m.borrow();
+        assert!(
+            st.pending_exception,
+            "pending Java exception must be preserved"
+        );
+        assert_eq!(
+            st.get_string_length_calls, 1,
+            "must not call GetStringLength on second string while exception is pending"
+        );
+        assert_eq!(st.get_string_chars_calls, 1);
     });
 }

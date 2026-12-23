@@ -1,6 +1,5 @@
-// Port of windows/test/tray_util_test.cpp:
-// Windows tray menu building, Configurator path resolution (root and x86\), and
-// taskbar button mode text/tooltip formatting (#872). Apache-2.0, SebType.
+//! Tests for Windows tray menu building, Configurator path resolution (root and `x86\`),
+//! and taskbar button mode text/tooltip formatting.
 
 use std::collections::HashSet;
 

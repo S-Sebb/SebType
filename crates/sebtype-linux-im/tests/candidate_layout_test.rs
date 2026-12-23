@@ -760,6 +760,8 @@ fn headless_cairo_render_and_optional_preview_export() {
                 max_h = max_h.max(pill_bufs[i].phys_height());
             }
             let total_h = max_h + 2 * pad;
+            // SAFETY: Allocates an ARGB32 Cairo surface of validated positive dimensions, composites
+            // pill buffers into it, writes the PNG, and destroys every Cairo object before returning.
             unsafe {
                 let comp = cp::cairo_image_surface_create(cp::CAIRO_FORMAT_ARGB32, total_w, total_h);
                 let cr = cp::cairo_create(comp);

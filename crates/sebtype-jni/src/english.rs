@@ -26,13 +26,16 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeCore_setEnglishPaths(
     user_dir: Jstring,
 ) {
     // SAFETY: `env` and string arguments are provided by the JVM per JNI calling conventions.
-    let (Some(dict), Some(mdl), Some(udir)) = (unsafe {
-        (
-            from_jstring(env, dictionary),
-            from_jstring(env, model),
-            from_jstring(env, user_dir),
-        )
-    }) else {
+    // Decode sequentially so an exception from one `GetStringChars` aborts before any further JNI call.
+    let Some(dict) = (unsafe { from_jstring(env, dictionary) }) else {
+        return;
+    };
+    // SAFETY: No exception is pending after decoding `dictionary`.
+    let Some(mdl) = (unsafe { from_jstring(env, model) }) else {
+        return;
+    };
+    // SAFETY: No exception is pending after decoding `model`.
+    let Some(udir) = (unsafe { from_jstring(env, user_dir) }) else {
         return;
     };
     let next = EnglishPaths {

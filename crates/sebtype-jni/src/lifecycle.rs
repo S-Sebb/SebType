@@ -45,14 +45,20 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeCore_configure(
     conf: Jstring,
 ) {
     // SAFETY: `env` and string handles are provided by the JVM per JNI calling conventions.
-    let (Some(zh_user), Some(ja_user), Some(mozc_dir), Some(conf_str)) = (unsafe {
-        (
-            from_jstring(env, chinese_user),
-            from_jstring(env, japanese_user),
-            from_jstring(env, legacy_mozc_dir),
-            from_jstring(env, conf),
-        )
-    }) else {
+    // Decode sequentially so an exception from one `GetStringChars` aborts before any further JNI call.
+    let Some(zh_user) = (unsafe { from_jstring(env, chinese_user) }) else {
+        return;
+    };
+    // SAFETY: No exception is pending after the preceding `from_jstring`.
+    let Some(ja_user) = (unsafe { from_jstring(env, japanese_user) }) else {
+        return;
+    };
+    // SAFETY: No exception is pending after the preceding `from_jstring`.
+    let Some(mozc_dir) = (unsafe { from_jstring(env, legacy_mozc_dir) }) else {
+        return;
+    };
+    // SAFETY: No exception is pending after the preceding `from_jstring`.
+    let Some(conf_str) = (unsafe { from_jstring(env, conf) }) else {
         return;
     };
 
@@ -271,9 +277,12 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeCore_setContext(
     after: Jstring,
     selection: Jboolean,
 ) {
-    // SAFETY: `env`, `before`, and `after` are provided by the JVM per JNI calling conventions.
-    let (Some(b), Some(a)) = (unsafe { (from_jstring(env, before), from_jstring(env, after)) })
-    else {
+    // SAFETY: `env` and `before` are provided by the JVM per JNI calling conventions.
+    let Some(b) = (unsafe { from_jstring(env, before) }) else {
+        return;
+    };
+    // SAFETY: No exception is pending after decoding `before`.
+    let Some(a) = (unsafe { from_jstring(env, after) }) else {
         return;
     };
     let mut st = lock_state();

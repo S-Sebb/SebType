@@ -322,13 +322,15 @@ impl XimProtocol {
         let mut utf8_idx: Option<i16> = None;
         let mut ct_idx: Option<i16> = None;
         let mut nr = xim::WireReader::new(names_span, order);
-        let mut idx: i16 = 0;
+        let mut idx: usize = 0;
         while nr.remaining() > 0 {
             let Some(enc) = nr.read_str8() else { break };
-            if enc == "UTF8_STRING" && utf8_idx.is_none() {
-                utf8_idx = Some(idx);
-            } else if enc == "COMPOUND_TEXT" && ct_idx.is_none() {
-                ct_idx = Some(idx);
+            if let Ok(wire_idx) = i16::try_from(idx) {
+                if enc == "UTF8_STRING" && utf8_idx.is_none() {
+                    utf8_idx = Some(wire_idx);
+                } else if enc == "COMPOUND_TEXT" && ct_idx.is_none() {
+                    ct_idx = Some(wire_idx);
+                }
             }
             idx += 1;
         }
