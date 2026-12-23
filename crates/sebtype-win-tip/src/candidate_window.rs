@@ -1,7 +1,8 @@
-// SebType on Windows: the candidate window, drawn via Direct2D + DirectWrite + WIC (for the
-// Picnic pig PNG), per-monitor DPI aware (#275, #327), supporting collapsed horizontal/vertical,
-// expanded multi-row grid (#849, #864), mouse click/wheel paging (#276), and switch notice pills
-// (#476). Port of windows/src/tip/candidate_window.{h,cpp}. Apache-2.0, SebType.
+//! Direct2D + DirectWrite + WIC candidate window for `sebtype.dll`.
+//!
+//! Per-monitor DPI aware (#275, #327), supporting collapsed horizontal/vertical cards,
+//! expanded multi-row grids (#849, #864), mouse click/wheel paging (#276), and switch
+//! notice pills (#476).
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -77,6 +78,8 @@ const fn rgb_from_bgr(bgr: COLORREF) -> u32 {
 
 fn system_colors() -> SystemColors {
     let mut c = SystemColors::default();
+    // SAFETY: Queries read-only Windows accessibility, system color, and theme registry settings
+    // into stack-owned buffers with NUL-terminated UTF-16 key/value names.
     unsafe {
         let mut hc = HighContrastW {
             cb_size: std::mem::size_of::<HighContrastW>() as UINT,
@@ -145,6 +148,7 @@ struct Settings {
 fn settings_file() -> Vec<u16> {
     let mut app_data = [0u16; MAX_PATH];
     let var = to_wide_str("APPDATA");
+    // SAFETY: `var` is NUL-terminated UTF-16 and `app_data` is writable for `MAX_PATH` units.
     let len = unsafe { GetEnvironmentVariableW(var.as_ptr(), app_data.as_mut_ptr(), MAX_PATH as DWORD) }
         as usize;
     let base = String::from_utf16_lossy(&app_data[..len.min(MAX_PATH)]);
@@ -157,6 +161,7 @@ fn read_settings() -> Settings {
     let k_vert = to_wide_str("Vertical");
     let k_picnic = to_wide_str("Picnic");
     let k_font = to_wide_str("FontSize");
+    // SAFETY: All section, key, and path strings are NUL-terminated UTF-16 buffers.
     unsafe {
         Settings {
             vertical: GetPrivateProfileIntW(sec.as_ptr(), k_vert.as_ptr(), 1, file.as_ptr()) != 0,
@@ -177,6 +182,7 @@ pub fn pinyin_row_setting() -> bool {
     let file = settings_file();
     let sec = to_wide_str("Candidates");
     let key = to_wide_str("PinyinRow");
+    // SAFETY: All section, key, and path strings are NUL-terminated UTF-16 buffers.
     unsafe { GetPrivateProfileIntW(sec.as_ptr(), key.as_ptr(), 1, file.as_ptr()) != 0 }
 }
 
@@ -186,6 +192,8 @@ struct ScreenPixels {
 
 impl ScreenPixels {
     fn enter() -> Self {
+        // SAFETY: Temporarily switches thread DPI awareness to per-monitor and saves the previous
+        // context to be restored in `Drop`.
         let old = unsafe {
             let mut prev = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             if prev.is_null() {
@@ -200,6 +208,7 @@ impl ScreenPixels {
 impl Drop for ScreenPixels {
     fn drop(&mut self) {
         if !self.old.is_null() {
+            // SAFETY: Restores the non-null `DPI_AWARENESS_CONTEXT` saved by `ScreenPixels::enter`.
             unsafe {
                 SetThreadDpiAwarenessContext(self.old);
             }
@@ -222,6 +231,7 @@ const fn to_rect_i(r: &Rect) -> RectI {
 /// active/focused window's monitor instead of Monitor 1 at `(0,0)` on mixed-DPI setups) and
 /// 0-width/0-height collapsed caret rects (#871).
 fn monitor_for(caret: &Rect) -> HMONITOR {
+    // SAFETY: Queries read-only Win32 window/cursor/monitor APIs with stack-owned structs.
     unsafe {
         if caret.left == 0 && caret.top == 0 && caret.right == 0 && caret.bottom == 0 {
             let mut active = GetFocus();
@@ -255,6 +265,7 @@ fn monitor_metrics(caret: &Rect) -> MonitorMetrics {
         dpi: 96,
         work: Rect::default(),
     };
+    // SAFETY: Queries monitor DPI and work area into stack-owned `MonitorInfo`/`Rect` buffers.
     unsafe {
         let mon = monitor_for(caret);
         let mut dpi_x: UINT = 96;
@@ -374,6 +385,8 @@ impl Inner {
         if !self.hwnd.is_null() {
             return true;
         }
+        // SAFETY: Registers the candidate popup class and creates a layered no-activate popup
+        // window whose `GWLP_USERDATA` points to the heap-boxed `CandidateWindow` (cleared in `Drop`).
         unsafe {
             let wc = WndClassExW {
                 cb_size: std::mem::size_of::<WndClassExW>() as UINT,
@@ -408,6 +421,8 @@ impl Inner {
     }
 
     fn ensure_graphics(&mut self) -> bool {
+        // SAFETY: Lazily initializes COM Direct2D/DirectWrite factories, stroke style, and DC
+        // render target owned by `Inner` and released in `discard_device_resources` / `Drop`.
         unsafe {
             if self.d2d.is_null() {
                 let mut d2d_raw: *mut c_void = ptr::null_mut();
@@ -485,6 +500,7 @@ impl Inner {
     }
 
     fn discard_device_resources(&mut self) {
+        // SAFETY: Releases device-dependent COM resources owned by `Inner` and nulls them out.
         unsafe {
             com_release(self.pig);
             self.pig = ptr::null_mut();
@@ -519,13 +535,15 @@ impl Inner {
             system_palette(&system_colors())
         };
         if !self.format.is_null() && self.format_px != self.style.font_px {
+            // SAFETY: Releases the previous `IDWriteTextFormat` owned by `Inner`.
             unsafe { com_release(self.format) };
             self.format = ptr::null_mut();
         }
         if self.format.is_null() && !self.dwrite.is_null() {
             let font_w = to_wide_str(K_FONT);
             let locale_w = [0u16; 1];
-            if succeeded(unsafe {
+            // SAFETY: `self.dwrite` is a valid `IDWriteFactory`, and `font_w`/`locale_w` are NUL-terminated UTF-16.
+            let fmt_hr = unsafe {
                 IDWriteFactory::create_text_format(
                     self.dwrite,
                     font_w.as_ptr(),
@@ -537,8 +555,9 @@ impl Inner {
                     locale_w.as_ptr(),
                     &mut self.format,
                 )
-            }) && !self.format.is_null()
-            {
+            };
+            if succeeded(fmt_hr) && !self.format.is_null() {
+                // SAFETY: `self.format` was just created and verified non-null.
                 unsafe {
                     IDWriteTextFormat::set_word_wrapping(self.format, DWRITE_WORD_WRAPPING_NO_WRAP);
                 }
@@ -623,21 +642,27 @@ impl Inner {
         };
         self.layout.max_width = (work.right - work.left).max(1) as f32;
         self.layout.max_height = (work.bottom - work.top).max(1) as f32;
-        self.layout
-            .run(|text, x, y| unsafe { Self::measure_raw(dwrite, format, text, x, y) });
+        self.layout.run(|text, x, y| {
+            // SAFETY: `dwrite` and `format` remain owned and valid throughout `run_layout`.
+            unsafe { Self::measure_raw(dwrite, format, text, x, y) }
+        });
     }
 
     fn update_active_row(&mut self, cursor: i32) {
         let dwrite = self.dwrite;
         let format = self.format;
-        self.layout
-            .update_active_row(cursor, |text, x, y| unsafe { Self::measure_raw(dwrite, format, text, x, y) });
+        self.layout.update_active_row(cursor, |text, x, y| {
+            // SAFETY: `dwrite` and `format` remain owned and valid throughout `update_active_row`.
+            unsafe { Self::measure_raw(dwrite, format, text, x, y) }
+        });
     }
 
     fn pig(&mut self) -> *mut ID2D1Bitmap {
         if !self.pig.is_null() {
             return self.pig;
         }
+        // SAFETY: Loads the embedded `IDR_PIG` PNG resource from `dll_instance()`, decodes it
+        // via WIC into a Direct2D bitmap bound to `self.target`, and releases all temporary COM objects.
         unsafe {
             let res = FindResourceW(dll_instance(), make_int_resource(IDR_PIG), RT_RCDATA);
             if res.is_null() {
@@ -712,6 +737,8 @@ impl Inner {
         let format = self.format;
         let measure_w = |w: &[u16]| -> f32 {
             let mut m = DWriteTextMetrics::default();
+            // SAFETY: `dwrite` and `format` are valid for `&self`; the temporary `IDWriteTextLayout`
+            // is released immediately after reading metrics.
             unsafe {
                 let tl = Self::text_layout_w(dwrite, format, w, 1e5, false);
                 if !tl.is_null() {
@@ -731,6 +758,7 @@ impl Inner {
             return Vec::new();
         }
         let mut bounds = vec![0usize];
+        // SAFETY: Queries DirectWrite cluster metrics for `&t` and releases the temporary layout.
         unsafe {
             let full = Self::text_layout_w(dwrite, format, &t, 1e5, false);
             if !full.is_null() {
@@ -818,6 +846,8 @@ impl Inner {
             ptr::null_mut()
         };
 
+        // SAFETY: Creates a 32-bit premultiplied DIB section, binds `self.target` to render the
+        // candidate card into it, pushes it via `UpdateLayeredWindow`, and cleans up all GDI/COM objects.
         unsafe {
             let bi = BitmapInfo {
                 bmi_header: BitmapInfoHeader {
@@ -1255,6 +1285,7 @@ impl CandidateWindow {
             g.hwnd
         };
         if !hwnd.is_null() {
+            // SAFETY: `hwnd` is owned by `self` and lives on the UI thread.
             unsafe {
                 KillTimer(hwnd, K_NOTICE_TIMER);
                 ShowWindow(hwnd, SW_HIDE);
@@ -1334,8 +1365,10 @@ impl CandidateWindow {
                 {
                     hide_empty = true;
                 } else if g.create(self_ptr) {
+                    // SAFETY: `g.hwnd` was just verified created and owned by `self`.
                     unsafe { KillTimer(g.hwnd, K_NOTICE_TIMER) };
                     g.noticing = false;
+                    // SAFETY: `g.hwnd` is a valid window handle owned by `self`.
                     let shown = unsafe { IsWindowVisible(g.hwnd) != 0 };
                     let mon = monitor_metrics(caret);
                     let rescaled = shown && g.monitor_scale_changed(mon.dpi, &mon.work);
@@ -1356,6 +1389,7 @@ impl CandidateWindow {
         }
 
         if let Some((off, cnt)) = fetch_expanded {
+            // SAFETY: `self.service` outlives `CandidateWindow` (owned by `TextService`).
             unsafe { self.service().fetch_expanded(off, cnt) };
             return;
         }
@@ -1365,10 +1399,12 @@ impl CandidateWindow {
         }
         if let Some((hwnd, x, y, w, h)) = show_args {
             let _screen = ScreenPixels::enter();
+            // SAFETY: `hwnd` is the valid popup window handle owned by `self`.
             unsafe {
                 SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
             }
             self.inner.borrow_mut().draw();
+            // SAFETY: `hwnd` is the valid popup window handle owned by `self`.
             unsafe {
                 ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             }
@@ -1423,6 +1459,7 @@ impl CandidateWindow {
                 g.layout.aux = reply.aux.clone();
 
                 if g.create(self_ptr) {
+                    // SAFETY: `g.hwnd` was just verified created and owned by `self`.
                     unsafe { KillTimer(g.hwnd, K_NOTICE_TIMER) };
                     g.noticing = false;
                     let mon = monitor_metrics(caret);
@@ -1472,15 +1509,18 @@ impl CandidateWindow {
         }
 
         if let Some(cnt) = refetch_zero {
+            // SAFETY: `self.service` outlives `CandidateWindow` (owned by `TextService`).
             unsafe { self.service().fetch_expanded(0, cnt) };
             return;
         }
         if let Some((hwnd, x, y, w, h)) = show_args {
             let _screen = ScreenPixels::enter();
+            // SAFETY: `hwnd` is the valid popup window handle owned by `self`.
             unsafe {
                 SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
             }
             self.inner.borrow_mut().draw();
+            // SAFETY: `hwnd` is the valid popup window handle owned by `self`.
             unsafe {
                 ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             }
@@ -1542,10 +1582,12 @@ impl CandidateWindow {
         };
         let (hwnd, x, y, w, h) = show_args;
         let _screen = ScreenPixels::enter();
+        // SAFETY: `hwnd` is the valid popup window handle owned by `self`.
         unsafe {
             SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
         }
         self.inner.borrow_mut().draw();
+        // SAFETY: `hwnd` is the valid popup window handle owned by `self`.
         unsafe {
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             SetTimer(hwnd, K_NOTICE_TIMER, K_NOTICE_MS, None);
@@ -1567,6 +1609,7 @@ impl CandidateWindow {
                 1.0
             };
             g.load_style(target_dpi, &mon.work);
+            // SAFETY: `g.hwnd` is checked non-null before querying visibility.
             if g.hwnd.is_null() || unsafe { IsWindowVisible(g.hwnd) == 0 } {
                 return;
             }
@@ -1598,6 +1641,7 @@ impl CandidateWindow {
             g.place_args(&caret, &mon.work)
         };
         let (hwnd, x, y, w, h) = show_args;
+        // SAFETY: `hwnd` is the valid popup window handle owned by `self`.
         unsafe {
             SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
         }
@@ -1628,6 +1672,7 @@ impl CandidateWindow {
             }
         };
         if let Some((is_expanded, start, count)) = action {
+            // SAFETY: `self.service` outlives `CandidateWindow` (owned by `TextService`).
             unsafe {
                 if is_expanded {
                     self.service().fetch_expanded(start, count);
@@ -1655,6 +1700,7 @@ impl CandidateWindow {
             g.expanded.enter(collapsed_start, h, width);
             (g.expanded.page_start(), g.expanded.fetch_count())
         };
+        // SAFETY: `self.service` outlives `CandidateWindow` (owned by `TextService`).
         unsafe { self.service().fetch_expanded(fetch.0, fetch.1) };
     }
 
@@ -1745,6 +1791,8 @@ impl CandidateWindow {
 impl Drop for CandidateWindow {
     fn drop(&mut self) {
         let g = self.inner.get_mut();
+        // SAFETY: Clears `GWLP_USERDATA`, destroys the popup HWND, and releases all COM objects
+        // owned by `Inner` in reverse dependency order.
         unsafe {
             if !g.hwnd.is_null() {
                 SetWindowLongPtrW(g.hwnd, GWLP_USERDATA, 0);

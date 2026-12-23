@@ -166,6 +166,8 @@ impl WaylandPopup {
         {
             let mut st = popup.state.borrow_mut();
 
+            // SAFETY: All Wayland globals passed to `new` are live; `Drop` destroys every created
+            // proxy before `popup` is freed.
             unsafe {
                 let surface = wl::wl_compositor_create_surface(compositor);
                 if surface.is_null() {
@@ -303,6 +305,8 @@ impl WaylandPopup {
         let Ok(pool_size) = i32::try_from(byte_size) else {
             return false;
         };
+        // SAFETY: Allocates an anonymous shm `memfd`, maps it read-write for `byte_size` bytes,
+        // and creates a `wl_buffer` backed by it; `destroy_slot` destroys the buffer and unmaps.
         unsafe {
             let fd = libc_sys::memfd_create(
                 b"sebtype-popup\0".as_ptr() as *const c_char,
@@ -368,6 +372,7 @@ impl WaylandPopup {
     }
 
     fn destroy_slot(slot: &mut BufferSlot) {
+        // SAFETY: `slot.buffer` and `slot.data` (length `slot.byte_size`) are owned by `slot`.
         unsafe {
             if !slot.buffer.is_null() {
                 wl::wl_buffer_destroy(slot.buffer);
@@ -412,6 +417,8 @@ impl WaylandPopup {
         let src_stride = buffer.stride() as usize;
         let src_bytes = buffer.argb32();
         let dst = st.buffers[idx].data as *mut u8;
+        // SAFETY: `dst` points to a `byte_size` shm mapping where `byte_size >= height * dst_stride`,
+        // `copy_bytes <= dst_stride`, and `src_row` does not overlap `dst`.
         unsafe {
             for y in 0..(buffer.phys_height() as usize) {
                 let src_row = &src_bytes[y * src_stride..y * src_stride + copy_bytes];
@@ -427,6 +434,7 @@ impl WaylandPopup {
         let viewport = st.viewport;
         let display = st.display;
 
+        // SAFETY: `surface`, `wl_buf`, `display`, and optional `viewport` are live Wayland proxies.
         unsafe {
             wl::wl_surface_attach(surface, wl_buf, 0, 0);
             if !viewport.is_null() {
@@ -458,6 +466,7 @@ impl WaylandPopup {
         if !st.mapped || st.surface.is_null() || st.display.is_null() {
             return;
         }
+        // SAFETY: `st.surface` and `st.display` are live Wayland handles.
         unsafe {
             wl::wl_surface_attach(st.surface, ptr::null_mut(), 0, 0);
             wl::wl_surface_commit(st.surface);
@@ -474,6 +483,7 @@ impl WaylandPopup {
         if !st.pointer.is_null() || st.seat.is_null() {
             return;
         }
+        // SAFETY: `st.seat` is live and `destroy_pointer` releases `st.pointer` on drop.
         unsafe {
             let p = wl::wl_seat_get_pointer(st.seat);
             if p.is_null() {
@@ -496,6 +506,7 @@ impl WaylandPopup {
         let p = st.pointer;
         st.pointer = ptr::null_mut();
         st.pointer_on_surface = false;
+        // SAFETY: `p` is an owned `wl_pointer*` released according to its protocol version.
         unsafe {
             if wl::wl_proxy_get_version(p as *mut wl_proxy) >= wl::WL_POINTER_RELEASE_SINCE_VERSION
             {
@@ -829,6 +840,7 @@ impl Drop for WaylandPopup {
         let mut st = self.state.borrow_mut();
         Self::destroy_slot(&mut st.buffers[0]);
         Self::destroy_slot(&mut st.buffers[1]);
+        // SAFETY: Each non-null Wayland proxy is owned by `self` and destroyed once in reverse order.
         unsafe {
             if !st.fractional_scale.is_null() {
                 wl::wp_fractional_scale_v1_destroy(st.fractional_scale);

@@ -1,5 +1,7 @@
-// SebType Windows 中文 / 日本語 TSF text service DLL exports (`sebtype.dll`).
-// Apache-2.0, SebType.
+//! Windows 中文 / 日本語 TSF text service DLL exports (`sebtype.dll`).
+//!
+//! Exports only the four COM entrypoints (`DllGetClassObject`, `DllCanUnloadNow`,
+//! `DllRegisterServer`, `DllUnregisterServer`) plus the allocation-free `DllMain`.
 
 #[cfg(windows)]
 mod exports {

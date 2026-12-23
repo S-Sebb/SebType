@@ -1,6 +1,5 @@
-// SebType on Windows: RAM-only per-app scoping, hybrid TSF surrounding-text helpers, tray/menu
-// language dispatch, and Win11 shell chrome classification (#815, #872).
-// Portable Rust port of windows/src/server_context.h. Apache-2.0, SebType.
+//! RAM-only per-app scoping, hybrid TSF surrounding-text helpers, tray/menu language dispatch,
+//! and Windows 11 shell chrome classification.
 
 use sebtype_core::{modifier, Core, Field, Lang};
 

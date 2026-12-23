@@ -1,7 +1,6 @@
-// SebType on Windows: binary wire protocol between sebtype.dll (x64 & x86 TSF text service)
-// and sebtype-server.exe over the per-session named pipe, plus Composer ownership tracking,
-// left_in_field, and DrawQueue. 100% wire-compatible with windows/src/protocol.h.
-// Apache-2.0, SebType.
+//! Binary wire protocol between `sebtype.dll` (x64 & x86 TSF text service) and
+//! `sebtype-server.exe` over the per-session named pipe, plus [`Composer`] ownership tracking,
+//! `left_in_field`, and [`DrawQueue`].
 
 use sebtype_core::{modifier, Candidate, Key, Lang, MenuItem, MenuItemKind, Page, Preedit, Segment};
 

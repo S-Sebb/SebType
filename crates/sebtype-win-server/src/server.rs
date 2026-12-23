@@ -1,6 +1,5 @@
-// SebType on Windows: the one server per user and session (`sebtype-server.exe`).
-// Pure-Rust port of windows/src/server.cpp linking sebtype-core, sebtype-pinyin, sebtype-wubi,
-// sebtype-japanese, and sebtype-lm directly. Apache-2.0, SebType.
+//! SebType Windows input method server (`sebtype-server.exe`), linking `sebtype-core`,
+//! `sebtype-pinyin`, `sebtype-wubi`, `sebtype-japanese`, and `sebtype-lm` directly.
 
 #![cfg(windows)]
 
@@ -114,6 +113,7 @@ fn note(line: &str) {
     static LOG_LOCK: Mutex<()> = Mutex::new(());
     let _guard = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut t = SystemTime::default();
+    // SAFETY: `t` is a valid writable `SystemTime` struct; `GetCurrentProcessId` has no preconditions.
     let pid = unsafe {
         GetLocalTime(&mut t);
         GetCurrentProcessId()
@@ -133,11 +133,16 @@ fn note(line: &str) {
 
 /// Which program started this one, for `server.log`.
 fn parent_process_desc() -> String {
-    let self_pid = unsafe { GetCurrentProcessId() };
-    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    if snap == INVALID_HANDLE_VALUE || snap.is_null() {
-        return "? 0".to_owned();
-    }
+    // SAFETY: `GetCurrentProcessId` and `CreateToolhelp32Snapshot` have no pointer preconditions;
+    // `OwnedHandle` closes the snapshot on every exit path.
+    let (self_pid, snap) = unsafe {
+        let pid = GetCurrentProcessId();
+        let Some(snap) = OwnedHandle::from_raw(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0))
+        else {
+            return "? 0".to_owned();
+        };
+        (pid, snap)
+    };
     let mut e = ProcessEntry32W {
         dw_size: std::mem::size_of::<ProcessEntry32W>() as DWORD,
         cnt_usage: 0,
@@ -151,27 +156,32 @@ fn parent_process_desc() -> String {
         sz_exe_file: [0u16; 260],
     };
     let mut ppid: DWORD = 0;
-    let mut ok = unsafe { Process32FirstW(snap, &mut e) != 0 };
-    while ok && ppid == 0 {
-        if e.th32_process_id == self_pid {
-            ppid = e.th32_parent_process_id;
-        } else {
-            ok = unsafe { Process32NextW(snap, &mut e) != 0 };
+    // SAFETY: `snap.raw()` is a live process snapshot and `e.dw_size` is initialized.
+    unsafe {
+        let mut ok = Process32FirstW(snap.raw(), &mut e) != 0;
+        while ok && ppid == 0 {
+            if e.th32_process_id == self_pid {
+                ppid = e.th32_parent_process_id;
+            } else {
+                ok = Process32NextW(snap.raw(), &mut e) != 0;
+            }
         }
     }
     let mut name = "?".to_owned();
     if ppid != 0 {
         e.dw_size = std::mem::size_of::<ProcessEntry32W>() as DWORD;
-        let mut ok2 = unsafe { Process32FirstW(snap, &mut e) != 0 };
-        while ok2 {
-            if e.th32_process_id == ppid {
-                name = from_wide_nul(&e.sz_exe_file);
-                break;
+        // SAFETY: `snap.raw()` is still live and `e.dw_size` is set for a second enumeration pass.
+        unsafe {
+            let mut ok2 = Process32FirstW(snap.raw(), &mut e) != 0;
+            while ok2 {
+                if e.th32_process_id == ppid {
+                    name = from_wide_nul(&e.sz_exe_file);
+                    break;
+                }
+                ok2 = Process32NextW(snap.raw(), &mut e) != 0;
             }
-            ok2 = unsafe { Process32NextW(snap, &mut e) != 0 };
         }
     }
-    unsafe { CloseHandle(snap) };
     format!("{name} {ppid}")
 }
 
@@ -685,6 +695,7 @@ fn client_pid(q: &Request, pipe: PipeHandle) -> u32 {
 
 fn is_taskbar_window(hwnd: HWND) -> bool {
     let mut cls = [0u16; 64];
+    // SAFETY: `cls` is a writable UTF-16 buffer of length `cls.len()`.
     let n = unsafe { GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32) };
     if n > 0 {
         let name = String::from_utf16_lossy(&cls[..n as usize]);
@@ -693,26 +704,27 @@ fn is_taskbar_window(hwnd: HWND) -> bool {
         }
     }
     let mut pid: DWORD = 0;
+    // SAFETY: `pid` is a valid writable `DWORD` out-parameter.
     unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
     if pid == 0 {
         return false;
     }
-    let proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if proc.is_null() {
+    // SAFETY: `OpenProcess` returns a process handle wrapped in `OwnedHandle` so it always closes.
+    let Some(proc) = (unsafe { OwnedHandle::from_raw(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)) })
+    else {
         return false;
-    }
+    };
     let mut path_buf = [0u16; 260];
     let mut len: DWORD = path_buf.len() as DWORD;
-    let mut shell_host = false;
-    if unsafe { QueryFullProcessImageNameW(proc, 0, path_buf.as_mut_ptr(), &mut len) } != 0
+    // SAFETY: `proc.raw()` is a live process handle and `path_buf` has capacity `len`.
+    if unsafe { QueryFullProcessImageNameW(proc.raw(), 0, path_buf.as_mut_ptr(), &mut len) } != 0
         && len > 0
     {
         let full = String::from_utf16_lossy(&path_buf[..len as usize]);
         let base = full.rsplit('\\').next().unwrap_or(&full);
-        shell_host = is_shell_host_exe(base);
+        return is_shell_host_exe(base);
     }
-    unsafe { CloseHandle(proc) };
-    shell_host
+    false
 }
 
 unsafe extern "system" fn on_foreground_window(
@@ -1124,58 +1136,75 @@ fn serve(gate: Arc<CoreGate<ServerState>>, pipe: PipeHandle) {
     st.core.for_each_engine(|e| e.save());
     // Not ExitProcess: DLL detach and static destructors after worker threads are gone can hang
     // and keep mapped dictionaries locked so Setup cannot replace them (#190).
+    // SAFETY: Engines have just been saved; immediately terminating the server process is intentional.
     unsafe { TerminateProcess(GetCurrentProcess(), 0) };
 }
 
 fn spawn_message_window_and_event_hook() {
-    thread::spawn(|| unsafe {
-        let hinst = GetModuleHandleW(ptr::null());
-        let cls_w = to_wide_str(WINDOW_CLASS_NAME);
-        let title_w = to_wide_str("SebType Server");
-        let wc = WndClassW {
-            style: 0,
-            lpfn_wnd_proc: Some(hidden_wnd_proc),
-            cb_cls_extra: 0,
-            cb_wnd_extra: 0,
-            h_instance: hinst,
-            h_icon: ptr::null_mut(),
-            h_cursor: ptr::null_mut(),
-            hbr_background: ptr::null_mut(),
-            lpsz_menu_name: ptr::null(),
-            lpsz_class_name: cls_w.as_ptr(),
-        };
-        RegisterClassW(&wc);
-        // Top-level invisible window (NOT HWND_MESSAGE) so Windows delivers WM_QUERYENDSESSION /
-        // WM_ENDSESSION cleanly on logoff/shutdown.
-        let _hwnd = CreateWindowExW(
-            0,
-            cls_w.as_ptr(),
-            title_w.as_ptr(),
-            0,
-            0,
-            0,
-            0,
-            0,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            hinst,
-            ptr::null_mut(),
-        );
-        let _hook = SetWinEventHook(
-            EVENT_SYSTEM_FOREGROUND,
-            EVENT_SYSTEM_FOREGROUND,
-            ptr::null_mut(),
-            on_foreground_window,
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-        );
-        let mut msg = Msg::default();
-        while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+    thread::spawn(|| {
+        // SAFETY: Standard Win32 hidden top-level message window and out-of-context foreground hook
+        // running on its own dedicated message-pump thread for the process lifetime.
+        unsafe {
+            let hinst = GetModuleHandleW(ptr::null());
+            let cls_w = to_wide_str(WINDOW_CLASS_NAME);
+            let title_w = to_wide_str("SebType Server");
+            let wc = WndClassW {
+                style: 0,
+                lpfn_wnd_proc: Some(hidden_wnd_proc),
+                cb_cls_extra: 0,
+                cb_wnd_extra: 0,
+                h_instance: hinst,
+                h_icon: ptr::null_mut(),
+                h_cursor: ptr::null_mut(),
+                hbr_background: ptr::null_mut(),
+                lpsz_menu_name: ptr::null(),
+                lpsz_class_name: cls_w.as_ptr(),
+            };
+            RegisterClassW(&wc);
+            // Top-level invisible window (NOT HWND_MESSAGE) so Windows delivers WM_QUERYENDSESSION /
+            // WM_ENDSESSION cleanly on logoff/shutdown.
+            let _hwnd = CreateWindowExW(
+                0,
+                cls_w.as_ptr(),
+                title_w.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                hinst,
+                ptr::null_mut(),
+            );
+            let _hook = SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                ptr::null_mut(),
+                on_foreground_window,
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            );
+            let mut msg = Msg::default();
+            while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
         }
     });
+}
+
+/// RAII guard for a Win32 mutex held by the current thread; calls `ReleaseMutex` before closing.
+struct OwnedMutex(OwnedHandle);
+
+impl Drop for OwnedMutex {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` is a live Win32 mutex currently owned by this thread.
+        unsafe {
+            ReleaseMutex(self.0.raw());
+        }
+    }
 }
 
 fn run_server() -> i32 {
@@ -1183,23 +1212,25 @@ fn run_server() -> i32 {
     let mut elevated = TokenElevation::default();
     let mut session: DWORD = 0;
     let mut n: DWORD = 0;
+    // SAFETY: Queries elevation and session ID on the current process token, closing the token handle.
     unsafe {
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) != 0 {
-            GetTokenInformation(
-                token,
-                TOKEN_ELEVATION,
-                &mut elevated as *mut _ as *mut c_void,
-                std::mem::size_of::<TokenElevation>() as DWORD,
-                &mut n,
-            );
-            GetTokenInformation(
-                token,
-                TOKEN_SESSION_ID,
-                &mut session as *mut _ as *mut c_void,
-                std::mem::size_of::<DWORD>() as DWORD,
-                &mut n,
-            );
-            CloseHandle(token);
+            if let Some(tok) = OwnedHandle::from_raw(token) {
+                GetTokenInformation(
+                    tok.raw(),
+                    TOKEN_ELEVATION,
+                    &mut elevated as *mut _ as *mut c_void,
+                    std::mem::size_of::<TokenElevation>() as DWORD,
+                    &mut n,
+                );
+                GetTokenInformation(
+                    tok.raw(),
+                    TOKEN_SESSION_ID,
+                    &mut session as *mut _ as *mut c_void,
+                    std::mem::size_of::<DWORD>() as DWORD,
+                    &mut n,
+                );
+            }
         }
     }
     let origin = format!(
@@ -1214,23 +1245,25 @@ fn run_server() -> i32 {
     );
 
     let mutex_w = to_wide_str(SERVER_MUTEX_NAME);
-    let single = unsafe { CreateMutexW(ptr::null(), 1, mutex_w.as_ptr()) };
-    let mutex_err = unsafe { GetLastError() };
-    if single.is_null() || mutex_err == ERROR_ALREADY_EXISTS {
-        if !single.is_null() {
-            unsafe { CloseHandle(single) };
-        }
+    // SAFETY: `mutex_w` is NUL-terminated UTF-16; `OwnedHandle` closes the mutex on exit.
+    let (single_opt, mutex_err) = unsafe {
+        let raw = CreateMutexW(ptr::null(), 1, mutex_w.as_ptr());
+        let err = GetLastError();
+        (OwnedHandle::from_raw(raw), err)
+    };
+    let Some(_single) = single_opt.filter(|_| mutex_err != ERROR_ALREADY_EXISTS) else {
         note(&format!(
             "second server ({origin}): left, the mutex {}",
-            if !single.is_null() {
+            if mutex_err == ERROR_ALREADY_EXISTS {
                 "is taken".to_owned()
             } else {
                 format!("failed, error {mutex_err}")
             }
         ));
         return 0;
-    }
+    };
 
+    // SAFETY: `GetCommandLineW` returns a process-lifetime NUL-terminated UTF-16 command line.
     let cmdline = unsafe { from_wide_ptr(GetCommandLineW()) };
     note(&format!("server started ({origin}): {cmdline}"));
     ensure_rime_migrated();
@@ -1243,6 +1276,7 @@ fn run_server() -> i32 {
         Box::new(move |lang| make_engine(lang, &factory_shared)),
         initial,
     );
+    // SAFETY: `GetUserDefaultUILanguage` has no preconditions.
     let ui_primary = unsafe { GetUserDefaultUILanguage() } & 0x03ff;
     core.set_ui_language(match ui_primary {
         LANG_CHINESE => Lang::Chinese,
@@ -1289,6 +1323,7 @@ fn run_server() -> i32 {
     let next_instance = || {
         let p = pipe::create_pipe_instance(&name_w, true);
         if !p.is_valid() {
+            // SAFETY: Reads thread-local Win32 last-error code after failed `CreateNamedPipeW`.
             note(&format!("no pipe, error {}", unsafe { GetLastError() }));
         }
         p
@@ -1296,6 +1331,7 @@ fn run_server() -> i32 {
 
     let mut pipe = next_instance();
     while pipe.is_valid() {
+        // SAFETY: `pipe` was validated with `is_valid()`.
         let connected = unsafe {
             ConnectNamedPipe(pipe.0, ptr::null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED
         };
@@ -1304,27 +1340,115 @@ fn run_server() -> i32 {
             let conn_gate = Arc::clone(&gate);
             thread::spawn(move || serve(conn_gate, pipe));
         } else {
+            // SAFETY: `pipe` failed to connect and is not handed off to a worker thread.
             unsafe { CloseHandle(pipe.0) };
         }
         pipe = next;
     }
-    unsafe { CloseHandle(single) };
     1
 }
 
 fn parse_cmdline_args() -> Vec<String> {
     let mut argc = 0i32;
-    let argv = unsafe { CommandLineToArgvW(GetCommandLineW(), &mut argc) };
-    if argv.is_null() || argc <= 0 {
-        return Vec::new();
+    // SAFETY: `CommandLineToArgvW` allocates an `argc`-element UTF-16 pointer array freed with `LocalFree`.
+    unsafe {
+        let argv = CommandLineToArgvW(GetCommandLineW(), &mut argc);
+        if argv.is_null() || argc <= 0 {
+            return Vec::new();
+        }
+        let mut args = Vec::with_capacity(argc as usize);
+        for i in 0..(argc as usize) {
+            let p = *argv.add(i);
+            args.push(from_wide_ptr(p));
+        }
+        LocalFree(argv as *mut c_void);
+        args
     }
-    let mut args = Vec::with_capacity(argc as usize);
-    for i in 0..(argc as usize) {
-        let p = unsafe { *argv.add(i) };
-        args.push(unsafe { from_wide_ptr(p) });
+}
+
+/// Runs an offline CLI maintenance operation directly in-process while holding the server mutex.
+fn run_offline_cli_op(q: &Request, arg: &str, _mutex: OwnedMutex) -> Result<(), (i32, String)> {
+    if matches!(q.op, Op::Settings | Op::MozcWhenIdle) {
+        return Ok(());
     }
-    unsafe { LocalFree(argv as *mut c_void) };
-    args
+    let work_start = Instant::now();
+    if q.op == Op::Forget && q.lang == Lang::Japanese {
+        let mut ja = make_japanese(&JapanesePaths {
+            user_dir: path_to_utf8(&japanese_user_dir()),
+            legacy_mozc_dir: path_to_utf8(&legacy_mozc_dir()),
+            ..JapanesePaths::default()
+        });
+        ja.forget();
+        let err_str = ja.forget_error();
+        drop(ja);
+        note(&format!(
+            "{arg} in this process: {} s",
+            work_start.elapsed().as_secs()
+        ));
+        return if err_str.is_empty() {
+            Ok(())
+        } else {
+            Err((6, err_str))
+        };
+    }
+
+    if !ensure_rime_migrated() {
+        return Err((6, "legacy Rime migration failed".to_owned()));
+    }
+    let zh_dir_path = chinese_user_dir();
+    let zh_dir = path_to_utf8(&zh_dir_path);
+    let mut err_str = String::new();
+    if q.op == Op::Forget {
+        let mut py = make_pinyin(&PinyinPaths {
+            user_dir: zh_dir.clone(),
+            ..PinyinPaths::default()
+        });
+        py.forget();
+        err_str = py.forget_error();
+        let mut wb = make_wubi(WubiPaths {
+            user_dir: zh_dir,
+            ..WubiPaths::default()
+        });
+        wb.forget();
+        if err_str.is_empty() {
+            err_str = wb.forget_error();
+        }
+    } else if q.op == Op::Sync {
+        if zh_dir_path.join("zh_learned.wal").exists() {
+            make_pinyin(&PinyinPaths {
+                user_dir: zh_dir.clone(),
+                ..PinyinPaths::default()
+            })
+            .save();
+        }
+        if zh_dir_path.join("wb86_learned.wal").exists() {
+            make_wubi(WubiPaths {
+                user_dir: zh_dir,
+                ..WubiPaths::default()
+            })
+            .save();
+        }
+        let ja_dir_path = japanese_user_dir();
+        if ja_dir_path.join("ja_learned.wal").exists() {
+            make_japanese(&JapanesePaths {
+                user_dir: path_to_utf8(&ja_dir_path),
+                legacy_mozc_dir: path_to_utf8(&legacy_mozc_dir()),
+                ..JapanesePaths::default()
+            })
+            .save();
+        }
+    } else if q.op == Op::Deploy {
+        ensure_japanese_migrated();
+    }
+    note(&format!(
+        "{arg} in this process: {} s",
+        work_start.elapsed().as_secs()
+    ));
+    if err_str.is_empty() {
+        Ok(())
+    } else {
+        Err((6, err_str))
+    }
 }
 
 pub fn main_entry() -> i32 {
@@ -1371,124 +1495,37 @@ pub fn main_entry() -> i32 {
 
     if pipe::call(&Request::new(Op::State), 5000, 5000).is_err() {
         let mutex_w = to_wide_str(SERVER_MUTEX_NAME);
-        let single = unsafe { CreateMutexW(ptr::null(), 1, mutex_w.as_ptr()) };
-        if single.is_null() {
-            return failed(2, "no mutex", unsafe { GetLastError() });
-        }
-        let mut mine = unsafe { GetLastError() } != ERROR_ALREADY_EXISTS;
+        // SAFETY: `mutex_w` is NUL-terminated UTF-16; `OwnedHandle` guarantees `CloseHandle`.
+        let (single, initial_err) = unsafe {
+            let raw = CreateMutexW(ptr::null(), 1, mutex_w.as_ptr());
+            let err = GetLastError();
+            (OwnedHandle::from_raw(raw), err)
+        };
+        let Some(single) = single else {
+            return failed(2, "no mutex", initial_err);
+        };
+        let mut mine = initial_err != ERROR_ALREADY_EXISTS;
         let wait_start = Instant::now();
         while !mine {
             if pipe::call(&Request::new(Op::State), 0, 5000).is_ok() {
                 break;
             }
-            let waited = unsafe { WaitForSingleObject(single, 200) };
+            // SAFETY: `single.raw()` is a live Win32 mutex handle.
+            let waited = unsafe { WaitForSingleObject(single.raw(), 200) };
             mine = waited == WAIT_OBJECT_0 || waited == WAIT_ABANDONED;
             if !mine && wait_start.elapsed() > Duration::from_secs(300) {
+                // SAFETY: Reads thread-local Win32 last-error code.
                 let err = unsafe { GetLastError() };
-                unsafe { CloseHandle(single) };
                 return failed(3, "the server didn't answer", err);
             }
         }
         if mine {
-            if matches!(q.op, Op::Settings | Op::MozcWhenIdle) {
-                unsafe {
-                    ReleaseMutex(single);
-                    CloseHandle(single);
-                }
-                return 0;
-            }
-            let work_start = Instant::now();
-            if q.op == Op::Forget && q.lang == Lang::Japanese {
-                let mut ja = make_japanese(&JapanesePaths {
-                    user_dir: path_to_utf8(&japanese_user_dir()),
-                    legacy_mozc_dir: path_to_utf8(&legacy_mozc_dir()),
-                    ..JapanesePaths::default()
-                });
-                ja.forget();
-                let err_str = ja.forget_error();
-                drop(ja);
-                note(&format!(
-                    "{arg} in this process: {} s",
-                    work_start.elapsed().as_secs()
-                ));
-                unsafe {
-                    ReleaseMutex(single);
-                    CloseHandle(single);
-                }
-                return if err_str.is_empty() {
-                    0
-                } else {
-                    failed(6, &err_str, 0)
-                };
-            }
-
-            if !ensure_rime_migrated() {
-                unsafe {
-                    ReleaseMutex(single);
-                    CloseHandle(single);
-                }
-                return failed(6, "legacy Rime migration failed", 0);
-            }
-            let zh_dir_path = chinese_user_dir();
-            let zh_dir = path_to_utf8(&zh_dir_path);
-            let mut err_str = String::new();
-            if q.op == Op::Forget {
-                let mut py = make_pinyin(&PinyinPaths {
-                    user_dir: zh_dir.clone(),
-                    ..PinyinPaths::default()
-                });
-                py.forget();
-                err_str = py.forget_error();
-                let mut wb = make_wubi(WubiPaths {
-                    user_dir: zh_dir,
-                    ..WubiPaths::default()
-                });
-                wb.forget();
-                if err_str.is_empty() {
-                    err_str = wb.forget_error();
-                }
-            } else if q.op == Op::Sync {
-                if zh_dir_path.join("zh_learned.wal").exists() {
-                    make_pinyin(&PinyinPaths {
-                        user_dir: zh_dir.clone(),
-                        ..PinyinPaths::default()
-                    })
-                    .save();
-                }
-                if zh_dir_path.join("wb86_learned.wal").exists() {
-                    make_wubi(WubiPaths {
-                        user_dir: zh_dir,
-                        ..WubiPaths::default()
-                    })
-                    .save();
-                }
-                let ja_dir_path = japanese_user_dir();
-                if ja_dir_path.join("ja_learned.wal").exists() {
-                    make_japanese(&JapanesePaths {
-                        user_dir: path_to_utf8(&ja_dir_path),
-                        legacy_mozc_dir: path_to_utf8(&legacy_mozc_dir()),
-                        ..JapanesePaths::default()
-                    })
-                    .save();
-                }
-            } else if q.op == Op::Deploy {
-                ensure_japanese_migrated();
-            }
-            note(&format!(
-                "{arg} in this process: {} s",
-                work_start.elapsed().as_secs()
-            ));
-            unsafe {
-                ReleaseMutex(single);
-                CloseHandle(single);
-            }
-            return if err_str.is_empty() {
-                0
-            } else {
-                failed(6, &err_str, 0)
+            let guard = OwnedMutex(single);
+            return match run_offline_cli_op(&q, arg, guard) {
+                Ok(()) => 0,
+                Err((code, msg)) => failed(code, &msg, 0),
             };
         }
-        unsafe { CloseHandle(single) };
     }
 
     let mut r = match pipe::call(&q, 5000, 60000) {

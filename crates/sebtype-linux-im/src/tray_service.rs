@@ -60,30 +60,37 @@ pub struct TrayPixmap {
 pub fn load_png_as_argb32(png_path: &Path) -> Option<TrayPixmap> {
     let c_path = CString::new(png_path.to_string_lossy().as_bytes()).ok()?;
     let mut img = png_image::default();
+    // SAFETY: `img` is zero-initialized with `version = PNG_IMAGE_VERSION`, `c_path` is NUL-terminated,
+    // and `png_image_free` is called on every exit path.
     let ok = unsafe { png_image_begin_read_from_file(&mut img, c_path.as_ptr()) };
     if ok == 0 {
+        // SAFETY: Releases libpng resources allocated by `png_image_begin_read_from_file`.
         unsafe { png_image_free(&mut img) };
         return None;
     }
     let width = img.width;
     let height = img.height;
     if width == 0 || height == 0 || width > 4096 || height > 4096 {
+        // SAFETY: Releases libpng resources allocated by `png_image_begin_read_from_file`.
         unsafe { png_image_free(&mut img) };
         return None;
     }
     img.format = PNG_FORMAT_RGBA;
     let byte_count = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
     let mut rgba = vec![0u8; byte_count];
+    // SAFETY: `rgba` has exact size `width * height * 4` matching `PNG_FORMAT_RGBA`; `png_image_free`
+    // is invoked unconditionally right after.
     let ok = unsafe {
-        png_image_finish_read(
+        let r = png_image_finish_read(
             &mut img,
             ptr::null(),
             rgba.as_mut_ptr() as *mut c_void,
             0,
             ptr::null_mut(),
-        )
+        );
+        png_image_free(&mut img);
+        r
     };
-    unsafe { png_image_free(&mut img) };
     if ok == 0 {
         return None;
     }
@@ -612,6 +619,7 @@ pub mod live {
             let userdata = Rc::as_ptr(self) as *mut c_void;
             let mut match_slot = ptr::null_mut();
             let mut has_owner_slot = ptr::null_mut();
+            // SAFETY: `self.session_bus` is live and `stop()` unrefs both slots before drop.
             unsafe {
                 sd_bus_match_signal(
                     self.session_bus,
@@ -646,6 +654,7 @@ pub mod live {
             self.cancel_register_timer();
             self.unregister_tray_bus();
             let mut st = self.state.borrow_mut();
+            // SAFETY: Both slots are owned `sd_bus_slot*` handles or null.
             unsafe {
                 systemd::unref_bus_slot(&mut st.has_owner_slot);
                 systemd::unref_bus_slot(&mut st.watcher_match_slot);
@@ -675,6 +684,7 @@ pub mod live {
             if tray_bus.is_null() {
                 return;
             }
+            // SAFETY: `tray_bus` is live and all signal names/signatures are NUL-terminated.
             unsafe {
                 if menu_changed {
                     sd_bus_emit_signal(
@@ -713,6 +723,7 @@ pub mod live {
                 return;
             }
             let mut now_us: u64 = 0;
+            // SAFETY: `self.event` is live.
             unsafe {
                 sd_event_now(self.event, libc_sys::CLOCK_MONOTONIC, &mut now_us);
             }
@@ -720,6 +731,7 @@ pub mod live {
             let mut st = self.state.borrow_mut();
             if st.register_timer.is_null() {
                 let mut src = ptr::null_mut();
+                // SAFETY: `self.event` is live and `stop()` unrefs `register_timer`.
                 unsafe {
                     sd_event_add_time(
                         self.event,
@@ -733,6 +745,7 @@ pub mod live {
                 }
                 st.register_timer = src;
             } else {
+                // SAFETY: `st.register_timer` is a live `sd_event_source*`.
                 unsafe {
                     sd_event_source_set_time(st.register_timer, target_us);
                     sd_event_source_set_enabled(st.register_timer, SD_EVENT_ONESHOT);
@@ -742,6 +755,7 @@ pub mod live {
 
         fn cancel_register_timer(&self) {
             let mut st = self.state.borrow_mut();
+            // SAFETY: `register_timer` is an owned `sd_event_source*` or null.
             unsafe {
                 systemd::unref_event_source(&mut st.register_timer);
             }
@@ -750,6 +764,7 @@ pub mod live {
         fn register_with_watcher(&self) {
             self.unregister_tray_bus();
             let mut bus: *mut sd_bus = ptr::null_mut();
+            // SAFETY: `bus` is a valid out-pointer for `sd_bus_open_user`.
             let r = unsafe { sd_bus_open_user(&mut bus) };
             if r < 0 {
                 eprintln!(
@@ -758,12 +773,14 @@ pub mod live {
                 );
                 return;
             }
+            // SAFETY: `bus` and `self.event` are live libsystemd handles.
             let r = unsafe { sd_bus_attach_event(bus, self.event, 0) };
             if r < 0 {
                 eprintln!(
                     "sebtype-im: failed to attach tray bus to sd-event: {}",
                     libc_sys::strerror_string(-r)
                 );
+                // SAFETY: Releasing `bus` after attach failure.
                 unsafe { sd_bus_flush_close_unref(bus) };
                 return;
             }
@@ -775,6 +792,7 @@ pub mod live {
                 let mut st = self.state.borrow_mut();
                 st.tray_bus = bus;
             }
+            // SAFETY: `bus` is live, `SNI_VTABLE` is `'static`, and `unregister_tray_bus` unrefs `sni_slot`.
             let r = unsafe {
                 sd_bus_add_object_vtable(
                     bus,
@@ -795,6 +813,7 @@ pub mod live {
             }
             self.state.borrow_mut().sni_slot = sni_slot;
 
+            // SAFETY: `bus` is live, `MENU_VTABLE` is `'static`, and `unregister_tray_bus` unrefs `menu_slot`.
             let r = unsafe {
                 sd_bus_add_object_vtable(
                     bus,
@@ -816,7 +835,9 @@ pub mod live {
             self.state.borrow_mut().menu_slot = menu_slot;
 
             let mut unique_name: *const c_char = ptr::null();
+            // SAFETY: `bus` is live; `unique_name` borrows a NUL-terminated bus name from `bus`.
             let r = unsafe { sd_bus_get_unique_name(bus, &mut unique_name) };
+            // SAFETY: `unique_name` is checked non-null before dereferencing its first byte.
             if r < 0 || unique_name.is_null() || unsafe { *unique_name == 0 } {
                 eprintln!("sebtype-im: failed to obtain tray bus unique name");
                 self.unregister_tray_bus();
@@ -824,6 +845,7 @@ pub mod live {
             }
 
             let mut call_slot = ptr::null_mut();
+            // SAFETY: `bus` is live and `unregister_tray_bus` unrefs `register_call_slot`.
             let r = unsafe {
                 sd_bus_call_method_async(
                     bus,
@@ -851,6 +873,7 @@ pub mod live {
 
         fn unregister_tray_bus(&self) {
             let mut st = self.state.borrow_mut();
+            // SAFETY: Slots and private `tray_bus` are owned by `self` and torn down in order.
             unsafe {
                 systemd::unref_bus_slot(&mut st.register_call_slot);
                 systemd::unref_bus_slot(&mut st.menu_slot);
@@ -868,6 +891,7 @@ pub mod live {
                 return;
             }
             let mut now_us: u64 = 0;
+            // SAFETY: `self.event` is live.
             unsafe {
                 sd_event_now(self.event, libc_sys::CLOCK_MONOTONIC, &mut now_us);
             }
@@ -875,6 +899,7 @@ pub mod live {
             st.pending_click = Some(entry);
             if st.click_timer.is_null() {
                 let mut src = ptr::null_mut();
+                // SAFETY: `self.event` is live and `stop()` unrefs `click_timer`.
                 unsafe {
                     sd_event_add_time(
                         self.event,
@@ -888,6 +913,7 @@ pub mod live {
                 }
                 st.click_timer = src;
             } else {
+                // SAFETY: `st.click_timer` is a live `sd_event_source*`.
                 unsafe {
                     sd_event_source_set_time(st.click_timer, now_us + MENU_CLICK_DELAY_US);
                     sd_event_source_set_enabled(st.click_timer, SD_EVENT_ONESHOT);
@@ -898,6 +924,7 @@ pub mod live {
         fn cancel_click_timer(&self) {
             let mut st = self.state.borrow_mut();
             st.pending_click = None;
+            // SAFETY: `click_timer` is an owned `sd_event_source*` or null.
             unsafe {
                 systemd::unref_event_source(&mut st.click_timer);
             }

@@ -1,7 +1,6 @@
-// Port of windows/test/candidate_layout_test.cpp:
-// Page arrows, kept width, wrapping, expanded multi-row grid (#849, #864), Picnic pig,
-// romaji aux clamping, hit testing, page_word, and WCAG palette contrast (#276, #279).
-// Apache-2.0, SebType.
+//! Tests for Windows candidate window layout: page arrows, kept width, wrapping,
+//! expanded multi-row grid, Picnic pig, romaji aux clamping, hit testing, `page_word`,
+//! and WCAG palette contrast.
 
 use sebtype_win_tip::candidate_layout::{
     contrast, effective_font_pt, hilite_padding, page_word, picnic_palette,

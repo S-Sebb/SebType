@@ -1,6 +1,5 @@
-// Verifies TIP-side protocol, DrawQueue, Composer, and left_in_field behavior (reused from
-// sebtype-win-server without engine dependencies, matching windows/test/pipe_test.cpp).
-// Apache-2.0, SebType.
+//! Verifies TIP-side protocol, `DrawQueue`, `Composer`, and `left_in_field` behavior
+//! reused from `sebtype-win-server` without engine dependencies.
 
 #![cfg(feature = "full")]
 

@@ -1,7 +1,7 @@
-// SebType on Windows: minimal Win32 FFI bindings for sebtype.dll and sebtype-en.dll.
-// Zero external crates. Graphics/D2D/DWrite/SHCore/SHLwapi imports are gated behind
-// `feature = "full"` so sebtype-en.dll links only kernel32, user32, advapi32, ole32, oleaut32.
-// Apache-2.0, SebType.
+//! Minimal Win32 FFI bindings for `sebtype.dll` and `sebtype-en.dll`.
+//!
+//! Graphics/D2D/DWrite/SHCore/SHLwapi imports are gated behind `feature = "full"`
+//! so `sebtype-en.dll` links only `kernel32`, `user32`, `advapi32`, `ole32`, and `oleaut32`.
 
 #![allow(non_snake_case, non_camel_case_types, dead_code)]
 
@@ -366,6 +366,7 @@ pub struct StartupInfoW {
 
 impl Default for StartupInfoW {
     fn default() -> Self {
+        // SAFETY: `StartupInfoW` is a `#[repr(C)]` POD Win32 struct where all-zeroes is valid.
         unsafe { std::mem::zeroed() }
     }
 }
@@ -380,6 +381,7 @@ pub struct ProcessInformation {
 
 impl Default for ProcessInformation {
     fn default() -> Self {
+        // SAFETY: `ProcessInformation` is a `#[repr(C)]` POD Win32 struct where all-zeroes is valid.
         unsafe { std::mem::zeroed() }
     }
 }
@@ -406,6 +408,7 @@ pub struct WndClassExW {
 
 impl Default for WndClassExW {
     fn default() -> Self {
+        // SAFETY: `WndClassExW` contains only scalars, nullable pointers, and `Option<fn>` (null-niche).
         unsafe { std::mem::zeroed() }
     }
 }
@@ -425,6 +428,7 @@ pub struct GuiThreadInfo {
 
 impl Default for GuiThreadInfo {
     fn default() -> Self {
+        // SAFETY: `GuiThreadInfo` is a `#[repr(C)]` POD Win32 struct where all-zeroes is valid.
         unsafe { std::mem::zeroed() }
     }
 }
@@ -439,6 +443,7 @@ pub struct MonitorInfo {
 
 impl Default for MonitorInfo {
     fn default() -> Self {
+        // SAFETY: `MonitorInfo` is a `#[repr(C)]` POD Win32 struct where all-zeroes is valid.
         unsafe { std::mem::zeroed() }
     }
 }
@@ -452,6 +457,7 @@ pub struct HighContrastW {
 
 impl Default for HighContrastW {
     fn default() -> Self {
+        // SAFETY: `HighContrastW` is a `#[repr(C)]` POD Win32 struct where all-zeroes is valid.
         unsafe { std::mem::zeroed() }
     }
 }
@@ -510,6 +516,7 @@ pub struct Variant {
 
 impl Default for Variant {
     fn default() -> Self {
+        // SAFETY: An all-zero `Variant` represents `VT_EMPTY` per the Windows `VARIANT` ABI.
         unsafe { std::mem::zeroed() }
     }
 }

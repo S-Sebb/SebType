@@ -1,6 +1,6 @@
-// Stack-buffered UTF-8 <-> UTF-16 conversion helpers for Android JNI (#870).
-// Java's modified UTF-8 cannot carry 4-byte emoji sequences, so strings cross JNI as UTF-16.
-// Apache-2.0, SebType.
+//! Stack-buffered UTF-8 <-> UTF-16 conversion helpers for Android JNI.
+//!
+//! Java's modified UTF-8 cannot carry 4-byte emoji sequences, so strings cross JNI as UTF-16.
 
 use sebtype_core::Segment;
 

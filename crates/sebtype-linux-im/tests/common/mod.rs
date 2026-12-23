@@ -577,22 +577,27 @@ impl BusMessage {
     }
 
     pub fn read_str(&self) -> Result<String, String> {
+        // SAFETY: `self.raw` is a live owned `sd_bus_message` pointer.
         unsafe { read_basic_string(self.raw, b's') }
     }
 
     pub fn read_object_path(&self) -> Result<String, String> {
+        // SAFETY: `self.raw` is a live owned `sd_bus_message` pointer.
         unsafe { read_basic_string(self.raw, b'o') }
     }
 
     pub fn read_bool(&self) -> Result<bool, String> {
+        // SAFETY: `self.raw` is a live owned `sd_bus_message` pointer.
         unsafe { read_basic_bool(self.raw) }
     }
 
     pub fn read_u32(&self) -> Result<u32, String> {
+        // SAFETY: `self.raw` is a live owned `sd_bus_message` pointer.
         unsafe { read_basic_u32(self.raw) }
     }
 
     pub fn read_i32(&self) -> Result<i32, String> {
+        // SAFETY: `self.raw` is a live owned `sd_bus_message` pointer.
         unsafe { read_basic_i32(self.raw) }
     }
 }

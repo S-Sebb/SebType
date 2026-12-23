@@ -1,6 +1,5 @@
-// SebType on Windows: the server's one core, which every app's connection takes in turn, and the
-// work a reply leaves for later (#674). Portable Rust port of windows/src/gate.h.
-// Apache-2.0, SebType.
+//! Shared `CoreGate` serializing per-connection requests to the server's core while running
+//! coalesced post-reply background work (suggestions and engine warming).
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};

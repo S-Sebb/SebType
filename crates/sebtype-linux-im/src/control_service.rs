@@ -1,4 +1,4 @@
-// SebType D-Bus control service (dev.sebb.SebType / dev.sebb.SebType.Control1). Apache-2.0, SebType.
+//! SebType D-Bus control service (`dev.sebb.SebType` / `dev.sebb.SebType.Control1`).
 #![cfg(has_system_libs)]
 
 use std::cell::RefCell;
@@ -67,6 +67,7 @@ impl ControlService {
         }
         let userdata = Rc::as_ptr(self) as *mut c_void;
         let mut vtable_slot = ptr::null_mut();
+        // SAFETY: `self.bus` is live, `CONTROL_VTABLE` is `'static`, and `stop()` unrefs `vtable_slot`.
         let r = unsafe {
             sd_bus_add_object_vtable(
                 self.bus,
@@ -87,6 +88,7 @@ impl ControlService {
         self.state.borrow_mut().vtable_slot = vtable_slot;
 
         let mut name_lost_slot = ptr::null_mut();
+        // SAFETY: `self.bus` is live and `stop()` unrefs `name_lost_slot` before drop.
         let r = unsafe {
             sd_bus_match_signal(
                 self.bus,
@@ -108,6 +110,7 @@ impl ControlService {
             self.state.borrow_mut().name_lost_slot = name_lost_slot;
         }
 
+        // SAFETY: `self.bus` is live and `BUS_NAME` is NUL-terminated.
         let r = unsafe {
             sd_bus_request_name(
                 self.bus,
@@ -130,11 +133,13 @@ impl ControlService {
     pub fn stop(&self) {
         let mut st = self.state.borrow_mut();
         if st.name_acquired && !self.bus.is_null() {
+            // SAFETY: `self.bus` is non-null and we acquired `BUS_NAME` in `start()`.
             unsafe {
                 sd_bus_release_name(self.bus, BUS_NAME.as_ptr() as *const c_char);
             }
             st.name_acquired = false;
         }
+        // SAFETY: Both slots are owned `sd_bus_slot*` handles or null.
         unsafe {
             systemd::unref_bus_slot(&mut st.name_lost_slot);
             systemd::unref_bus_slot(&mut st.vtable_slot);

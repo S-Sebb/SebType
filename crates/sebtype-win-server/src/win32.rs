@@ -1,5 +1,5 @@
-// SebType on Windows: minimal Win32 FFI bindings (kernel32, advapi32, shell32, ole32, user32).
-// Zero external crates. Apache-2.0, SebType.
+//! Minimal Win32 FFI bindings (`kernel32`, `advapi32`, `shell32`, `ole32`, `user32`) and RAII
+//! kernel-handle guards with zero external crates.
 
 #![cfg(windows)]
 #![allow(non_snake_case, non_camel_case_types, dead_code)]
@@ -402,6 +402,38 @@ extern "system" {
     pub fn DefWindowProcW(hWnd: HWND, Msg: UINT, wParam: WPARAM, lParam: LPARAM) -> LRESULT;
 }
 
+/// RAII wrapper around an owned Win32 kernel `HANDLE` that closes it on drop.
+pub struct OwnedHandle(HANDLE);
+
+impl OwnedHandle {
+    /// Wraps an owned Win32 handle, returning `None` if null or `INVALID_HANDLE_VALUE`.
+    ///
+    /// # Safety
+    /// If valid, `raw` must be an owned Win32 kernel handle closeable via `CloseHandle`.
+    pub unsafe fn from_raw(raw: HANDLE) -> Option<Self> {
+        if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+
+    pub fn raw(&self) -> HANDLE {
+        self.0
+    }
+}
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+            // SAFETY: `self.0` is a valid owned kernel handle per `from_raw` contract.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
 pub fn to_wide_str(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -415,21 +447,29 @@ pub fn from_wide_nul(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..len])
 }
 
+/// Decodes a NUL-terminated UTF-16 string pointer.
+///
+/// # Safety
+/// If non-null, `p` must point to a valid NUL-terminated UTF-16 string.
 pub unsafe fn from_wide_ptr(p: *const u16) -> String {
     if p.is_null() {
         return String::new();
     }
-    let mut len = 0usize;
-    while *p.add(len) != 0 {
-        len += 1;
+    // SAFETY: Caller guarantees `p` is a valid NUL-terminated UTF-16 buffer.
+    unsafe {
+        let mut len = 0usize;
+        while *p.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(p, len);
+        String::from_utf16_lossy(slice)
     }
-    let slice = std::slice::from_raw_parts(p, len);
-    String::from_utf16_lossy(slice)
 }
 
 pub fn move_file_replace_write_through(src: &Path, dst: &Path) -> bool {
     let src_w = to_wide_os(src.as_os_str());
     let dst_w = to_wide_os(dst.as_os_str());
+    // SAFETY: `src_w` and `dst_w` are NUL-terminated UTF-16 paths.
     unsafe {
         MoveFileExW(
             src_w.as_ptr(),
@@ -441,10 +481,12 @@ pub fn move_file_replace_write_through(src: &Path, dst: &Path) -> bool {
 
 pub fn known_folder(id: &Guid) -> PathBuf {
     let mut ptr_path: *mut u16 = ptr::null_mut();
+    // SAFETY: `id` is a valid KNOWNFOLDERID GUID and `ptr_path` receives a `CoTaskMem` buffer.
     let hr = unsafe { SHGetKnownFolderPath(id, 0, ptr::null_mut(), &mut ptr_path) };
     let path = if hr >= 0 && !ptr_path.is_null() {
-        let mut len = 0usize;
+        // SAFETY: `SHGetKnownFolderPath` succeeded and returned a NUL-terminated UTF-16 path.
         unsafe {
+            let mut len = 0usize;
             while *ptr_path.add(len) != 0 {
                 len += 1;
             }
@@ -455,6 +497,7 @@ pub fn known_folder(id: &Guid) -> PathBuf {
         PathBuf::new()
     };
     if !ptr_path.is_null() {
+        // SAFETY: `ptr_path` was allocated by `SHGetKnownFolderPath` and must be freed via `CoTaskMemFree`.
         unsafe { CoTaskMemFree(ptr_path as *mut c_void) };
     }
     path

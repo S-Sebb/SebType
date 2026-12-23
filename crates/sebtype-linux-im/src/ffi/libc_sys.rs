@@ -1,4 +1,4 @@
-// Thin POSIX / Linux syscall FFI bindings (no libc crate dependency). Apache-2.0, SebType.
+//! Thin POSIX / Linux syscall FFI bindings (zero third-party crate dependencies).
 #![allow(dead_code, non_camel_case_types)]
 
 use std::ffi::{c_char, c_int, c_long, c_short, c_uint, c_ulong, c_void, CStr};
@@ -109,11 +109,13 @@ extern "C" {
 
 #[cfg(target_os = "linux")]
 pub fn last_errno() -> c_int {
+    // SAFETY: `__errno_location()` returns a valid thread-local `c_int*` in glibc/musl.
     unsafe { *__errno_location() }
 }
 
 #[cfg(target_os = "linux")]
 pub fn strerror_string(errnum: c_int) -> String {
+    // SAFETY: `strerror` returns null or a valid NUL-terminated C string.
     unsafe {
         let p = strerror(errnum);
         if p.is_null() {
@@ -131,5 +133,6 @@ pub fn getpid_portable() -> i32 {
 
 #[cfg(target_os = "linux")]
 pub fn getpid_portable() -> i32 {
+    // SAFETY: POSIX `getpid(2)` has no preconditions and cannot fail.
     unsafe { getpid() }
 }

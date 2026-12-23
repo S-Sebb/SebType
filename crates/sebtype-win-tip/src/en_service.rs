@@ -1,5 +1,4 @@
-// SebType on Windows: standalone zero-overhead English passthrough text service (sebtype-en.dll,
-// #846, #855, #872). Port of windows/src/tip/en_dll.cpp. Apache-2.0, SebType.
+//! Standalone zero-overhead English passthrough text service (`sebtype-en.dll`).
 
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -30,6 +29,7 @@ fn query_enabled_sebtype_profiles() -> (bool, bool) {
     let mut has_zh = false;
     let mut has_ja = false;
     let mut raw: *mut c_void = ptr::null_mut();
+    // SAFETY: Standard in-process COM instantiation of `ITfInputProcessorProfileMgr`.
     let hr = unsafe {
         CoCreateInstance(
             &CLSID_TF_INPUT_PROCESSOR_PROFILES,
@@ -44,14 +44,17 @@ fn query_enabled_sebtype_profiles() -> (bool, bool) {
     }
     let mgr = raw as *mut ITfInputProcessorProfileMgr;
     let mut en: *mut IEnumTfInputProcessorProfiles = ptr::null_mut();
-    if succeeded(unsafe { ITfInputProcessorProfileMgr::enum_profiles(mgr, 0, &mut en) })
-        && !en.is_null()
-    {
+    // SAFETY: `mgr` is a valid `ITfInputProcessorProfileMgr` pointer and `en` receives the enumerator.
+    let enum_hr = unsafe { ITfInputProcessorProfileMgr::enum_profiles(mgr, 0, &mut en) };
+    if succeeded(enum_hr) && !en.is_null() {
         let mut p = TfInputProcessorProfile::default();
         let mut fetched: ULONG = 0;
-        while unsafe { IEnumTfInputProcessorProfiles::next(en, 1, &mut p, &mut fetched) } == S_OK
-            && fetched == 1
-        {
+        loop {
+            // SAFETY: `en` is a valid `IEnumTfInputProcessorProfiles` pointer and `p`/`fetched` are stack-owned.
+            let next_hr = unsafe { IEnumTfInputProcessorProfiles::next(en, 1, &mut p, &mut fetched) };
+            if next_hr != S_OK || fetched != 1 {
+                break;
+            }
             if p.dw_profile_type == TF_PROFILETYPE_INPUTPROCESSOR
                 && p.clsid == K_CLSID
                 && (p.dw_flags & TF_IPP_FLAG_ENABLED) != 0
@@ -64,8 +67,10 @@ fn query_enabled_sebtype_profiles() -> (bool, bool) {
                 }
             }
         }
+        // SAFETY: Releases the COM enumerator obtained from `enum_profiles`.
         unsafe { com_release(en) };
     }
+    // SAFETY: Releases the COM profile manager obtained from `CoCreateInstance`.
     unsafe { com_release(mgr) };
     (has_zh, has_ja)
 }
@@ -76,6 +81,7 @@ fn query_enabled_sebtype_profiles() -> (bool, bool) {
 /// effect immediately, with a `TF_IPPMF_FORPROCESS` fallback if needed (#872).
 fn activate_sebtype_profile(langid: LANGID, profile: &Guid) -> bool {
     let mut raw: *mut c_void = ptr::null_mut();
+    // SAFETY: Standard in-process COM instantiation of `ITfInputProcessorProfiles`.
     let hr = unsafe {
         CoCreateInstance(
             &CLSID_TF_INPUT_PROCESSOR_PROFILES,
@@ -89,23 +95,27 @@ fn activate_sebtype_profile(langid: LANGID, profile: &Guid) -> bool {
         return false;
     }
     let profiles = raw as *mut ITfInputProcessorProfiles;
+    // SAFETY: `profiles` is a valid `ITfInputProcessorProfiles` pointer.
     let mut hr = unsafe { ITfInputProcessorProfiles::change_current_language(profiles, langid) };
     if succeeded(hr) {
+        // SAFETY: `profiles` is valid and `profile`/`K_CLSID` are valid `Guid` references.
         hr = unsafe {
             ITfInputProcessorProfiles::activate_language_profile(profiles, &K_CLSID, langid, profile)
         };
     }
     if failed(hr) {
         let mut mgr_raw: *mut c_void = ptr::null_mut();
-        if succeeded(unsafe {
+        // SAFETY: Queries `ITfInputProcessorProfileMgr` on the valid `profiles` COM object.
+        let qi_hr = unsafe {
             IUnknown::query_interface(
                 profiles as *mut c_void,
                 &IID_ITF_INPUT_PROCESSOR_PROFILE_MGR,
                 &mut mgr_raw,
             )
-        }) && !mgr_raw.is_null()
-        {
+        };
+        if succeeded(qi_hr) && !mgr_raw.is_null() {
             let mgr = mgr_raw as *mut ITfInputProcessorProfileMgr;
+            // SAFETY: `mgr` is a valid `ITfInputProcessorProfileMgr` pointer released immediately after.
             hr = unsafe {
                 ITfInputProcessorProfileMgr::activate_profile(
                     mgr,
@@ -117,9 +127,11 @@ fn activate_sebtype_profile(langid: LANGID, profile: &Guid) -> bool {
                     TF_IPPMF_FORPROCESS,
                 )
             };
+            // SAFETY: Releases the COM interface returned by `query_interface`.
             unsafe { com_release(mgr) };
         }
     }
+    // SAFETY: Releases the COM interface returned by `CoCreateInstance`.
     unsafe { com_release(profiles) };
     succeeded(hr)
 }
@@ -560,6 +572,7 @@ struct EnglishFactory {
     refs: AtomicI32,
 }
 
+// SAFETY: `EnglishFactory` only stores an immutable static vtable pointer and an atomic refcount.
 unsafe impl Sync for EnglishFactory {}
 
 static EN_FACTORY_VTBL: IClassFactoryVtbl = IClassFactoryVtbl {
@@ -641,6 +654,8 @@ const K_ENGLISH_CATEGORIES: &[&Guid] = &[
 
 fn register_server() -> HRESULT {
     let mut buf = [0u16; MAX_PATH];
+    // SAFETY: `buf` is a writable UTF-16 buffer of length `MAX_PATH` and `en_instance()`
+    // is the module handle captured in `DllMain`.
     let len = unsafe { GetModuleFileNameW(en_instance(), buf.as_mut_ptr(), MAX_PATH as DWORD) };
     if len == 0 || len as usize >= MAX_PATH {
         return E_FAIL;
@@ -652,6 +667,7 @@ fn register_server() -> HRESULT {
     }
 
     let mut raw: *mut c_void = ptr::null_mut();
+    // SAFETY: Standard in-process COM instantiation of `ITfInputProcessorProfileMgr`.
     hr = unsafe {
         CoCreateInstance(
             &CLSID_TF_INPUT_PROCESSOR_PROFILES,
@@ -667,6 +683,7 @@ fn register_server() -> HRESULT {
     let profiles = raw as *mut ITfInputProcessorProfileMgr;
     let name_w = to_wide_str("English");
     let empty_w = [0u16; 1];
+    // SAFETY: `profiles` is a valid COM interface pointer and `name_w`/`empty_w` are NUL-terminated UTF-16.
     hr = unsafe {
         ITfInputProcessorProfileMgr::register_profile(
             profiles,
@@ -684,6 +701,7 @@ fn register_server() -> HRESULT {
             0,
         )
     };
+    // SAFETY: Releases the COM interface returned by `CoCreateInstance`.
     unsafe { com_release(profiles) };
     if failed(hr) {
         return hr;
@@ -694,7 +712,8 @@ fn register_server() -> HRESULT {
 
 fn unregister_server() -> HRESULT {
     let mut raw: *mut c_void = ptr::null_mut();
-    if succeeded(unsafe {
+    // SAFETY: Standard in-process COM instantiation of `ITfInputProcessorProfileMgr`.
+    let created = unsafe {
         CoCreateInstance(
             &CLSID_TF_INPUT_PROCESSOR_PROFILES,
             ptr::null_mut(),
@@ -702,9 +721,10 @@ fn unregister_server() -> HRESULT {
             &IID_ITF_INPUT_PROCESSOR_PROFILE_MGR,
             &mut raw,
         )
-    }) && !raw.is_null()
-    {
+    };
+    if succeeded(created) && !raw.is_null() {
         let profiles = raw as *mut ITfInputProcessorProfileMgr;
+        // SAFETY: `profiles` is a valid `ITfInputProcessorProfileMgr` pointer released once below.
         unsafe {
             ITfInputProcessorProfileMgr::unregister_profile(
                 profiles,
@@ -718,7 +738,8 @@ fn unregister_server() -> HRESULT {
     }
     unregister_categories(&K_CLSID_EN, K_ENGLISH_CATEGORIES);
     let mut tip_raw: *mut c_void = ptr::null_mut();
-    if succeeded(unsafe {
+    // SAFETY: Standard in-process COM instantiation of `ITfInputProcessorProfiles`.
+    let created_tip = unsafe {
         CoCreateInstance(
             &CLSID_TF_INPUT_PROCESSOR_PROFILES,
             ptr::null_mut(),
@@ -726,9 +747,10 @@ fn unregister_server() -> HRESULT {
             &IID_ITF_INPUT_PROCESSOR_PROFILES,
             &mut tip_raw,
         )
-    }) && !tip_raw.is_null()
-    {
+    };
+    if succeeded(created_tip) && !tip_raw.is_null() {
         let tip = tip_raw as *mut ITfInputProcessorProfiles;
+        // SAFETY: `tip` is a valid `ITfInputProcessorProfiles` pointer released once below.
         unsafe {
             ITfInputProcessorProfiles::unregister(tip, &K_CLSID_EN);
             com_release(tip);
@@ -736,6 +758,7 @@ fn unregister_server() -> HRESULT {
     }
     if let Some(key) = clsid_key(&K_CLSID_EN) {
         let key_w = to_wide_str(&key);
+        // SAFETY: `key_w` is a NUL-terminated UTF-16 subkey path under `HKEY_CLASSES_ROOT`.
         unsafe {
             RegDeleteTreeW(HKEY_CLASSES_ROOT, key_w.as_ptr());
         }

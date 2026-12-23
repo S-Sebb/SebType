@@ -1,5 +1,5 @@
-// SebType on Windows: per-user/per-session named pipe transport, server connection loop,
-// and Guarded client wrapper (port of windows/src/pipe.h). Apache-2.0, SebType.
+//! Per-user/per-session Windows named-pipe transport, server connection loop,
+//! and hang-guarded [`Guarded`] client wrapper.
 
 #![cfg(windows)]
 
@@ -17,7 +17,9 @@ pub const MAX_PIPE_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Clone, Copy, Debug)]
 pub struct PipeHandle(pub HANDLE);
 
+// SAFETY: Win32 kernel pipe handles are process-wide and safe to send across threads.
 unsafe impl Send for PipeHandle {}
+// SAFETY: Win32 kernel pipe handles are opaque process-wide tokens safe to share across threads.
 unsafe impl Sync for PipeHandle {}
 
 impl PipeHandle {
@@ -27,12 +29,13 @@ impl PipeHandle {
 }
 
 /// `\\.\pipe\SebType.<session>.<user>`: apps of every integrity level and app container in the
-/// session reach it (via the server's SDDL security descriptor), other users and sessions have
-/// their own. Matches `windows/src/pipe.h::pipeName()` byte-for-byte.
+/// session reach it (via the server's SDDL security descriptor), while other users and sessions
+/// remain isolated.
 pub fn pipe_name_string() -> String {
     let mut session: DWORD = 0;
     let mut user = [0u16; 257];
     let mut n: DWORD = user.len() as DWORD;
+    // SAFETY: `session` and `user` are valid writable stack buffers sized for `GetUserNameW`.
     unsafe {
         ProcessIdToSessionId(GetCurrentProcessId(), &mut session);
         if GetUserNameW(user.as_mut_ptr(), &mut n) == 0 {
@@ -51,7 +54,10 @@ pub fn pipe_name() -> Vec<u16> {
 /// Security descriptor allowing apps at any integrity level and in app containers (including
 /// restricted app containers) to connect, with a low mandatory label for low-integrity writes.
 struct PipeSecDesc(*mut std::ffi::c_void);
+// SAFETY: Security descriptor allocated once by `ConvertStringSecurityDescriptorToSecurityDescriptorW`
+// is immutable for the lifetime of the process.
 unsafe impl Send for PipeSecDesc {}
+// SAFETY: Immutable process-lifetime Win32 security descriptor safe to share across threads.
 unsafe impl Sync for PipeSecDesc {}
 
 fn pipe_security_descriptor() -> *mut std::ffi::c_void {
@@ -61,6 +67,7 @@ fn pipe_security_descriptor() -> *mut std::ffi::c_void {
             "D:(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;AC)(A;;GA;;;S-1-15-2-2)S:(ML;;NW;;;LW)",
         );
         let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+        // SAFETY: `sddl` is a NUL-terminated UTF-16 SDDL string and `sd` is a valid out-pointer.
         unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 sddl.as_ptr(),
@@ -90,6 +97,7 @@ pub fn create_pipe_instance(name_w: &[u16], with_security: bool) -> PipeHandle {
     } else {
         ptr::null()
     };
+    // SAFETY: `name_w` is NUL-terminated UTF-16 and `sa_ptr` is null or points to live `sa`.
     let h = unsafe {
         CreateNamedPipeW(
             name_w.as_ptr(),
@@ -109,6 +117,7 @@ pub fn create_pipe_instance(name_w: &[u16], with_security: bool) -> PipeHandle {
 pub fn connect_named(name_w: &[u16], connect_ms: u32) -> Result<PipeHandle, u32> {
     let mut waited = 0u32;
     loop {
+        // SAFETY: `name_w` is NUL-terminated UTF-16; returned handle is checked before use/close.
         let pipe = unsafe {
             CreateFileW(
                 name_w.as_ptr(),
@@ -122,17 +131,22 @@ pub fn connect_named(name_w: &[u16], connect_ms: u32) -> Result<PipeHandle, u32>
         };
         if pipe != INVALID_HANDLE_VALUE {
             let mode = PIPE_READMODE_MESSAGE;
-            if unsafe { SetNamedPipeHandleState(pipe, &mode, ptr::null(), ptr::null()) } != 0 {
-                return Ok(PipeHandle(pipe));
+            // SAFETY: `pipe` is a valid named-pipe handle; on error we capture `GetLastError` and close it.
+            unsafe {
+                if SetNamedPipeHandleState(pipe, &mode, ptr::null(), ptr::null()) != 0 {
+                    return Ok(PipeHandle(pipe));
+                }
+                let err = GetLastError();
+                CloseHandle(pipe);
+                return Err(err);
             }
-            let err = unsafe { GetLastError() };
-            unsafe { CloseHandle(pipe) };
-            return Err(err);
         }
+        // SAFETY: Thread-local Win32 last-error query and bounded wait on `name_w`.
         let err = unsafe { GetLastError() };
         if err != ERROR_PIPE_BUSY || waited >= connect_ms {
             return Err(err);
         }
+        // SAFETY: `name_w` is NUL-terminated UTF-16.
         unsafe { WaitNamedPipeW(name_w.as_ptr(), 50) };
         waited = waited.saturating_add(50);
     }
@@ -150,37 +164,43 @@ pub fn exchange(
     request: &Request,
     reply_ms: u32,
 ) -> Result<Reply, (u32, bool)> {
-    let event = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
-    if event.is_null() {
+    // SAFETY: Creates an owned manual-reset event wrapped in `OwnedHandle` so it always closes.
+    let Some(event) = (unsafe { OwnedHandle::from_raw(CreateEventW(ptr::null(), 1, 0, ptr::null())) })
+    else {
+        // SAFETY: Reads thread-local Win32 error immediately after failed `CreateEventW`.
         return Err((unsafe { GetLastError() }, false));
-    }
+    };
     let mut o = Overlapped {
-        h_event: event,
+        h_event: event.raw(),
         ..Overlapped::default()
     };
+    // SAFETY: `GetTickCount64` has no preconditions.
     let start = unsafe { GetTickCount64() };
     let finish = |done: BOOL, o: &mut Overlapped, n: &mut DWORD| -> bool {
         if done != 0 {
             return true;
         }
-        if unsafe { GetLastError() } != ERROR_IO_PENDING {
-            return false;
-        }
-        let spent = unsafe { GetTickCount64() }.saturating_sub(start);
-        let rem = (reply_ms as u64).saturating_sub(spent) as DWORD;
-        if unsafe { WaitForSingleObject(o.h_event, rem) } != WAIT_OBJECT_0 {
-            unsafe {
+        // SAFETY: `pipe.0` is an open overlapped pipe, `o` is pinned on stack with live `event`,
+        // and `CancelIo` + waiting `GetOverlappedResult` guarantees I/O completes before `o` drops.
+        unsafe {
+            if GetLastError() != ERROR_IO_PENDING {
+                return false;
+            }
+            let spent = GetTickCount64().saturating_sub(start);
+            let rem = (reply_ms as u64).saturating_sub(spent) as DWORD;
+            if WaitForSingleObject(o.h_event, rem) != WAIT_OBJECT_0 {
                 CancelIo(pipe.0);
                 GetOverlappedResult(pipe.0, o, n, 1);
                 SetLastError(ERROR_TIMEOUT);
+                return false;
             }
-            return false;
+            GetOverlappedResult(pipe.0, o, n, 0) != 0
         }
-        unsafe { GetOverlappedResult(pipe.0, o, n, 0) != 0 }
     };
 
     let out = encode_request(request);
     let mut n: DWORD = 0;
+    // SAFETY: `pipe.0` is open; `out`, `n`, and `o` remain live until `finish` completes I/O.
     let write_done = unsafe {
         WriteFile(
             pipe.0,
@@ -191,6 +211,7 @@ pub fn exchange(
         )
     };
     let mut ok = finish(write_done, &mut o, &mut n) && (n as usize) == out.len();
+    // SAFETY: Reads thread-local Win32 last-error code.
     let sent = ok || unsafe { GetLastError() } == ERROR_TIMEOUT;
 
     let mut incoming = Vec::new();
@@ -198,6 +219,7 @@ pub fn exchange(
     let mut more = ok;
     while more {
         more = false;
+        // SAFETY: `pipe.0` is open; `buf`, `n`, and `o` remain live until `finish` completes I/O.
         let read_done = unsafe {
             ReadFile(
                 pipe.0,
@@ -213,6 +235,7 @@ pub fn exchange(
             } else {
                 incoming.extend_from_slice(&buf[..n as usize]);
             }
+        // SAFETY: Reads thread-local Win32 last-error code.
         } else if unsafe { GetLastError() } == ERROR_MORE_DATA {
             if incoming.len().saturating_add(n as usize) > MAX_PIPE_MESSAGE_BYTES {
                 ok = false;
@@ -224,8 +247,9 @@ pub fn exchange(
             ok = false;
         }
     }
+    // SAFETY: Reads thread-local Win32 last-error code before `event` drops.
     let error = unsafe { GetLastError() };
-    unsafe { CloseHandle(event) };
+    drop(event);
 
     if ok {
         if let Some(reply) = decode_reply(&incoming) {
@@ -244,6 +268,7 @@ pub fn call_named(
 ) -> Result<Reply, u32> {
     let pipe = connect_named(name_w, connect_ms)?;
     let res = exchange(pipe, request, reply_ms);
+    // SAFETY: `pipe` was opened by `connect_named` exclusively for this call.
     unsafe { CloseHandle(pipe.0) };
     res.map_err(|(err, _)| err)
 }
@@ -270,7 +295,8 @@ where
         while more {
             more = false;
             let mut n: DWORD = 0;
-            if unsafe {
+            // SAFETY: Synchronous `ReadFile` on owned server `pipe.0` into stack buffer `buf`.
+            let read_res = unsafe {
                 ReadFile(
                     pipe.0,
                     buf.as_mut_ptr(),
@@ -278,13 +304,14 @@ where
                     &mut n,
                     ptr::null_mut(),
                 )
-            } != 0
-            {
+            };
+            if read_res != 0 {
                 if incoming.len().saturating_add(n as usize) > MAX_PIPE_MESSAGE_BYTES {
                     read_ok = false;
                 } else {
                     incoming.extend_from_slice(&buf[..n as usize]);
                 }
+            // SAFETY: Reads thread-local Win32 last-error code.
             } else if unsafe { GetLastError() } == ERROR_MORE_DATA {
                 if incoming.len().saturating_add(n as usize) > MAX_PIPE_MESSAGE_BYTES {
                     read_ok = false;
@@ -305,6 +332,7 @@ where
         out.clear();
         open = handle(&q, &mut out);
         let mut written: DWORD = 0;
+        // SAFETY: Synchronous `WriteFile` of `out` on owned server `pipe.0`.
         if unsafe {
             WriteFile(
                 pipe.0,
@@ -318,6 +346,7 @@ where
             break;
         }
     }
+    // SAFETY: `pipe` is owned by `serve_connection`; flush, disconnect, and close once.
     unsafe {
         FlushFileBuffers(pipe.0);
         DisconnectNamedPipe(pipe.0);
@@ -328,6 +357,7 @@ where
 /// On the server's end of a connection: true if the client closed it (stopped waiting for the reply).
 pub fn client_gone(pipe: PipeHandle) -> bool {
     let mut available: DWORD = 0;
+    // SAFETY: `pipe.0` is an open server pipe handle; `available` is a valid writable `DWORD`.
     unsafe {
         PeekNamedPipe(
             pipe.0,
@@ -348,6 +378,7 @@ pub fn authenticated_pipe_pid(pipe: PipeHandle) -> u32 {
         return 0;
     }
     let mut pid: ULONG = 0;
+    // SAFETY: `pipe.0` was checked valid and `pid` is a valid writable `ULONG`.
     if unsafe { GetNamedPipeClientProcessId(pipe.0, &mut pid) } != 0 {
         pid
     } else {
@@ -355,7 +386,7 @@ pub fn authenticated_pipe_pid(pipe: PipeHandle) -> u32 {
     }
 }
 
-/// Kept-connection, hang-guarded pipe client (port of `windows/src/pipe.h::Guarded`, #275/#674).
+/// Kept-connection, hang-guarded named-pipe client (#275/#674).
 pub struct Guarded {
     name_w: Vec<u16>,
     reply_ms: u32,
@@ -401,14 +432,17 @@ impl Guarded {
     pub fn close_idle(&self) {
         let handles = std::mem::take(&mut *self.idle.lock().unwrap_or_else(|e| e.into_inner()));
         for h in handles {
+            // SAFETY: Every handle in `self.idle` is exclusively owned by `Guarded`.
             unsafe { CloseHandle(h.0) };
         }
     }
 
     pub fn call(&self, mut request: Request) -> Result<Reply, u32> {
         request.client = self.client;
+        // SAFETY: `GetCurrentThreadId` has no preconditions.
         request.thread = unsafe { GetCurrentThreadId() };
         if self.down.load(Ordering::Relaxed) {
+            // SAFETY: `GetTickCount64` has no preconditions.
             let now = unsafe { GetTickCount64() };
             let last = self.tried.load(Ordering::Relaxed);
             if now.saturating_sub(last) < self.retry_ms as u64
@@ -436,6 +470,7 @@ impl Guarded {
             Ok(reply) => Ok(reply),
             Err(err) => {
                 if err == ERROR_TIMEOUT {
+                    // SAFETY: `GetTickCount64` has no preconditions.
                     self.tried
                         .store(unsafe { GetTickCount64() }, Ordering::SeqCst);
                     self.down.store(true, Ordering::SeqCst);
@@ -454,6 +489,7 @@ impl Guarded {
                     return Ok(reply);
                 }
                 Err((err, sent)) => {
+                    // SAFETY: `pipe` was removed from `self.idle` and is exclusively owned here.
                     unsafe { CloseHandle(pipe.0) };
                     if sent {
                         return Err(err);
@@ -468,6 +504,7 @@ impl Guarded {
                 Ok(reply)
             }
             Err((err, _)) => {
+                // SAFETY: `pipe` was just opened by `connect_named` and is closed on failure.
                 unsafe { CloseHandle(pipe.0) };
                 Err(err)
             }
@@ -476,6 +513,7 @@ impl Guarded {
 
     fn keep(&self, pipe: PipeHandle, kept: bool) {
         if !kept {
+            // SAFETY: `pipe` is exclusively owned by caller and not being retained.
             unsafe { CloseHandle(pipe.0) };
             return;
         }

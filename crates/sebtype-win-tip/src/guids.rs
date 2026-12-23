@@ -1,6 +1,5 @@
-// SebType on Windows: TSF CLSIDs, language profile GUIDs, display attribute GUIDs,
-// taskbar input-mode button GUID, and Win32/TSF/D2D/DWrite/WIC IIDs/CLSIDs.
-// Matches windows/src/tip/guids.h and Windows SDK headers byte-for-byte. Apache-2.0, SebType.
+//! TSF CLSIDs, language profile GUIDs, display attribute GUIDs, taskbar button GUID,
+//! and Windows SDK COM IIDs/CLSIDs for TSF, Direct2D, DirectWrite, and WIC.
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -1,9 +1,5 @@
-// Tests ported from windows/test/pipe_test.cpp:
-// - Wire-protocol backward compatibility & exact byte layout (#374, #375, #376, #495, #674, #694, #815, #849)
-// - Composer ownership, left_in_field, DrawQueue (#662, #688)
-// - Portable CoreGate non-blocking Refresh & later() worker (#674)
-// - Live Windows named-pipe server/client round-trip, Guarded hang/recovery, & CoreGate integration (Windows)
-// Apache-2.0, SebType.
+//! Integration tests for wire-protocol compatibility, `Composer`, `DrawQueue`,
+//! `CoreGate` non-blocking refresh/workers, and live Windows named-pipe round-trips.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -420,6 +416,7 @@ mod win_pipe_tests {
 
     #[test]
     fn live_named_pipe_guarded_and_core_gate() {
+        // SAFETY: `GetCurrentProcessId` is a lock-free Win32 query with no preconditions.
         let pid = unsafe { GetCurrentProcessId() };
         let test_pipe = format!(r"\\.\pipe\SebType.Test.{pid}.1");
         let pipe_w = to_wide(&test_pipe);
@@ -461,7 +458,7 @@ mod win_pipe_tests {
             },
         ));
 
-        // Spawn test pipe server loop (mirrors windows/test/pipe_test.cpp)
+        // Spawn test pipe server loop.
         let srv_pipe_w = pipe_w.clone();
         let srv_hang = Arc::clone(&hang);
         let srv_stop = Arc::clone(&stop);
@@ -478,6 +475,7 @@ mod win_pipe_tests {
         let srv_handle = thread::spawn(move || {
             let mut pipe = create_pipe_instance(&srv_pipe_w, false);
             while !srv_stop.load(Ordering::Relaxed) {
+                // SAFETY: `pipe.0` is a valid named-pipe server handle owned by this loop.
                 let connected = unsafe {
                     ConnectNamedPipe(pipe.0, std::ptr::null_mut()) != 0
                         || GetLastError() == ERROR_PIPE_CONNECTED
@@ -486,6 +484,7 @@ mod win_pipe_tests {
                     let next = create_pipe_instance(&srv_pipe_w, false);
                     srv_conns.fetch_add(1, Ordering::SeqCst);
                     if srv_stop.load(Ordering::Relaxed) {
+                        // SAFETY: `pipe.0` is closed once on shutdown before replacing with `next`.
                         unsafe { CloseHandle(pipe.0) };
                         pipe = next;
                         break;
@@ -536,11 +535,13 @@ mod win_pipe_tests {
                     });
                     pipe = next;
                 } else {
+                    // SAFETY: `ConnectNamedPipe` failed; close the unused pipe handle before recreating.
                     unsafe { CloseHandle(pipe.0) };
                     pipe = create_pipe_instance(&srv_pipe_w, false);
                 }
             }
             if pipe.is_valid() {
+                // SAFETY: Closes the final unaccepted pipe instance before the server thread exits.
                 unsafe { CloseHandle(pipe.0) };
             }
         });

@@ -1,9 +1,9 @@
-// SebType on Windows: one-time migration of legacy Rime user data (%APPDATA%\Rime) into
-// SebType's own PinyinStore folder (%APPDATA%\SebType\chinese) and sebtype.conf. Pure Rust std,
-// zero external dependencies (reads Rime text snapshots, custom_phrase.txt, rime_ice.custom.yaml,
-// and uncompressed LevelDB *.userdb). Fail-closed: zh_migrated.stamp is written only when every
-// present source file is read/parsed cleanly and every destination write succeeds.
-// Portable Rust port of windows/src/rime_migrate.h. Apache-2.0, SebType.
+//! One-time migration of legacy Rime user data (`%APPDATA%\Rime`) into SebType's `PinyinStore`
+//! directory (`%APPDATA%\SebType\chinese`) and `sebtype.conf`.
+//!
+//! Pure Rust `std` with zero external dependencies (reads Rime text snapshots, `custom_phrase.txt`,
+//! `rime_ice.custom.yaml`, and uncompressed LevelDB `*.userdb`). Fail-closed: `zh_migrated.stamp`
+//! is written only when every present source file parses cleanly and every destination write succeeds.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};

@@ -1,7 +1,7 @@
-// SebType Windows input method server crate (#870 Phase 4A).
-// Portable protocol, gate, server-context, and Rime migration modules compile and test on both
-// Linux and Windows; Win32 named-pipe transport and server runtime compile on Windows.
-// Apache-2.0, SebType.
+//! SebType Windows input method server (`sebtype-server.exe`).
+//!
+//! Portable protocol, gate, server-context, and legacy Rime migration modules compile and test on
+//! both Linux and Windows; Win32 named-pipe transport and the server runtime compile on Windows.
 
 pub mod gate;
 pub mod protocol;
