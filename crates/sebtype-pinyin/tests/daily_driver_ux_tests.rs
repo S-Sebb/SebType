@@ -1056,7 +1056,7 @@ fn live_trial_7_erhua_everyday_words_and_zher_monotonic() {
     // `erhua_mask` must also filter `PartialLast` hits in the lattice (`dirc` != `第二次`,
     // `huarj` != `华尔街`).
     let mut dict = sebtype_pinyin::PinyinDict::new();
-    assert!(dict.open_file(&zh_dict(), 0, 0));
+    assert!(dict.open_file(zh_dict(), 0, 0));
     let mut lat = sebtype_pinyin::PinyinLattice::new();
     lat.init(std::sync::Arc::new(dict), true);
     let dirc: Vec<String> = lat
