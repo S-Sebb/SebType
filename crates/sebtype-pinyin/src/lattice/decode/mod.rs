@@ -40,23 +40,30 @@ impl PinyinLattice {
         let mut lone = false;
         let mut full = false;
         let mut last = "";
+        let mut last_code = "";
+        let mut code_iter = top.canonical_code.split(' ').filter(|t| !t.is_empty());
         for tok in top.preedit.split([' ', '\'']).filter(|t| !t.is_empty()) {
+            let ctok = code_iter.next().unwrap_or("");
             if multi_tok && matches!(tok, "ng" | "hm" | "hng") {
                 return true;
             }
             if !last.is_empty() {
-                if (last.len() == 1 && !matches!(last.as_bytes()[0], b'a' | b'e' | b'o'))
-                    || matches!(last, "zh" | "ch" | "sh")
+                let is_erhua_r = last == "r" && last_code == "er";
+                if !is_erhua_r
+                    && ((last.len() == 1 && !matches!(last.as_bytes()[0], b'a' | b'e' | b'o'))
+                        || matches!(last, "zh" | "ch" | "sh"))
                 {
                     lone = true;
                 }
-                if last.len() > 1 && !matches!(last, "zh" | "ch" | "sh") {
+                if is_erhua_r || (last.len() > 1 && !matches!(last, "zh" | "ch" | "sh")) {
                     full = true;
                 }
             }
             last = tok;
+            last_code = ctok;
         }
-        lone && (full || (last.len() > 1 && !matches!(last, "zh" | "ch" | "sh")))
+        let last_is_erhua = last == "r" && last_code == "er";
+        lone && (full || last_is_erhua || (last.len() > 1 && !matches!(last, "zh" | "ch" | "sh")))
     }
 
     fn has_trailing_initial_fallback(top: &DecodedCandidate) -> bool {
@@ -66,12 +73,19 @@ impl PinyinLattice {
         let mut count = 0usize;
         let mut has_full = false;
         let mut last = "";
+        let mut last_code = "";
+        let mut code_iter = top.canonical_code.split(' ').filter(|t| !t.is_empty());
         for tok in top.preedit.split([' ', '\'']).filter(|t| !t.is_empty()) {
+            let ctok = code_iter.next().unwrap_or("");
             if !last.is_empty() && last.len() > 1 && !matches!(last, "zh" | "ch" | "sh") {
                 has_full = true;
             }
             last = tok;
+            last_code = ctok;
             count += 1;
+        }
+        if last == "r" && last_code == "er" {
+            return false;
         }
         count >= 2
             && has_full

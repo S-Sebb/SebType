@@ -9,7 +9,8 @@ use sebtype_lm::zh_lm::{ZhLm, MAX_LETTERS};
 use super::readings::Readings;
 use super::types::{
     desc_f32, han, max_typos_for_len, ChineseRankDump, DumpFixCandidate, DumpGenCandidate, Item,
-    Job, MatchResult, Shared, WorkerConfig, ALONE_OWN_PENALTY, ALONE_RANK_WEIGHT, BEAM,
+    Job, MatchResult, Shared, WorkerConfig, ALONE_OWN_PENALTY, ALONE_RANK_WEIGHT,
+    ARCHAIC_SINGLE_READING_THRESHOLD, ARCHAIC_SINGLE_READING_WEIGHT, BEAM,
     BLOWOUT_DIFF_LEN_COND_SLACK, BLOWOUT_DIFF_LEN_PARTIAL_COND_GAIN,
     BLOWOUT_DIFF_LEN_PARTIAL_PLAIN_GAIN, BLOWOUT_DIFF_LEN_PLAIN_GAIN,
     BLOWOUT_DIFF_LEN_STRONG_COND_GAIN, BLOWOUT_DIFF_LEN_STRONG_PLAIN_GAIN,
@@ -543,7 +544,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
     };
     let fix_penalty = RANK_WEIGHT * OWN_RANK.ln_1p();
 
-    let mismatch_penalty = |m: &MatchResult, is_real_word: bool| -> f32 {
+    let mismatch_penalty = |m: &MatchResult, is_real_word: bool, char_cnt: usize| -> f32 {
         let mut p = 0.0f32;
         if guard_misread {
             p += LM_FUZZY_PENALTY * (m.enabled_fuzzy as f32);
@@ -556,8 +557,12 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         if all_full_syls && (m.edits + m.cut_short) > 0 {
             p += LM_EDIT_PENALTY * ((m.edits + m.cut_short) as f32);
         }
-        if !is_real_word && m.rare_reading_penalty >= RARE_READING_PENALTY_THRESHOLD {
-            p += RARE_READING_PENALTY_WEIGHT * m.rare_reading_penalty;
+        if !is_real_word {
+            if char_cnt == 1 && m.rare_reading_penalty >= ARCHAIC_SINGLE_READING_THRESHOLD {
+                p += ARCHAIC_SINGLE_READING_WEIGHT * m.rare_reading_penalty;
+            } else if m.rare_reading_penalty >= RARE_READING_PENALTY_THRESHOLD {
+                p += RARE_READING_PENALTY_WEIGHT * m.rare_reading_penalty;
+            }
         }
         p
     };
@@ -584,9 +589,13 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             max_typos,
         );
         let c = raw_score[i];
-        let exempt_rare = real_word && texts[i].chars().count() >= 2;
-        let mut sc =
-            c - rank_weight * (eff_rank as f32).ln_1p() - mismatch_penalty(&m, exempt_rare);
+        let char_cnt = texts[i].chars().count();
+        let exempt_rare = real_word && char_cnt >= 2;
+        let archaic_single = char_cnt == 1
+            && m.rare_reading_penalty >= ARCHAIC_SINGLE_READING_THRESHOLD;
+        let mut sc = c
+            - rank_weight * (eff_rank as f32).ln_1p()
+            - mismatch_penalty(&m, exempt_rare, char_cnt);
         if job.has_whole_word && !real_word {
             sc -= SYNTHETIC_SENTENCE_PENALTY;
         }
@@ -601,7 +610,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
                 simplified: texts[i].clone(),
                 misread: false,
                 after_page1: false,
-                deferred: false,
+                deferred: archaic_single,
                 page_end: false,
                 code: String::new(),
             },
@@ -643,9 +652,15 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
                 && !guard_misread
                 && pf.matched.edits == 1
                 && pf.matched.disabled_fuzzy == 0;
+            let pf_chars = pf.simp.chars().count();
             let mut it = make_own(&pf.simp, job.traditional, s2t);
             it.misread = misread;
-            let mut fix_sc = c - fix_penalty - mismatch_penalty(&pf.matched, false);
+            if pf_chars == 1
+                && pf.matched.rare_reading_penalty >= ARCHAIC_SINGLE_READING_THRESHOLD
+            {
+                it.deferred = true;
+            }
+            let mut fix_sc = c - fix_penalty - mismatch_penalty(&pf.matched, false, pf_chars);
             if learned_fix {
                 fix_sc += LEARNED_FIX_BOOST;
             }
@@ -685,10 +700,11 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
 
     for (t_idx, simp, sw, m) in session_injected {
         if let Some(&c) = raw_score.get(t_idx) {
+            let s_chars = simp.chars().count();
             pool.push(ScoredItem {
                 item: make_own(&simp, job.traditional, s2t),
                 cond: c,
-                score: c + SESSION_BOOST * sw - mismatch_penalty(&m, false),
+                score: c + SESSION_BOOST * sw - mismatch_penalty(&m, false, s_chars),
                 is_real_word: false,
                 is_fix: false,
                 is_fix_sentence: false,
@@ -807,9 +823,13 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         if m.edits > max_typos {
             continue;
         }
+        let g_chars = g.text.chars().count();
         let mut it = make_own(&g.text, job.traditional, s2t);
         it.misread = misread;
-        let mut sc = g.log_prob - gen_own_penalty - mismatch_penalty(&m, false);
+        if g_chars == 1 && m.rare_reading_penalty >= ARCHAIC_SINGLE_READING_THRESHOLD {
+            it.deferred = true;
+        }
+        let mut sc = g.log_prob - gen_own_penalty - mismatch_penalty(&m, false, g_chars);
         if job.has_whole_word && all_full_syls && m.edits == 0 && m.cut_short == 0 {
             sc -= SYNTHETIC_SENTENCE_PENALTY;
         }
@@ -1036,7 +1056,14 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             apply_spatial_fix_credit(&mut pool, &order, clean_count);
         }
         if alone && pure_synth && all_full_syls {
-            apply_gen_blowout_credit(&mut pool, &order, clean_count, max_typos);
+            apply_gen_blowout_credit(
+                readings,
+                raw_letters,
+                &mut pool,
+                &order,
+                clean_count,
+                max_typos,
+            );
         } else if !all_full_syls && !all_spellable {
             apply_broken_multislip_credit(&mut pool, &order, clean_count, max_typos);
         }
@@ -1109,6 +1136,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             plained_head_len,
             spell_syls.len(),
             all_full_syls,
+            alone,
         );
     }
 
@@ -1125,7 +1153,14 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
 
     // Demote low-confidence edited/cut-short LM/fix candidates on coherent exact multi-word inputs.
     if all_full_syls && !guard_misread && clean_count > 0 {
-        demote_low_confidence_edits(&mut pool, &mut order, &mut clean_count);
+        demote_low_confidence_edits(
+            readings,
+            raw_letters,
+            spell_syls.len(),
+            &mut pool,
+            &mut order,
+            &mut clean_count,
+        );
     }
 
     // Demote disabled-fuzzy LM/fix generations right after page 1 under fuzzy OFF.
@@ -1163,11 +1198,14 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
 
     let top_is_strong_exact = order.first().is_some_and(|&top| {
         let s = &pool[top];
+        let chars = s.item.simplified.chars().count();
         !s.item.misread
             && s.matched.is_exact_or_enabled_fuzzy()
             && (s.is_exempt_multi_word()
                 || s.matched.rare_reading_penalty < RARE_READING_PENALTY_THRESHOLD)
-            && (s.cond >= -2.5 || (job.word && s.cond >= -4.0))
+            && (s.cond >= -2.5
+                || (job.word && s.cond >= -4.0)
+                || (chars >= 3 && s.cond / (chars as f32) >= -1.0))
     });
     let drop_pc_speculative_misread = !cfg.next_words
         && canon_syls.is_empty()
@@ -1405,6 +1443,8 @@ fn penalize_short_edited_mixed_abbr(
 }
 
 fn apply_gen_blowout_credit(
+    readings: &mut Readings,
+    raw_letters: &str,
     pool: &mut [ScoredItem],
     order: &[usize],
     clean_count: usize,
@@ -1416,6 +1456,7 @@ fn apply_gen_blowout_credit(
     }
     let mut best_exact_cond = f32::NEG_INFINITY;
     let mut best_exact_plain = f32::NEG_INFINITY;
+    let mut best_exact_plain_per_char = f32::NEG_INFINITY;
     let mut best_rime_cond = f32::NEG_INFINITY;
     let mut best_1edit_cond = f32::NEG_INFINITY;
     let mut min_coherent_edit = i32::MAX;
@@ -1431,6 +1472,8 @@ fn apply_gen_blowout_credit(
             best_exact_cond = best_exact_cond.max(s.cond);
             if let Some(ps) = s.plain {
                 best_exact_plain = best_exact_plain.max(ps);
+                let chars = s.item.simplified.chars().count().max(1) as f32;
+                best_exact_plain_per_char = best_exact_plain_per_char.max(ps / chars);
             }
         }
         if s.matched.edits >= 1
@@ -1480,6 +1523,8 @@ fn apply_gen_blowout_credit(
             && s.cond - best_exact_cond >= 1.5
             && ps - best_exact_plain >= 4.0
             && ps / chars >= -5.5
+            && (best_exact_plain_per_char <= EDIT_EXACT_PLAIN_PER_CHAR
+                || readings.has_same_len_reading(&s.item.simplified, raw_letters.len()))
         {
             s.score += 2.2;
         }
@@ -1557,6 +1602,7 @@ fn rescue_blowout_fixes(
     head_count: usize,
     spell_syl_count: usize,
     all_full_syls: bool,
+    alone: bool,
 ) {
     let mut best_exact_cond = f32::NEG_INFINITY;
     let mut best_exact_plain = f32::NEG_INFINITY;
@@ -1584,6 +1630,11 @@ fn rescue_blowout_fixes(
         if !s.is_fix || !s.item.misread || s.matched.edits < 1 || s.matched.disabled_fuzzy > 0 {
             continue;
         }
+        // Never allow a non-spatial 1-edit guess (`rui` -> `对`) to hijack a valid exact single
+        // syllable.
+        if spell_syl_count == 1 && all_full_syls && !s.is_spatial_fix {
+            continue;
+        }
         let Some(ps) = s.plain else {
             continue;
         };
@@ -1592,6 +1643,25 @@ fn rescue_blowout_fixes(
         let plain_gain = ps - best_exact_plain;
         let cond_gain = s.cond - best_exact_cond;
         let same_len = chars == spell_syl_count;
+        // After an unrelated prior sentence (`!alone`), topic-shift surprisal lowers
+        // context-conditioned `plain(context, cand)` on the first character by ~3-4.5 nats even
+        // when the fix crushes an obscure exact parse on both `plain_gain` and `cond_gain`
+        // (e.g. `jinyian` -> `今天` over `金意庵` after `"测试我在打字呢。"`).
+        let min_plain_gain = if same_len {
+            4.5
+        } else {
+            BLOWOUT_DIFF_LEN_PLAIN_GAIN
+        };
+        let ctx_shift_ok = !alone
+            && best_exact_cond < OBSCURE_EXACT_COND
+            && s.cond >= BLOWOUT_SAME_LEN_COND_FLOOR
+            && cond_gain >= 4.0
+            && plain_gain >= min_plain_gain;
+        let fix_plain_floor = if ctx_shift_ok {
+            BLOWOUT_FIX_PLAIN_PER_CHAR - 4.5 / (chars as f32)
+        } else {
+            BLOWOUT_FIX_PLAIN_PER_CHAR
+        };
         let is_blowout = if same_len {
             let same_letter_len =
                 readings.has_same_len_reading(&s.item.simplified, raw_letters.len());
@@ -1606,10 +1676,10 @@ fn rescue_blowout_fixes(
                 && s.cond >= BLOWOUT_SAME_LEN_COND_FLOOR
                 && cond_gain >= BLOWOUT_SAME_LEN_COND_GAIN
                 && plain_gain >= BLOWOUT_SAME_LEN_PLAIN_GAIN
-                && plain_per_char >= BLOWOUT_FIX_PLAIN_PER_CHAR
+                && plain_per_char >= fix_plain_floor
         } else {
             s.matched.edits <= 1
-                && plain_per_char >= BLOWOUT_FIX_PLAIN_PER_CHAR
+                && plain_per_char >= fix_plain_floor
                 && ((exact_is_obscure
                     && ((plain_gain >= BLOWOUT_DIFF_LEN_PLAIN_GAIN
                         && cond_gain >= BLOWOUT_DIFF_LEN_COND_SLACK)
@@ -1724,6 +1794,9 @@ fn prune_and_place_fixes(
 }
 
 fn demote_low_confidence_edits(
+    readings: &mut Readings,
+    raw_letters: &str,
+    spell_syl_count: usize,
     pool: &mut [ScoredItem],
     order: &mut Vec<usize>,
     clean_count: &mut usize,
@@ -1753,12 +1826,9 @@ fn demote_low_confidence_edits(
             }
         }
     }
-    if !(best_exact_cond.is_finite()
+    let exact_coherent = best_exact_cond.is_finite()
         && (best_exact_plain_per_char > EDIT_EXACT_PLAIN_PER_CHAR
-            || best_exact_cond_per_char > -1.2))
-    {
-        return;
-    }
+            || best_exact_cond_per_char > -1.2);
     let mut demoted_any = false;
     for &i in order.iter() {
         let s = &mut pool[i];
@@ -1775,6 +1845,17 @@ fn demote_low_confidence_edits(
             continue;
         }
         let cand_chars = s.item.simplified.chars().count().max(1);
+        // Never emit an `edits >= 1` candidate with MORE characters than `spell_syl_count` onto
+        // Page 1 or breaking monotonic length (e.g. `mudiyouyang` 4-syl -> `目的有严格` 5-char).
+        if real_edits >= 1 && cand_chars > spell_syl_count {
+            s.item.misread = true;
+            s.item.page_end = false;
+            demoted_any = true;
+            continue;
+        }
+        if !exact_coherent {
+            continue;
+        }
         if s.is_fix && !s.is_fix_sentence && cand_chars >= 3 {
             continue;
         }
@@ -1784,6 +1865,23 @@ fn demote_low_confidence_edits(
             (Some(ps), true) => Some(ps - best_exact_plain),
             _ => None,
         };
+        // Protect coherent exact multi-syllable sentences from being hijacked by a non-spatial
+        // letter omission/insertion guess (`kuaidianlaibangwozhua` -> `快点来帮我转` over
+        // `快点来帮我抓`), while preserving ultra-fluent everyday omission fixes (`wobuxingqu` ->
+        // `我不想去`, `plain_per_char >= -4.5`).
+        if !s.is_spatial_fix
+            && real_edits >= 1
+            && best_exact_plain_per_char > EDIT_EXACT_PLAIN_PER_CHAR
+            && best_exact_cond_per_char > -1.25
+            && plain_gain.is_none_or(|pg| pg < 9.5)
+            && s.plain.is_none_or(|ps| ps / chars < -4.5)
+            && !readings.has_same_len_reading(&s.item.simplified, raw_letters.len())
+        {
+            s.item.misread = true;
+            s.item.page_end = false;
+            demoted_any = true;
+            continue;
+        }
         let need_blowout_gain = if real_edits >= 2 {
             EDIT_BLOWOUT_TWO_EDIT_PLAIN_GAIN
         } else {
@@ -1857,6 +1955,7 @@ fn demote_disabled_fuzzy(
         DISABLED_FUZZY_RESCUE_PLAIN_GAP
     };
     let mut demoted_fuzzy = false;
+    let mut rescued_fuzzy_blowouts: Vec<usize> = Vec::new();
     for (pos, &idx) in order.iter().enumerate() {
         let s = &mut pool[idx];
         if s.item.rime.is_none() && !s.item.misread && s.matched.disabled_fuzzy > 0 {
@@ -1883,11 +1982,53 @@ fn demote_disabled_fuzzy(
                 s.item.after_page1 = true;
                 s.item.page_end = false;
                 demoted_fuzzy = true;
+            } else if s.matched.edits == 0
+                && s.matched.disabled_fuzzy == 1
+                && best_exact_cond < -12.0
+                && s.cond - best_exact_cond >= 10.0
+                && s.plain.is_some_and(|ps| {
+                    best_exact_plain.is_finite() && ps - best_exact_plain >= 10.0
+                })
+            {
+                rescued_fuzzy_blowouts.push(idx);
             }
         }
     }
     if demoted_fuzzy {
         *clean_count = stable_partition_clean(order, pool);
+    }
+    if !rescued_fuzzy_blowouts.is_empty() && *clean_count > 1 {
+        let n_clean = (*clean_count).min(order.len());
+        let mut boosted_any = false;
+        for f_idx in rescued_fuzzy_blowouts {
+            let f_cond = pool[f_idx].cond;
+            let best_edited_score = order
+                .iter()
+                .take(n_clean)
+                .filter_map(|&idx| {
+                    let o = &pool[idx];
+                    (o.matched.edits >= 1 && o.cond < f_cond).then(|| o.combined_score())
+                })
+                .fold(f32::NEG_INFINITY, f32::max);
+            if best_edited_score.is_finite() {
+                pool[f_idx].apply_plain_now();
+                let target = (pool[f_idx].score + DISABLED_FUZZY_CLAUSE_PENALTY)
+                    .max(best_edited_score + 0.5);
+                if target > pool[f_idx].score {
+                    pool[f_idx].score = target;
+                    boosted_any = true;
+                }
+            }
+        }
+        if boosted_any {
+            let head_end = order[..n_clean]
+                .iter()
+                .take_while(|&&idx| pool[idx].plain_applied)
+                .count();
+            if head_end > 1 {
+                order[..head_end].sort_by(|&a, &b| desc_f32(pool[a].score, pool[b].score));
+            }
+        }
     }
 }
 
@@ -1920,7 +2061,7 @@ fn defer_dominated_clones(pool: &mut [ScoredItem], order: &[usize]) {
     }
 
     let top_is_strong_fix = !pool[top].item.misread
-        && best_cond >= -2.5
+        && (best_cond >= -4.5 || best_cond / (top_chars.max(1) as f32) >= -1.0)
         && (pool[top].is_fix || pool[top].matched.edits > 0);
     for (pos_after_top, &idx) in order.iter().skip(1).enumerate() {
         let is_runner_up = pos_after_top == 0;
@@ -1930,7 +2071,7 @@ fn defer_dominated_clones(pool: &mut [ScoredItem], order: &[usize]) {
         let is_exact = pool[idx].matched.is_exact();
         let char_cnt = pool[idx].item.simplified.chars().count();
         let cond_gap = best_cond - pool[idx].cond;
-        if top_is_strong_fix && pool[idx].item.rime.is_some() && char_cnt > top_chars {
+        if top_is_strong_fix && char_cnt > top_chars {
             pool[idx].item.deferred = true;
             continue;
         }
@@ -2004,8 +2145,24 @@ fn defer_dominated_clones(pool: &mut [ScoredItem], order: &[usize]) {
         let chars = char_cnt.max(1) as f32;
         let plain_per_char = cur_plain / chars;
 
+        let top_plain_per_char = top_plain_v / (top_chars.max(1) as f32);
+        let top_uncertain = best_cond < -2.8 && top_plain_per_char < -6.3;
+        let protect_uncertain_rime = top_chars >= 6
+            && top_uncertain
+            && pool[idx].item.rime.is_some_and(|r| r <= 2)
+            && is_exact;
+        let composed_plain_margin = if protect_uncertain_rime {
+            5.0
+        } else {
+            SENTENCE_CLONE_PLAIN_MARGIN
+        };
+        let secondary_cond_margin = if protect_uncertain_rime && plain_gap < 5.0 {
+            6.0
+        } else {
+            SENTENCE_CLONE_SECONDARY_COND_MARGIN
+        };
         let defer_composed = ((cond_gap >= SENTENCE_CLONE_COND_MARGIN
-            && plain_gap >= SENTENCE_CLONE_PLAIN_MARGIN
+            && plain_gap >= composed_plain_margin
             && lm_gap >= SENTENCE_CLONE_LM_MARGIN
             && plain_per_char
                 <= if is_rime_zero {
@@ -2015,7 +2172,7 @@ fn defer_dominated_clones(pool: &mut [ScoredItem], order: &[usize]) {
                 })
             && (!is_rime_zero || score_gap >= SENTENCE_CLONE_LM_MARGIN))
             || (!is_rime_zero
-                && cond_gap >= SENTENCE_CLONE_SECONDARY_COND_MARGIN
+                && cond_gap >= secondary_cond_margin
                 && plain_per_char <= SENTENCE_CLONE_SECONDARY_PLAIN_PER_CHAR);
         let defer_word_top = top_is_word
             && score_gap >= WORD_TOP_CLONE_SCORE_MARGIN
@@ -2051,7 +2208,13 @@ fn defer_dominated_clones(pool: &mut [ScoredItem], order: &[usize]) {
                 },
             );
 
+        // Never defer a distinct-prefix2 generated alternative (`jiwuchuzhu` -> `即无处住` /
+        // `既无出主`) when `#1` itself has weak conditional probability (`best_cond < -2.5`) and
+        // the generated candidate beats `#1` on `cond` by >= 1.5 nats.
+        let distinct_better_cond_gen =
+            is_own_gen && kp == 0 && best_cond < -2.5 && cond_gap <= -1.5;
         let defer_own_clone = is_own_gen
+            && !distinct_better_cond_gen
             && !p.is_empty()
             && ((score_gap >= 0.5
                 && plain_gap >= 0.0

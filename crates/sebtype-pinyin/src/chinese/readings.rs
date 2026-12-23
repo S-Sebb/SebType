@@ -258,6 +258,9 @@ impl Readings {
             return false;
         }
         for (i, &cp) in cps.iter().enumerate() {
+            if cp == '儿' && i > 0 && syl[i] == "r" {
+                continue;
+            }
             let Some(rd) = self.lookup(cp).map(<[(String, f32)]>::to_vec) else {
                 return false;
             };
@@ -437,7 +440,7 @@ impl Readings {
         at.in_row[0] = 0;
         excess(&mut at);
 
-        for c in text.chars() {
+        for (char_idx, c) in text.chars().enumerate() {
             let mut next = blank();
             let rd_opt = self.lookup(c).map(<[(String, f32)]>::to_vec);
             match rd_opt {
@@ -451,7 +454,18 @@ impl Readings {
                     excess(&mut next);
                 }
                 Some(rd) => {
-                    for v in Self::variants(c, &rd, fuzzy_mask) {
+                    let mut vars = Self::variants(c, &rd, fuzzy_mask);
+                    if c == '儿' && char_idx > 0 && !vars.iter().any(|v| v.text == "r") {
+                        vars.push(Variant {
+                            text: "r".to_owned(),
+                            enabled_fuzzy: 0,
+                            double_fuzzy: 0,
+                            disabled_fuzzy: 0,
+                            disabled_double_fuzzy: 0,
+                            rare_reading_q4: 0,
+                        });
+                    }
+                    for v in vars {
                         if !allow_disabled_fuzzy && v.disabled_fuzzy > 0 {
                             continue;
                         }

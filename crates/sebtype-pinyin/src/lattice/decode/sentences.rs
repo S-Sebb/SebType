@@ -80,12 +80,11 @@ impl PinyinLattice {
             );
         }
         for a in full_arcs.iter().filter(|a| a.syl_count == 1) {
-            push_unique(
-                out,
-                seen,
-                max_cands,
-                a.to_candidate(n, self.start_arc_eff(a, prev_wid)),
-            );
+            let eff = self.start_arc_eff(a, prev_wid);
+            if eff < COMMON_SINGLE_CHAR_FLOOR {
+                continue;
+            }
+            push_unique(out, seen, max_cands, a.to_candidate(n, eff));
         }
         for c in full.iter().filter(|c| !c.sentence && c.exact_full) {
             push_unique(out, seen, max_cands, c.clone());

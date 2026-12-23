@@ -1,5 +1,6 @@
 //! Candidate merging, preedit alignment, selection/teaching, context sync, and async job dispatch.
 
+use std::collections::HashSet;
 use std::ffi::CStr;
 use std::sync::atomic::Ordering as AtomicOrdering;
 use std::time::Instant;
@@ -303,13 +304,29 @@ impl Chinese {
         };
 
         let model_present = model.is_some();
+        let model_top_len = model
+            .as_ref()
+            .and_then(|m| {
+                m.iter().find(|it| {
+                    !it.deferred
+                        && !it.misread
+                        && !it.after_page1
+                        && !it.candidate.partial
+                        && !it.candidate.text.is_empty()
+                        && it.candidate.text.chars().all(han)
+                })
+            })
+            .map_or(0, |it| it.candidate.text.chars().count());
         if let Some(m) = model {
             for mut it in m {
                 if let Some(ri) = it.rime.filter(|&ri| (ri as usize) < rime.len()) {
                     it.candidate.learned = rime[ri as usize].learned;
                 }
+                let exceeds_top_len =
+                    model_top_len >= 2 && it.candidate.text.chars().count() > model_top_len;
                 if it.deferred
                     && !(it.rime == Some(0)
+                        && !exceeds_top_len
                         && !rime.is_empty()
                         && (rime[0].learned || !has_kept_rime))
                 {
@@ -377,6 +394,19 @@ impl Chinese {
                 push_item(items, page_end, after_page, deferred, m);
             }
         };
+        let top_full_len = if model_present {
+            items
+                .first()
+                .filter(|it| {
+                    !it.candidate.partial
+                        && !it.candidate.text.is_empty()
+                        && it.candidate.text.chars().all(han)
+                })
+                .map(|it| it.candidate.text.chars().count())
+                .unwrap_or_else(|| if after.is_some() { n_syls } else { 0 })
+        } else {
+            0
+        };
         let finish_full_span_tier = |items: &mut Vec<Item>,
                                      page_end: &mut Vec<Item>,
                                      after_page: &mut Vec<Item>,
@@ -438,19 +468,6 @@ impl Chinese {
                 &mut misread,
             );
         }
-        let top_full_len = if model_present {
-            items
-                .first()
-                .filter(|it| {
-                    !it.candidate.partial
-                        && !it.candidate.text.is_empty()
-                        && it.candidate.text.chars().all(han)
-                })
-                .map(|it| it.candidate.text.chars().count())
-                .unwrap_or_else(|| if after.is_some() { n_syls } else { 0 })
-        } else {
-            0
-        };
         let mut entered_prefixes = false;
         for (i, rc) in rime.iter().enumerate() {
             if rc.partial && !entered_prefixes {
@@ -554,6 +571,28 @@ impl Chinese {
             entered_prefixes,
             true,
         );
+
+        // Deduplicate final emitted candidates by surface `candidate.text` (especially important
+        // in Traditional mode where distinct Simplified/Traditional entries convert to identical
+        // Traditional text).
+        let mut seen_texts: HashSet<String> = HashSet::with_capacity(items.len());
+        let mut deduped: Vec<Item> = Vec::with_capacity(items.len());
+        for it in items {
+            if seen_texts.insert(it.candidate.text.clone()) {
+                deduped.push(it);
+            } else if it.rime == Some(0) {
+                if let Some(ex) = deduped
+                    .iter_mut()
+                    .find(|ex| ex.candidate.text == it.candidate.text)
+                {
+                    if ex.rime.is_none() {
+                        ex.rime = Some(0);
+                        ex.candidate.learned = it.candidate.learned;
+                    }
+                }
+            }
+        }
+        items = deduped;
 
         if model_present && !rime.is_empty() && keep_rime_first(&rime[0]) {
             if let Some(at) = items.iter().position(|it| it.rime == Some(0)) {

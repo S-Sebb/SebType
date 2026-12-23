@@ -716,3 +716,346 @@ fn m1_m2_m3_m4_clause_blowout_prefixes_typo_mashups_and_next_words() {
         "M4 duplicate sub-suffix 一把汗/把汗: {next_nie:?}"
     );
 }
+
+fn query_with_ctx(eng: &mut dyn Engine, ctx: &str, input: &str, max: i32) -> Vec<String> {
+    eng.clear();
+    eng.set_context(ctx, "", false);
+    for b in input.bytes() {
+        let _ = eng.key(&Key::press(b as u32, 0));
+    }
+    eng.candidates(max).into_iter().map(|c| c.text).collect()
+}
+
+fn query_with_ctx_center_taps(
+    eng: &mut dyn Engine,
+    layout: &Layout,
+    ctx: &str,
+    input: &str,
+    max: i32,
+) -> Vec<String> {
+    eng.clear();
+    eng.set_context(ctx, "", false);
+    for b in input.bytes() {
+        let (cx, cy) = key_center(layout, b);
+        press_at(eng, b, cx, cy);
+    }
+    eng.candidates(max).into_iter().map(|c| c.text).collect()
+}
+
+#[test]
+fn live_trial_1_context_preserves_blowout_typo_recovery() {
+    let (mut touch, _t1) = make_engine("lt1_touch", true, false, 0);
+    let (mut pc, _t2) = make_engine("lt1_pc", false, false, 0);
+    let layout = make_qwerty_layout();
+
+    for ctx in ["", "测试我在打字呢", "测试我在打字呢。", "你好啊", "今天天气很好", "我觉得不错"] {
+        let t_plain = query_with_ctx(&mut *touch, ctx, "jinyian", 6);
+        assert_eq!(
+            t_plain[0], "今天",
+            "Touch jinyian (no taps) ctx={ctx:?}: {t_plain:?}"
+        );
+        let t_taps = query_with_ctx_center_taps(&mut *touch, &layout, ctx, "jinyian", 6);
+        assert_eq!(
+            t_taps[0], "今天",
+            "Touch jinyian (center taps) ctx={ctx:?}: {t_taps:?}"
+        );
+        let p_plain = query_with_ctx(&mut *pc, ctx, "jinyian", 6);
+        assert_eq!(p_plain[0], "今天", "PC jinyian ctx={ctx:?}: {p_plain:?}");
+    }
+}
+
+#[test]
+fn live_trial_2_archaic_single_char_polyphones_suppressed_with_context() {
+    let (mut touch, _t1) = make_engine("lt2_touch", true, false, 0);
+    let (mut pc, _t2) = make_engine("lt2_pc", false, false, 0);
+
+    for (label, eng) in [("touch", touch.as_mut()), ("pc", pc.as_mut())] {
+        let shui_ctx = query_with_ctx(eng, "测试我在打字呢", "shui", 10);
+        let shuo_pos = shui_ctx.iter().position(|c| c == "说");
+        assert!(
+            shuo_pos.is_none_or(|p| p >= 6),
+            "{label} archaic 说 jumped onto Page 1 under context: {shui_ctx:?}"
+        );
+        for common in ["谁", "水", "睡", "税"] {
+            let pos = shui_ctx.iter().position(|c| c == common).expect(common);
+            assert!(
+                shuo_pos.is_none_or(|sp| pos < sp),
+                "{label} 说 ({shuo_pos:?}) ahead of {common} ({pos}) on ctx shui: {shui_ctx:?}"
+            );
+        }
+
+        let cuo = query(eng, "cuo", 16);
+        let zui_pos = cuo.iter().position(|c| c == "最");
+        for common in ["错", "措", "搓", "磋", "撮"] {
+            let pos = cuo.iter().position(|c| c == common).expect(common);
+            assert!(
+                zui_pos.is_none_or(|zp| pos < zp),
+                "{label} 最 ({zui_pos:?}) ahead of {common} ({pos}) on cuo: {cuo:?}"
+            );
+        }
+
+        let ta = query(eng, "ta", 16);
+        let tai_pos = ta.iter().position(|c| c == "太");
+        for common in ["他", "她", "它", "塔", "踏", "塌", "榻"] {
+            let pos = ta.iter().position(|c| c == common).expect(common);
+            assert!(
+                tai_pos.is_none_or(|tp| pos < tp),
+                "{label} 太 ({tai_pos:?}) ahead of {common} ({pos}) on ta: {ta:?}"
+            );
+        }
+
+        // Real multi-char compounds keep their readings intact.
+        assert_eq!(query(eng, "longtang", 6)[0], "弄堂");
+        assert_eq!(query(eng, "youshui", 6)[0], "游说");
+    }
+}
+
+#[test]
+fn live_trial_3_traditional_mode_zero_duplicates() {
+    let tmp = TempDir::new("lt3_trad");
+    let mut base = make_pinyin(&PinyinPaths {
+        dict_file: zh_dict(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: tmp.str(),
+        touch: true,
+    });
+    assert!(base.available());
+    let s = Settings {
+        page_size: 6,
+        emoji: Some(false),
+        traditional: Some(true),
+        ..Settings::default()
+    };
+    base.apply_settings(&s, false);
+
+    let zh_paths = ChineseModelPaths {
+        model: zh_model(),
+        threads: 1,
+        synchronous: true,
+        next_words: true,
+        ..Default::default()
+    };
+    let mut eng = with_chinese_model(base, zh_paths, None);
+
+    let trad_inputs = [
+        "gei", "yun", "zhong", "shui", "jiang", "lv", "guo", "guan", "ni", "nihao",
+    ];
+    for inp in trad_inputs {
+        let list = query(&mut *eng, inp, 128);
+        assert!(!list.is_empty(), "empty Traditional list for {inp}");
+        let mut seen = std::collections::HashSet::new();
+        for (idx, text) in list.iter().enumerate() {
+            assert!(
+                seen.insert(text.clone()),
+                "Traditional mode emitted duplicate `{text}` at #{idx} for `{inp}`: {:?}",
+                &list[..list.len().min(30)]
+            );
+        }
+    }
+}
+
+#[test]
+fn live_trial_4_preserves_exact_full_span_sentences_and_monotonic_order() {
+    let (mut touch, _t1) = make_engine("lt4_touch", true, false, 0);
+    let (mut pc, _t2) = make_engine("lt4_pc", false, false, 0);
+
+    for (label, eng) in [("touch", touch.as_mut()), ("pc", pc.as_mut())] {
+        let by = query(eng, "buyaofangxiangcaixiexie", 12);
+        let xc_pos = by
+            .iter()
+            .position(|c| c == "不要放香菜谢谢")
+            .unwrap_or_else(|| panic!("{label} missing 不要放香菜谢谢: {by:?}"));
+        let pfx_pos = by.iter().position(|c| c == "不要").unwrap_or(by.len());
+        assert!(
+            xc_pos < pfx_pos,
+            "{label} 不要放香菜谢谢 ({xc_pos}) must precede prefix 不要 ({pfx_pos}): {by:?}"
+        );
+
+        let jw = query(eng, "jiwuchuzhu", 12);
+        let jw_pos = jw
+            .iter()
+            .position(|c| c == "即无处住")
+            .unwrap_or_else(|| panic!("{label} missing 即无处住: {jw:?}"));
+        let jw_pfx = jw.iter().position(|c| c == "机务处").unwrap_or(jw.len());
+        assert!(
+            jw_pos < jw_pfx,
+            "{label} 即无处住 ({jw_pos}) must precede prefix 机务处 ({jw_pfx}): {jw:?}"
+        );
+
+        let jd = query(eng, "jiangdaoli", 128);
+        let mut saw_single = false;
+        for (i, c) in jd.iter().enumerate() {
+            let len = c.chars().count();
+            if len == 1 {
+                saw_single = true;
+            } else if saw_single && len > 1 {
+                panic!("{label} jiangdaoli emitted multi-char `{c}` at #{i} after 1-char");
+            }
+        }
+    }
+}
+
+#[test]
+fn live_trial_5_protects_clean_exact_inputs_and_ranks_disabled_fuzzy_blowout() {
+    let (mut touch, _t1) = make_engine("lt5_touch", true, false, 0);
+    let (mut pc, _t2) = make_engine("lt5_pc", false, false, 0);
+
+    for (label, eng) in [("touch", touch.as_mut()), ("pc", pc.as_mut())] {
+        let rui = query(eng, "rui", 10);
+        assert_eq!(rui[0], "瑞", "{label} rui: {rui:?}");
+        assert!(
+            !rui.iter().take(6).any(|c| c == "对"),
+            "{label} 1-edit 对 hijacked rui Page 1: {rui:?}"
+        );
+
+        let zhua = query(eng, "kuaidianlaibangwozhua", 8);
+        assert_eq!(
+            zhua[0], "快点来帮我抓",
+            "{label} kuaidianlaibangwozhua: {zhua:?}"
+        );
+
+        let mudi = query(eng, "mudiyouyang", 10);
+        assert!(
+            !mudi.iter().any(|c| c == "目的有严格"),
+            "{label} extra-char 目的有严格 leaked on mudiyouyang: {mudi:?}"
+        );
+
+        let tj = query(eng, "taijuanglewozhendefule", 8);
+        assert_eq!(
+            tj[0], "太卷了我真的服了",
+            "{label} taijuanglewozhendefule (fuzzy OFF): {tj:?}"
+        );
+    }
+
+    let zw_pc = query(&mut *pc, "zouweihenhao", 6);
+    assert_eq!(zw_pc[0], "走位很好", "PC zouweihenhao: {zw_pc:?}");
+    assert!(
+        !zw_pc.iter().any(|c| c == "作为很好"),
+        "PC zouweihenhao leaked 1-edit 作为很好 on Page 1: {zw_pc:?}"
+    );
+}
+
+#[test]
+fn live_trial_7_erhua_everyday_words_and_zher_monotonic() {
+    let (mut touch, _t1) = make_engine("lt7_touch", true, false, 0);
+    let (mut pc, _t2) = make_engine("lt7_pc", false, false, 0);
+
+    for (label, eng) in [("touch", touch.as_mut()), ("pc", pc.as_mut())] {
+        let nar = query(eng, "nar", 6);
+        assert!(
+            nar.iter().any(|c| c == "哪儿") && nar.iter().any(|c| c == "那儿"),
+            "{label} nar missing 哪儿/那儿 on Page 1: {nar:?}"
+        );
+        let zainar = query(eng, "zainar", 6);
+        assert!(
+            zainar.iter().any(|c| c == "在哪儿") && zainar.iter().any(|c| c == "在那儿"),
+            "{label} zainar missing 在哪儿/在那儿 on Page 1: {zainar:?}"
+        );
+        for &(inp, want) in &[
+            ("wanr", "玩儿"),
+            ("huir", "会儿"),
+            ("shir", "事儿"),
+            ("bianr", "边儿"),
+            ("wanshangqunarwanr", "晚上去哪儿玩儿"),
+            ("yidianr", "一点儿"),
+        ] {
+            let p1 = query(eng, inp, 6);
+            assert!(
+                p1.iter().any(|c| c == want),
+                "{label} erhua `{inp}` missing `{want}` on Page 1: {p1:?}"
+            );
+        }
+
+        let zher = query(eng, "zher", 16);
+        assert_eq!(zher[0], "这儿", "{label} zher: {zher:?}");
+        for bad in ["朱二人", "赵二人"] {
+            assert!(
+                !zher.iter().any(|c| c == bad),
+                "{label} zher emitted 3-char `{bad}` after 2-char words: {zher:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn live_trial_8_single_syl_hygiene_ng_monotonic_and_typo_mashups() {
+    let (mut touch, _t1) = make_engine("lt8_touch", true, false, 0);
+
+    // `hen`: no `he+n` partial leak (`和`/`合`/`河`) and no 2-char `河南` splitting 1-char list.
+    let hen = query(&mut *touch, "hen", 48);
+    for bad in ["和", "合", "河", "河南", "河内", "核能"] {
+        assert!(
+            !hen.iter().any(|c| c == bad),
+            "hen leaked `{bad}`: {hen:?}"
+        );
+    }
+
+    // Common single syllables: no 2-char abbrs/PartialLasts splitting 1-char homophone lists.
+    for &(syl, banned) in &[
+        ("wo", &["玩偶", "围殴", "王鸥"][..]),
+        ("jiang", &["监管", "建国", "间隔"][..]),
+        ("de", &["第二", "点儿", "地儿"][..]),
+        ("le", &["零二", "绿萼", "莱恩"][..]),
+        ("ta", &["图案", "提案", "天安"][..]),
+    ] {
+        let list = query(&mut *touch, syl, 48);
+        for &bad in banned {
+            assert!(
+                !list.iter().any(|c| c == bad),
+                "{syl} leaked 2-char `{bad}` into 1-char list: {list:?}"
+            );
+        }
+    }
+
+    // `ng`: monotonic character lengths (all 2-char before 1-char `嗯`, no 2->1->2 split).
+    let ng = query(&mut *touch, "ng", 48);
+    let mut saw_one = false;
+    for (i, c) in ng.iter().enumerate() {
+        if !c.chars().all(sebtype_pinyin::is_han) {
+            continue;
+        }
+        let len = c.chars().count();
+        if len == 1 {
+            saw_one = true;
+        } else if saw_one && len > 1 {
+            panic!("ng emitted 2-char `{c}` at #{i} after 1-char: {ng:?}");
+        }
+    }
+
+    // Residual M2/M3 typo-sentence mashups & obscure 2-char cutters.
+    let jyw = query(&mut *touch, "jinyianwsnshang", 6);
+    assert_eq!(jyw[0], "今天晚上", "jinyianwsnshang: {jyw:?}");
+    assert!(
+        !jyw.iter().any(|c| c == "近一万万上"),
+        "jinyianwsnshang leaked extra-char 近一万万上: {jyw:?}"
+    );
+
+    let wbzd = query(&mut *touch, "wobuzhidaozrmmeshuo", 6);
+    assert_eq!(wbzd[0], "我不知道怎么说", "wobuzhidaozrmmeshuo: {wbzd:?}");
+    for bad in ["我不知道则慢慢儿说", "我不知道灼人秘密说"] {
+        assert!(
+            !wbzd.iter().any(|c| c == bad),
+            "wobuzhidaozrmmeshuo leaked `{bad}`: {wbzd:?}"
+        );
+    }
+
+    let myz = query(&mut *touch, "mingyianzasohangjian", 6);
+    assert_eq!(myz[0], "明天早上见", "mingyianzasohangjian: {myz:?}");
+    assert!(
+        !myz.iter().any(|c| c == "名义按照房间"),
+        "mingyianzasohangjian leaked extra-char 名义按照房间: {myz:?}"
+    );
+
+    let mk = query(&mut *touch, "woxianzaimeikomg", 6);
+    assert_eq!(mk[0], "我现在没空", "woxianzaimeikomg: {mk:?}");
+    assert!(!mk.iter().any(|c| c == "涡线"), "woxianzaimeikomg: {mk:?}");
+
+    let xh = query(&mut *touch, "woxihuanzhrge", 6);
+    assert_eq!(xh[0], "我喜欢这个", "woxihuanzhrge: {xh:?}");
+    assert!(!xh.iter().any(|c| c == "沃西"), "woxihuanzhrge: {xh:?}");
+
+    let cf = query(&mut *touch, "woyijimgchufale", 6);
+    assert_eq!(cf[0], "我已经出发了", "woyijimgchufale: {cf:?}");
+    assert!(!cf.iter().any(|c| c == "沃伊"), "woyijimgchufale: {cf:?}");
+}

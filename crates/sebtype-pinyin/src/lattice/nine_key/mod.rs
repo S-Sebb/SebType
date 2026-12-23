@@ -153,20 +153,32 @@ impl PinyinLattice {
             }
         }
 
-        // 2. Emit full-span Viterbi/A* paths.
-        let top_syls = full.first().filter(|f| f.sentence).map_or(0, |f| {
-            f.preedit
-                .split([' ', '\''])
-                .filter(|t| !t.is_empty())
-                .count()
+        // 2. Emit full-span Viterbi/A* paths BEFORE any partial prefix.
+        let has_exact_single_syl = dag[start0].iter().any(|sa| {
+            sa.kind == ArcKind::Exact
+                && sa.next_pos as usize == n
+                && self
+                    .syl_best_unigram
+                    .get(sa.syl_id as usize)
+                    .is_some_and(|&u| u > -12.0)
         });
-        let interleave_prefix = full.first().is_some_and(|f| f.sentence) && top_syls >= 5;
-        let head_full = if interleave_prefix {
-            full.len().min(4)
+        let top_full_cp_len = full
+            .first()
+            .map_or(usize::MAX, |f| utf8_cp_count(&f.text).max(1));
+        let top_is_long_sent = full.first().is_some_and(|f| f.sentence) && top_full_cp_len >= 3;
+        let head_full = if !top_is_long_sent && has_exact_single_syl {
+            full.len().min(6)
         } else {
             full.len()
         };
         for c in full.iter().take(head_full) {
+            let c_len = utf8_cp_count(&c.text);
+            if top_is_long_sent && c_len > top_full_cp_len {
+                continue;
+            }
+            if has_exact_single_syl && c_len >= 3 && !c.exact_full {
+                continue;
+            }
             push_nine_key(
                 out,
                 &mut seen,
@@ -204,43 +216,106 @@ impl PinyinLattice {
             .first()
             .is_some_and(|c| c.exact_full && c.raw_end == n && c.preedit.contains(' '));
 
-        // 3. Emit additional full-span word arcs in score order.
-        {
-            let mut full_arcs: Vec<&WordArc> = lattice[start0]
+        // 3 & 4. Unified post-head full-span pool (`full[head_full..]`, `full_arcs`, deep trie,
+        //        and bounded deep abbrs) emitted cleanly BEFORE any partial prefixes, avoiding
+        //        late 1-char -> 3/4-char oscillations after rare glyphs.
+        if out.len() < max_cands {
+            let mut rest_full: Vec<DecodedCandidate> = Vec::new();
+            rest_full.extend(full.iter().skip(head_full).cloned());
+            for a in lattice[start0]
                 .iter()
                 .filter(|a| a.next_pos as usize == n && !a.has_passthrough)
-                .collect();
-            full_arcs.sort_by(|a, b| desc_f32(a.effective_score(), b.effective_score()));
-            for a in full_arcs {
-                push_nine_key(
-                    out,
-                    &mut seen,
-                    max_cands,
-                    n,
-                    &ge_split_texts,
-                    &mut emitted_single_char_prefix,
-                    a.to_candidate(n, a.effective_score()),
-                );
+            {
+                rest_full.push(a.to_candidate(n, a.effective_score()));
             }
-        }
-
-        // 4. Bounded deep full-span trie & abbr enumeration.
-        if out.len() < max_cands {
-            self.emit_nine_key_deep_full(
+            self.collect_nine_key_deep_full(
                 dict,
                 active_input,
                 &dag,
                 start0,
                 n,
-                max_cands,
-                out,
-                &mut seen,
+                has_exact_single_syl,
+                &mut rest_full,
             );
+            // Deduplicate `rest_full` keeping the highest-scored instance per surface text.
+            rest_full.sort_by(|a, b| desc_f32(a.score, b.score));
+            let mut pool_seen: HashSet<String> = HashSet::with_capacity(rest_full.len());
+            rest_full.retain(|c| !seen.contains(&c.text) && pool_seen.insert(c.text.clone()));
+            if top_is_long_sent {
+                rest_full.retain(|c| utf8_cp_count(&c.text) <= top_cp_len);
+            }
+
+            if has_exact_single_syl {
+                const COMMON_NINE_KEY_SINGLE_FLOOR: f32 = -11.5;
+                let mut common_single: Vec<DecodedCandidate> = Vec::new();
+                let mut multi_full: Vec<DecodedCandidate> = Vec::new();
+                let mut rare_single: Vec<DecodedCandidate> = Vec::new();
+                for c in rest_full {
+                    let cp_len = utf8_cp_count(&c.text);
+                    if cp_len == 1 {
+                        if c.exact_full && c.score >= COMMON_NINE_KEY_SINGLE_FLOOR {
+                            common_single.push(c);
+                        } else {
+                            rare_single.push(c);
+                        }
+                    } else if cp_len == 2 || c.exact_full {
+                        multi_full.push(c);
+                    }
+                }
+                common_single.sort_by(|a, b| desc_f32(a.score, b.score));
+                if common_single.len() > 10 {
+                    rare_single.extend(common_single.drain(10..));
+                }
+                multi_full.sort_by(|a, b| {
+                    utf8_cp_count(&b.text)
+                        .cmp(&utf8_cp_count(&a.text))
+                        .then_with(|| desc_f32(a.score, b.score))
+                });
+                rare_single.sort_by(|a, b| desc_f32(a.score, b.score));
+                for c in common_single
+                    .into_iter()
+                    .chain(multi_full)
+                    .chain(rare_single)
+                {
+                    if out.len() >= max_cands {
+                        break;
+                    }
+                    push_nine_key(
+                        out,
+                        &mut seen,
+                        max_cands,
+                        n,
+                        &ge_split_texts,
+                        &mut emitted_single_char_prefix,
+                        c,
+                    );
+                }
+            } else {
+                rest_full.sort_by(|a, b| {
+                    utf8_cp_count(&b.text)
+                        .cmp(&utf8_cp_count(&a.text))
+                        .then_with(|| desc_f32(a.score, b.score))
+                });
+                for c in rest_full {
+                    if out.len() >= max_cands {
+                        break;
+                    }
+                    push_nine_key(
+                        out,
+                        &mut seen,
+                        max_cands,
+                        n,
+                        &ge_split_texts,
+                        &mut emitted_single_char_prefix,
+                        c,
+                    );
+                }
+            }
         }
 
         // 5. Split-aligned prefix candidates, strictly ordered by character length descending
-        //    (all multi-char prefixes and deferred full-span sentences before any 1-char prefix).
-        let mut emit_deferred_after_multi = interleave_prefix;
+        //    (all multi-char prefixes before any 1-char prefix; zero full-span sentences after
+        //    shorter prefixes).
         if !out.is_empty() && out.len() < max_cands {
             let mut top_ends: HashSet<usize> = HashSet::new();
             let mut end_to_syl_count: HashMap<usize, u8> = HashMap::new();
@@ -338,22 +413,6 @@ impl PinyinLattice {
                 }
             }
 
-            // Retain deferred 5+ syllable sentence alternatives before any 1-char prefix.
-            if emit_deferred_after_multi && out.len() < max_cands {
-                emit_deferred_after_multi = false;
-                for c in full.iter().skip(head_full) {
-                    push_nine_key(
-                        out,
-                        &mut seen,
-                        max_cands,
-                        n,
-                        &ge_split_texts,
-                        &mut emitted_single_char_prefix,
-                        c.clone(),
-                    );
-                }
-            }
-
             for a in aligned
                 .into_iter()
                 .filter(|a| utf8_cp_count(&a.text) == 1)
@@ -377,19 +436,6 @@ impl PinyinLattice {
                 );
             }
         }
-        if emit_deferred_after_multi && out.len() < max_cands {
-            for c in full.into_iter().skip(head_full) {
-                push_nine_key(
-                    out,
-                    &mut seen,
-                    max_cands,
-                    n,
-                    &ge_split_texts,
-                    &mut emitted_single_char_prefix,
-                    c,
-                );
-            }
-        }
 
         // 6. Emoji candidates for top Han candidate.
         if include_emoji {
@@ -400,16 +446,15 @@ impl PinyinLattice {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn emit_nine_key_deep_full(
+    fn collect_nine_key_deep_full(
         &self,
         dict: &PinyinDict,
         active_input: &str,
         dag: &[Vec<SylArc>],
         start0: usize,
         n: usize,
-        max_cands: usize,
-        out: &mut Vec<DecodedCandidate>,
-        seen: &mut HashSet<String>,
+        has_exact_single_syl: bool,
+        dst: &mut Vec<DecodedCandidate>,
     ) {
         struct DeepFrame {
             trie_target: u32,
@@ -521,15 +566,9 @@ impl PinyinLattice {
                 });
             }
         }
-        deep_full.sort_by(|a, b| desc_f32(a.score, b.score));
-        for c in deep_full {
-            if out.len() >= max_cands {
-                break;
-            }
-            push_unique(out, seen, max_cands, c);
-        }
+        dst.extend(deep_full);
 
-        if n <= 6 && out.len() < max_cands {
+        if n <= 6 {
             struct AbbrWalk {
                 pos: usize,
                 len: u8,
@@ -553,6 +592,9 @@ impl PinyinLattice {
                 }
                 a_exp += 1;
                 if aw.pos == n && aw.len >= 2 {
+                    if has_exact_single_syl && aw.len >= 3 {
+                        continue;
+                    }
                     let mut opts = [[0u8; 2]; 4];
                     let mut cnt = [1usize; 4];
                     for i in 0..aw.len as usize {
@@ -615,13 +657,7 @@ impl PinyinLattice {
                     });
                 }
             }
-            deep_abbr.sort_by(|a, b| desc_f32(a.score, b.score));
-            for c in deep_abbr {
-                if out.len() >= max_cands {
-                    break;
-                }
-                push_unique(out, seen, max_cands, c);
-            }
+            dst.extend(deep_abbr);
         }
     }
 }

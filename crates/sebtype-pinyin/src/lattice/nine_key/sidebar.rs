@@ -210,7 +210,13 @@ impl PinyinLattice {
                     0
                 };
                 let (p_lo, p_hi) = dict.syllable_prefix_range(&pp.text);
-                let syl_reachable = p_lo <= p_hi
+                // Only emit incomplete non-syllable stems (`jio` on mid-syllable `546`) when the
+                // user is still mid-syllable at the end of `avail` (`len == avail_len`). Never
+                // leak partial stems (`zhon`, `xion`, `zho`, `xio`, `din`, `tua`, `qion`, `qio`)
+                // when a complete syllable is already present in `avail`.
+                let syl_reachable = avail_reaches_end
+                    && len == avail_len
+                    && p_lo <= p_hi
                     && (p_lo..=p_hi).any(|sid| {
                         if !self
                             .syl_trie_exists
@@ -223,11 +229,7 @@ impl PinyinLattice {
                         let Some(sd) = self.syl_digits.get(sid as usize) else {
                             return false;
                         };
-                        sd.len() > len
-                            && (avail.starts_with(sd.as_str())
-                                || (avail_reaches_end
-                                    && avail.len() < sd.len()
-                                    && sd.starts_with(avail)))
+                        sd.len() > len && avail.len() < sd.len() && sd.starts_with(avail)
                     });
                 let has_dag_initial = iid != 0
                     && syl_dag[unlocked_start].iter().any(|sa| {

@@ -7,6 +7,9 @@ use crate::dict::PinyinDict;
 
 pub(super) const FUZZY_COST: f32 = 2.75;
 pub(super) const PARTIAL_LAST_COST: f32 = 0.25;
+pub(super) const ERHUA_COST: f32 = 0.35;
+pub(super) const ARCHAIC_SINGLE_READING_THRESHOLD: f32 = 5.5;
+pub(super) const ARCHAIC_SINGLE_READING_EXTRA_MULT: f32 = 1.5;
 pub(super) const ABBR_PENALTY: f32 = 2.8;
 pub(super) const NINE_KEY_ABBR2_PENALTY: f32 = 2.5;
 pub(super) const NINE_KEY_ABBR3_PENALTY: f32 = 4.8;
@@ -98,6 +101,7 @@ pub(super) enum ArcKind {
     PartialLast,
     Initial,
     Slip,
+    Erhua,
 }
 
 /// Decoded candidate returned by [`super::PinyinLattice`].
