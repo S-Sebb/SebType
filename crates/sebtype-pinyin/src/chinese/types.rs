@@ -245,7 +245,7 @@ pub(super) struct Job {
     pub rime_sentence: Vec<bool>,
     pub traditional: bool,
     pub rime_extra: Vec<bool>,
-    pub fixes: Vec<(String, bool, bool)>,
+    pub fixes: Vec<(String, bool, bool, bool)>,
     pub page_size: i32,
     pub fuzzy_mask: u16,
     pub syllables: Vec<String>,

@@ -267,6 +267,30 @@ impl Readings {
         true
     }
 
+    pub(super) fn has_same_len_reading(&mut self, text: &str, target_len: usize) -> bool {
+        if target_len > 64 {
+            return false;
+        }
+        let mut reachable = 1u128;
+        let mask = (1u128 << (target_len + 1)) - 1;
+        for cp in text.chars() {
+            let Some(rd) = self.lookup(cp).map(<[String]>::to_vec) else {
+                return false;
+            };
+            let mut next = 0u128;
+            for r in rd {
+                if !r.is_empty() && r.len() <= target_len {
+                    next |= (reachable << r.len()) & mask;
+                }
+            }
+            if next == 0 {
+                return false;
+            }
+            reachable = next;
+        }
+        (reachable & (1u128 << target_len)) != 0
+    }
+
     pub(super) fn match_text_with_limit(
         &mut self,
         text: &str,
@@ -341,8 +365,41 @@ impl Readings {
         let off = |r: &Row, j: usize, c: u64| {
             add_cost(r.in_row[j], c << EDIT_SHIFT).min(add_cost(r.off_row[j], 2u64 << EDIT_SHIFT))
         };
+        let is_disabled_fuzzy_extra = |j: usize| -> bool {
+            if allow_disabled_fuzzy {
+                return false;
+            }
+            let ch = tb[j - 1];
+            if ch == b'h' && j >= 2 {
+                let prev = tb[j - 2];
+                return (prev == b'z' && (fuzzy_mask & fuzzy::Z_ZH) == 0)
+                    || (prev == b'c' && (fuzzy_mask & fuzzy::C_CH) == 0)
+                    || (prev == b's' && (fuzzy_mask & fuzzy::S_SH) == 0);
+            }
+            if ch == b'g' && j >= 3 && tb[j - 2] == b'n' {
+                if j >= 4 && &tb[j - 4..j - 1] == b"ian" {
+                    return (fuzzy_mask & fuzzy::IAN_IANG) == 0;
+                }
+                if j >= 4 && &tb[j - 4..j - 1] == b"uan" {
+                    return (fuzzy_mask & fuzzy::UAN_UANG) == 0;
+                }
+                if &tb[j - 3..j - 1] == b"an" {
+                    return (fuzzy_mask & fuzzy::AN_ANG) == 0;
+                }
+                if &tb[j - 3..j - 1] == b"en" {
+                    return (fuzzy_mask & fuzzy::EN_ENG) == 0;
+                }
+                if &tb[j - 3..j - 1] == b"in" {
+                    return (fuzzy_mask & fuzzy::IN_ING) == 0;
+                }
+            }
+            false
+        };
         let excess = |r: &mut Row| {
             for j in 1..=n {
+                if is_disabled_fuzzy_extra(j) {
+                    continue;
+                }
                 let cand = off(r, j - 1, extra(j));
                 r.off_row[j] = r.off_row[j].min(cand);
             }
@@ -395,7 +452,18 @@ impl Readings {
                                         && rb[m] == b'g'
                                         && m > 0
                                         && rb[m - 1] == b'n'
-                                        && !v.text.ends_with("ong")));
+                                        && ((v.text.ends_with("iang")
+                                            && (fuzzy_mask & fuzzy::IAN_IANG) == 0)
+                                            || (v.text.ends_with("uang")
+                                                && (fuzzy_mask & fuzzy::UAN_UANG) == 0)
+                                            || (v.text.ends_with("ang")
+                                                && !v.text.ends_with("iang")
+                                                && !v.text.ends_with("uang")
+                                                && (fuzzy_mask & fuzzy::AN_ANG) == 0)
+                                            || (v.text.ends_with("eng")
+                                                && (fuzzy_mask & fuzzy::EN_ENG) == 0)
+                                            || (v.text.ends_with("ing")
+                                                && (fuzzy_mask & fuzzy::IN_ING) == 0))));
                             let mut next_skip = blank();
                             let mut next_have = blank();
                             let mut all = blank();
@@ -623,5 +691,66 @@ impl Readings {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_readings(entries: &[(&str, &[&str])]) -> Readings {
+        let mut of: HashMap<char, Vec<String>> = HashMap::new();
+        let mut syllables = BTreeSet::new();
+        for &(ch_s, rds) in entries {
+            let ch = ch_s.chars().next().unwrap();
+            let list: Vec<String> = rds.iter().map(|&s| s.to_owned()).collect();
+            for s in &list {
+                syllables.insert(s.clone());
+            }
+            of.insert(ch, list);
+        }
+        Readings {
+            of,
+            syllables,
+            engine: None,
+            cache: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn disabled_fuzzy_extra_letter_guard_blocks_shui_sui_and_preserves_jiansan_jiandan() {
+        let mut r = test_readings(&[
+            ("随", &["sui"]),
+            ("反", &["fan"]),
+            ("好", &["hao"]),
+            ("简", &["jian"]),
+            ("单", &["dan", "shan"]),
+        ]);
+
+        // Extra `h` after `s` with S_SH disabled must NOT clear `disabled_fuzzy` via `excess`.
+        let m_shui = r.match_text_with_limit("随", "shui", 0, true, 2);
+        assert_eq!(
+            m_shui.disabled_fuzzy, 1,
+            "shui vs 随(sui) must retain disabled_fuzzy=1, got {m_shui:?}"
+        );
+
+        // Extra `g` after `an` with AN_ANG disabled must NOT clear `disabled_fuzzy` via `excess`.
+        let m_fang = r.match_text_with_limit("反好", "fanghao", 0, true, 2);
+        assert_eq!(
+            m_fang.disabled_fuzzy, 1,
+            "fanghao vs 反好(fan hao) must retain disabled_fuzzy=1, got {m_fang:?}"
+        );
+
+        // Genuine adjacent-key slip on alternate reading (`单 = dan`, d<->s) still clears
+        // the masked disabled-fuzzy match (`单 = shan`, s<->sh).
+        let m_jiansan = r.match_text_with_limit("简单", "jiansan", 0, true, 2);
+        assert_eq!(
+            m_jiansan.disabled_fuzzy, 0,
+            "jiansan vs 简单 must resolve via dan (d<->s), got {m_jiansan:?}"
+        );
+        assert_eq!(
+            m_jiansan.edits, 1,
+            "expected 1-edit slip, got {m_jiansan:?}"
+        );
     }
 }

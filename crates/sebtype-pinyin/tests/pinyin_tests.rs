@@ -3030,3 +3030,123 @@ fn adjacent_key_brush_insertion_and_user_store_typo_recovery() {
         corrs.iter().map(|c| &c.text).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn off_center_clean_taps_do_not_flood_or_evict_and_set_layout_clears_stale_taps() {
+    let real_path = real_zh_dict_path();
+    assert!(real_path.exists());
+    let tmp = TempDir::new("off_center_and_layout");
+    let mut eng = make_pinyin(&PinyinPaths {
+        dict_file: real_path.to_string_lossy().into_owned(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: tmp.str(),
+        touch: true,
+    });
+    assert!(eng.available());
+
+    let portrait = make_qwerty_layout();
+    eng.set_layout(&portrait);
+
+    // 1. Clean `xuhetong` with `x` offset 0.36w (and even 0.40w) must preserve `续合同`
+    //    on page 1 identically to dead-center typing, and never flood page 1 with dead-center
+    //    edits like `血统`, `学童`, `须贺町`, or `系合同`.
+    eng.clear();
+    for &b in b"xuhetong" {
+        let (cx, cy) = key_center(&portrait, b);
+        press_at(&mut *eng, b, cx, cy);
+    }
+    let dead_center_xu: Vec<String> = eng.candidates(12).into_iter().map(|c| c.text).collect();
+    assert!(
+        dead_center_xu.iter().take(6).any(|c| c == "续合同"),
+        "dead-center xuhetong missing 续合同: {dead_center_xu:?}"
+    );
+
+    let (xx, xy) = key_center(&portrait, b'x');
+    for dx in [39, -39, 43, -43] {
+        eng.clear();
+        for (i, &b) in b"xuhetong".iter().enumerate() {
+            let (cx, cy) = key_center(&portrait, b);
+            press_at(
+                &mut *eng,
+                b,
+                if i == 0 { xx + dx } else { cx },
+                if i == 0 { xy } else { cy },
+            );
+        }
+        let cands: Vec<String> = eng.candidates(60).into_iter().map(|c| c.text).collect();
+        assert_eq!(
+            &cands[..4],
+            &dead_center_xu[..4],
+            "off-center xuhetong (dx={dx}) diverged from dead-center top-4: {:?}",
+            &cands[..cands.len().min(8)]
+        );
+        assert!(
+            cands.iter().take(6).any(|c| c == "续合同"),
+            "off-center xuhetong (dx={dx}) evicted 续合同 from page 1: {:?}",
+            &cands[..cands.len().min(8)]
+        );
+        for spam in ["血统", "学童", "须贺町", "系合同"] {
+            assert!(
+                !cands.iter().take(6).any(|c| c == spam),
+                "off-center xuhetong (dx={dx}) flooded page 1 with {spam}: {:?}",
+                &cands[..cands.len().min(8)]
+            );
+        }
+    }
+
+    // 2. Clean `zouweihenhao` with off-center clean taps keeps `走位很好` at #1.
+    eng.clear();
+    for (i, &b) in b"zouweihenhao".iter().enumerate() {
+        let (cx, cy) = key_center(&portrait, b);
+        let dx = if i == 0 {
+            39
+        } else if i == 1 {
+            -39
+        } else {
+            0
+        };
+        press_at(&mut *eng, b, cx + dx, cy);
+    }
+    let zou: Vec<String> = eng.candidates(6).into_iter().map(|c| c.text).collect();
+    assert_eq!(zou[0], "走位很好", "off-center zouweihenhao: {zou:?}");
+
+    // 3. Mid-word `set_layout` geometry change clears historical pixel coordinates so old
+    //    portrait pixels are not reinterpreted against a new landscape/shifted key layout.
+    eng.clear();
+    let (yx, yy) = key_center(&portrait, b'y');
+    for (i, &b) in b"mingyian".iter().enumerate() {
+        let (cx, cy) = key_center(&portrait, b);
+        press_at(
+            &mut *eng,
+            b,
+            if i == 4 { yx - 43 } else { cx },
+            if i == 4 { yy } else { cy },
+        );
+    }
+    assert_eq!(eng.candidates(6)[0].text, "明天");
+
+    // Shift layout to landscape-scale coordinates mid-word.
+    let landscape = Layout {
+        width: 2400,
+        height: 600,
+        keys: portrait
+            .keys
+            .iter()
+            .map(|k| KeyRect {
+                code: k.code,
+                x: k.x * 2,
+                y: k.y,
+                width: k.width * 2,
+                height: k.height,
+            })
+            .collect(),
+    };
+    eng.set_layout(&landscape);
+    let after_resize: Vec<String> = eng.candidates(6).into_iter().map(|c| c.text).collect();
+    // Stale portrait border tap was cleared, so base Pass-1 parse is restored cleanly.
+    assert_ne!(
+        after_resize[0], "明天",
+        "stale portrait tap survived set_layout geometry change: {after_resize:?}"
+    );
+}

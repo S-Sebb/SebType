@@ -53,8 +53,9 @@ pub(super) const MAX_NINE_KEY_SIDEBAR: usize = 32;
 pub(super) const TOUCH_DEADZONE_SQ: f32 = 0.04;
 pub(super) const TOUCH_BASE_SLIP_PRIOR: f32 = 1.50;
 pub(super) const TOUCH_DIST_SCALE: f32 = 3.50;
-pub(super) const TOUCH_AMBIG_TYPED_D2: f32 = 0.12;
+pub(super) const TOUCH_AMBIG_TYPED_D2: f32 = 0.14;
 pub(super) const TOUCH_AMBIG_NEIGHBOR_D2: f32 = 0.75;
+pub(super) const TOUCH_SPATIAL_NEIGHBOR_D2: f32 = 0.56;
 pub(super) const TOUCH_NEIGHBOR_MAX_D2: f32 = 1.25;
 pub(super) const TOUCH_OPPOSITE_MAX_D2: f32 = 1.65;
 /// Extra cost above `max(c_swap, c_insert)` for accidental adjacent-key brush insertions
@@ -63,7 +64,7 @@ pub(super) const TOUCH_OPPOSITE_MAX_D2: f32 = 1.65;
 pub(super) const BRUSH_INSERT_EXTRA: f32 = 1.50;
 
 /// Normalized key rectangle `(cx, cy, 1/w, 1/h)` for one ASCII letter `'a'..='z'`.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct TouchKey {
     pub cx: f32,
     pub cy: f32,
@@ -73,7 +74,7 @@ pub(super) struct TouchKey {
 }
 
 /// Precomputed per-letter touch geometry derived from [`sebtype_core::Layout`].
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct TouchLayout {
     pub keys: [TouchKey; 26],
     pub valid: bool,

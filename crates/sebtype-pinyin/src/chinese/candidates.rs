@@ -441,15 +441,16 @@ impl Chinese {
         self.model_shown = model_present;
     }
 
-    fn corrections(rime: &mut dyn Engine, input: &str) -> Vec<(String, bool, bool)> {
+    fn corrections(rime: &mut dyn Engine, input: &str) -> Vec<(String, bool, bool, bool)> {
         let _trace = TraceSection::new(c"SebType zh fixes");
         let mut out = Vec::with_capacity(MAX_FIXES);
         for c in rime.corrections(input, MAX_FIXES as i32) {
             if !c.text.is_empty()
                 && c.text.chars().all(han)
-                && !out.iter().any(|(t, _, _)| *t == c.text)
+                && !out.iter().any(|(t, _, _, _)| *t == c.text)
             {
-                out.push((c.text, c.sentence, c.learned));
+                let spatial = c.comment == "spatial";
+                out.push((c.text, c.sentence, c.learned, spatial));
                 if out.len() >= MAX_FIXES {
                     break;
                 }

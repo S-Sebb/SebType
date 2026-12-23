@@ -37,6 +37,8 @@ struct ScoredItem {
     is_fix: bool,
     is_fix_sentence: bool,
     is_learned_fix: bool,
+    is_spatial_fix: bool,
+    spatial_boosted: bool,
     also_generated: bool,
     is_extra_tail: bool,
     matched: MatchResult,
@@ -164,6 +166,7 @@ fn rank_long_plain_only<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
     model: &mut ZhLm,
     readings: &mut Readings,
     shared: &Shared,
+    cfg: &WorkerConfig,
     job: &Job,
     context: &str,
     raw_letters: &str,
@@ -171,6 +174,8 @@ fn rank_long_plain_only<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
     max_typos: i32,
     t2s: &F1,
     s2t: &F2,
+    mut dump: Option<&mut ChineseRankDump>,
+    plain_cache: Option<&mut HashMap<String, f32>>,
 ) -> Result<Vec<Item>, String> {
     let mut texts: Vec<String> = job
         .rime
@@ -179,8 +184,9 @@ fn rank_long_plain_only<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         .collect();
     let rime_count = texts.len();
 
+    let mut primary_fix_plain_idx: Option<usize> = None;
     let mut fix_entries: Vec<(usize, String, bool, MatchResult)> = Vec::new();
-    for (fix_raw, _, fix_learned) in &job.fixes {
+    for (fi, (fix_raw, _, fix_learned, _)) in job.fixes.iter().enumerate() {
         if fix_raw.is_empty() {
             continue;
         }
@@ -189,9 +195,6 @@ fn rank_long_plain_only<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         } else {
             fix_raw.clone()
         };
-        if texts.contains(&fix_simp) {
-            continue;
-        }
         let m = readings.match_text_with_limit(
             &fix_simp,
             raw_letters,
@@ -199,9 +202,32 @@ fn rank_long_plain_only<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             all_full_syls,
             max_typos,
         );
+        let is_primary = fi == 0;
+        if is_primary {
+            if let Some(d) = dump.as_deref_mut() {
+                d.fix = Some(DumpFixCandidate {
+                    text: fix_raw.clone(),
+                    simplified: fix_simp.clone(),
+                    edits: m.edits,
+                    leaves_out: m.edits > max_typos,
+                    scored: false,
+                    cond: 0.0,
+                    plain: 0.0,
+                });
+            }
+        }
+        if let Some(existing_idx) = texts.iter().position(|t| t == &fix_simp) {
+            if is_primary && m.edits <= max_typos {
+                primary_fix_plain_idx = Some(existing_idx);
+            }
+            continue;
+        }
         if m.edits <= max_typos && m.disabled_fuzzy == 0 {
             let idx = texts.len();
             texts.push(fix_simp.clone());
+            if is_primary {
+                primary_fix_plain_idx = Some(idx);
+            }
             fix_entries.push((idx, fix_simp, *fix_learned, m));
         }
     }
@@ -211,6 +237,14 @@ fn rank_long_plain_only<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
     let plain = model.plain(context, &texts)?;
     if shared.rev_now.load(AtomicOrdering::SeqCst) != job.rev {
         return Ok(Vec::new());
+    }
+
+    if let Some(cache) = plain_cache {
+        for (i, t) in texts.iter().enumerate() {
+            if plain[i].is_finite() {
+                cache.entry(t.clone()).or_insert(plain[i]);
+            }
+        }
     }
 
     let alone = !context.chars().any(han);
@@ -276,6 +310,35 @@ fn rank_long_plain_only<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         }
     }
 
+    if let Some(d) = dump {
+        d.ranked = true;
+        d.alone = alone;
+        d.word = job.word;
+        d.syllables = job.syllables.len() as i32;
+        d.letters = raw_letters.len() as i32;
+        d.page_size = job.page_size;
+        d.score_count = job.score_count;
+        d.beam = 0;
+        d.max_gen_syllables = cfg.max_gen_syllables;
+        d.traditional = job.traditional;
+        d.rime = job.dump_rime.clone();
+        if job.traditional {
+            for r in &mut d.rime {
+                r.simplified = t2s(&r.text);
+            }
+        }
+        for (i, &idx) in job.rime_index.iter().enumerate() {
+            if idx >= 0 && (idx as usize) < d.rime.len() && i < rime_count {
+                d.rime[idx as usize].scored = true;
+                d.rime[idx as usize].plain = plain[i];
+            }
+        }
+        if let (Some(fx), Some(pidx)) = (d.fix.as_mut(), primary_fix_plain_idx) {
+            fx.scored = true;
+            fx.plain = plain[pidx];
+        }
+    }
+
     scored.sort_by(|a, b| desc_f32(a.0, b.0));
     Ok(scored.into_iter().map(|(_, _, it)| it).collect())
 }
@@ -319,6 +382,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             model,
             readings,
             shared,
+            cfg,
             job,
             context,
             raw_letters,
@@ -326,6 +390,8 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             max_typos,
             t2s,
             s2t,
+            dump,
+            plain_cache,
         );
     }
 
@@ -340,13 +406,14 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         simp: String,
         sentence: bool,
         learned: bool,
+        spatial: bool,
         matched: MatchResult,
         text_idx: Option<usize>,
         dup_rime_idx: Option<usize>,
         is_primary: bool,
     }
     let mut pending_fixes: Vec<PendingFix> = Vec::with_capacity(job.fixes.len());
-    for (fi, (fix_raw, fix_sentence, fix_learned)) in job.fixes.iter().enumerate() {
+    for (fi, (fix_raw, fix_sentence, fix_learned, fix_spatial)) in job.fixes.iter().enumerate() {
         if fix_raw.is_empty() {
             continue;
         }
@@ -392,6 +459,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
                 simp: fix_simp,
                 sentence: *fix_sentence,
                 learned: *fix_learned,
+                spatial: *fix_spatial,
                 matched: fix_match,
                 text_idx,
                 dup_rime_idx,
@@ -515,6 +583,8 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             is_fix: false,
             is_fix_sentence: false,
             is_learned_fix: false,
+            is_spatial_fix: false,
+            spatial_boosted: false,
             also_generated: false,
             is_extra_tail: extra_tail,
             matched: m,
@@ -563,6 +633,8 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
                 is_fix: true,
                 is_fix_sentence: pf.sentence,
                 is_learned_fix: learned_fix,
+                is_spatial_fix: pf.spatial,
+                spatial_boosted: false,
                 also_generated: false,
                 is_extra_tail: false,
                 matched: pf.matched,
@@ -570,6 +642,9 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
                 plain_applied: false,
             });
         } else if let Some(fdi) = pf.dup_rime_idx.filter(|&i| i < raw_score.len()) {
+            if pf.spatial {
+                pool[fdi].is_spatial_fix = true;
+            }
             if pf.is_primary {
                 primary_fix_dup_rime_idx = Some(fdi);
                 if let Some(fx) = dump.as_deref_mut().and_then(|d| d.fix.as_mut()) {
@@ -590,6 +665,8 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
                 is_fix: false,
                 is_fix_sentence: false,
                 is_learned_fix: false,
+                is_spatial_fix: false,
+                spatial_boosted: false,
                 also_generated: false,
                 is_extra_tail: false,
                 matched: m,
@@ -670,6 +747,8 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             is_fix: false,
             is_fix_sentence: false,
             is_learned_fix: false,
+            is_spatial_fix: false,
+            spatial_boosted: false,
             also_generated: true,
             is_extra_tail: false,
             matched: m,
@@ -746,9 +825,19 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             }
         })
         .collect();
-    ranked_fixes.sort_by(|&a, &b| desc_f32(pool[a].score, pool[b].score));
+    ranked_fixes.sort_by(|&a, &b| {
+        pool[b]
+            .is_spatial_fix
+            .cmp(&pool[a].is_spatial_fix)
+            .then_with(|| desc_f32(pool[a].score, pool[b].score))
+    });
+    let fix_plain_cap = if ranked_fixes.iter().any(|&fi| pool[fi].is_spatial_fix) {
+        3
+    } else {
+        2
+    };
     let mut fix_extra_plain: Vec<usize> = Vec::new();
-    for &fi in ranked_fixes.iter().take(2) {
+    for &fi in ranked_fixes.iter().take(fix_plain_cap) {
         if queue_plain(fi) && !pool[fi].item.misread {
             fix_extra_plain.push(fi);
         }
@@ -799,6 +888,18 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         }
     }
 
+    // Calibrate spatial border-tap fixes against ZhLm's ASCII-only `cond` penalty, and credit
+    // indisputable 1-edit neural-LM blowout generations on standalone synthetic clauses (e.g.
+    // `yuezaoyuegao` -> `越早越好` over `越早越高`) so `ALONE_OWN_PENALTY` does not bury them.
+    if !guard_misread && clean_count > 0 {
+        if pool.iter().any(|s| s.is_spatial_fix) {
+            apply_spatial_fix_credit(&mut pool, &order, clean_count);
+        }
+        if alone && pure_synth && all_full_syls {
+            apply_gen_blowout_credit(&mut pool, &order, clean_count);
+        }
+    }
+
     // Place the plain-scored non-fix head first (sorted by post-plain score), followed by the
     // remaining clean non-fix tail, then clean fixes (to be filtered & placed by
     // `prune_and_place_fixes`), and finally misread items.
@@ -841,6 +942,8 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
     // while keeping the exact match right behind it (never deleted!).
     if guard_misread && clean_count > 0 && !fix_item_indices.is_empty() {
         rescue_blowout_fixes(
+            readings,
+            raw_letters,
             &mut pool,
             &mut order,
             &mut clean_count,
@@ -1032,7 +1135,88 @@ fn guard_real_word_vs_generated(pool: &mut [ScoredItem], order: &mut [usize], cl
     }
 }
 
+fn apply_gen_blowout_credit(pool: &mut [ScoredItem], order: &[usize], clean_count: usize) {
+    let mut best_exact_cond = f32::NEG_INFINITY;
+    let mut best_exact_plain = f32::NEG_INFINITY;
+    for &idx in order.iter().take(clean_count) {
+        let s = &pool[idx];
+        if !s.item.misread && s.matched.is_exact_or_enabled_fuzzy() {
+            best_exact_cond = best_exact_cond.max(s.cond);
+            if let Some(ps) = s.plain {
+                best_exact_plain = best_exact_plain.max(ps);
+            }
+        }
+    }
+    if !best_exact_cond.is_finite() || !best_exact_plain.is_finite() {
+        return;
+    }
+    for &idx in order.iter().take(clean_count) {
+        let s = &mut pool[idx];
+        if !s.is_own_gen()
+            || s.item.misread
+            || s.matched.edits != 1
+            || s.matched.cut_short != 0
+            || s.matched.disabled_fuzzy > 0
+        {
+            continue;
+        }
+        let Some(ps) = s.plain else {
+            continue;
+        };
+        let chars = s.item.simplified.chars().count().max(1) as f32;
+        if s.cond >= -1.0
+            && s.cond - best_exact_cond >= 1.5
+            && ps - best_exact_plain >= 5.0
+            && ps / chars >= -5.0
+        {
+            s.score += 2.0;
+        }
+    }
+}
+
+fn apply_spatial_fix_credit(pool: &mut [ScoredItem], order: &[usize], clean_count: usize) {
+    let mut best_exact_cond = f32::NEG_INFINITY;
+    let mut best_exact_plain = f32::NEG_INFINITY;
+    for &idx in order.iter().take(clean_count) {
+        let s = &pool[idx];
+        if !s.item.misread && s.matched.is_exact_or_enabled_fuzzy() {
+            best_exact_cond = best_exact_cond.max(s.cond);
+            if let Some(ps) = s.plain {
+                best_exact_plain = best_exact_plain.max(ps);
+            }
+        }
+    }
+    if !best_exact_cond.is_finite() || !best_exact_plain.is_finite() {
+        return;
+    }
+    for &idx in order.iter().take(clean_count) {
+        let s = &mut pool[idx];
+        if !s.is_spatial_fix
+            || s.item.misread
+            || s.matched.edits != 1
+            || s.matched.disabled_fuzzy > 0
+        {
+            continue;
+        }
+        let Some(ps) = s.plain else {
+            continue;
+        };
+        let chars = s.item.simplified.chars().count().max(1) as f32;
+        let plain_gain = ps - best_exact_plain;
+        let ppc = ps / chars;
+        if plain_gain >= 3.5 && ppc >= -6.2 {
+            let cond_deficit = (best_exact_cond - s.cond).max(0.0);
+            let credit = (cond_deficit - 1.2).clamp(0.0, 5.5);
+            s.score += credit;
+            s.spatial_boosted = true;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn rescue_blowout_fixes(
+    readings: &mut Readings,
+    raw_letters: &str,
     pool: &mut [ScoredItem],
     order: &mut Vec<usize>,
     clean_count: &mut usize,
@@ -1075,8 +1259,13 @@ fn rescue_blowout_fixes(
         let cond_gain = s.cond - best_exact_cond;
         let same_len = chars == spell_syl_count;
         let is_blowout = if same_len {
-            let exact_weak =
-                exact_is_obscure || (best_exact_plain_per_char < -5.8 && s.cond >= -1.2);
+            let same_letter_len =
+                readings.has_same_len_reading(&s.item.simplified, raw_letters.len());
+            let exact_weak = if same_letter_len {
+                exact_is_obscure || (best_exact_plain_per_char < -5.8 && s.cond >= -1.2)
+            } else {
+                best_exact_cond < -6.5
+            };
             let allow_swap = s.matched.swaps == 0 || best_exact_cond < OBSCURE_EXACT_COND;
             exact_weak
                 && allow_swap
@@ -1235,7 +1424,12 @@ fn demote_low_confidence_edits(
     let mut demoted_any = false;
     for &i in order.iter() {
         let s = &mut pool[i];
-        if s.item.rime.is_some() || s.item.misread || s.is_real_word || s.is_learned_fix {
+        if s.item.rime.is_some()
+            || s.item.misread
+            || s.is_real_word
+            || s.is_learned_fix
+            || s.spatial_boosted
+        {
             continue;
         }
         let real_edits = s.matched.edits;
@@ -1266,7 +1460,7 @@ fn demote_low_confidence_edits(
                 let ppc = ps / chars;
                 plain_gain.is_some_and(|pg| {
                     (pg >= need_blowout_gain && ppc >= EDIT_BLOWOUT_PLAIN_PER_CHAR && gap >= 0.0)
-                        || (pg >= need_blowout_gain + 2.0 && ppc >= -4.5)
+                        || (real_edits <= 1 && pg >= need_blowout_gain + 2.0 && ppc >= -4.5)
                 })
             });
         let low_conf = !plain_blowout

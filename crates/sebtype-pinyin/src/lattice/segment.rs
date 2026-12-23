@@ -8,8 +8,8 @@ use super::types::{
     CONTEXT_BIGRAM_WEIGHT, CURATED_LATN_MIN_SCORE, LEARNED_BONUS, MAX_MULTI_POSTINGS,
     MAX_SINGLE_POSTINGS, MAX_WORD_SYLS, MID_ABBR_SPLIT_EXTRA, MY_WORD_BONUS, NON_VERB_START,
     PARTIAL_LAST_COST, PASSTHROUGH_PENALTY, SUB_SPAN_LEARNED_BASE, SUB_SPAN_MY_WORD_BONUS,
-    SUB_SPAN_USER_WORD_BONUS, TOUCH_AMBIG_TYPED_D2, TOUCH_NEIGHBOR_MAX_D2, TOUCH_OPPOSITE_MAX_D2,
-    USER_WORD_BONUS,
+    SUB_SPAN_USER_WORD_BONUS, TOUCH_AMBIG_NEIGHBOR_D2, TOUCH_AMBIG_TYPED_D2, TOUCH_NEIGHBOR_MAX_D2,
+    TOUCH_OPPOSITE_MAX_D2, USER_WORD_BONUS,
 };
 use super::PinyinLattice;
 use crate::dict::{
@@ -82,6 +82,7 @@ impl PinyinLattice {
         input: &str,
         taps: &[Option<(i32, i32)>],
         allow_slips: bool,
+        only_ambiguous_taps: bool,
     ) -> Vec<Vec<SylArc>> {
         let bytes = input.as_bytes();
         let n = bytes.len();
@@ -218,12 +219,14 @@ impl PinyinLattice {
                     let next_p = skip_quotes(bytes, pos + len) as u16;
                     let mut best_slip: HashMap<u16, f32> = HashMap::new();
 
-                    if let Some(slips) = self.slip_map.get(sub) {
-                        for &st in slips {
-                            best_slip
-                                .entry(st.syl_id)
-                                .and_modify(|c| *c = c.min(st.cost))
-                                .or_insert(st.cost);
+                    if !only_ambiguous_taps {
+                        if let Some(slips) = self.slip_map.get(sub) {
+                            for &st in slips {
+                                best_slip
+                                    .entry(st.syl_id)
+                                    .and_modify(|c| *c = c.min(st.cost))
+                                    .or_insert(st.cost);
+                            }
                         }
                     }
 
@@ -238,28 +241,43 @@ impl PinyinLattice {
                             let typed_idx = (orig - b'a') as usize;
                             let tap_xy = taps.get(pos + k).copied().flatten();
                             let use_touch = tap_xy.is_some() && self.touch_layout.valid;
+                            if only_ambiguous_taps {
+                                let Some((tx, ty)) = tap_xy.filter(|_| use_touch) else {
+                                    continue;
+                                };
+                                if !self.touch_layout.is_ambiguous_edge_tap(typed_idx, tx, ty) {
+                                    continue;
+                                }
+                            }
 
                             // Build candidate neighbor indices: static near_keys plus any nearby
                             // key in the live TouchLayout when real coordinates are present.
                             let mut tried_mask = 1u32 << typed_idx;
                             let mut candidates = [0u8; 26];
                             let mut cand_cnt = 0usize;
-                            for &aimed_idx in &self.near_keys[typed_idx] {
-                                let ai = aimed_idx as usize;
-                                if ai < 26 && (tried_mask & (1u32 << ai)) == 0 {
-                                    tried_mask |= 1u32 << ai;
-                                    candidates[cand_cnt] = aimed_idx;
-                                    cand_cnt += 1;
+                            if !only_ambiguous_taps {
+                                for &aimed_idx in &self.near_keys[typed_idx] {
+                                    let ai = aimed_idx as usize;
+                                    if ai < 26 && (tried_mask & (1u32 << ai)) == 0 {
+                                        tried_mask |= 1u32 << ai;
+                                        candidates[cand_cnt] = aimed_idx;
+                                        cand_cnt += 1;
+                                    }
                                 }
                             }
                             if use_touch {
                                 if let Some((tx, ty)) = tap_xy {
+                                    let max_d2 = if only_ambiguous_taps {
+                                        TOUCH_AMBIG_NEIGHBOR_D2
+                                    } else {
+                                        TOUCH_NEIGHBOR_MAX_D2
+                                    };
                                     for aimed_idx in 0..26usize {
                                         if (tried_mask & (1u32 << aimed_idx)) == 0
                                             && self
                                                 .touch_layout
                                                 .dist_sq(aimed_idx, tx, ty)
-                                                .is_some_and(|d2| d2 <= TOUCH_NEIGHBOR_MAX_D2)
+                                                .is_some_and(|d2| d2 < max_d2)
                                         {
                                             tried_mask |= 1u32 << aimed_idx;
                                             candidates[cand_cnt] = aimed_idx as u8;
@@ -306,7 +324,7 @@ impl PinyinLattice {
 
                     // Accidental adjacent-key brush insertion slips (e.g. `nihsao` -> `nihao`,
                     // `mingtyian` -> `mingtian`), excluding disabled fuzzy `h`/`g` deletions.
-                    if (3..=7).contains(&len) {
+                    if !only_ambiguous_taps && (3..=7).contains(&len) {
                         let sb = sub.as_bytes();
                         let mut del = [0u8; 6];
                         for k in 0..len {

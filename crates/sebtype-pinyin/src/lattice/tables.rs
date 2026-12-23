@@ -14,9 +14,8 @@ use super::PinyinLattice;
 use crate::dict::{posting_reading_penalty, posting_word_id, to_nine_key_digits};
 
 impl TouchLayout {
-    pub(super) fn set_layout(&mut self, layout: &Layout) {
-        self.keys = [TouchKey::default(); 26];
-        self.valid = false;
+    pub(super) fn set_layout(&mut self, layout: &Layout) -> bool {
+        let mut next = TouchLayout::default();
         for k in &layout.keys {
             if k.width <= 0 || k.height <= 0 {
                 continue;
@@ -28,8 +27,8 @@ impl TouchLayout {
             } else {
                 continue;
             };
-            if !self.keys[letter].valid {
-                self.keys[letter] = TouchKey {
+            if !next.keys[letter].valid {
+                next.keys[letter] = TouchKey {
                     cx: k.x as f32 + k.width as f32 * 0.5,
                     cy: k.y as f32 + k.height as f32 * 0.5,
                     inv_w: 1.0 / (k.width as f32),
@@ -38,7 +37,12 @@ impl TouchLayout {
                 };
             }
         }
-        self.valid = self.keys.iter().any(|k| k.valid);
+        next.valid = next.keys.iter().any(|k| k.valid);
+        if next == *self {
+            return false;
+        }
+        *self = next;
+        true
     }
 
     #[inline]
@@ -67,6 +71,29 @@ impl TouchLayout {
         let d2_aimed = self.dist_sq(aimed_idx, x, y)?;
         let eff_typed = (d2_typed - TOUCH_DEADZONE_SQ).max(0.0);
         Some(TOUCH_BASE_SLIP_PRIOR + TOUCH_DIST_SCALE * (d2_aimed - eff_typed).max(0.0))
+    }
+
+    pub(super) fn is_strong_border_tap(&self, typed_idx: usize, x: i32, y: i32) -> bool {
+        if !self.valid {
+            return false;
+        }
+        let Some(d2_typed) = self.dist_sq(typed_idx, x, y) else {
+            return false;
+        };
+        if d2_typed < TOUCH_AMBIG_TYPED_D2 {
+            return false;
+        }
+        for (other, k) in self.keys.iter().enumerate() {
+            if other == typed_idx || !k.valid {
+                continue;
+            }
+            let dx = (x as f32 - k.cx) * k.inv_w;
+            let dy = (y as f32 - k.cy) * k.inv_h;
+            if dx * dx + dy * dy <= super::types::TOUCH_SPATIAL_NEIGHBOR_D2 {
+                return true;
+            }
+        }
+        false
     }
 
     pub(super) fn is_ambiguous_edge_tap(&self, typed_idx: usize, x: i32, y: i32) -> bool {

@@ -571,10 +571,14 @@ impl Engine for Chinese {
     }
 
     fn set_layout(&mut self, layout: &Layout) {
-        self.rime
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .set_layout(layout);
+        let composing = {
+            let mut rime = self.rime.lock().unwrap_or_else(|e| e.into_inner());
+            rime.set_layout(layout);
+            rime.composing()
+        };
+        if composing {
+            self.changed();
+        }
     }
 
     fn learn(&mut self, code: &str, text: &str) {

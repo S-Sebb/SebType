@@ -75,6 +75,33 @@ impl PinyinLattice {
                 || matches!(last, "zh" | "ch" | "sh"))
     }
 
+    fn has_strong_border_tap(&self, active_input: &str, taps: &[Option<(i32, i32)>]) -> bool {
+        if !self.touch_layout.valid || taps.len() != active_input.len() {
+            return false;
+        }
+        let letter_count = active_input
+            .bytes()
+            .filter(|b| b.is_ascii_lowercase())
+            .count();
+        if letter_count < 3 {
+            return false;
+        }
+        for (&b, &tap) in active_input.as_bytes().iter().zip(taps.iter()) {
+            if !b.is_ascii_lowercase() {
+                continue;
+            }
+            if let Some((tx, ty)) = tap {
+                if self
+                    .touch_layout
+                    .is_strong_border_tap((b - b'a') as usize, tx, ty)
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     fn has_ambiguous_edge_tap(&self, active_input: &str, taps: &[Option<(i32, i32)>]) -> bool {
         if !self.touch_layout.valid || taps.len() != active_input.len() {
             return false;
@@ -154,7 +181,7 @@ impl PinyinLattice {
         let prev_wid = (prev_word_id != u32::MAX).then_some(prev_word_id);
 
         // --- Pass 1 ---
-        let dag1 = self.parse_syllables(active_input, taps, false);
+        let dag1 = self.parse_syllables(active_input, taps, false, false);
         let lattice1 =
             self.build_word_lattice(active_input, &dag1, store, false, 2, false, prev_wid);
         let mut full = self.run_viterbi_n_best(
@@ -170,11 +197,12 @@ impl PinyinLattice {
         let mut dag2: Vec<Vec<SylArc>> = Vec::new();
         let mut lattice2: Vec<Vec<WordArc>> = Vec::new();
         let hard_suspect = full.is_empty() || Self::is_suspect(&full[0]);
-        let soft_trigger = !hard_suspect
-            && (Self::has_trailing_initial_fallback(&full[0])
-                || self.has_ambiguous_edge_tap(active_input, taps));
+        let trailing_init = !hard_suspect && Self::has_trailing_initial_fallback(&full[0]);
+        let ambig_edge =
+            !hard_suspect && !trailing_init && self.has_ambiguous_edge_tap(active_input, taps);
+        let soft_trigger = trailing_init || ambig_edge;
         if hard_suspect || soft_trigger {
-            dag2 = self.parse_syllables(active_input, taps, true);
+            dag2 = self.parse_syllables(active_input, taps, true, ambig_edge);
             lattice2 =
                 self.build_word_lattice(active_input, &dag2, store, true, 1, false, prev_wid);
             let corr = self.run_viterbi_n_best(active_input, &lattice2, 4, Some(2), true, prev_wid);
@@ -184,9 +212,19 @@ impl PinyinLattice {
                     .is_some_and(|f| f.exact_full && !f.sentence && !f.has_passthrough);
                 if soft_trigger {
                     // On a clean Pass 1 triggered only by an ambiguous edge tap or trailing
-                    // initial, promote at most one clearly stronger correction and never dump
-                    // losing speculative guesses onto page 1.
-                    let margin = if p1_exact { 1.5 } else { 0.0 };
+                    // initial, promote at most one clearly stronger correction with a real
+                    // winning margin and never dump losing speculative guesses onto page 1.
+                    let margin = if ambig_edge {
+                        if p1_exact {
+                            2.5
+                        } else {
+                            2.2
+                        }
+                    } else if p1_exact {
+                        2.0
+                    } else {
+                        1.0
+                    };
                     if let Some(best_corr) = corr.into_iter().next() {
                         if best_corr.score > full[0].score + margin {
                             full.insert(0, best_corr);
@@ -217,7 +255,11 @@ impl PinyinLattice {
             }
         }
         full.retain(|c| !c.has_passthrough);
-        let pass2_won = !lattice2.is_empty() && full.first().is_some_and(|c| c.has_slip);
+        // Only hard-suspect Pass 2 wins switch full-arc / Tier-3 / Tier-4 walks onto `dag2`;
+        // soft triggers (ambiguous edge tap or trailing initial) keep clean Pass-1 exact parses
+        // and rare dictionary words intact right behind the single promoted correction.
+        let pass2_won =
+            hard_suspect && !lattice2.is_empty() && full.first().is_some_and(|c| c.has_slip);
 
         let mut seen: HashSet<String> = HashSet::new();
 
@@ -524,74 +566,143 @@ impl PinyinLattice {
         if compact.len() < 3 {
             return Vec::new();
         }
-        let (p_lo, p_hi) = dict.syllable_prefix_range(&compact);
-        if p_lo > p_hi {
-            let dag1 = self.parse_syllables(active_input, taps, false);
-            let bytes = active_input.as_bytes();
-            let n = bytes.len();
-            let start0 = skip_quotes(bytes, 0);
-            struct AbbrWalk {
-                pos: usize,
-                len: u8,
-                inits: [u8; 2],
-            }
-            let mut astack = vec![AbbrWalk {
-                pos: start0,
-                len: 0,
-                inits: [0; 2],
-            }];
-            while let Some(aw) = astack.pop() {
-                if aw.pos == n && aw.len == 2 {
-                    let (o0, c0) = expand_abbr_init(aw.inits[0]);
-                    let (o1, c1) = expand_abbr_init(aw.inits[1]);
-                    for &i0 in &o0[..c0] {
-                        for &i1 in &o1[..c1] {
-                            let (_, acount) = dict.abbr_lookup_range(pack_abbr_key(&[i0, i1]));
-                            if acount > 0 {
-                                return Vec::new();
+        if compact.len() <= 4 {
+            let (p_lo, p_hi) = dict.syllable_prefix_range(&compact);
+            if p_lo > p_hi {
+                let dag1 = self.parse_syllables(active_input, taps, false, false);
+                let bytes = active_input.as_bytes();
+                let n = bytes.len();
+                let start0 = skip_quotes(bytes, 0);
+                struct AbbrWalk {
+                    pos: usize,
+                    len: u8,
+                    inits: [u8; 2],
+                }
+                let mut astack = vec![AbbrWalk {
+                    pos: start0,
+                    len: 0,
+                    inits: [0; 2],
+                }];
+                while let Some(aw) = astack.pop() {
+                    if aw.pos == n && aw.len == 2 {
+                        let (o0, c0) = expand_abbr_init(aw.inits[0]);
+                        let (o1, c1) = expand_abbr_init(aw.inits[1]);
+                        for &i0 in &o0[..c0] {
+                            for &i1 in &o1[..c1] {
+                                let (_, acount) = dict.abbr_lookup_range(pack_abbr_key(&[i0, i1]));
+                                if acount > 0 {
+                                    return Vec::new();
+                                }
                             }
                         }
-                    }
-                    continue;
-                }
-                if aw.pos >= n || aw.len >= 2 {
-                    continue;
-                }
-                for sa in &dag1[aw.pos] {
-                    if sa.kind != ArcKind::Initial {
                         continue;
                     }
-                    let mut nxt_inits = aw.inits;
-                    nxt_inits[aw.len as usize] = sa.init_id;
-                    astack.push(AbbrWalk {
-                        pos: sa.next_pos as usize,
-                        len: aw.len + 1,
-                        inits: nxt_inits,
-                    });
+                    if aw.pos >= n || aw.len >= 2 {
+                        continue;
+                    }
+                    for sa in &dag1[aw.pos] {
+                        if sa.kind != ArcKind::Initial {
+                            continue;
+                        }
+                        let mut nxt_inits = aw.inits;
+                        nxt_inits[aw.len as usize] = sa.init_id;
+                        astack.push(AbbrWalk {
+                            pos: sa.next_pos as usize,
+                            len: aw.len + 1,
+                            inits: nxt_inits,
+                        });
+                    }
                 }
             }
         }
         let prev_wid = (prev_word_id != u32::MAX).then_some(prev_word_id);
         let max_edits = if compact.len() >= 14 { 3 } else { 2 };
-        let dag2 = self.parse_syllables(active_input, taps, true);
+        let has_ambig = self.has_ambiguous_edge_tap(active_input, taps);
+        let has_strong_border = has_ambig && self.has_strong_border_tap(active_input, taps);
+        let max_cands = max_candidates as usize;
+
+        // When real touch coordinates show a strong border tap, run a dedicated border-only
+        // spatial pass first so dead-center static omissions cannot crowd out the intended
+        // border-adjacent substitution.
+        let mut spatial_best: Vec<DecodedCandidate> = Vec::new();
+        if has_strong_border {
+            let dag_sp = self.parse_syllables(active_input, taps, true, true);
+            let lat_sp =
+                self.build_word_lattice(active_input, &dag_sp, store, true, 1, true, prev_wid);
+            let (mut sp_cands, sp_zero) = self.run_viterbi_n_best_with_zero_score(
+                active_input,
+                &lat_sp,
+                max_cands,
+                Some(1),
+                true,
+                prev_wid,
+            );
+            sp_cands.retain(|c| c.has_slip && !c.has_passthrough);
+            if let Some(z) = sp_zero {
+                let sp_margin = if compact.len() >= 14 { 8.5 } else { 6.5 };
+                sp_cands.retain(|c| c.score >= z - sp_margin);
+            }
+            if let Some(top_s) = sp_cands.first().map(|c| c.score) {
+                sp_cands.retain(|c| c.score >= top_s - 4.5);
+            }
+            for c in &mut sp_cands {
+                c.comment = "spatial".to_owned();
+            }
+            spatial_best = sp_cands;
+        }
+
+        let dag2 = self.parse_syllables(active_input, taps, true, false);
         let lattice2 =
             self.build_word_lattice(active_input, &dag2, store, true, max_edits, true, prev_wid);
         let (mut best, best_zero) = self.run_viterbi_n_best_with_zero_score(
             active_input,
             &lattice2,
-            max_candidates as usize,
+            max_cands,
             Some(max_edits),
             true,
             prev_wid,
         );
         best.retain(|c| c.has_slip && !c.has_passthrough);
         if let Some(zero_score) = best_zero {
-            let margin = if compact.len() >= 14 { 9.5 } else { 7.5 };
+            let margin = if has_ambig {
+                if compact.len() >= 14 {
+                    6.0
+                } else {
+                    4.0
+                }
+            } else if compact.len() >= 14 {
+                4.5
+            } else if compact.len() >= 9 {
+                3.5
+            } else {
+                2.5
+            };
             best.retain(|c| c.score >= zero_score - margin);
         }
         if let Some(top_score) = best.first().map(|c| c.score) {
-            best.retain(|c| c.score >= top_score - 5.0);
+            best.retain(|c| c.score >= top_score - 4.0);
         }
-        best
+
+        if spatial_best.is_empty() {
+            return best;
+        }
+        let mut merged = Vec::with_capacity(max_cands);
+        for c in spatial_best {
+            if merged.len() >= max_cands {
+                break;
+            }
+            if !merged.iter().any(|m: &DecodedCandidate| m.text == c.text) {
+                merged.push(c);
+            }
+        }
+        for c in best {
+            if merged.len() >= max_cands {
+                break;
+            }
+            if !merged.iter().any(|m: &DecodedCandidate| m.text == c.text) {
+                merged.push(c);
+            }
+        }
+        merged
     }
 }

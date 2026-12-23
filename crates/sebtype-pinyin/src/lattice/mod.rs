@@ -95,8 +95,8 @@ impl PinyinLattice {
         self.build_slip_map();
     }
 
-    pub fn set_layout(&mut self, layout: &Layout) {
-        self.touch_layout.set_layout(layout);
+    pub fn set_layout(&mut self, layout: &Layout) -> bool {
+        self.touch_layout.set_layout(layout)
     }
 
     pub fn set_fuzzy_mask(&mut self, mask: u16) {

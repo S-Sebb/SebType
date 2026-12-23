@@ -1129,9 +1129,11 @@ impl Engine for PinyinEngine {
     }
 
     fn set_layout(&mut self, layout: &Layout) {
-        self.lattice.set_layout(layout);
-        if self.composing() {
-            self.invalidate();
+        if self.lattice.set_layout(layout) {
+            self.raw_taps.fill(None);
+            if self.composing() {
+                self.invalidate();
+            }
         }
     }
 

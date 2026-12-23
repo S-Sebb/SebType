@@ -295,7 +295,7 @@ fn finish_dump<F: Fn(&str) -> String>(
             }
         }
     }
-    if let Some((first_fix, _, _)) = job.fixes.first() {
+    if let Some((first_fix, _, _, _)) = job.fixes.first() {
         if !first_fix.is_empty() && dump.fix.is_none() {
             let edits =
                 readings.edits_with_limit(first_fix, raw_letters, job.fuzzy_mask, max_typos);
