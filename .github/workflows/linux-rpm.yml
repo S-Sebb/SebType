@@ -22,9 +22,6 @@ on:
       - pc/configurator/**
       - crates/sebtype-bench/Cargo.toml
       - crates/sebtype-bench/src/**
-      - crates/sebtype-capi/Cargo.toml
-      - crates/sebtype-capi/src/**
-      - crates/sebtype-capi/include/**
       - crates/sebtype-core/Cargo.toml
       - crates/sebtype-core/src/**
       - crates/sebtype-data/Cargo.toml
@@ -35,6 +32,10 @@ on:
       - crates/sebtype-japanese/src/**
       - crates/sebtype-jni/Cargo.toml
       - crates/sebtype-jni/src/**
+      - crates/sebtype-linux-im/Cargo.toml
+      - crates/sebtype-linux-im/build.rs
+      - crates/sebtype-linux-im/src/**
+      - crates/sebtype-linux-im/tests/**
       - crates/sebtype-lm/Cargo.toml
       - crates/sebtype-lm/src/**
       - crates/sebtype-pinyin/Cargo.toml

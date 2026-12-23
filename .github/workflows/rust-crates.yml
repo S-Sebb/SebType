@@ -45,14 +45,14 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          RUSTFLAGS="-D warnings" cargo test --profile ci-test --locked -p sebtype-core -p sebtype-data -p sebtype-wubi -p sebtype-capi -p sebtype-jni -p sebtype-bench
-          RUSTFLAGS="-D warnings" cargo check --release --locked -p sebtype-core -p sebtype-data -p sebtype-wubi -p sebtype-capi -p sebtype-jni -p sebtype-bench
+          RUSTFLAGS="-D warnings" cargo test --profile ci-test --locked -p sebtype-core -p sebtype-data -p sebtype-wubi -p sebtype-linux-im -p sebtype-jni -p sebtype-bench
+          RUSTFLAGS="-D warnings" cargo check --release --locked -p sebtype-core -p sebtype-data -p sebtype-wubi -p sebtype-linux-im -p sebtype-jni -p sebtype-bench
       - name: Test crates (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $env:RUSTFLAGS = '-D warnings'
-          cargo test --profile ci-test --locked -p sebtype-core -p sebtype-data -p sebtype-wubi -p sebtype-capi -p sebtype-jni -p sebtype-bench
+          cargo test --profile ci-test --locked -p sebtype-core -p sebtype-data -p sebtype-wubi -p sebtype-jni -p sebtype-bench
           if ($LASTEXITCODE) { throw "crate tests failed ($LASTEXITCODE)" }
-          cargo check --release --locked -p sebtype-core -p sebtype-data -p sebtype-wubi -p sebtype-capi -p sebtype-jni -p sebtype-bench
+          cargo check --release --locked -p sebtype-core -p sebtype-data -p sebtype-wubi -p sebtype-jni -p sebtype-bench
           if ($LASTEXITCODE) { throw "crate release check failed ($LASTEXITCODE)" }

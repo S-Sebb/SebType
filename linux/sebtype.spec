@@ -1,11 +1,11 @@
-# SebType's standalone Linux input method (#190, #789, #870): /usr/bin/sebtype-im over pure-Rust
-# crates/sebtype-capi (sebtype-core, sebtype-pinyin, sebtype-wubi, sebtype-japanese, sebtype-lm) and linux/,
+# SebType's standalone Linux input method (#190, #789, #870): pure-Rust /usr/bin/sebtype-im
+# (crates/sebtype-linux-im over sebtype-core, sebtype-pinyin, sebtype-wubi, sebtype-japanese, sebtype-lm),
 # hosting SebType's own zero-GPL 中文 Pinyin (#564), optional Wubi 86 (#738), and 日本語 KanaKanjiEngine (#565)
 # (data/chinese/zh.dict, data/wubi/wb86.dict, data/japanese/ja.dict), with SebType's Chinese and Japanese
 # models (chinese.sblm, japanese.sblm).
 # With it, what setup's user part installs into each account (#421), in %%{_libexecdir}/sebtype: setup itself
 # (sebtype-setup) and the Configurator (pc/configurator), so a PC with this package needs no checkout or build tools.
-# libsebtype_capi.a is linked statically into sebtype-im with zero third-party Rust crates or external ML deps:
+# sebtype-im is compiled in pure Rust with zero third-party Rust crates or external ML deps:
 # the package needs no soname a Fedora release can drop, only ABI-stable core OS libraries (glibc, GCC,
 # systemd, wayland-client, xkbcommon, xcb, cairo, pango, libpng, fontconfig), so Fedora system upgrades go
 # through cleanly.
@@ -33,25 +33,19 @@ Source0:        sebtype.tar.gz
 # versions.sh's CARGO_ABOUT
 Source1:        cargo-about.tar.gz
 
-BuildRequires:  gcc-c++
 BuildRequires:  gcc
-BuildRequires:  cmake
-BuildRequires:  ninja-build
 BuildRequires:  pkgconf-pkg-config
-# Standalone sebtype-im daemon: sd-event/sd-bus, Wayland IM, X11/XIM, Cairo/Pango, and PNG icons (#789)
+# Standalone pure-Rust sebtype-im daemon: sd-event/sd-bus, Wayland IM, X11/XIM, Cairo/Pango, and PNG icons (#789)
 BuildRequires:  pkgconfig(libpng)
 BuildRequires:  systemd-devel
 BuildRequires:  wayland-devel
-BuildRequires:  wayland-protocols-devel
-BuildRequires:  plasma-wayland-protocols
 BuildRequires:  libxkbcommon-devel
 BuildRequires:  libxcb-devel
 BuildRequires:  cairo-devel
 BuildRequires:  pango-devel
-BuildRequires:  gtest-devel
 BuildRequires:  python3
 BuildRequires:  git-core
-# The Configurator
+# Pure-Rust sebtype-im and the Configurator
 BuildRequires:  cargo
 BuildRequires:  rust
 BuildRequires:  fontconfig-devel
@@ -93,11 +87,10 @@ publish_component() {
   fi
 }
 
-# 1. Pure-Rust libsebtype_capi.a (core + Pinyin + Wubi 86 + Japanese + LM; zero third-party crates, built
-#    100% offline with --locked even when configurator's crates.io cache is absent) and standalone sebtype-im
-#    daemon + unit tests. CARGO_PROFILE_RELEASE_PANIC=unwind keeps catch_unwind active at the FFI boundary.
+# 1. Pure-Rust standalone sebtype-im daemon (core + Pinyin + Wubi 86 + Japanese + LM; zero third-party
+#    crates, built 100% offline with --locked even when configurator's crates.io cache is absent).
 t=$SECONDS
-mkdir -p build/capi-ws
+mkdir -p build/im-ws
 python3 - <<'PY'
 import os
 import re
@@ -105,12 +98,12 @@ import tomllib
 from pathlib import Path
 
 root = Path.cwd()
-ws_dir = root / "build/capi-ws"
-# Walk sebtype-capi's transitive local path [dependencies] closure so future workspace crates
+ws_dir = root / "build/im-ws"
+# Walk sebtype-linux-im's transitive local path [dependencies] closure so future workspace crates
 # outside crates/ or with third-party deps never affect this offline build.
 visited_dirs = set()
 pkg_names = set()
-queue = [root / "crates/sebtype-capi"]
+queue = [root / "crates/sebtype-linux-im"]
 while queue:
     crate_dir = queue.pop().resolve()
     if crate_dir in visited_dirs:
@@ -123,7 +116,7 @@ while queue:
             queue.append(crate_dir / dep["path"])
 
 members = sorted(d.relative_to(root).as_posix() for d in visited_dirs)
-for top in sorted({m.split("/")[0] for m in members}):
+for top in sorted({m.split("/")[0] for m in members} | {"VERSION", "data", "pc", "windows"}):
     link = ws_dir / top
     if link.is_symlink() or link.exists():
         link.unlink()
@@ -136,7 +129,7 @@ ws_toml = f'[workspace]\nresolver = "2"\nmembers = [\n{members_block},\n]\n\n{pr
 (ws_dir / "Cargo.toml").write_text(ws_toml, encoding="utf-8")
 
 # Filter root Cargo.lock to only the transitive local closure: any accidental third-party
-# dependency in sebtype-capi fails --locked --offline immediately.
+# dependency in sebtype-linux-im fails --locked --offline immediately.
 lock_text = (root / "Cargo.lock").read_text(encoding="utf-8")
 parts = lock_text.split("\n[[package]]\n")
 kept = []
@@ -146,15 +139,11 @@ for blk in parts[1:]:
         kept.append("[[package]]\n" + blk)
 (ws_dir / "Cargo.lock").write_text(parts[0] + "\n" + "\n".join(kept), encoding="utf-8")
 PY
-CARGO_PROFILE_RELEASE_PANIC=unwind \
+SEBTYPE_LINUX_IM_REQUIRE_SYSTEM_LIBS=1 \
   RUSTFLAGS="-Cdebuginfo=0 -Cforce-frame-pointers=yes -Clink-arg=-specs=/usr/lib/rpm/redhat/redhat-package-notes" \
-  CARGO_HOME="$PWD/build/capi-cargo-home" \
+  CARGO_HOME="$PWD/build/im-cargo-home" \
   cargo build --release --locked --offline --jobs %{_smp_build_ncpus} \
-  --manifest-path build/capi-ws/Cargo.toml -p sebtype-capi --target-dir build/capi-target
-cmake -S linux -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=%{_prefix} \
-  -DCMAKE_INSTALL_LIBDIR=%{_lib} \
-  -DSEBTYPE_CAPI_LIB="$PWD/build/capi-target/release/libsebtype_capi.a"
-ninja -C build -j %{_smp_build_ncpus}
+  --manifest-path build/im-ws/Cargo.toml -p sebtype-linux-im --target-dir build/im-target
 record_phase sebtype $((SECONDS - t)) built
 
 # 3. Rust Configurator binary (cached by configurator_sources + BUILD_IMAGE, including VERSION).
@@ -213,13 +202,47 @@ fi
 
 %check
 t=$SECONDS
-ctest --test-dir build --output-on-failure
+SEBTYPE_LINUX_IM_REQUIRE_SYSTEM_LIBS=1 \
+  RUSTFLAGS="-D warnings" \
+  CARGO_HOME="$PWD/build/im-cargo-home" \
+  cargo test --profile ci-test --locked --offline --jobs %{_smp_build_ncpus} \
+  --manifest-path build/im-ws/Cargo.toml -p sebtype-linux-im --target-dir build/im-test-target
 [[ -s configurator-crates-LICENSE ]] || { echo "configurator-crates-LICENSE is missing or empty"; exit 1; }
 echo "phase check: $((SECONDS - t)) s" | tee -a "%{timings_log}"
 
 %install
 t=$SECONDS
-DESTDIR=%{buildroot} cmake --install build --component Unspecified
+install -Dpm 755 build/im-target/release/sebtype-im %{buildroot}%{_bindir}/sebtype-im
+install -Dpm 644 linux/data/dev.sebb.SebType.desktop %{buildroot}%{_datadir}/applications/dev.sebb.SebType.desktop
+install -Dpm 644 windows/data/sebtype-logo.png %{buildroot}%{_datadir}/sebtype/picnic-pig.png
+install -Dpm 644 engines/sebtype-lm/chinese.sblm %{buildroot}%{_datadir}/sebtype/chinese.sblm
+install -Dpm 644 engines/sebtype-lm/japanese.sblm %{buildroot}%{_datadir}/sebtype/japanese.sblm
+install -Dpm 644 data/chinese/zh.dict %{buildroot}%{_datadir}/sebtype/zh.dict
+install -Dpm 644 data/wubi/wb86.dict %{buildroot}%{_datadir}/sebtype/wb86.dict
+install -Dpm 644 data/japanese/ja.dict %{buildroot}%{_datadir}/sebtype/ja.dict
+
+# Tray icons (pc/icons), each size drawn at its own pixels (#275). The tray item sends every size from
+# sebtype/tray as its pixmaps (#441). The menu's icons are named sebtype-<state> in hicolor, where every icon
+# theme looks last, so they need no icon theme of SebType's (#278).
+for d_sz in pc/icons/[0-9]*; do
+  sz=$(basename "$d_sz")
+  for png in "$d_sz"/*.png; do
+    install -Dpm 644 "$png" "%{buildroot}%{_datadir}/sebtype/tray/$sz/$(basename "$png")"
+  done
+done
+for pair in 16:16x16 22:22x22 24:24x24 32:32x32 48:48x48 64:64x64 32:16x16@2 44:22x22@2 48:24x24@2 64:32x32@2; do
+  sz=${pair%%:*}
+  dir=${pair#*:}
+  for svg in pc/icons/scalable/*.svg; do
+    base=$(basename "$svg" .svg)
+    install -Dpm 644 "pc/icons/$sz/$base.png" "%{buildroot}%{_datadir}/icons/hicolor/$dir/status/sebtype-$base.png"
+  done
+done
+for svg in pc/icons/scalable/*.svg; do
+  base=$(basename "$svg")
+  install -Dpm 644 "$svg" "%{buildroot}%{_datadir}/icons/hicolor/scalable/status/sebtype-$base"
+done
+
 # setup's user part, run from here: it finds these beside it (pc/linux/setup-ime.sh), and SebType's version in
 # versions.sh, which in the checkout reads it from VERSION.
 d=%{buildroot}%{_libexecdir}/sebtype
