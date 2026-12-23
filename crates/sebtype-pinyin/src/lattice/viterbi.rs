@@ -322,6 +322,8 @@ impl PinyinLattice {
                 if step == 0 {
                     cand.first_word_bytes = a.text.len().min(255) as u8;
                     cand.first_word_syls = a.syl_count;
+                } else if step == 1 {
+                    cand.second_word_syls = a.syl_count;
                 }
                 cand.last_word_bytes = a.text.len().min(255) as u8;
                 cand.text.push_str(&a.text);

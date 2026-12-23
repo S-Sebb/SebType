@@ -983,10 +983,7 @@ impl Engine for PinyinEngine {
             }
         }
 
-        if cand.exact_full
-            && !cand.has_slip
-            && !cand.has_passthrough
-            && !self.is_nine_key_session()
+        if cand.exact_full && !cand.has_slip && !cand.has_passthrough && !self.is_nine_key_session()
         {
             let active_raw = &self.raw_input[active_st..];
             let active_taps = &self.raw_taps[active_st..];
@@ -1138,6 +1135,10 @@ impl Engine for PinyinEngine {
         if self.landscape != landscape {
             self.landscape = landscape;
             self.lattice.reset_touch_bias();
+            self.raw_taps.fill(None);
+            if self.composing() {
+                self.invalidate();
+            }
         }
         self.keys = keys;
         if was_nine != now_nine && self.composing() {

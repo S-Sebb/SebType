@@ -1,6 +1,6 @@
 //! Neural LM scoring, beam generation, plain-LM promotion, fuzzy/edit guards, and clone deferral.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering as AtomicOrdering;
 
 use sebtype_core::Candidate;
@@ -694,12 +694,13 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
     } else {
         BEAM
     };
-    // Mathematically-bounded confidence gate for skipping `model.generate()` across BOTH full
-    // and partial keystrokes: since `ZhLm::score` returns exact normalized conditional
-    // log-probabilities (`sum_seen exp(cond) <= 1`), any unseen candidate `g` satisfies
-    // `g.log_prob <= ln(1 - sum_seen exp(cond))`. When clean already-scored candidates account for
-    // enough probability mass that no unseen beam generation could compete, skip `generate()`.
+    // Heuristic confidence gate for skipping `model.generate()` on touch 3+-syllable inputs:
+    // accumulate deduplicated conditional probability mass `sum_seen exp(cond)` across unique
+    // simplified clean candidates and estimate remaining unseen conditional mass
+    // `ln(1 - sum_seen exp(cond))`. Never skip on PC mode (`!cfg.next_words`) or 1-2 syllable
+    // inputs where `generate()` is cheap and surfaces important 2-char alternatives.
     let mut clean_prob_sum = 0.0f32;
+    let mut seen_clean_simp: HashSet<&str> = HashSet::new();
     let mut best_clean_cond_pre = f32::NEG_INFINITY;
     let mut best_clean_score_pre = f32::NEG_INFINITY;
     let mut has_strong_fix_pre = false;
@@ -708,24 +709,28 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             continue;
         }
         if !s.is_fix && !s.item.misread && s.matched.is_exact_or_enabled_fuzzy() {
-            clean_prob_sum += s.cond.exp();
+            if seen_clean_simp.insert(s.item.simplified.as_str()) {
+                clean_prob_sum += s.cond.exp();
+            }
             best_clean_cond_pre = best_clean_cond_pre.max(s.cond);
             best_clean_score_pre = best_clean_score_pre.max(s.score);
         } else if s.is_fix && (s.is_spatial_fix || s.cond >= -2.5) {
             has_strong_fix_pre = true;
         }
     }
+    let prob_sum_valid = clean_prob_sum.is_finite() && clean_prob_sum <= 1.001;
     let unseen_cond_ub = (1.0 - clean_prob_sum).clamp(1e-7, 1.0).ln();
-    let full_prob_floor = if spell_syls.len() >= 3 { 0.68 } else { 0.78 };
-    let partial_prob_floor = if spell_syls.len() >= 3 { 0.72 } else { 0.78 };
     let confident_skip_gen = !job.dump
+        && cfg.next_words
+        && spell_syls.len() >= 3
+        && prob_sum_valid
         && !has_strong_fix_pre
         && if all_full_syls {
-            clean_prob_sum >= full_prob_floor
+            clean_prob_sum >= 0.68
                 && best_clean_cond_pre >= -1.2
                 && (unseen_cond_ub - gen_own_penalty < best_clean_score_pre - 0.8)
         } else {
-            clean_prob_sum >= partial_prob_floor
+            clean_prob_sum >= 0.72
                 && best_clean_cond_pre >= -0.7
                 && (unseen_cond_ub - gen_own_penalty < best_clean_score_pre - 1.2)
         };
@@ -1860,6 +1865,25 @@ fn defer_dominated_clones(pool: &mut [ScoredItem], order: &[usize]) {
         let p = prefix2(&pool[idx].item.simplified).to_owned();
         let st_s = stem_except_last(&pool[idx].item.simplified).to_owned();
 
+        if top_is_fuzzy && is_exact && !kept_exact_under_fuzzy {
+            kept_exact_under_fuzzy = true;
+            if !p.is_empty() {
+                *kept_prefix2.entry(p.clone()).or_insert(0) += 1;
+                if is_own_gen {
+                    *kept_own_prefix2.entry(p).or_insert(0) += 1;
+                }
+            }
+            if !st_s.is_empty() {
+                *kept_stem.entry(st_s.clone()).or_insert(0) += 1;
+                kept_stem_best.entry((char_cnt, st_s)).or_insert((
+                    pool[idx].cond,
+                    pool[idx].combined_score(),
+                    pool[idx].plain,
+                ));
+            }
+            continue;
+        }
+
         // Fast path when `plain()` was skipped for an unambiguous top candidate or a hopelessly
         // low-cond synthetic tail candidate: defer clearly dominated synthetic clones by `cond_gap`.
         // Protect the immediate runner-up (`pos == 1`) unless it is far behind (`cond_gap >= 5.5`)
@@ -1887,30 +1911,15 @@ fn defer_dominated_clones(pool: &mut [ScoredItem], order: &[usize]) {
                 }
                 if !st_s.is_empty() {
                     *kept_stem.entry(st_s.clone()).or_insert(0) += 1;
-                    kept_stem_best
-                        .entry((char_cnt, st_s))
-                        .or_insert((pool[idx].cond, pool[idx].combined_score(), pool[idx].plain));
+                    kept_stem_best.entry((char_cnt, st_s)).or_insert((
+                        pool[idx].cond,
+                        pool[idx].combined_score(),
+                        pool[idx].plain,
+                    ));
                 }
             }
             continue;
         };
-
-        if top_is_fuzzy && is_exact && !kept_exact_under_fuzzy {
-            kept_exact_under_fuzzy = true;
-            if !p.is_empty() {
-                *kept_prefix2.entry(p.clone()).or_insert(0) += 1;
-                if is_own_gen {
-                    *kept_own_prefix2.entry(p).or_insert(0) += 1;
-                }
-            }
-            if !st_s.is_empty() {
-                *kept_stem.entry(st_s.clone()).or_insert(0) += 1;
-                kept_stem_best
-                    .entry((char_cnt, st_s))
-                    .or_insert((pool[idx].cond, pool[idx].combined_score(), pool[idx].plain));
-            }
-            continue;
-        }
 
         let plain_gap = top_plain_v - cur_plain;
         let lm_gap = cond_gap + PLAIN_WEIGHT * plain_gap;
@@ -1996,9 +2005,11 @@ fn defer_dominated_clones(pool: &mut [ScoredItem], order: &[usize]) {
             }
             if !st_s.is_empty() {
                 *kept_stem.entry(st_s.clone()).or_insert(0) += 1;
-                kept_stem_best
-                    .entry((char_cnt, st_s))
-                    .or_insert((pool[idx].cond, pool[idx].combined_score(), pool[idx].plain));
+                kept_stem_best.entry((char_cnt, st_s)).or_insert((
+                    pool[idx].cond,
+                    pool[idx].combined_score(),
+                    pool[idx].plain,
+                ));
             }
         }
     }

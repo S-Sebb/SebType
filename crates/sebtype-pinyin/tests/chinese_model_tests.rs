@@ -1684,3 +1684,63 @@ fn long_input_over_64_letters_populates_rank_dump() {
         "expected plain-scored rime entries in >64-letter dump"
     );
 }
+
+#[test]
+fn pc_misread_and_two_char_alternatives_preserved() {
+    for touch in [false, true] {
+        let dir = TempDir::new(&format!("zh_preserve_{touch}"));
+        let base = make_pinyin(&PinyinPaths {
+            dict_file: zh_dict(),
+            dict_offset: 0,
+            dict_length: 0,
+            user_dir: dir.str(),
+            touch,
+        });
+        let s = Settings {
+            page_size: if touch { 6 } else { 5 },
+            fuzzy_pinyin: 0,
+            ..Settings::default()
+        };
+        let mut zh_paths = ChineseModelPaths {
+            model: zh_model(),
+            next_words: touch,
+            ..Default::default()
+        };
+        zh_paths.threads = 2;
+        zh_paths.synchronous = true;
+        let mut eng = with_chinese_model(base, zh_paths, None);
+        eng.apply_settings(&s, true);
+
+        // 2-char alternatives must remain surfaced by `generate()` on both PC and touch.
+        for (typed, expected) in [
+            ("meiyou", "没油"),
+            ("zhende", "真得"),
+            ("gongzuo", "共作"),
+            ("renshi", "人是"),
+            ("bangong", "帮工"),
+            ("yinhang", "隐藏"),
+            ("tuijian", "体检"),
+        ] {
+            let cands = query_eng(&mut *eng, "", typed, 24);
+            assert!(
+                cands.iter().any(|c| c == expected),
+                "touch={touch} missing 2-char candidate {expected} for {typed}: {cands:?}"
+            );
+        }
+
+        // PC mode must preserve full-span `misread` corrections even when fewer than `page_size`
+        // exact full-span candidates precede the prefixes.
+        if !touch {
+            let jinyian = query_eng(&mut *eng, "", "jinyian", 24);
+            assert!(
+                jinyian.iter().any(|c| c == "近一半" || c == "近一年"),
+                "PC mode dropped misread correction for jinyian: {jinyian:?}"
+            );
+            let xianzia = query_eng(&mut *eng, "", "xianzia", 24);
+            assert!(
+                xianzia.iter().any(|c| c == "闲暇"),
+                "PC mode dropped misread correction for xianzia: {xianzia:?}"
+            );
+        }
+    }
+}

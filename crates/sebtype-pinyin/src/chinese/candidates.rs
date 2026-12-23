@@ -336,7 +336,13 @@ impl Chinese {
                 } else if it.misread && !in_rime_head(&it.candidate.text) {
                     misread.push(it);
                 } else {
-                    push_item(&mut items, &mut page_end, &mut after_page, &mut deferred, it);
+                    push_item(
+                        &mut items,
+                        &mut page_end,
+                        &mut after_page,
+                        &mut deferred,
+                        it,
+                    );
                 }
             }
         }
@@ -352,9 +358,16 @@ impl Chinese {
                 }
             }
         }
-        // Keep `misread` items strictly off Page 1 (slots #1..#page_size) so speculative/non-exact
-        // guesses never hijack clean exact words, while still surfacing them at the start of Page 2.
-        let misread_min_items = (page_size as usize).min(rime.len());
+        // On touch keyboards, keep `misread` items off Page 1 (slots #1..#page_size) so
+        // speculative guesses never hijack clean exact words while still surfacing at Page 2+.
+        // On PC keyboards, preserve the original `3`-item floor and flush `misread` before
+        // prefixes start so full-span typo corrections are never dropped when fewer than
+        // `page_size` exact full-span items exist.
+        let misread_min_items = if pc_mode {
+            3usize.min(rime.len())
+        } else {
+            (page_size as usize).min(rime.len())
+        };
         let add_misread = |items: &mut Vec<Item>,
                            page_end: &mut Vec<Item>,
                            after_page: &mut Vec<Item>,
@@ -373,13 +386,12 @@ impl Chinese {
             items.append(page_end);
             if pc_mode {
                 // PC mode enforces strictly non-increasing candidate character length across pages:
-                // once shorter prefix candidates begin, drop any remaining deferred/misread
-                // full-span items so length never jumps back up on later pages.
+                // flush full-span `misread` items before shorter prefixes begin, and drop any
+                // remaining deferred/after_page full-span items once prefixes start.
+                add_misread(items, page_end, after_page, deferred, misread);
                 if items.len() >= page_size as usize {
-                    add_misread(items, page_end, after_page, deferred, misread);
                     items.append(after_page);
                 } else {
-                    misread.clear();
                     after_page.clear();
                 }
                 if end_of_list {
@@ -387,18 +399,14 @@ impl Chinese {
                 } else {
                     deferred.clear();
                 }
-            } else if items.len() >= page_size as usize {
-                add_misread(items, page_end, after_page, deferred, misread);
-                items.append(after_page);
-                items.append(deferred);
-            } else if end_of_list {
+            } else if items.len() >= page_size as usize || end_of_list {
                 add_misread(items, page_end, after_page, deferred, misread);
                 items.append(after_page);
                 items.append(deferred);
             }
         };
 
-        if after.is_none() && items.len() >= page_size as usize {
+        if after.is_none() && (pc_mode || items.len() >= page_size as usize) {
             add_misread(
                 &mut items,
                 &mut page_end,

@@ -616,11 +616,18 @@ impl PinyinLattice {
         }
         max_prefix_len = max_prefix_len.min(max_allowed_prefix_len);
 
-        // Synthesize a natural 2-char compositional prefix from the top full-span sentence when
-        // it begins with two 1-char words not stored as a single 2-char dictionary entry
-        // (e.g. `woxiangchifan` -> `我想吃饭` offers partial prefix `我想`).
+        // Synthesize a natural 2-char compositional prefix from the top full-span sentence ONLY
+        // when its word segmentation genuinely starts with two 1-syllable words not stored as a
+        // single 2-char dictionary entry (e.g. `woxiangchifan` -> `我`+`想`+`吃饭` offers `我想`,
+        // while `qiaokelidangao` -> `巧克力`+`蛋糕` and `aodaliyadaxue` -> `澳大利亚`+`大学` never
+        // cut a multi-syllable leading word in half).
         let top_comp_prefix2: Option<DecodedCandidate> = out.first().and_then(|top| {
-            if is_common_single_syl || !top.exact_full || top.raw_end != n {
+            if is_common_single_syl
+                || !top.exact_full
+                || top.raw_end != n
+                || top.first_word_syls != 1
+                || top.second_word_syls != 1
+            {
                 return None;
             }
             let mut chars = top.text.chars();

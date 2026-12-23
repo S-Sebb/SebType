@@ -141,6 +141,8 @@ pub struct DecodedCandidate {
     pub last_word_bytes: u8,
     /// Syllable count of leading lattice arc.
     pub first_word_syls: u8,
+    /// Syllable count of second lattice arc (0 if single-word candidate).
+    pub second_word_syls: u8,
 }
 
 impl Default for DecodedCandidate {
@@ -163,6 +165,7 @@ impl Default for DecodedCandidate {
             first_word_bytes: 0,
             last_word_bytes: 0,
             first_word_syls: 0,
+            second_word_syls: 0,
         }
     }
 }

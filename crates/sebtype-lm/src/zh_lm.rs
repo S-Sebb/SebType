@@ -1061,6 +1061,8 @@ impl ZhLm {
             done.sort_by(|a, b| desc_f32(a.log_prob, b.log_prob));
             self.profile.us[ProfileStep::BeamNorm as usize] += t_norm.elapsed().as_secs_f64() * 1e6;
 
+            // Heuristic early-stop: prune remaining partial beams once the best active partial
+            // lags the top completed candidate by more than 10.5 nats.
             if options.is_empty()
                 || (done.len() >= width && done[width - 1].log_prob > options[0].log_prob)
                 || (!done.is_empty() && options[0].log_prob < done[0].log_prob - 10.5)
