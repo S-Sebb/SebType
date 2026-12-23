@@ -61,7 +61,7 @@ else
   echo "FAIL unchanged: a's RPM was rebuilt or failed to unpack"; status=1
 fi
 # A one-line change, not committed: another key, so sebtype_unpack would build a new RPM.
-echo "# changed" >>"$work/a/linux/CMakeLists.txt"
+echo "# changed" >>"$work/a/crates/sebtype-linux-im/Cargo.toml"
 changed=$(cd "$work/a" && source linux/versions.sh && sebtype_rpm "$(sebtype_key)")
 if [[ $changed != "${rpms[0]}" && ! -f $changed ]]; then
   echo "PASS changed: a's next RPM is ${changed##*/}, not built yet"

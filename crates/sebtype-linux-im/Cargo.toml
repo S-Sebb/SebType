@@ -1,0 +1,21 @@
+[package]
+name = "sebtype-linux-im"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "SebType standalone pure-Rust Linux input method daemon (/usr/bin/sebtype-im)"
+
+[lib]
+name = "sebtype_linux_im"
+path = "src/lib.rs"
+
+[[bin]]
+name = "sebtype-im"
+path = "src/main.rs"
+
+[dependencies]
+sebtype-core = { path = "../sebtype-core" }
+sebtype-japanese = { path = "../sebtype-japanese" }
+sebtype-lm = { path = "../sebtype-lm" }
+sebtype-pinyin = { path = "../sebtype-pinyin" }
+sebtype-wubi = { path = "../sebtype-wubi" }
