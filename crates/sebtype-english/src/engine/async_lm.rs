@@ -182,10 +182,10 @@ pub(super) fn worker_loop(
             ) -> std::ffi::c_int;
         }
         const PRIO_PROCESS: std::ffi::c_int = 0;
-        // SAFETY: `setpriority(PRIO_PROCESS, 0, 5)` lowers the calling worker thread's scheduling
-        // priority on Android without accessing memory.
+        // SAFETY: `setpriority(PRIO_PROCESS, 0, 0)` pins the calling worker thread to normal
+        // niceness on Android without accessing memory (below UI -10 / engine -4, above nice > 0).
         unsafe {
-            let _ = setpriority(PRIO_PROCESS, 0, 5);
+            let _ = setpriority(PRIO_PROCESS, 0, 0);
         }
     }
 
@@ -207,10 +207,13 @@ pub(super) fn worker_loop(
             let _trace = TraceSection::new(c"SebType load");
             let threads = if paths.threads > 0 {
                 paths.threads
-            } else if thread::available_parallelism().map_or(1, |n| n.get()) > 1 {
-                2
             } else {
-                1
+                match thread::available_parallelism().map_or(1, |n| n.get()) {
+                    0..=1 => 1,
+                    2..=3 => 2,
+                    4..=5 => 3,
+                    _ => 4,
+                }
             };
             match EnglishLm::open(
                 &paths.model,

@@ -25,7 +25,7 @@ pub use format::{
 pub use ja_lm::JaLm;
 pub use kernels::{detect_kernels, scalar_kernels, KernelOps};
 pub use model::Model;
-pub use session::{BatchItem, Cell, Session};
+pub use session::{BatchItem, Cell, Session, EVAL_CANCELLED};
 pub use threadpool::{ScopedBatch, ThreadPool};
 pub use tokenizer::Tokenizer;
 pub use zh_lm::{Profile, ProfileStep, Text, ZhLm};

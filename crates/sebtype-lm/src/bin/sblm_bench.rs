@@ -5,12 +5,13 @@
 //!   sblm-bench MODEL.sblm [THREADS_CSV=1,2,4 [ROUNDS=3]]
 
 use std::env;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use std::fs;
 use std::process;
 use std::sync::Arc;
 use std::time::Instant;
 
+use sebtype_lm::zh_lm::{Profile, PROFILE_NAMES, PROFILE_STEPS};
 use sebtype_lm::{BatchItem, Model, Session, ZhLm};
 
 #[derive(Default)]
@@ -20,7 +21,7 @@ struct MemStats {
     rss_file_mb: f64,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn read_proc_mem() -> MemStats {
     let mut m = MemStats::default();
     if let Ok(content) = fs::read_to_string("/proc/self/status") {
@@ -45,7 +46,7 @@ fn read_proc_mem() -> MemStats {
     m
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn read_proc_mem() -> MemStats {
     MemStats::default()
 }
@@ -357,12 +358,21 @@ fn bench_zh_keys_workload(path: &str, threads: usize, rounds: usize) {
 
     let mut rank_ms = Vec::new();
     let mut next_ms = Vec::new();
+    let mut total_profile = Profile::default();
+    let accum_profile = |dst: &mut Profile, src: &Profile| {
+        for i in 0..PROFILE_STEPS {
+            dst.us[i] += src.us[i];
+        }
+        dst.decodes += src.decodes;
+        dst.tokens += src.tokens;
+    };
     for _ in 0..rounds {
         let mut context = String::new();
         model.profile = Default::default();
         let t0 = Instant::now();
         let _ = model.next_words(&context, 5).expect("next_words");
         next_ms.push(t0.elapsed().as_secs_f64() * 1e3);
+        accum_profile(&mut total_profile, &model.profile);
 
         for st in &steps {
             let cands: Vec<String> = st.cands.iter().map(|s| (*s).to_string()).collect();
@@ -377,6 +387,7 @@ fn bench_zh_keys_workload(path: &str, threads: usize, rounds: usize) {
             best.truncate(3);
             let _ = model.plain(&context, &best).expect("plain");
             rank_ms.push(t0.elapsed().as_secs_f64() * 1e3);
+            accum_profile(&mut total_profile, &model.profile);
 
             if let Some(commit_text) = st.commit {
                 context.push_str(commit_text);
@@ -384,6 +395,7 @@ fn bench_zh_keys_workload(path: &str, threads: usize, rounds: usize) {
                 let t0 = Instant::now();
                 let _ = model.next_words(&context, 5).expect("next_words");
                 next_ms.push(t0.elapsed().as_secs_f64() * 1e3);
+                accum_profile(&mut total_profile, &model.profile);
             }
         }
     }
@@ -403,6 +415,16 @@ fn bench_zh_keys_workload(path: &str, threads: usize, rounds: usize) {
         mem.vm_rss_mb,
         mem.rss_anon_mb,
         mem.rss_file_mb,
+    );
+    let mut parts = Vec::with_capacity(PROFILE_STEPS);
+    for (name, &us) in PROFILE_NAMES.iter().zip(&total_profile.us) {
+        parts.push(format!("{name}={:.2}ms", us / 1e3));
+    }
+    println!(
+        "     profile: {} | decodes={} tokens={}",
+        parts.join(" "),
+        total_profile.decodes,
+        total_profile.tokens,
     );
 }
 
