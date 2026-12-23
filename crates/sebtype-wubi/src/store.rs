@@ -1,15 +1,16 @@
 // SebType core: Wubi 86 user learning store, My words integration, and CRDT sync merge. Apache-2.0, SebType.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+
+use sebtype_core::storage::{
+    append_wal_line, atomic_write_str, has_control_char, now_sec, parse_i64_strict,
+    read_file_bytes, trim_ascii_ws, ProfileLock, EARLIEST_VALID_TIMESTAMP, MAX_FUTURE_SKEW_SECS,
+};
+pub use sebtype_core::storage::{ForgottenState, StoreClock};
 
 use crate::dict::{is_all_han, is_valid_wubi_code, is_valid_wubi_pattern, WubiDict};
-
-pub type StoreClock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LearnedEntry {
@@ -34,12 +35,6 @@ pub struct UserMatch {
     pub my_word: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ForgottenState {
-    pub here: i64,
-    pub devices: BTreeMap<String, i64>,
-}
-
 #[derive(Clone, Debug)]
 struct CustomEntry {
     code: String,
@@ -48,82 +43,7 @@ struct CustomEntry {
     my_word: bool,
 }
 
-/// Per-profile advisory file lock serializing WAL appends, compaction, reload, and forget across processes/instances.
-struct ProfileLock {
-    file: Option<File>,
-}
-
-impl ProfileLock {
-    fn acquire(user_dir: &str) -> Self {
-        if user_dir.is_empty() {
-            return Self { file: None };
-        }
-        let dir = Path::new(user_dir);
-        let _ = fs::create_dir_all(dir);
-        let lock_path = dir.join("wb86_learned.lock");
-        let mut opts = OpenOptions::new();
-        opts.read(true).write(true).create(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let file = opts.open(lock_path).ok().and_then(|f| {
-            let _ = f.lock();
-            Some(f)
-        });
-        Self { file }
-    }
-}
-
-impl Drop for ProfileLock {
-    fn drop(&mut self) {
-        if let Some(ref f) = self.file {
-            let _ = f.unlock();
-        }
-    }
-}
-
-fn read_file_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-fn parse_i64_strict(s: &str) -> Option<i64> {
-    if s.is_empty() || s.starts_with('+') {
-        return None;
-    }
-    s.parse::<i64>().ok()
-}
-
-fn atomic_write_file(path: &Path, data: &str) -> bool {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let mut tmp_os = path.as_os_str().to_os_string();
-    tmp_os.push(".tmp");
-    let tmp = PathBuf::from(tmp_os);
-    let write_ok = (|| -> std::io::Result<()> {
-        let mut f = File::create(&tmp)?;
-        f.write_all(data.as_bytes())?;
-        f.flush()?;
-        f.sync_all()?;
-        Ok(())
-    })()
-    .is_ok();
-    if !write_ok {
-        let _ = fs::remove_file(&tmp);
-        return false;
-    }
-    if fs::rename(&tmp, path).is_err() {
-        let _ = fs::remove_file(&tmp);
-        return false;
-    }
-    true
-}
+const LOCK_NAME: &str = "wb86_learned.lock";
 
 fn merge_entry_into(dst: &mut BTreeMap<(String, String), LearnedEntry>, e: LearnedEntry) {
     let key = (e.code.clone(), e.text.clone());
@@ -143,14 +63,6 @@ fn merge_entry_into(dst: &mut BTreeMap<(String, String), LearnedEntry>, e: Learn
             }
         }
     }
-}
-
-fn has_control_char(s: &str) -> bool {
-    s.bytes().any(|b| matches!(b, b'\t' | b'\n' | b'\r' | 0))
-}
-
-fn trim_ws(s: &str) -> &str {
-    s.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n'))
 }
 
 fn wildcard_matches(code: &str, pattern: &str) -> bool {
@@ -204,8 +116,8 @@ pub struct WubiStore {
 impl WubiStore {
     pub const HEADER: &'static str = "# SebType wb86_learned 1\n";
     pub const MAX_LEARNED: usize = 20_000;
-    pub const EARLIEST_TIME: i64 = 1_577_836_800; // 2020-01-01
-    pub const MAX_FUTURE_SKEW: i64 = 86_400; // +1 day
+    pub const EARLIEST_TIME: i64 = EARLIEST_VALID_TIMESTAMP;
+    pub const MAX_FUTURE_SKEW: i64 = MAX_FUTURE_SKEW_SECS;
     pub const COMPACT_THRESHOLD: i32 = 64;
 
     pub fn new() -> Self {
@@ -223,13 +135,7 @@ impl WubiStore {
     }
 
     fn now_sec(&self) -> i64 {
-        if let Some(ref clk) = self.clock {
-            return clk();
-        }
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0)
+        now_sec(self.clock.as_ref())
     }
 
     pub fn parse_learned_tsv(content: &str) -> Vec<LearnedEntry> {
@@ -266,7 +172,7 @@ impl WubiStore {
             ) else {
                 continue;
             };
-            let code = trim_ws(p0);
+            let code = trim_ascii_ws(p0);
             let text = p1;
             if !is_valid_wubi_code(code) || text.is_empty() {
                 continue;
@@ -312,49 +218,15 @@ impl WubiStore {
     }
 
     pub fn parse_forgotten(content: &str) -> ForgottenState {
-        Self::parse_forgotten_bytes(content.as_bytes())
+        ForgottenState::parse(content)
     }
 
     pub fn parse_forgotten_bytes(content: &[u8]) -> ForgottenState {
-        let mut f = ForgottenState::default();
-        let mut first = true;
-        let mut pos = 0usize;
-        while pos < content.len() {
-            let (raw_line, next_pos) = match content[pos..].iter().position(|&b| b == b'\n') {
-                Some(rel) => (&content[pos..pos + rel], pos + rel + 1),
-                None => (&content[pos..], content.len()),
-            };
-            pos = next_pos;
-            let raw_line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
-            let Ok(line) = std::str::from_utf8(raw_line) else {
-                first = false;
-                continue;
-            };
-            if first {
-                first = false;
-                if let Some(t) = parse_i64_strict(line) {
-                    f.here = t;
-                }
-            } else if let Some((dev, ts)) = line.split_once('\t') {
-                if !dev.is_empty() {
-                    if let Some(t) = parse_i64_strict(ts) {
-                        f.devices.insert(dev.to_owned(), t);
-                    }
-                }
-            }
-        }
-        f
+        ForgottenState::parse_bytes(content)
     }
 
     pub fn format_forgotten(state: &ForgottenState) -> String {
-        let mut out = format!("{}\n", state.here);
-        for (dev, t) in &state.devices {
-            out.push_str(dev);
-            out.push('\t');
-            out.push_str(&t.to_string());
-            out.push('\n');
-        }
-        out
+        state.format()
     }
 
     pub fn reload(&mut self, dict: Option<&WubiDict>) {
@@ -370,7 +242,8 @@ impl WubiStore {
         }
 
         let dir = PathBuf::from(&self.user_dir);
-        let _lock = ProfileLock::acquire(&self.user_dir);
+        let lock_res = ProfileLock::acquire(&self.user_dir, LOCK_NAME);
+        let lock_ok = lock_res.is_ok();
 
         // 1. Forgotten watermarks: read into a local result first so a transient I/O error
         //    preserves existing in-memory watermarks instead of reviving forgotten entries.
@@ -400,9 +273,10 @@ impl WubiStore {
                 merge_entry_into(&mut self.own, e);
             }
         }
-        if had_wal && forg_res.is_ok() && tsv_res.is_ok() && wal_res.is_ok() {
+        if lock_ok && had_wal && forg_res.is_ok() && tsv_res.is_ok() && wal_res.is_ok() {
             self.save_locked();
         }
+        drop(lock_res);
 
         // 3. Synced devices' wb86_learned.txt (follows symlinked device dirs, matching C++ fs::is_directory)
         let sync_root = dir.join("sync");
@@ -452,13 +326,13 @@ impl WubiStore {
             let Some((p0, rest)) = line.split_once('\t') else {
                 continue;
             };
-            let word = trim_ws(p0);
+            let word = trim_ascii_ws(p0);
             if word.is_empty() {
                 continue;
             }
             let mut weight = 1000i64;
             if let Some((_, p2)) = rest.split_once('\t') {
-                if let Some(parsed) = parse_i64_strict(trim_ws(p2)) {
+                if let Some(parsed) = parse_i64_strict(trim_ascii_ws(p2)) {
                     weight = parsed;
                 }
             }
@@ -635,21 +509,19 @@ impl WubiStore {
         if self.user_dir.is_empty() {
             return;
         }
-        let _lock = ProfileLock::acquire(&self.user_dir);
-        let dir = PathBuf::from(&self.user_dir);
-        let _ = fs::create_dir_all(&dir);
-        let wal = dir.join("wb86_learned.wal");
-        if let Ok(mut out) = OpenOptions::new().create(true).append(true).open(&wal) {
-            let line = format!(
-                "{}\t{}\t{}\t{}\t{}\n",
-                e.code,
-                e.text,
-                e.commits,
-                e.last_time,
-                if e.deleted { '1' } else { '0' }
-            );
-            let _ = out.write_all(line.as_bytes());
-            let _ = out.flush();
+        let Ok(_lock) = ProfileLock::acquire(&self.user_dir, LOCK_NAME) else {
+            return;
+        };
+        let wal = Path::new(&self.user_dir).join("wb86_learned.wal");
+        let line = format!(
+            "{}\t{}\t{}\t{}\t{}\n",
+            e.code,
+            e.text,
+            e.commits,
+            e.last_time,
+            if e.deleted { '1' } else { '0' }
+        );
+        if append_wal_line(&wal, &line).is_ok() {
             self.wal_writes += 1;
             if self.wal_writes >= Self::COMPACT_THRESHOLD {
                 self.save_locked();
@@ -661,7 +533,9 @@ impl WubiStore {
         if self.user_dir.is_empty() {
             return;
         }
-        let _lock = ProfileLock::acquire(&self.user_dir);
+        let Ok(_lock) = ProfileLock::acquire(&self.user_dir, LOCK_NAME) else {
+            return;
+        };
         self.save_locked();
     }
 
@@ -761,7 +635,7 @@ impl WubiStore {
         all.extend(live);
         all.extend(tombstones);
 
-        if atomic_write_file(&dir.join("wb86_learned.tsv"), &Self::format_learned_tsv(&all)) {
+        if atomic_write_str(&dir.join("wb86_learned.tsv"), &Self::format_learned_tsv(&all)).is_ok() {
             let _ = fs::remove_file(dir.join("wb86_learned.wal"));
             self.wal_writes = 0;
         }
@@ -909,7 +783,13 @@ impl WubiStore {
 
     pub fn forget(&mut self) {
         self.forget_error.clear();
-        let _lock = ProfileLock::acquire(&self.user_dir);
+        let _lock = match ProfileLock::acquire(&self.user_dir, LOCK_NAME) {
+            Ok(lock) => lock,
+            Err(err) => {
+                self.forget_error = format!("lock {LOCK_NAME}: {err}");
+                return;
+            }
+        };
         let now = self.now_sec();
         let max_valid_time = now.saturating_add(Self::MAX_FUTURE_SKEW);
         let mut max_own_time = now;
@@ -987,11 +867,14 @@ impl WubiStore {
                 }
             };
             remove_file(dir.join("wb86_learned.tsv"));
+            remove_file(dir.join("wb86_learned.tsv.tmp"));
             remove_file(dir.join("wb86_learned.wal"));
-            if !atomic_write_file(
+            if atomic_write_str(
                 &dir.join("wb86_learned.forgotten"),
                 &Self::format_forgotten(&self.forgotten),
-            ) && self.forget_error.is_empty()
+            )
+            .is_err()
+                && self.forget_error.is_empty()
             {
                 self.forget_error = "write wb86_learned.forgotten failed".to_owned();
             }

@@ -4157,6 +4157,9 @@ dependencies = [
 [[package]]
 name = "sebtype-lm"
 version = "0.1.0"
+dependencies = [
+ "sebtype-core",
+]
 
 [[package]]
 name = "sebtype-pinyin"

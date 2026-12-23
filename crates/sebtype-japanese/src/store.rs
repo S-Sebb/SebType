@@ -2,11 +2,15 @@
 // Zero external dependencies. Apache-2.0, SebType.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+
+use sebtype_core::storage::{
+    append_wal_line, atomic_write_bytes as core_atomic_write_bytes, now_sec, parse_i32_strict,
+    parse_i64_strict, read_file_bytes, sanitize_tsv_field, ProfileLock, EARLIEST_VALID_TIMESTAMP,
+    MAX_FUTURE_SKEW_SECS,
+};
+pub use sebtype_core::storage::{ForgottenState as JaForgottenState, StoreClock};
 
 use crate::dict::{
     append_utf8, has_kana_text, hiragana_to_katakana, is_katakana_text, katakana_to_hiragana,
@@ -18,7 +22,7 @@ pub const POS_NOUN: u16 = 1;
 pub const POS_PROPER_NOUN: u16 = 4;
 pub const POS_SUPPRESSION_WORD: u16 = 44;
 
-pub type StoreClock = Arc<dyn Fn() -> i64 + Send + Sync>;
+const LOCK_NAME: &str = "ja_learned.lock";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct JaLearnedEntry {
@@ -86,12 +90,6 @@ pub struct JaNextMatch {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct JaForgottenState {
-    pub here: i64,
-    pub devices: BTreeMap<String, i64>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MozcProtoDict {
     pub name: String,
     pub entries: Vec<JaUserWord>,
@@ -117,106 +115,8 @@ struct BigramVal {
     last_time: i64,
 }
 
-/// Per-profile advisory file lock serializing WAL appends, compaction, reload, and forget across processes/instances.
-struct ProfileLock {
-    file: Option<File>,
-}
-
-impl ProfileLock {
-    fn acquire(user_dir: &str) -> std::io::Result<Self> {
-        if user_dir.is_empty() {
-            return Ok(Self { file: None });
-        }
-        let dir = Path::new(user_dir);
-        if !dir.exists() {
-            return Ok(Self { file: None });
-        }
-        if !dir.is_dir() {
-            return Err(std::io::Error::other("user_dir is not a directory"));
-        }
-        let lock_path = dir.join("ja_learned.lock");
-        let mut opts = OpenOptions::new();
-        opts.read(true).write(true).create(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let file = opts.open(lock_path)?;
-        file.lock()?;
-        Ok(Self { file: Some(file) })
-    }
-}
-
-impl Drop for ProfileLock {
-    fn drop(&mut self) {
-        if let Some(ref f) = self.file {
-            let _ = f.unlock();
-        }
-    }
-}
-
-fn read_file_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    if path.is_dir() {
-        return Err(std::io::Error::other("path is a directory"));
-    }
-    match fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
 fn atomic_write_bytes(path: &Path, data: &[u8]) -> bool {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() && fs::create_dir_all(parent).is_err() {
-            return false;
-        }
-    }
-    let mut tmp_os = path.as_os_str().to_os_string();
-    tmp_os.push(".tmp");
-    let tmp = PathBuf::from(tmp_os);
-    let write_ok = (|| -> std::io::Result<()> {
-        let mut f = File::create(&tmp)?;
-        f.write_all(data)?;
-        f.flush()?;
-        Ok(())
-    })()
-    .is_ok();
-    if !write_ok {
-        let _ = fs::remove_file(&tmp);
-        return false;
-    }
-    if fs::rename(&tmp, path).is_err() {
-        let _ = fs::remove_file(&tmp);
-        return false;
-    }
-    true
-}
-
-fn parse_i64_strict(s: &str) -> Option<i64> {
-    if s.is_empty() || s.starts_with('+') {
-        return None;
-    }
-    s.parse::<i64>().ok()
-}
-
-fn parse_i32_strict(s: &str) -> Option<i32> {
-    if s.is_empty() || s.starts_with('+') {
-        return None;
-    }
-    s.parse::<i32>().ok()
-}
-
-fn sanitize_field(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if matches!(c, '\t' | '\r' | '\n') {
-            continue;
-        }
-        out.push(c);
-    }
-    out
+    core_atomic_write_bytes(path, data).is_ok()
 }
 
 fn trim_view(s: &str) -> &str {
@@ -560,8 +460,8 @@ impl JaStore {
     pub const MOZC_LEARNED_HEADER: &'static str = "# SebType mozc_learned 1\n";
     pub const MAX_LEARNED: usize = 20_000;
     pub const MAX_BIGRAMS: usize = 10_000;
-    pub const EARLIEST_TIME: i64 = 1_577_836_800; // 2020-01-01
-    pub const MAX_FUTURE_SKEW: i64 = 86_400; // +1 day
+    pub const EARLIEST_TIME: i64 = EARLIEST_VALID_TIMESTAMP;
+    pub const MAX_FUTURE_SKEW: i64 = MAX_FUTURE_SKEW_SECS;
     pub const COMPACT_THRESHOLD: i32 = 64;
 
     pub fn new() -> Self {
@@ -597,20 +497,7 @@ impl JaStore {
     }
 
     fn now_sec(&self) -> i64 {
-        if let Some(ref clk) = self.clock {
-            return clk();
-        }
-        if let Ok(v) = std::env::var("SEBTYPE_FIXED_NOW") {
-            if let Ok(t) = v.parse::<i64>() {
-                if t >= 0 {
-                    return t;
-                }
-            }
-        }
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0)
+        now_sec(self.clock.as_ref())
     }
 
     // --- Static Parsers / Formatters ---
@@ -723,9 +610,9 @@ impl JaStore {
         let mut out = String::with_capacity(Self::HEADER.len() + entries.len() * 48);
         out.push_str(Self::HEADER);
         for e in entries {
-            out.push_str(&sanitize_field(&e.reading));
+            out.push_str(&sanitize_tsv_field(&e.reading));
             out.push('\t');
-            out.push_str(&sanitize_field(&e.surface));
+            out.push_str(&sanitize_tsv_field(&e.surface));
             out.push('\t');
             out.push_str(&e.commits.to_string());
             out.push('\t');
@@ -738,54 +625,15 @@ impl JaStore {
     }
 
     pub fn parse_forgotten(content: &str) -> JaForgottenState {
-        Self::parse_forgotten_bytes(content.as_bytes())
+        JaForgottenState::parse(content)
     }
 
-    pub fn parse_forgotten_bytes(mut content: &[u8]) -> JaForgottenState {
-        let mut st = JaForgottenState::default();
-        if let Some(rest) = content.strip_prefix(b"\xEF\xBB\xBF") {
-            content = rest;
-        }
-        let mut first = true;
-        let mut pos = 0usize;
-        while pos < content.len() {
-            let (mut raw_line, next_pos) = match content[pos..].iter().position(|&b| b == b'\n') {
-                Some(rel) => (&content[pos..pos + rel], pos + rel + 1),
-                None => (&content[pos..], content.len()),
-            };
-            pos = next_pos;
-            if let Some(stripped) = raw_line.strip_suffix(b"\r") {
-                raw_line = stripped;
-            }
-            let Ok(line) = std::str::from_utf8(raw_line) else {
-                first = false;
-                continue;
-            };
-            if first {
-                first = false;
-                if let Some(t) = parse_i64_strict(line) {
-                    st.here = t;
-                }
-            } else if let Some((dev, ts)) = line.split_once('\t') {
-                if !dev.is_empty() {
-                    if let Some(t) = parse_i64_strict(ts) {
-                        st.devices.insert(dev.to_owned(), t);
-                    }
-                }
-            }
-        }
-        st
+    pub fn parse_forgotten_bytes(content: &[u8]) -> JaForgottenState {
+        JaForgottenState::parse_bytes(content)
     }
 
     pub fn format_forgotten(state: &JaForgottenState) -> String {
-        let mut out = format!("{}\n", state.here);
-        for (dev, t) in &state.devices {
-            out.push_str(&sanitize_field(dev));
-            out.push('\t');
-            out.push_str(&t.to_string());
-            out.push('\n');
-        }
-        out
+        state.format()
     }
 
     pub fn parse_pos_type(pos_text: &str) -> u16 {
@@ -1139,14 +987,14 @@ impl JaStore {
                                 &mut imported_lines
                             };
                             for w in d.entries {
-                                dst.push_str(&sanitize_field(&w.reading));
+                                dst.push_str(&sanitize_tsv_field(&w.reading));
                                 dst.push('\t');
-                                dst.push_str(&sanitize_field(&w.surface));
+                                dst.push_str(&sanitize_tsv_field(&w.surface));
                                 dst.push('\t');
                                 dst.push_str(&w.pos_type.to_string());
                                 if !w.comment.is_empty() {
                                     dst.push('\t');
-                                    dst.push_str(&sanitize_field(&w.comment));
+                                    dst.push_str(&sanitize_tsv_field(&w.comment));
                                 }
                                 dst.push('\n');
                             }
@@ -1201,7 +1049,7 @@ impl JaStore {
     // --- Runtime Operations ---
 
     pub fn reload(&mut self) {
-        let Ok(_lock) = ProfileLock::acquire(&self.user_dir) else {
+        let Ok(_lock) = ProfileLock::acquire_existing(&self.user_dir, LOCK_NAME) else {
             return;
         };
         // Flush dirty in-memory bigrams before clearing so reloads never drop unsaved transitions.
@@ -1448,9 +1296,9 @@ impl JaStore {
         }
         let mut out = String::from("# SebType ja_bigrams 1\n");
         for r in rows {
-            out.push_str(&sanitize_field(&r.prev));
+            out.push_str(&sanitize_tsv_field(&r.prev));
             out.push('\t');
-            out.push_str(&sanitize_field(&r.next));
+            out.push_str(&sanitize_tsv_field(&r.next));
             out.push('\t');
             out.push_str(&r.commits.to_string());
             out.push('\t');
@@ -1473,79 +1321,20 @@ impl JaStore {
             }
             self.dir_created = true;
         }
-        let Ok(_lock) = ProfileLock::acquire(&self.user_dir) else {
+        let Ok(_lock) = ProfileLock::acquire_existing(&self.user_dir, LOCK_NAME) else {
             return;
         };
         let wal_path = udir.join("ja_learned.wal");
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .open(&wal_path)
-            .or_else(|_| {
-                fs::create_dir_all(&udir)?;
-                let res = OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .open(&wal_path);
-                if res.is_ok() {
-                    self.dir_created = true;
-                }
-                res
-            });
-        let Ok(mut f) = file else {
-            return;
-        };
-        // If a previous crash truncated the WAL mid-line without a trailing '\n', truncate back
-        // to the last complete '\n' under the profile lock so the damaged tail is neither revived
-        // as a 4-column record nor concatenated onto this new valid record.
-        if let Ok(len) = f.seek(SeekFrom::End(0)) {
-            if len > 0 && f.seek(SeekFrom::End(-1)).is_ok() {
-                let mut last = [0u8; 1];
-                if matches!(f.read_exact(&mut last), Ok(()) if last[0] != b'\n') {
-                    let mut trim_to = 0u64;
-                    let mut pos = len;
-                    let mut chunk = [0u8; 4096];
-                    while pos > 0 {
-                        let read_len = (pos as usize).min(chunk.len());
-                        pos -= read_len as u64;
-                        if f.seek(SeekFrom::Start(pos)).is_err()
-                            || f.read_exact(&mut chunk[..read_len]).is_err()
-                        {
-                            trim_to = len;
-                            break;
-                        }
-                        if let Some(rel) = chunk[..read_len].iter().rposition(|&b| b == b'\n') {
-                            trim_to = pos + rel as u64 + 1;
-                            break;
-                        }
-                    }
-                    if trim_to < len {
-                        let _ = f.set_len(trim_to);
-                    }
-                }
-            }
-        }
-        if f.seek(SeekFrom::End(0)).is_err() {
-            return;
-        }
         let line = format!(
             "{}\t{}\t{}\t{}\t{}\n",
-            sanitize_field(&e.reading),
-            sanitize_field(&e.surface),
+            sanitize_tsv_field(&e.reading),
+            sanitize_tsv_field(&e.surface),
             e.commits,
             e.last_time,
             if e.deleted { '1' } else { '0' }
         );
-        let wrote_ok = if f.write_all(line.as_bytes()).is_ok() {
-            let _ = f.flush();
-            true
-        } else {
-            false
-        };
-        drop(f);
-        if wrote_ok {
+        if append_wal_line(&wal_path, &line).is_ok() {
+            self.dir_created = true;
             self.wal_writes += 1;
             #[cfg(not(target_os = "android"))]
             if self.wal_writes >= Self::COMPACT_THRESHOLD {
@@ -1567,7 +1356,7 @@ impl JaStore {
         if !udir.exists() && fs::create_dir_all(udir).is_err() {
             return;
         }
-        let Ok(_lock) = ProfileLock::acquire(&self.user_dir) else {
+        let Ok(_lock) = ProfileLock::acquire_existing(&self.user_dir, LOCK_NAME) else {
             return;
         };
         self.save_locked();
@@ -1873,7 +1662,7 @@ impl JaStore {
 
     pub fn forget(&mut self) {
         self.forget_error.clear();
-        let _lock = match ProfileLock::acquire(&self.user_dir) {
+        let _lock = match ProfileLock::acquire_existing(&self.user_dir, LOCK_NAME) {
             Ok(l) => l,
             Err(err) => {
                 self.forget_error = format!("failed to lock profile: {err}");
@@ -1964,8 +1753,10 @@ impl JaStore {
                 }
             };
             rm_file(udir.join("ja_learned.tsv"));
+            rm_file(udir.join("ja_learned.tsv.tmp"));
             rm_file(udir.join("ja_learned.wal"));
             rm_file(udir.join("ja_bigrams.tsv"));
+            rm_file(udir.join("ja_bigrams.tsv.tmp"));
         }
         self.rebuild_index();
     }

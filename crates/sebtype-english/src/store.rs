@@ -1,14 +1,16 @@
 // SebType core: English user history store, personal dictionary, and legacy ver4 migrator.
-// Port of `core/src/en_store.{h,cpp}` hardened with advisory file locking (`File::lock()`),
-// raw byte-line reading, atomic saves, saturating counts & future-skew timestamp guards,
-// and preservation of existing files on non-NotFound I/O errors. Apache-2.0, SebType.
+// Hardened with advisory profile locks, raw byte-line reading, atomic saves, saturating counts,
+// future-skew timestamp guards, and preservation of existing files on non-NotFound I/O errors.
+// Apache-2.0, SebType.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use sebtype_core::storage::{
+    atomic_write_str, has_control_char, now_unix_sec, parse_i32_strict, parse_i64_strict,
+    read_file_bytes, ProfileLock, MAX_FUTURE_SKEW_SECS,
+};
 use sebtype_core::PersonalWord;
 
 use crate::dict::{MemoryTrie, ShortcutTarget, MAX_WORD_LENGTH};
@@ -56,105 +58,7 @@ struct NgramEntry {
     last_time: i64,
 }
 
-/// Per-profile advisory file lock serializing loads, saves, and forgets across processes/instances.
-struct ProfileLock {
-    file: Option<File>,
-}
-
-impl ProfileLock {
-    fn acquire(user_dir: &str) -> std::io::Result<Self> {
-        if user_dir.is_empty() {
-            return Ok(Self { file: None });
-        }
-        let dir = Path::new(user_dir);
-        fs::create_dir_all(dir)?;
-        let lock_path = dir.join("en_history.lock");
-        let mut opts = OpenOptions::new();
-        opts.read(true).write(true).create(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let file = opts.open(lock_path)?;
-        file.lock()?;
-        Ok(Self { file: Some(file) })
-    }
-}
-
-impl Drop for ProfileLock {
-    fn drop(&mut self) {
-        if let Some(ref f) = self.file {
-            let _ = f.unlock();
-        }
-    }
-}
-
-fn read_file_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-fn parse_i64_strict(s: &str) -> Option<i64> {
-    if s.is_empty() || s.starts_with('+') {
-        return None;
-    }
-    s.parse::<i64>().ok()
-}
-
-fn parse_i32_strict(s: &str) -> Option<i32> {
-    if s.is_empty() || s.starts_with('+') {
-        return None;
-    }
-    s.parse::<i32>().ok()
-}
-
-fn has_control_char(s: &str) -> bool {
-    s.bytes().any(|b| matches!(b, b'\t' | b'\n' | b'\r' | 0))
-}
-
-fn now_unix_sec() -> i64 {
-    if let Ok(v) = std::env::var("SEBTYPE_FIXED_NOW") {
-        if let Ok(t) = v.parse::<i64>() {
-            if t >= 0 {
-                return t;
-            }
-        }
-    }
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
-fn atomic_write_file(path: &Path, data: &str) -> bool {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let mut tmp_os = path.as_os_str().to_os_string();
-    tmp_os.push(".tmp");
-    let tmp = PathBuf::from(tmp_os);
-    let write_ok = (|| -> std::io::Result<()> {
-        let mut f = File::create(&tmp)?;
-        f.write_all(data.as_bytes())?;
-        f.flush()?;
-        f.sync_all()?;
-        Ok(())
-    })()
-    .is_ok();
-    if !write_ok {
-        let _ = fs::remove_file(&tmp);
-        return false;
-    }
-    if fs::rename(&tmp, path).is_err() {
-        let _ = fs::remove_file(&tmp);
-        return false;
-    }
-    true
-}
+const LOCK_NAME: &str = "en_history.lock";
 
 fn lower_ascii_and_latin(s: &str) -> String {
     let cps = utf8_decode(s);
@@ -370,7 +274,7 @@ impl EnHistoryStore {
     /// Unknown typed word becomes valid after 3 uses.
     pub const AUTO_VALIDATE_COUNT: i32 = 3;
     /// Maximum plausible clock skew into the future (+1 day); timestamps beyond this are guarded.
-    pub const MAX_FUTURE_SKEW: i64 = 86_400;
+    pub const MAX_FUTURE_SKEW: i64 = MAX_FUTURE_SKEW_SECS;
 
     pub fn new() -> Self {
         Self::default()
@@ -678,7 +582,7 @@ impl EnHistoryStore {
             return true;
         }
 
-        let Ok(_lock) = ProfileLock::acquire(&self.user_dir) else {
+        let Ok(_lock) = ProfileLock::acquire(&self.user_dir, LOCK_NAME) else {
             self.load_error = true;
             return false;
         };
@@ -1094,7 +998,7 @@ impl EnHistoryStore {
             // Preserve unreadable existing en_history.tsv instead of overwriting with partial state.
             return false;
         }
-        let Ok(_lock) = ProfileLock::acquire(&self.user_dir) else {
+        let Ok(_lock) = ProfileLock::acquire(&self.user_dir, LOCK_NAME) else {
             return false;
         };
         self.save_locked(now_unix_sec())
@@ -1195,7 +1099,7 @@ impl EnHistoryStore {
             out.push('\n');
         }
 
-        if !atomic_write_file(&dest, &out) {
+        if atomic_write_str(&dest, &out).is_err() {
             return false;
         }
         self.dirty = false;
@@ -1204,7 +1108,7 @@ impl EnHistoryStore {
 
     pub fn forget(&mut self) {
         self.forget_error.clear();
-        let _lock = match ProfileLock::acquire(&self.user_dir) {
+        let _lock = match ProfileLock::acquire(&self.user_dir, LOCK_NAME) {
             Ok(lock) => lock,
             Err(e) => {
                 self.forget_error = format!("lock en_history.lock: {e}");

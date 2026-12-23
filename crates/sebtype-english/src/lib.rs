@@ -4,7 +4,6 @@
 pub mod decoder;
 pub mod dict;
 pub mod engine;
-mod mmap;
 pub mod store;
 pub mod unicode;
 

@@ -5,7 +5,6 @@ pub mod chinese;
 pub mod dict;
 pub mod engine;
 pub mod lattice;
-mod mmap;
 pub mod store;
 
 pub use crate::chinese::{

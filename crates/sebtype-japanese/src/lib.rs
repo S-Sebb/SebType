@@ -4,7 +4,6 @@
 pub mod dict;
 pub mod engine;
 pub mod lattice;
-mod mmap;
 pub mod model;
 pub mod romaji;
 pub mod store;
