@@ -54,6 +54,11 @@ impl ScoredItem {
     }
 
     #[inline]
+    fn is_exempt_multi_word(&self) -> bool {
+        self.is_real_word && self.item.simplified.chars().count() >= 2
+    }
+
+    #[inline]
     fn plain_weight(&self) -> f32 {
         if self.is_own_gen() {
             OWN_PLAIN_WEIGHT
@@ -458,10 +463,13 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
                 });
             }
         }
-        // A lattice correction must actually require at least one edit (or cut-short) against the
-        // raw input; if it matches with 0 edits (e.g. archaic polyphone `说=shuì` on `shui`), it
-        // belongs to normal Pass-1 decoding rather than typo-fix injection.
-        if fix_match.edits <= max_typos && (fix_match.edits >= 1 || fix_match.cut_short >= 1) {
+        // Drop 0-edit lattice fixes that rely on a heavily penalized rare reading (e.g. archaic
+        // `说=shuì` on `shui`), while preserving legitimate 0-edit fixes like `zher` -> `这儿`
+        // and `senme` -> `什么`.
+        let is_rare_zero_edit_fix = fix_match.edits == 0
+            && fix_match.cut_short == 0
+            && fix_match.rare_reading_penalty >= RARE_READING_PENALTY_THRESHOLD;
+        if fix_match.edits <= max_typos && !is_rare_zero_edit_fix {
             let dup_rime_idx = texts[..rime_count].iter().position(|t| *t == fix_simp);
             let text_idx = if dup_rime_idx.is_none() {
                 let idx = texts.len();
@@ -576,7 +584,9 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             max_typos,
         );
         let c = raw_score[i];
-        let mut sc = c - rank_weight * (eff_rank as f32).ln_1p() - mismatch_penalty(&m, real_word);
+        let exempt_rare = real_word && texts[i].chars().count() >= 2;
+        let mut sc =
+            c - rank_weight * (eff_rank as f32).ln_1p() - mismatch_penalty(&m, exempt_rare);
         if job.has_whole_word && !real_word {
             sc -= SYNTHETIC_SENTENCE_PENALTY;
         }
@@ -1125,7 +1135,13 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         && clean_count > 0
         && !order.is_empty()
     {
-        demote_disabled_fuzzy(&mut pool, &mut order, &mut clean_count, job.syllables.len());
+        demote_disabled_fuzzy(
+            &mut pool,
+            &mut order,
+            &mut clean_count,
+            job.syllables.len(),
+            job.has_whole_word,
+        );
     }
 
     // Cap visible typo fixes to at most 1 best surviving fix and enforce `FIX_FLOOR` / `page_end`
@@ -1149,7 +1165,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         let s = &pool[top];
         !s.item.misread
             && s.matched.is_exact_or_enabled_fuzzy()
-            && (s.is_real_word
+            && (s.is_exempt_multi_word()
                 || s.matched.rare_reading_penalty < RARE_READING_PENALTY_THRESHOLD)
             && (s.cond >= -2.5 || (job.word && s.cond >= -4.0))
     });
@@ -1477,7 +1493,8 @@ fn apply_spatial_fix_credit(pool: &mut [ScoredItem], order: &[usize], clean_coun
         let s = &pool[idx];
         if !s.item.misread
             && s.matched.is_exact_or_enabled_fuzzy()
-            && (s.is_real_word || s.matched.rare_reading_penalty < RARE_READING_PENALTY_THRESHOLD)
+            && (s.is_exempt_multi_word()
+                || s.matched.rare_reading_penalty < RARE_READING_PENALTY_THRESHOLD)
         {
             best_exact_cond = best_exact_cond.max(s.cond);
             if let Some(ps) = s.plain {
@@ -1720,7 +1737,8 @@ fn demote_low_confidence_edits(
         let s = &pool[i];
         if !s.item.misread
             && s.matched.is_exact_or_enabled_fuzzy()
-            && (s.is_real_word || s.matched.rare_reading_penalty < RARE_READING_PENALTY_THRESHOLD)
+            && (s.is_exempt_multi_word()
+                || s.matched.rare_reading_penalty < RARE_READING_PENALTY_THRESHOLD)
         {
             best_exact_cond = best_exact_cond.max(s.cond);
             let char_cnt = s.item.simplified.chars().count().max(1);
@@ -1807,10 +1825,12 @@ fn demote_disabled_fuzzy(
     order: &mut Vec<usize>,
     clean_count: &mut usize,
     syl_count: usize,
+    has_whole_word: bool,
 ) {
     let mut top_exact_pos: Option<usize> = None;
     let mut best_exact_cond = f32::NEG_INFINITY;
     let mut best_exact_plain = f32::NEG_INFINITY;
+    let mut best_exact_plain_per_char = f32::NEG_INFINITY;
     for (pos, &idx) in order.iter().enumerate() {
         let s = &pool[idx];
         if !s.item.misread && s.matched.is_exact_or_enabled_fuzzy() {
@@ -1818,6 +1838,8 @@ fn demote_disabled_fuzzy(
             best_exact_cond = best_exact_cond.max(s.cond);
             if let Some(ps) = s.plain {
                 best_exact_plain = best_exact_plain.max(ps);
+                let chars = s.item.simplified.chars().count().max(1) as f32;
+                best_exact_plain_per_char = best_exact_plain_per_char.max(ps / chars);
             }
         }
     }
@@ -1838,12 +1860,17 @@ fn demote_disabled_fuzzy(
     for (pos, &idx) in order.iter().enumerate() {
         let s = &mut pool[idx];
         if s.item.rime.is_none() && !s.item.misread && s.matched.disabled_fuzzy > 0 {
-            let clause_blowout = syl_count >= 5
-                && s.cond >= -0.5
+            let clause_blowout = s.cond >= -0.5
                 && best_exact_cond < -6.5
                 && (s.cond - best_exact_cond >= 6.5)
                 && s.plain.is_some_and(|ps| {
-                    best_exact_plain.is_finite() && (ps - best_exact_plain >= 10.0)
+                    best_exact_plain.is_finite()
+                        && ((syl_count >= 5 && (ps - best_exact_plain >= 10.0))
+                            || (syl_count == 4 && (ps - best_exact_plain >= 12.5))
+                            || (!has_whole_word
+                                && syl_count <= 3
+                                && best_exact_plain_per_char < -8.5
+                                && (ps - best_exact_plain >= 9.5)))
                 });
             let rescue_garbled = pos < exact_pos
                 && (clause_blowout

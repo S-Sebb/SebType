@@ -169,10 +169,14 @@ pub(super) fn worker_loop(
                     for w in words {
                         let w_chars = w.text.chars().count();
                         let dup_or_suffix = out.iter().any(|ex| {
+                            let ex_chars = ex.simplified.chars().count();
                             ex.simplified == w.text
                                 || (w_chars >= 2
                                     && ex.simplified.len() > w.text.len()
                                     && ex.simplified.ends_with(&w.text))
+                                || (ex_chars >= 2
+                                    && w.text.len() > ex.simplified.len()
+                                    && w.text.ends_with(&ex.simplified))
                         });
                         if dup_or_suffix {
                             continue;

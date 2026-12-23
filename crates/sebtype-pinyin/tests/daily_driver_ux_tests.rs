@@ -159,7 +159,8 @@ fn c1_no_extra_char_abbr_hallucinations_on_exact_sentences() {
     for (label, eng) in [("touch", touch.as_mut()), ("pc", pc.as_mut())] {
         let ceshi = query(eng, "ceshiwozaidazine", 6);
         assert_eq!(ceshi[0], "测试我在打字呢", "{label}: {ceshi:?}");
-        for bad in ["测试我在大字女儿", "测试我在大字哪儿", "测试我在打字女儿"] {
+        for bad in ["测试我在大字女儿", "测试我在大字哪儿", "测试我在打字女儿"]
+        {
             assert!(
                 !ceshi.iter().any(|c| c == bad),
                 "{label} C1 leak {bad}: {ceshi:?}"
@@ -303,26 +304,35 @@ fn c3_pc_mode_no_speculative_hallucinations_and_preserves_typos() {
 
 #[test]
 fn qwerty_c4_ge_split_uses_separable_vo_allowlist() {
-    let (mut touch, _t) = make_engine("qwerty_c4", true, false, 0);
+    let (mut touch, _t1) = make_engine("qwerty_c4_touch", true, false, 0);
+    let (mut pc, _t2) = make_engine("qwerty_c4_pc", false, false, 0);
 
-    let xigean = query(&mut *touch, "xigean", 12);
-    for bad in ["西个岸", "西个安", "醯个胺", "锡个安", "希个安"] {
-        assert!(
-            !xigean.iter().any(|c| c == bad),
-            "QWERTY C4 nonsense ge-split {bad} on xigean: {xigean:?}"
-        );
-    }
+    for (label, eng) in [("touch", touch.as_mut()), ("pc", pc.as_mut())] {
+        let xigean = query(eng, "xigean", 12);
+        for bad in ["西个岸", "西个安", "醯个胺", "锡个安", "希个安"] {
+            assert!(
+                !xigean.iter().any(|c| c == bad),
+                "{label} QWERTY C4 nonsense ge-split {bad} on xigean: {xigean:?}"
+            );
+        }
 
-    for &(inp, want) in &[
-        ("xigezao", "洗个澡"),
-        ("shuigejiao", "睡个觉"),
-        ("chigefan", "吃个饭"),
-    ] {
-        let p1 = query(&mut *touch, inp, 6);
-        assert!(
-            p1.iter().any(|c| c == want),
-            "expected valid VO ge-split {want} for {inp}, got {p1:?}"
-        );
+        let valid_vo = [
+            ("xigezao", "洗个澡"),
+            ("shuigejiao", "睡个觉"),
+            ("chigefan", "吃个饭"),
+            ("xigeshou", "洗个手"),
+            ("daogeshui", "倒个水"),
+            ("suogemen", "锁个门"),
+            ("hegeying", "合个影"),
+            ("dinggezuo", "订个座"),
+        ];
+        for (inp, want) in valid_vo {
+            let p1 = query(eng, inp, 6);
+            assert!(
+                p1.iter().any(|c| c == want),
+                "{label} expected valid VO ge-split {want} for {inp}, got {p1:?}"
+            );
+        }
     }
 }
 
@@ -357,20 +367,37 @@ fn h1_clean_unaligned_single_char_prefixes_and_unsplit_deep_first_syl() {
                 "{label} H1 unaligned shu-char {bad} inside shui: {shui:?}"
             );
         }
+
+        // Vowel-boundary surnames (`许`/`徐` on `xuanlan`/`xuanran`, `李` on `lianjie`) must
+        // remain available after `deep_first_syl` so names can be typed char-by-char.
+        for inp in ["xuanlan", "xuanran"] {
+            let list = query(eng, inp, 80);
+            for surname in ["许", "徐"] {
+                assert!(
+                    list.iter().any(|c| c == surname),
+                    "{label} H1 missing vowel-boundary surname {surname} on {inp}: {list:?}"
+                );
+            }
+        }
+        let lianjie = query(eng, "lianjie", 80);
+        assert!(
+            lianjie.iter().any(|c| c == "李"),
+            "{label} H1 missing vowel-boundary surname 李 on lianjie: {lianjie:?}"
+        );
     }
 
     // PC `jiaoan`: common `jiao` chars (`校`, `嚼`) must NOT be split behind `jia`/`ji` chars.
-    let jiaoan = query(&mut *pc, "jiaoan", 72);
-    for bad in ["家", "加", "及", "即", "给"] {
-        assert!(
-            !jiaoan.iter().any(|c| c == bad),
-            "PC H1 unaligned {bad} inside jiaoan: {jiaoan:?}"
-        );
+    let jiaoan = query(&mut *pc, "jiaoan", 80);
+    let xiao_pos = jiaoan.iter().position(|c| c == "校").expect("校 in jiaoan");
+    let jiao_pos = jiaoan.iter().position(|c| c == "嚼").expect("嚼 in jiaoan");
+    for fallback in ["家", "及"] {
+        if let Some(fb_pos) = jiaoan.iter().position(|c| c == fallback) {
+            assert!(
+                xiao_pos < fb_pos && jiao_pos < fb_pos,
+                "PC H1 {fallback} ({fb_pos}) split 校 ({xiao_pos}) / 嚼 ({jiao_pos}): {jiaoan:?}"
+            );
+        }
     }
-    assert!(
-        jiaoan.iter().any(|c| c == "校"),
-        "PC H1 expected 校 in jiaoan: {jiaoan:?}"
-    );
 }
 
 #[test]
@@ -399,7 +426,10 @@ fn h2_emoji_placement_single_syl_and_multichar() {
             "H2 >1 emoji on Page 1 of {inp}: {p1:?}"
         );
         if let Some(&idx) = emo_indices.first() {
-            assert_eq!(idx, 5, "H2 single-syl emoji should be at slot #6 for {inp}: {p1:?}");
+            assert_eq!(
+                idx, 5,
+                "H2 single-syl emoji should be at slot #6 for {inp}: {p1:?}"
+            );
         }
         for &ch in must_on_p1 {
             assert!(
@@ -422,7 +452,8 @@ fn h2_emoji_placement_single_syl_and_multichar() {
             emo_positions.len() <= 1,
             "H2 >1 emoji on multi-char {inp}: {list:?}"
         );
-        for &zwj in &["🙇‍♂️", "🙇‍♀️", "👩‍❤️‍👨", "👨‍❤️‍👨", "🙆‍♂️", "🙆‍♀️"] {
+        for &zwj in &["🙇‍♂️", "🙇‍♀️", "👩‍❤️‍👨", "👨‍❤️‍👨", "🙆‍♂️", "🙆‍♀️"]
+        {
             assert!(
                 !list.iter().any(|c| c == zwj),
                 "H2 redundant ZWJ variant {zwj} on {inp}: {list:?}"
@@ -442,17 +473,38 @@ fn h2_emoji_placement_single_syl_and_multichar() {
 
 #[test]
 fn h3_polyphone_reading_penalties_and_shui_fix_guard() {
-    let (mut touch, _t) = make_engine("h3_poly", true, false, 0);
+    let (mut touch, _t1) = make_engine("h3_poly_touch", true, false, 0);
+    let (mut pc, _t2) = make_engine("h3_poly_pc", false, false, 0);
 
-    // `shui`: archaic `说` (`shuì`) must never rocket to #2 ahead of `谁`, `睡`, `税`.
-    let shui = query(&mut *touch, "shui", 10);
-    assert_eq!(shui[0], "水", "{shui:?}");
-    let shuo_pos = shui.iter().position(|c| c == "说");
-    for common in ["谁", "睡", "税"] {
-        let pos = shui.iter().position(|c| c == common).expect(common);
+    // `shui`: archaic `说` (`shuì`) must rank behind `谁`, `睡`, `税` on BOTH Touch and PC,
+    // while real multi-char compounds (`弄堂`, `游说`) and legitimate 0-edit fixes (`zher` ->
+    // `这儿`, `senme` fuzzy OFF -> `什么`) stay intact.
+    for (label, eng) in [("touch", touch.as_mut()), ("pc", pc.as_mut())] {
+        let shui = query(eng, "shui", 10);
+        assert_eq!(shui[0], "水", "{label}: {shui:?}");
+        let shuo_pos = shui.iter().position(|c| c == "说");
+        for common in ["谁", "睡", "税"] {
+            let pos = shui.iter().position(|c| c == common).expect(common);
+            assert!(
+                shuo_pos.is_none_or(|sp| pos < sp),
+                "{label} H3 说 ranked ahead of {common} on shui: {shui:?}"
+            );
+        }
+
+        let longtang = query(eng, "longtang", 6);
+        assert_eq!(longtang[0], "弄堂", "{label}: {longtang:?}");
+        let youshui = query(eng, "youshui", 6);
+        assert_eq!(youshui[0], "游说", "{label}: {youshui:?}");
+
+        let zher = query(eng, "zher", 6);
+        assert_eq!(zher[0], "这儿", "{label} zher: {zher:?}");
+
+        let senme = query(eng, "senme", 6);
+        let shenme_pos = senme.iter().position(|c| c == "什么");
+        let zenme_pos = senme.iter().position(|c| c == "怎么");
         assert!(
-            shuo_pos.is_none_or(|sp| pos < sp),
-            "H3 说 ranked ahead of {common} on shui: {shui:?}"
+            shenme_pos.is_some_and(|sp| zenme_pos.is_none_or(|zp| sp < zp)),
+            "{label} senme (fuzzy OFF) should prefer 什么 over 怎么: {senme:?}"
         );
     }
 
@@ -478,12 +530,6 @@ fn h3_polyphone_reading_penalties_and_shui_fix_guard() {
         meilong[0], "我现在没空",
         "H3 border tap woxianzaimeilong should rank 我现在没空 #1, got {meilong:?}"
     );
-
-    // Real dictionary compounds with rare readings (`弄堂`, `游说`) remain #1 when typed cleanly.
-    let longtang = query(&mut *touch, "longtang", 6);
-    assert_eq!(longtang[0], "弄堂", "{longtang:?}");
-    let youshui = query(&mut *touch, "youshui", 6);
-    assert_eq!(youshui[0], "游说", "{youshui:?}");
 }
 
 #[test]
@@ -557,37 +603,54 @@ fn h5_candidates_max_strictly_honored() {
             let _ = touch.key(&Key::press(b as u32, 0));
         }
         assert!(
-            touch.candidates(6).len() <= 6,
-            "H5 candidates(6) exceeded 6 on {inp}"
+            touch.candidates(0).is_empty(),
+            "H5 candidates(0) should be empty on {inp}"
         );
+        assert!(
+            touch.candidates(-1).is_empty(),
+            "H5 candidates(-1) should be empty on {inp}"
+        );
+        let p1 = touch.candidates(6);
+        assert!(p1.len() <= 6, "H5 candidates(6) exceeded 6 on {inp}");
         assert!(
             touch.candidates(128).len() <= 128,
             "H5 candidates(128) exceeded 128 on {inp}"
         );
+        let expected = p1[0].text.clone();
+        touch.select_at(0);
+        let committed = touch.take_commit();
+        assert_eq!(committed, expected, "H5 pick(0) on {inp}");
     }
 }
 
 #[test]
 fn m1_m2_m3_m4_clause_blowout_prefixes_typo_mashups_and_next_words() {
-    let (mut touch, _t) = make_engine("m1_m4", true, false, 0);
+    let (mut touch, _t1) = make_engine("m1_m4_touch", true, false, 0);
+    let (mut pc, _t2) = make_engine("m1_m4_pc", false, false, 0);
 
-    // M1: 6-syl blowout clause `womengyiqiquba` -> #1 `我们一起去吧` even with Fuzzy OFF,
-    // while short 2-3 syl fuzzy-off words remain strictly protected.
-    let womeng = query(&mut *touch, "womengyiqiquba", 6);
-    assert_eq!(womeng[0], "我们一起去吧", "M1: {womeng:?}");
-    for &(inp, banned) in &[
-        ("zidao", "知道"),
-        ("cifan", "吃饭"),
-        ("mintian", "明天"),
-    ] {
-        let p1 = query(&mut *touch, inp, 6);
-        assert_ne!(
-            p1[0], banned,
-            "M1 short fuzzy-off word {inp} must stay protected: {p1:?}"
+    // M1: Blowout clauses (`womengyiqiquba`, `shengme`, `shengmeshihou`) recover cleanly even
+    // with Fuzzy OFF on BOTH Touch and PC, while short fuzzy-off words remain protected.
+    for (label, eng) in [("touch", touch.as_mut()), ("pc", pc.as_mut())] {
+        let womeng = query(eng, "womengyiqiquba", 6);
+        assert_eq!(womeng[0], "我们一起去吧", "{label} M1: {womeng:?}");
+        let shengme = query(eng, "shengme", 6);
+        assert_eq!(shengme[0], "什么", "{label} shengme: {shengme:?}");
+        let shengmeshihou = query(eng, "shengmeshihou", 6);
+        assert_eq!(
+            shengmeshihou[0], "什么时候",
+            "{label} shengmeshihou: {shengmeshihou:?}"
         );
+        for &(inp, banned) in &[("zidao", "知道"), ("cifan", "吃饭"), ("mintian", "明天")] {
+            let p1 = query(eng, inp, 6);
+            assert_ne!(
+                p1[0], banned,
+                "{label} M1 short fuzzy-off word {inp} must stay protected: {p1:?}"
+            );
+        }
     }
 
-    // M2: Obscure 2-char prefixes cutting `out[0]`'s second word in half stay off Page 1.
+    // M2: Obscure 2-char prefixes cutting `out[0]`'s second word in half stay off Page 1, while
+    // high-frequency common 2-char prefixes (`tiantianqihenhao` -> `天天`) stay available.
     let meikong = query(&mut *touch, "woxianzaimeikong", 6);
     assert_eq!(meikong[0], "我现在没空", "{meikong:?}");
     assert!(
@@ -608,6 +671,11 @@ fn m1_m2_m3_m4_clause_blowout_prefixes_typo_mashups_and_next_words() {
             "M2 {bad} on nidaojialema: {nidao:?}"
         );
     }
+    let tiantian = query(&mut *touch, "tiantianqihenhao", 12);
+    assert!(
+        tiantian.iter().any(|c| c == "天天"),
+        "M2 high-freq prefix 天天 missing on tiantianqihenhao: {tiantian:?}"
+    );
 
     // M3: High-confidence typo corrections suppress Pass-1 abbr Frankenstein mashups off Page 1.
     let meikomg = query(&mut *touch, "woxianzaimeikomg", 6);

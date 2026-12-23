@@ -540,9 +540,8 @@ impl Readings {
                         for (r, _) in &rd {
                             let rb = r.as_bytes();
                             for len in 1..rb.len() {
-                                let is_ng_fuzzy_cut = len + 1 == rb.len()
-                                    && r.ends_with("ng")
-                                    && !r.ends_with("ong");
+                                let is_ng_fuzzy_cut =
+                                    len + 1 == rb.len() && r.ends_with("ng") && !r.ends_with("ong");
                                 for j in len..=n {
                                     if is_ng_fuzzy_cut && j < n {
                                         continue;

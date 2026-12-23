@@ -54,7 +54,10 @@ impl PinyinLattice {
         // Non-exact 2-char `Abbr`/`PartialLast` parses (`监管`, `建国`, `侠女`, `夏娜`, `第二`,
         // `点儿`) are left for Tier 3 after all common exact 1-char homophones.
         let mut exact_emitted = 0usize;
-        for a in full_arcs.iter().filter(|a| a.exact_full && a.syl_count == 1) {
+        for a in full_arcs
+            .iter()
+            .filter(|a| a.exact_full && a.syl_count == 1)
+        {
             let eff = self.start_arc_eff(a, prev_wid);
             if exact_emitted >= 6 || eff < COMMON_SINGLE_CHAR_FLOOR {
                 break;
@@ -65,7 +68,10 @@ impl PinyinLattice {
                 exact_emitted += 1;
             }
         }
-        for a in full_arcs.iter().filter(|a| a.exact_full && a.syl_count >= 2) {
+        for a in full_arcs
+            .iter()
+            .filter(|a| a.exact_full && a.syl_count >= 2)
+        {
             push_unique(
                 out,
                 seen,

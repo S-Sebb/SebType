@@ -184,7 +184,7 @@ impl PinyinLattice {
             if let Some(top_first_ch) = top_fluent_cut_2 {
                 if a.syl_count == 2
                     && !a.learned
-                    && (!a.text.starts_with(top_first_ch) || a.effective_score() <= -8.5)
+                    && (!a.text.starts_with(top_first_ch) || a.effective_score() <= -12.5)
                 {
                     continue;
                 }
@@ -861,13 +861,12 @@ impl PinyinLattice {
                 a.to_candidate(a.next_pos as usize, a.effective_score()),
             );
         }
+        let has_full = has_exact_multi_syl_parse_t3 || has_full_leading_syls;
         for c in deep_first_syl {
             if out.len() >= max_cands {
                 break;
             }
-            if (has_exact_multi_syl_parse_t3 || has_full_leading_syls)
-                && c.score < deep_first_floor
-            {
+            if has_full && c.score < deep_first_floor {
                 break;
             }
             push_unique(out, seen, max_cands, c);
@@ -899,13 +898,27 @@ impl PinyinLattice {
                 if !rem_starts_exact {
                     continue;
                 }
-                // Do not split an un-apostrophed leading exact syllable (`jiang`, `jiao`, `qiao`,
-                // `hao`, `ruan`) at an internal vowel (`ang`, `ao`, `o`, `an`).
+                // Keep vowel-boundary surname splits whose remainder forms a clean exact vowel
+                // syllable up to `top_first_end` (e.g. `xu|an` on `xuanlan`, `li|an` on `lianjie`)
+                // after `deep_first_syl`, while still blocking `ang` splits (`ji|ang` on
+                // `jiangdaoli`).
                 if a.end == a.next_pos
                     && nxt < top_first_end
                     && matches!(bytes.get(nxt).copied(), Some(b'a' | b'e' | b'o'))
                 {
-                    continue;
+                    let valid_vowel_tail = dag1.get(nxt).is_some_and(|arcs| {
+                        arcs.iter().any(|sa| {
+                            sa.kind == ArcKind::Exact
+                                && sa.end as usize == top_first_end
+                                && matches!(
+                                    dict.syllable_text(sa.syl_id),
+                                    "a" | "ai" | "an" | "ao" | "e" | "er" | "o" | "ou"
+                                )
+                        })
+                    });
+                    if !valid_vowel_tail {
+                        continue;
+                    }
                 }
             }
             let mut cand = a.to_candidate(a.next_pos as usize, a.effective_score());
