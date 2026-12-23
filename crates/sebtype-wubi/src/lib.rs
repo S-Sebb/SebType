@@ -1,5 +1,8 @@
-// SebType core: 中文 Wubi 86 engine crate (`wb86.dict`, `WubiStore`, `WubiEngine`).
-// Zero external dependencies. Apache-2.0, SebType.
+//! SebType Wubi 86 (五笔86) input engine crate.
+//!
+//! Provides a zero-copy memory-mapped `wb86.dict` reader ([`WubiDict`]), a crash-safe
+//! learning and CRDT sync store ([`WubiStore`]), and the [`WubiEngine`] implementation
+//! with `z`-key wildcard lookup, optional Pinyin fallback (混输), and optional LM tie-breaking.
 
 pub mod dict;
 pub mod engine;

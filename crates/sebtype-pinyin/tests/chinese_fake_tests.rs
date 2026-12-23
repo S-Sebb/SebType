@@ -2245,3 +2245,46 @@ fn guards_preedit_tiering_sync_context_and_mixed_tail() {
         assert!(pos_of(&out, "是") < pos_of(&out, "石砾"));
     }
 }
+
+#[test]
+fn traditional_teach_picks_first_longest_duplicate_and_next_words_highlight_zero() {
+    // 1. In Traditional mode, when two base candidates render to identical display text
+    //    (e.g. Simplified "我爱" and Traditional "我愛" both shown as "我愛"), piece-by-piece
+    //    `teach` must select the FIRST longest match (index 1, after full[0]), not the last tie.
+    let mut h = Harness::new();
+    h.start(
+        Duration::ZERO,
+        |r| {
+            r.alt = true;
+            r.words
+                .insert("woai".into(), vec!["我爱".into(), "我愛".into()]);
+            r.spelled.insert("woaini".into(), "wo ai n i".into());
+        },
+        false,
+        |_| {},
+    );
+    h.type_and_wait("woaini");
+    assert_eq!(h.list()[0], "我愛你");
+    h.zh().select_at(0);
+    assert_eq!(h.zh().take_commit(), "我愛你");
+    let picks = h.rime.lock().unwrap().picks.clone();
+    assert_eq!(
+        picks,
+        vec![1, 0],
+        "teach must pick first duplicate '我愛' at index 1 (not index 2), then '你' at index 0"
+    );
+
+    // 2. When idle with next-word suggestions (base highlighted() == -1 and model items have
+    //    rime == None), Chinese::highlighted() returns 0 (matching -1 on the first model item).
+    h.zh().set_context("你好", "", false);
+    for _ in 0..500 {
+        if !h.zh().updating() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let next = h.list();
+    assert!(!next.is_empty(), "expected next-word suggestions");
+    assert!(!h.zh().composing());
+    assert_eq!(h.zh().highlighted(), 0);
+}

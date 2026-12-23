@@ -1,0 +1,990 @@
+//! Wubi 86 input engine implementation ([`WubiEngine`] and [`make_wubi`]).
+
+mod candidates;
+mod pinyin_detect;
+mod punct;
+
+use std::collections::HashSet;
+use std::mem;
+use std::sync::Arc;
+
+use sebtype_core::{
+    keysym, modifier, Candidate, Engine, Field, Key, Preedit, RecentContext, Segment, Settings,
+};
+
+use self::candidates::WubiCandidate;
+use self::pinyin_detect::{
+    is_exact_pinyin, is_leading_z_pinyin, is_plausible_pinyin_prefix, is_z_prefixed_pinyin,
+};
+use self::punct::PunctuationState;
+use crate::dict::{is_all_han, is_valid_wubi_code, is_valid_wubi_pattern, WubiDict};
+use crate::store::WubiStore;
+
+const MAX_RAW_INPUT: usize = 64;
+const LM_RANK_WEIGHT: f32 = 2.5;
+const SESSION_BOOST: f32 = 0.8;
+const LM_MAX_SCORED: usize = 6;
+const MAX_CONTEXT_BYTES: usize = 1024;
+
+pub type LmScorer = Box<dyn FnMut(&str, &[String]) -> Vec<f32> + Send>;
+
+/// Configuration for creating a [`WubiEngine`].
+#[derive(Default)]
+pub struct WubiPaths {
+    /// Path to `wb86.dict` (or container path when `dict_length > 0`).
+    pub dict_file: String,
+    /// Direct container mmap offset.
+    pub dict_offset: i64,
+    /// `0` means whole file.
+    pub dict_length: i64,
+    /// Directory for `wb86_learned.tsv` and shared `zh_my_words.tsv`.
+    pub user_dir: String,
+    /// Optional Pinyin engine for Pinyin fallback / 混输 (e.g. `sebtype-pinyin`).
+    pub pinyin_fallback: Option<Box<dyn Engine>>,
+    /// Optional plain-text LM scorer for tie-breaking multi-candidate 4-key Wubi codes.
+    pub lm_score: Option<LmScorer>,
+}
+
+fn digit_of(sym: u32) -> Option<u8> {
+    if (b'0' as u32..=b'9' as u32).contains(&sym) {
+        Some((sym - b'0' as u32) as u8)
+    } else if (keysym::KP_0..=keysym::KP_9).contains(&sym) {
+        Some((sym - keysym::KP_0) as u8)
+    } else {
+        None
+    }
+}
+
+fn is_committing_punct(sym: u32) -> bool {
+    if !(0x21..=0x7e).contains(&sym) {
+        return false;
+    }
+    let c = sym as u8;
+    !c.is_ascii_alphanumeric() && !matches!(c, b'-' | b'=' | b'[' | b']')
+}
+
+/// Interactive Wubi 86 input method engine implementing [`sebtype_core::Engine`].
+pub struct WubiEngine {
+    dict: WubiDict,
+    store: WubiStore,
+    pinyin_fallback: Option<Box<dyn Engine>>,
+    lm_score: Option<LmScorer>,
+
+    field: Field,
+    plain: bool,
+    latin: bool,
+    caps_lock: bool,
+    latin_before_caps: bool,
+    traditional: bool,
+    full_width_punct: bool,
+    learning: bool,
+    page_size: i32,
+    recent: Option<Arc<RecentContext>>,
+    recent_scope: String,
+
+    punct: PunctuationState,
+
+    raw_input: String,
+    cursor_pos: usize,
+    highlighted: i32,
+    commit: String,
+    context_before: String,
+
+    cands: Vec<WubiCandidate>,
+    pinyin_preedit: String,
+    cands_exhausted: bool,
+    force_pinyin_mode: bool,
+}
+
+impl WubiEngine {
+    pub fn new(paths: WubiPaths) -> Self {
+        let mut dict = WubiDict::new();
+        if !paths.dict_file.is_empty() {
+            dict.open_file(&paths.dict_file, paths.dict_offset, paths.dict_length);
+        }
+        let mut store = WubiStore::new();
+        store.init(paths.user_dir, Some(&dict), None);
+        let mut pinyin_fallback = paths.pinyin_fallback;
+        if let Some(ref mut pf) = pinyin_fallback {
+            pf.set_alternate(false);
+        }
+        Self {
+            dict,
+            store,
+            pinyin_fallback,
+            lm_score: paths.lm_score,
+            field: Field::Text,
+            plain: false,
+            latin: false,
+            caps_lock: false,
+            latin_before_caps: false,
+            traditional: false,
+            full_width_punct: true,
+            learning: true,
+            page_size: 6,
+            recent: None,
+            recent_scope: String::new(),
+            punct: PunctuationState::default(),
+            raw_input: String::new(),
+            cursor_pos: 0,
+            highlighted: 0,
+            commit: String::new(),
+            context_before: String::new(),
+            cands: Vec::new(),
+            pinyin_preedit: String::new(),
+            cands_exhausted: false,
+            force_pinyin_mode: false,
+        }
+    }
+
+    pub fn dict(&self) -> &WubiDict {
+        &self.dict
+    }
+
+    fn clear_composition(&mut self) {
+        self.raw_input.clear();
+        self.cursor_pos = 0;
+        self.highlighted = 0;
+        self.force_pinyin_mode = false;
+        self.invalidate();
+    }
+
+    fn invalidate(&mut self) {
+        self.cands.clear();
+        self.pinyin_preedit.clear();
+        self.cands_exhausted = false;
+    }
+
+    fn is_dict_exact_entry(&self, code: &str, text: &str) -> bool {
+        self.dict
+            .lookup_exact(code, 256)
+            .iter()
+            .any(|m| m.text == text)
+    }
+
+    fn trim_context(&mut self) {
+        self.context_before = RecentContext::utf8_tail(&self.context_before, MAX_CONTEXT_BYTES);
+    }
+
+    fn append_context(&mut self, text: &str) {
+        if text.is_empty() || self.field == Field::Password {
+            return;
+        }
+        self.context_before.push_str(text);
+        self.trim_context();
+    }
+
+    fn has_exact_wubi_match(&self, code: &str) -> bool {
+        self.dict.exact_count(code) > 0 || !self.store.lookup_exact(code).is_empty()
+    }
+
+    fn unique_exact_wubi_count(&self, code: &str) -> usize {
+        let user_matches = self.store.lookup_exact(code);
+        let dict_matches = self.dict.lookup_exact(code, 4);
+        let mut seen: HashSet<&str> = HashSet::new();
+        for text in user_matches
+            .iter()
+            .map(|m| m.text.as_str())
+            .chain(dict_matches.iter().map(|m| m.text))
+        {
+            seen.insert(text);
+            if seen.len() >= 2 {
+                return 2;
+            }
+        }
+        seen.len()
+    }
+
+    fn select_character(&mut self, first: bool) {
+        self.ensure_candidates(self.highlighted + 1);
+        let Some(cand) = usize::try_from(self.highlighted)
+            .ok()
+            .and_then(|i| self.cands.get(i))
+        else {
+            return;
+        };
+        let text = if self.traditional {
+            self.to_traditional(&cand.text)
+        } else {
+            cand.text.clone()
+        };
+        let picked = if first {
+            text.chars().next()
+        } else {
+            text.chars().next_back()
+        };
+        let Some(cp) = picked else {
+            return;
+        };
+        let mut buf = [0u8; 4];
+        let ch_str = cp.encode_utf8(&mut buf);
+        self.commit.push_str(ch_str);
+        let simp = self.to_simplified(ch_str);
+        self.append_context(&simp);
+        self.clear_composition();
+    }
+
+    fn handle_punctuation(&mut self, ch: char) -> bool {
+        let Some(mapped) = self.punct.map(ch, self.full_width_punct) else {
+            return false;
+        };
+        self.commit.push_str(mapped);
+        self.append_context(mapped);
+        true
+    }
+}
+
+impl Engine for WubiEngine {
+    fn key(&mut self, k: &Key) -> bool {
+        if k.release {
+            return false;
+        }
+        if k.sym == keysym::CAPS_LOCK {
+            if (k.mods & (modifier::CTRL | modifier::ALT | modifier::SUPER)) == 0 {
+                let next_caps = (k.mods & modifier::LOCK) == 0;
+                if !self.caps_lock && next_caps {
+                    self.latin_before_caps = self.latin;
+                }
+                let restore = if self.caps_lock && !next_caps {
+                    mem::take(&mut self.latin_before_caps)
+                } else {
+                    false
+                };
+                self.caps_lock = next_caps;
+                self.set_latin(next_caps || restore);
+            }
+            return false;
+        }
+        if self.plain || !self.dict.valid() || self.latin {
+            return false;
+        }
+        if (k.mods & modifier::LOCK) != 0 {
+            if !self.raw_input.is_empty() {
+                let raw = self.raw_input.clone();
+                self.commit.push_str(&raw);
+                self.append_context(&raw);
+                self.clear_composition();
+            }
+            return false;
+        }
+
+        let has_ctrl = (k.mods & modifier::CTRL) != 0;
+        let has_alt_or_super = (k.mods & (modifier::ALT | modifier::SUPER)) != 0;
+        let has_shift = (k.mods & modifier::SHIFT) != 0;
+        if has_alt_or_super {
+            if self.raw_input.is_empty()
+                && (k.mods & modifier::ALT) != 0
+                && k.sym == keysym::BACK_SPACE
+            {
+                self.context_before.clear();
+                self.punct.reset_digit_separator();
+            }
+            return false;
+        }
+
+        // Ctrl+Delete: tombstone highlighted learned candidate while composing.
+        if has_ctrl && k.sym == keysym::DELETE && !self.raw_input.is_empty() {
+            self.ensure_candidates(self.highlighted + 1);
+            if let Some(c) = usize::try_from(self.highlighted)
+                .ok()
+                .and_then(|i| self.cands.get(i))
+                .cloned()
+            {
+                if let Some(ref py) = c.pinyin {
+                    if c.learned
+                        && self.pinyin_fallback.is_some()
+                        && py.index >= 0
+                        && !py.query.is_empty()
+                    {
+                        self.sync_pinyin_fallback_context();
+                        if let Some(ref mut pf) = self.pinyin_fallback {
+                            pf.set_field(Field::Text);
+                            pf.set_alternate(false);
+                            pf.clear();
+                            for b in py.query.bytes() {
+                                pf.key(&Key::press(b as u32, 0));
+                            }
+                            pf.settle();
+                            pf.highlight_at(py.index);
+                            pf.key(&Key::press(keysym::DELETE, modifier::CTRL));
+                            pf.clear();
+                            let _ = pf.take_commit();
+                            let _ = pf.take_edit();
+                        }
+                        self.invalidate();
+                    }
+                } else if c.learned && !c.my_word && !c.code.is_empty() {
+                    self.store.remove_learned(&c.code, &c.text);
+                    self.invalidate();
+                }
+            }
+            return true;
+        }
+
+        // Ctrl+BackSpace: clear entire composition (or clear live context when idle).
+        if has_ctrl && k.sym == keysym::BACK_SPACE {
+            if !self.raw_input.is_empty() {
+                self.clear_composition();
+                return true;
+            }
+            self.context_before.clear();
+            self.punct.reset_digit_separator();
+            return false;
+        }
+        if has_ctrl {
+            return false;
+        }
+
+        // Lowercase letters (a-z): Wubi 86 roots (a-y), 'z' wildcard, and Pinyin fallback/混输.
+        if !has_shift && (b'a' as u32..=b'z' as u32).contains(&k.sym) {
+            self.punct.reset_digit_separator();
+            let ch = k.sym as u8 as char;
+
+            // 5th-key commit-and-continue (顶屏).
+            if !self.force_pinyin_mode
+                && self.raw_input.len() >= 4
+                && self.cursor_pos == self.raw_input.len()
+            {
+                let in_z_pinyin_mode = self.pinyin_fallback.is_some()
+                    && (is_leading_z_pinyin(&self.raw_input)
+                        || is_z_prefixed_pinyin(&self.raw_input));
+                if !in_z_pinyin_mode {
+                    let pure_exact4 = self.raw_input.len() == 4
+                        && is_valid_wubi_code(&self.raw_input)
+                        && self.has_exact_wubi_match(&self.raw_input);
+                    let pure_wild4 = self.raw_input.len() == 4
+                        && is_valid_wubi_pattern(&self.raw_input)
+                        && self.raw_input.contains('z');
+                    if pure_exact4 || pure_wild4 {
+                        self.ensure_candidates(self.highlighted + 1);
+                        let pick_idx = usize::try_from(self.highlighted)
+                            .ok()
+                            .filter(|&i| i < self.cands.len() && !self.cands[i].from_pinyin())
+                            .or_else(|| self.cands.iter().position(|c| !c.from_pinyin()));
+                        if let Some(idx) = pick_idx {
+                            self.select_at(idx as i32);
+                        } else if self.pinyin_fallback.is_none() {
+                            self.clear_composition();
+                        }
+                    } else if self.pinyin_fallback.is_none() {
+                        self.clear_composition();
+                    }
+                }
+            }
+
+            if self.raw_input.len() < MAX_RAW_INPUT {
+                self.raw_input.insert(self.cursor_pos, ch);
+                self.cursor_pos += 1;
+                self.highlighted = 0;
+                self.invalidate();
+            }
+
+            // 4th-key unique auto-commit.
+            if !self.force_pinyin_mode
+                && self.raw_input.len() == 4
+                && self.cursor_pos == 4
+                && is_valid_wubi_code(&self.raw_input)
+            {
+                let defer_for_exact_pinyin =
+                    self.pinyin_fallback.is_some() && is_exact_pinyin(&self.raw_input);
+                if !defer_for_exact_pinyin && self.unique_exact_wubi_count(&self.raw_input) == 1 {
+                    self.ensure_candidates(1);
+                    if self.cands.first().is_some_and(|c| !c.from_pinyin()) {
+                        self.select_at(0);
+                    }
+                }
+            }
+            return true;
+        }
+
+        // Apostrophe syllable separator while in Pinyin fallback mode.
+        if k.sym == b'\'' as u32
+            && !self.raw_input.is_empty()
+            && self.pinyin_fallback.is_some()
+            && self.cursor_pos > 0
+            && self.raw_input.as_bytes()[self.cursor_pos - 1] != b'\''
+            && (self.force_pinyin_mode
+                || is_plausible_pinyin_prefix(&self.raw_input)
+                || is_z_prefixed_pinyin(&self.raw_input))
+        {
+            if self.raw_input.len() < MAX_RAW_INPUT {
+                self.raw_input.insert(self.cursor_pos, '\'');
+                self.cursor_pos += 1;
+                self.highlighted = 0;
+                self.invalidate();
+            }
+            return true;
+        }
+
+        if !self.raw_input.is_empty() {
+            if k.sym == keysym::SPACE {
+                self.ensure_candidates(self.highlighted + 1);
+                if usize::try_from(self.highlighted)
+                    .ok()
+                    .is_some_and(|i| i < self.cands.len())
+                {
+                    self.select_at(self.highlighted);
+                } else {
+                    self.clear_composition();
+                }
+                return true;
+            }
+            if let Some(d) = digit_of(k.sym) {
+                let slot = if d == 0 { 9 } else { (d - 1) as i32 };
+                if slot < self.page_size {
+                    let page_start = self.highlighted / self.page_size * self.page_size;
+                    let idx = page_start + slot;
+                    self.ensure_candidates(idx + 1);
+                    if (idx as usize) < self.cands.len() {
+                        self.select_at(idx);
+                    }
+                }
+                return true;
+            }
+            if k.sym == keysym::RETURN || k.sym == keysym::KP_ENTER {
+                let raw = self.raw_input.clone();
+                self.commit.push_str(&raw);
+                self.append_context(&raw);
+                self.punct.reset_digit_separator();
+                self.clear_composition();
+                return true;
+            }
+            if k.sym == keysym::ESCAPE {
+                self.clear_composition();
+                return true;
+            }
+            if k.sym == keysym::BACK_SPACE {
+                if self.cursor_pos > 0 {
+                    self.raw_input.remove(self.cursor_pos - 1);
+                    self.cursor_pos -= 1;
+                    if self.raw_input.is_empty() {
+                        self.force_pinyin_mode = false;
+                    }
+                    self.highlighted = 0;
+                    self.invalidate();
+                }
+                return true;
+            }
+            if k.sym == keysym::DELETE {
+                if self.cursor_pos < self.raw_input.len() {
+                    self.raw_input.remove(self.cursor_pos);
+                    if self.raw_input.is_empty() {
+                        self.force_pinyin_mode = false;
+                    }
+                    self.highlighted = 0;
+                    self.invalidate();
+                }
+                return true;
+            }
+            if k.sym == keysym::UP {
+                if self.highlighted > 0 {
+                    self.highlighted -= 1;
+                }
+                return true;
+            }
+            if k.sym == keysym::DOWN {
+                self.ensure_candidates(self.highlighted + 2);
+                if self.highlighted + 1 < self.cands.len() as i32 {
+                    self.highlighted += 1;
+                }
+                return true;
+            }
+            if k.sym == keysym::PAGE_UP || k.sym == b'-' as u32 {
+                self.change_page(false);
+                return true;
+            }
+            if k.sym == keysym::PAGE_DOWN || k.sym == b'=' as u32 {
+                self.change_page(true);
+                return true;
+            }
+            if k.sym == keysym::LEFT {
+                self.cursor_pos = self.cursor_pos.saturating_sub(1);
+                return true;
+            }
+            if k.sym == keysym::RIGHT {
+                if self.cursor_pos < self.raw_input.len() {
+                    self.cursor_pos += 1;
+                }
+                return true;
+            }
+            if k.sym == b'[' as u32 || k.sym == b']' as u32 {
+                self.select_character(k.sym == b'[' as u32);
+                return true;
+            }
+            if is_committing_punct(k.sym) {
+                self.ensure_candidates(self.highlighted + 1);
+                if !self.cands.is_empty() {
+                    let idx = self.highlighted.clamp(0, self.cands.len() as i32 - 1);
+                    self.select_at(idx);
+                } else {
+                    self.clear_composition();
+                }
+                return self.handle_punctuation(k.sym as u8 as char);
+            }
+            if (b'A' as u32..=b'Z' as u32).contains(&k.sym) {
+                self.ensure_candidates(self.highlighted + 1);
+                if !self.cands.is_empty() {
+                    let idx = self.highlighted.clamp(0, self.cands.len() as i32 - 1);
+                    self.select_at(idx);
+                } else {
+                    self.clear_composition();
+                }
+                self.punct.reset_digit_separator();
+                return false;
+            }
+            return false;
+        }
+
+        // Not composing: track idle BackSpace/Enter/ASCII and handle full-width Chinese punctuation.
+        if !has_shift && k.sym == keysym::BACK_SPACE {
+            RecentContext::pop_last_utf8_char(&mut self.context_before);
+            self.punct.reset_digit_separator();
+            return false;
+        }
+        if k.sym == keysym::RETURN || k.sym == keysym::KP_ENTER {
+            self.context_before.clear();
+            self.punct.reset_digit_separator();
+            return false;
+        }
+        if let Some(d) = digit_of(k.sym) {
+            let mut buf = [0u8; 4];
+            let s = ((b'0' + d) as char).encode_utf8(&mut buf);
+            self.append_context(s);
+            self.punct.mark_digit_committed();
+            return false;
+        }
+        if k.sym == keysym::SPACE {
+            self.append_context(" ");
+            self.punct.reset_digit_separator();
+            return false;
+        }
+        if (0x21..=0x7e).contains(&k.sym) {
+            let ch = k.sym as u8 as char;
+            if self.handle_punctuation(ch) {
+                return true;
+            }
+            let mut buf = [0u8; 4];
+            let s = ch.encode_utf8(&mut buf);
+            self.append_context(s);
+            self.punct.reset_digit_separator();
+            return false;
+        }
+        self.punct.reset_digit_separator();
+        false
+    }
+
+    fn take_commit(&mut self) -> String {
+        mem::take(&mut self.commit)
+    }
+
+    fn preedit(&mut self) -> Preedit {
+        let mut p = Preedit::default();
+        if self.raw_input.is_empty() {
+            return p;
+        }
+        let mut shown = self.raw_input.clone();
+        if self.force_pinyin_mode
+            || self.raw_input.len() >= 5
+            || self.raw_input.contains('\'')
+            || (self.pinyin_fallback.is_some()
+                && (is_leading_z_pinyin(&self.raw_input) || is_z_prefixed_pinyin(&self.raw_input)))
+        {
+            self.ensure_candidates(1);
+            if !self.pinyin_preedit.is_empty() {
+                shown = self.pinyin_preedit.clone();
+            }
+        }
+        let cursor = if self.cursor_pos >= self.raw_input.len() {
+            0
+        } else {
+            let mut raw_seen = 0usize;
+            let mut pre_off = 0usize;
+            for &b in shown.as_bytes() {
+                if raw_seen >= self.cursor_pos {
+                    break;
+                }
+                pre_off += 1;
+                if b != b' ' {
+                    raw_seen += 1;
+                }
+            }
+            pre_off as i32
+        };
+        p.segments.push(Segment::new(shown, true, true));
+        p.cursor = cursor;
+        p
+    }
+
+    fn aux(&mut self) -> String {
+        if self.raw_input == "z" {
+            if self.pinyin_fallback.is_some() {
+                "z: 万能键 / 拼音".to_owned()
+            } else {
+                "z: 万能键".to_owned()
+            }
+        } else {
+            String::new()
+        }
+    }
+
+    fn unfinished(&mut self) -> String {
+        self.preedit().text().replace(' ', "")
+    }
+
+    fn input(&mut self) -> String {
+        self.raw_input.clone()
+    }
+
+    fn composing(&mut self) -> bool {
+        !self.raw_input.is_empty()
+    }
+
+    fn flush(&mut self) {
+        if self.raw_input.is_empty() {
+            return;
+        }
+        self.ensure_candidates(1);
+        if let Some(first) = self.cands.first().cloned() {
+            let out = if self.traditional {
+                self.to_traditional(&first.text)
+            } else {
+                first.text.clone()
+            };
+            self.commit.push_str(&out);
+            self.append_context(&first.text);
+        } else {
+            let raw = self.raw_input.clone();
+            self.commit.push_str(&raw);
+            self.append_context(&raw);
+        }
+        self.clear_composition();
+    }
+
+    fn flush_input(&mut self) {
+        self.commit.push_str(&self.raw_input);
+        self.clear_composition();
+    }
+
+    fn clear(&mut self) {
+        self.clear_composition();
+        self.context_before.clear();
+    }
+
+    fn page_size(&mut self) -> i32 {
+        self.page_size
+    }
+
+    fn candidate_at(&mut self, index: i32) -> Option<Candidate> {
+        if self.raw_input.is_empty() || index < 0 {
+            return None;
+        }
+        self.ensure_candidates(index + 1);
+        self.cands
+            .get(index as usize)
+            .map(|c| self.to_public_candidate(c, index == 0))
+    }
+
+    fn highlighted(&mut self) -> i32 {
+        if self.raw_input.is_empty() {
+            -1
+        } else {
+            self.highlighted
+        }
+    }
+
+    fn select_at(&mut self, index: i32) {
+        if self.raw_input.is_empty() || index < 0 {
+            return;
+        }
+        self.ensure_candidates(index + 1);
+        let Some(cand) = self.cands.get(index as usize).cloned() else {
+            return;
+        };
+
+        // Check via pinyin_fallback whether picking this Pinyin candidate leaves unconsumed syllables.
+        if let Some(ref py) = cand.pinyin {
+            if self.pinyin_fallback.is_some() && py.index >= 0 && !py.query.is_empty() {
+                self.sync_pinyin_fallback_context();
+                let remaining = {
+                    let pf = self.pinyin_fallback.as_mut().unwrap();
+                    pf.set_field(Field::Text);
+                    pf.set_alternate(false);
+                    pf.clear();
+                    for b in py.query.bytes() {
+                        pf.key(&Key::press(b as u32, 0));
+                    }
+                    pf.settle();
+                    pf.select_at(py.index);
+                    let mut rem = String::new();
+                    if pf.composing() {
+                        let pre = pf.preedit();
+                        if pre.segments.len() >= 2 {
+                            rem.extend(
+                                pre.segments
+                                    .last()
+                                    .unwrap()
+                                    .text
+                                    .chars()
+                                    .filter(|c| c.is_ascii_lowercase() || *c == '\''),
+                            );
+                        }
+                    }
+                    pf.clear();
+                    let _ = pf.take_commit();
+                    let _ = pf.take_edit();
+                    rem
+                };
+                if !remaining.is_empty() && remaining.len() < py.query.len() {
+                    let out = if self.traditional {
+                        self.to_traditional(&cand.text)
+                    } else {
+                        cand.text.clone()
+                    };
+                    self.commit.push_str(&out);
+                    self.append_context(&cand.text);
+                    self.punct.reset_digit_separator();
+                    self.raw_input = remaining;
+                    self.cursor_pos = self.raw_input.len();
+                    self.highlighted = 0;
+                    self.force_pinyin_mode = true;
+                    self.invalidate();
+                    return;
+                }
+            }
+        }
+
+        // Only learn novel Han phrases not already exact dictionary entries, never copying My words.
+        if self.learning && !cand.my_word && !cand.text.is_empty() && is_all_han(&cand.text) {
+            let mut learn_code = cand.code.clone();
+            if learn_code.is_empty() && is_valid_wubi_code(&self.raw_input) {
+                learn_code = self.raw_input.clone();
+            }
+            if learn_code.is_empty() {
+                learn_code = self.dict.encode_phrase(&cand.text);
+            }
+            if is_valid_wubi_code(&learn_code) && !self.is_dict_exact_entry(&learn_code, &cand.text)
+            {
+                self.store
+                    .learn(&learn_code, &cand.text, true, Some(&self.dict));
+            }
+        }
+
+        let out = if self.traditional {
+            self.to_traditional(&cand.text)
+        } else {
+            cand.text.clone()
+        };
+        self.commit.push_str(&out);
+        self.append_context(&cand.text);
+        self.punct.reset_digit_separator();
+        self.clear_composition();
+    }
+
+    fn highlight_at(&mut self, index: i32) {
+        if self.raw_input.is_empty() || index < 0 {
+            return;
+        }
+        self.ensure_candidates(index + 1);
+        if (index as usize) < self.cands.len() {
+            self.highlighted = index;
+        }
+    }
+
+    fn candidates(&mut self, max: i32) -> Vec<Candidate> {
+        if self.raw_input.is_empty() || max <= 0 {
+            return Vec::new();
+        }
+        self.ensure_candidates(max);
+        self.cands
+            .iter()
+            .take(max as usize)
+            .enumerate()
+            .map(|(i, c)| self.to_public_candidate(c, i == 0))
+            .collect()
+    }
+
+    fn latin(&mut self) -> bool {
+        self.latin
+    }
+
+    fn set_latin(&mut self, on: bool) {
+        if on && !self.raw_input.is_empty() {
+            self.commit.push_str(&self.raw_input);
+            self.clear_composition();
+        }
+        self.latin = on;
+        self.punct.reset_digit_separator();
+    }
+
+    fn shift_tap_switches(&mut self, sym: u32) -> bool {
+        sym != keysym::SHIFT_R
+    }
+
+    fn alternate(&mut self) -> bool {
+        self.traditional
+    }
+
+    fn set_alternate(&mut self, on: bool) {
+        self.traditional = on;
+    }
+
+    fn learn(&mut self, _code: &str, text: &str) {
+        if !self.dict.valid() || text.is_empty() {
+            return;
+        }
+        let simp = self.to_simplified(text);
+        if !is_all_han(&simp) {
+            return;
+        }
+        self.store.learn("", &simp, self.learning, Some(&self.dict));
+        self.invalidate();
+    }
+
+    fn to_traditional(&self, s: &str) -> String {
+        let mut out = self.dict.to_traditional(s);
+        if out == s {
+            if let Some(ref pf) = self.pinyin_fallback {
+                out = pf.to_traditional(s);
+            }
+        }
+        out
+    }
+
+    fn to_simplified(&self, s: &str) -> String {
+        let mut out = self.dict.to_simplified(s);
+        if out == s {
+            if let Some(ref pf) = self.pinyin_fallback {
+                out = pf.to_simplified(s);
+            }
+        }
+        out
+    }
+
+    fn char_readings(&self, cp: char) -> Vec<String> {
+        self.pinyin_fallback
+            .as_ref()
+            .map(|pf| pf.char_readings(cp))
+            .unwrap_or_default()
+    }
+
+    fn set_field(&mut self, field: Field) {
+        self.field = field;
+        self.plain = matches!(field, Field::Password | Field::Plain);
+        if field == Field::Password {
+            self.clear();
+        } else if self.plain {
+            self.clear_composition();
+        }
+        if let Some(ref mut pf) = self.pinyin_fallback {
+            pf.set_field(field);
+        }
+    }
+
+    fn reset_digit_separator(&mut self) {
+        self.punct.reset_digit_separator();
+    }
+
+    fn set_context(&mut self, before: &str, _after: &str, _selection: bool) {
+        if before.as_bytes().last().is_none_or(|&b| !b.is_ascii_digit()) {
+            self.reset_digit_separator();
+        }
+        self.context_before = if self.field == Field::Password {
+            String::new()
+        } else {
+            self.to_simplified(before)
+        };
+        self.trim_context();
+        self.invalidate();
+    }
+
+    fn set_recent_context(&mut self, recent: Option<Arc<RecentContext>>, scope: &str) {
+        let same_rc = match (&self.recent, &recent) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same_rc && self.recent_scope == scope {
+            return;
+        }
+        self.recent = recent.clone();
+        self.recent_scope = scope.to_owned();
+        if let Some(ref mut pf) = self.pinyin_fallback {
+            pf.set_recent_context(recent, scope);
+        }
+        self.invalidate();
+    }
+
+    fn move_cursor(&mut self, chars: i32) {
+        if self.raw_input.is_empty() {
+            return;
+        }
+        self.cursor_pos = usize::try_from(chars)
+            .unwrap_or(0)
+            .min(self.raw_input.len());
+    }
+
+    fn apply_settings(&mut self, s: &Settings, learning: bool) {
+        if let Some(t) = s.traditional {
+            self.traditional = t;
+        }
+        if let Some(fwp) = s.full_width_punctuation {
+            self.full_width_punct = fwp;
+        }
+        self.learning = learning;
+        self.page_size = s.page_size.clamp(1, 128);
+        if let Some(ref mut pf) = self.pinyin_fallback {
+            let mut py_settings = s.clone();
+            py_settings.traditional = Some(false);
+            pf.apply_settings(&py_settings, learning);
+            pf.set_alternate(false);
+        }
+        self.invalidate();
+    }
+
+    fn forget(&mut self) {
+        self.context_before.clear();
+        self.store.forget();
+        if let Some(ref mut pf) = self.pinyin_fallback {
+            pf.forget();
+        }
+        self.invalidate();
+    }
+
+    fn forget_error(&self) -> String {
+        if !self.store.forget_error().is_empty() {
+            return self.store.forget_error().to_owned();
+        }
+        self.pinyin_fallback
+            .as_ref()
+            .map(|pf| pf.forget_error())
+            .unwrap_or_default()
+    }
+
+    fn reload(&mut self) {
+        self.clear();
+        self.store.reload(Some(&self.dict));
+        if let Some(ref mut pf) = self.pinyin_fallback {
+            pf.reload();
+        }
+    }
+
+    fn deploy(&mut self) {
+        self.reload();
+    }
+
+    fn save(&mut self) {
+        self.store.save();
+        if let Some(ref mut pf) = self.pinyin_fallback {
+            pf.save();
+        }
+    }
+
+    fn available(&mut self) -> bool {
+        self.dict.valid()
+    }
+}
+
+/// Constructs a boxed [`WubiEngine`] ready for use as a [`sebtype_core::Engine`].
+pub fn make_wubi(paths: WubiPaths) -> Box<dyn Engine> {
+    Box::new(WubiEngine::new(paths))
+}

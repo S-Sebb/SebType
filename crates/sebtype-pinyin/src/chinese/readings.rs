@@ -1,0 +1,563 @@
+//! Character reading lookup, adjacent-swap canonicalization, fuzzy-variant expansion,
+//! and phonetic edit-distance matching for Chinese LM candidate verification.
+
+use std::collections::{BTreeSet, HashMap};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Write};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use sebtype_core::{fuzzy, Engine};
+
+use super::types::{MatchResult, Variant, TYPOS};
+
+const CANONICAL_SYLLABLES: &str =
+    "a ai an ang ao ba bai ban bang bao bei ben beng bi bian biao bie bin bing bo bu ca cai can cang cao ce cen \
+     ceng cha chai chan chang chao che chen cheng chi chong chou chu chua chuai chuan chuang chui chun chuo ci \
+     cong cou cu cuan cui cun cuo da dai dan dang dao de dei den deng di dia dian diao die ding diu dong dou du \
+     duan dui dun duo e ei en eng er fa fan fang fei fen feng fiao fo fou fu ga gai gan gang gao ge gei gen geng \
+     gong gou gu gua guai guan guang gui gun guo ha hai han hang hao he hei hen heng hm hng hong hou hu hua huai \
+     huan huang hui hun huo ji jia jian jiang jiao jie jin jing jiong jiu ju juan jue jun ka kai kan kang kao ke \
+     kei ken keng kong kou ku kua kuai kuan kuang kui kun kuo la lai lan lang lao le lei leng li lia lian liang \
+     liao lie lin ling liu lo long lou lu luan lue lun luo lv lve ma mai man mang mao me mei men meng mi mian \
+     miao mie min ming miu mo mou mu na nai nan nang nao ne nei nen neng ng ni nian niang niao nie nin ning niu \
+     nong nou nu nuan nue nun nuo nv nve o ou pa pai pan pang pao pei pen peng pi pian piao pie pin ping po pou \
+     pu qi qia qian qiang qiao qie qin qing qiong qiu qu quan que qun ran rang rao re ren reng ri rong rou ru \
+     rua ruan rui run ruo sa sai san sang sao se sen seng sha shai shan shang shao she shei shen sheng shi shou \
+     shu shua shuai shuan shuang shui shun shuo si song sou su suan sui sun suo ta tai tan tang tao te tei teng \
+     ti tian tiao tie ting tong tou tu tuan tui tun tuo wa wai wan wang wei wen weng wo wu xi xia xian xiang xiao \
+     xie xin xing xiong xiu xu xuan xue xun ya yan yang yao ye yi yin ying yo yong you yu yuan yue yun za zai zan \
+     zang zao ze zei zen zeng zha zhai zhan zhang zhao zhe zhei zhen zheng zhi zhong zhou zhu zhua zhuai zhuan \
+     zhuang zhui zhun zhuo zi zong zou zu zuan zui zun zuo";
+
+fn near_key(a: u8, b: u8) -> bool {
+    static NEAR: OnceLock<[[bool; 26]; 26]> = OnceLock::new();
+    let table = NEAR.get_or_init(|| {
+        const ROWS: [&[u8]; 3] = [b"qwertyuiop", b"asdfghjkl", b"zxcvbnm"];
+        const INDENT: [f32; 3] = [0.0, 0.5, 1.5];
+        let mut at = [(0.0f32, 0.0f32); 26];
+        for (r, row) in ROWS.iter().enumerate() {
+            for (i, &c) in row.iter().enumerate() {
+                at[(c - b'a') as usize] = (INDENT[r] + i as f32, (r as f32) * 160.0 / 108.0);
+            }
+        }
+        let mut out = [[false; 26]; 26];
+        for i in 0..26 {
+            for j in 0..26 {
+                out[i][j] = (at[i].0 - at[j].0).hypot(at[i].1 - at[j].1) < 1.8;
+            }
+        }
+        out
+    });
+    if a.is_ascii_lowercase() && b.is_ascii_lowercase() {
+        table[(a - b'a') as usize][(b - b'a') as usize]
+    } else {
+        a == b
+    }
+}
+
+pub(super) struct Readings {
+    of: HashMap<char, Vec<String>>,
+    pub syllables: BTreeSet<String>,
+    engine: Option<Arc<Mutex<Box<dyn Engine>>>>,
+    cache: HashMap<char, Vec<String>>,
+}
+
+impl Readings {
+    pub(super) fn new(path: &str, fallback: Arc<Mutex<Box<dyn Engine>>>) -> Self {
+        let mut of: HashMap<char, Vec<String>> = HashMap::new();
+        let mut syllables: BTreeSet<String> = BTreeSet::new();
+        if path.is_empty() {
+            syllables.extend(CANONICAL_SYLLABLES.split(' ').map(str::to_owned));
+            return Self {
+                of,
+                syllables,
+                engine: Some(fallback),
+                cache: HashMap::new(),
+            };
+        }
+        match File::open(path) {
+            Ok(f) => {
+                for line in BufReader::new(f).lines().map_while(Result::ok) {
+                    let Some((ch_str, r)) = line.split_once('\t') else {
+                        continue;
+                    };
+                    let mut chars = ch_str.chars();
+                    let (Some(cp), None) = (chars.next(), chars.next()) else {
+                        continue;
+                    };
+                    let r = r.trim_end_matches('\r').to_owned();
+                    of.entry(cp).or_default().push(r.clone());
+                    syllables.insert(r);
+                }
+            }
+            Err(_) => {
+                let _ = writeln!(io::stderr(), "sebtype: can't read {path}");
+            }
+        }
+        Self {
+            of,
+            syllables,
+            engine: None,
+            cache: HashMap::new(),
+        }
+    }
+
+    fn lookup(&mut self, cp: char) -> Option<&[String]> {
+        let Some(ref engine) = self.engine else {
+            return self.of.get(&cp).map(Vec::as_slice);
+        };
+        if !self.cache.contains_key(&cp) {
+            let readings = engine
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .char_readings(cp);
+            self.cache.insert(cp, readings);
+        }
+        self.cache
+            .get(&cp)
+            .filter(|v| !v.is_empty())
+            .map(Vec::as_slice)
+    }
+
+    pub(super) fn is_syllable_prefix(&self, tok: &str) -> bool {
+        self.syllables
+            .range(tok.to_owned()..)
+            .next()
+            .is_some_and(|s| s.starts_with(tok))
+    }
+
+    pub(super) fn canonicalize_swaps(
+        &self,
+        syl: &[String],
+        raw_letter_count: usize,
+    ) -> Vec<String> {
+        if syl.is_empty() || syl.iter().map(String::len).sum::<usize>() != raw_letter_count {
+            return Vec::new();
+        }
+        let can_split = |tok: &str| -> bool {
+            (1..tok.len())
+                .any(|k| self.syllables.contains(&tok[..k]) && self.syllables.contains(&tok[k..]))
+        };
+        let has_near_sub_or_extra = |tok: &str| -> bool {
+            let tb = tok.as_bytes();
+            let mut sb = tb.to_vec();
+            for i in 0..tb.len() {
+                let orig = tb[i];
+                for c in b'a'..=b'z' {
+                    if c == orig || !near_key(c, orig) {
+                        continue;
+                    }
+                    sb[i] = c;
+                    if std::str::from_utf8(&sb).is_ok_and(|s| self.syllables.contains(s)) {
+                        return true;
+                    }
+                }
+                sb[i] = orig;
+            }
+            for i in 0..tb.len() {
+                let near_adj = (i > 0 && near_key(tb[i - 1], tb[i]))
+                    || (i + 1 < tb.len() && near_key(tb[i + 1], tb[i]));
+                if !near_adj {
+                    continue;
+                }
+                let mut del = String::with_capacity(tok.len() - 1);
+                del.push_str(&tok[..i]);
+                del.push_str(&tok[i + 1..]);
+                if self.syllables.contains(&del) {
+                    return true;
+                }
+            }
+            false
+        };
+        let has_cross_boundary_swap = |a: &str, b: &str| -> bool {
+            let ab = format!("{a}{b}");
+            let ab_b = ab.as_bytes();
+            for i in 0..ab_b.len().saturating_sub(1) {
+                if ab_b[i] == ab_b[i + 1] {
+                    continue;
+                }
+                let mut sb = ab_b.to_vec();
+                sb.swap(i, i + 1);
+                if let Ok(s) = std::str::from_utf8(&sb) {
+                    if (1..s.len())
+                        .filter(|&k| k != a.len())
+                        .any(|k| self.syllables.contains(&s[..k]) && self.syllables.contains(&s[k..]))
+                    {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
+
+        let mut out = syl.to_vec();
+        let mut any_swap = false;
+        for (idx, tok) in syl.iter().enumerate() {
+            if self.syllables.contains(tok) {
+                continue;
+            }
+            if tok.len() < 4
+                || self.is_syllable_prefix(tok)
+                || can_split(tok)
+                || has_near_sub_or_extra(tok)
+            {
+                return Vec::new();
+            }
+            if idx > 0 && has_cross_boundary_swap(&syl[idx - 1], tok) {
+                return Vec::new();
+            }
+            if idx + 1 < syl.len() && has_cross_boundary_swap(tok, &syl[idx + 1]) {
+                return Vec::new();
+            }
+            let tb = tok.as_bytes();
+            let mut found: Option<String> = None;
+            for i in 0..tb.len().saturating_sub(1) {
+                if tb[i] == tb[i + 1] {
+                    continue;
+                }
+                let mut sb = tb.to_vec();
+                sb.swap(i, i + 1);
+                if let Ok(s) = std::str::from_utf8(&sb) {
+                    if self.syllables.contains(s) {
+                        if found.as_deref().is_some_and(|prev| prev != s) {
+                            return Vec::new();
+                        }
+                        found = Some(s.to_owned());
+                    }
+                }
+            }
+            let Some(resolved) = found else {
+                return Vec::new();
+            };
+            out[idx] = resolved;
+            any_swap = true;
+        }
+        if any_swap {
+            out
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub(super) fn spell(&mut self, text: &str, syl: &[String], fuzzy_mask: u16) -> bool {
+        let cps: Vec<char> = text.chars().collect();
+        if cps.len() != syl.len() {
+            return false;
+        }
+        for (i, &cp) in cps.iter().enumerate() {
+            let Some(rd) = self.lookup(cp).map(<[String]>::to_vec) else {
+                return false;
+            };
+            let whole = self.syllables.contains(&syl[i]);
+            let exact = rd
+                .iter()
+                .any(|r| if whole { r == &syl[i] } else { r.starts_with(&syl[i]) });
+            if exact {
+                continue;
+            }
+            if !whole || fuzzy_mask == 0 {
+                return false;
+            }
+            let fuzzy_hit = Self::variants(&rd, fuzzy_mask)
+                .iter()
+                .any(|v| v.disabled_fuzzy == 0 && v.text == syl[i]);
+            if !fuzzy_hit {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(super) fn match_text(
+        &mut self,
+        text: &str,
+        typed: &str,
+        fuzzy_mask: u16,
+        block_trailing_ng: bool,
+    ) -> MatchResult {
+        let tb = typed.as_bytes();
+        let n = tb.len();
+        const EDIT_SHIFT: u32 = 40;
+        const CUT_SHIFT: u32 = 32;
+        const DIS_SHIFT: u32 = 24;
+        const DIS_DBL_SHIFT: u32 = 16;
+        const DBL_SHIFT: u32 = 8;
+        const INF: u64 = 1u64 << 56;
+
+        let slip = |aimed: u8, j: usize| -> u64 {
+            if near_key(aimed, tb[j - 1]) { 1 } else { 2 }
+        };
+        let extra = |j: usize| -> u64 {
+            let left = if j >= 2 { slip(tb[j - 2], j) } else { 2 };
+            let right = if j < n { slip(tb[j], j) } else { 2 };
+            left.min(right)
+        };
+
+        #[derive(Clone)]
+        struct Row {
+            in_row: Vec<u64>,
+            off_row: Vec<u64>,
+        }
+        let blank = || Row {
+            in_row: vec![INF; n + 1],
+            off_row: vec![INF; n + 1],
+        };
+        let least = |r: &Row, j: usize| r.in_row[j].min(r.off_row[j]);
+        let add_cost = |v: u64, delta: u64| if v >= INF { INF } else { v + delta };
+        let off = |r: &Row, j: usize, c: u64| {
+            add_cost(r.in_row[j], c << EDIT_SHIFT).min(add_cost(r.off_row[j], 2u64 << EDIT_SHIFT))
+        };
+        let excess = |r: &mut Row| {
+            for j in 1..=n {
+                let cand = off(r, j - 1, extra(j));
+                r.off_row[j] = r.off_row[j].min(cand);
+            }
+        };
+
+        let mut at = blank();
+        at.in_row[0] = 0;
+        excess(&mut at);
+
+        for c in text.chars() {
+            let mut next = blank();
+            let rd_opt = self.lookup(c).map(<[String]>::to_vec);
+            match rd_opt {
+                None => {
+                    for j in 0..n {
+                        for k in (j + 1)..=n.min(j + 6) {
+                            next.in_row[k] = next.in_row[k].min(least(&at, j));
+                        }
+                    }
+                    excess(&mut next);
+                }
+                Some(rd) => {
+                    for v in Self::variants(&rd, fuzzy_mask) {
+                        let fuzzy_delta = ((v.disabled_fuzzy as u64) << DIS_SHIFT)
+                            + ((v.disabled_double_fuzzy as u64) << DIS_DBL_SHIFT)
+                            + ((v.double_fuzzy as u64) << DBL_SHIFT)
+                            + (v.enabled_fuzzy as u64);
+                        let mut skip = at.clone();
+                        if fuzzy_delta > 0 {
+                            for j in 0..=n {
+                                skip.in_row[j] = add_cost(skip.in_row[j], fuzzy_delta);
+                                skip.off_row[j] = add_cost(skip.off_row[j], fuzzy_delta);
+                            }
+                        }
+                        let mut have = blank();
+                        let mut all_rows = vec![skip.clone()];
+                        let rb = v.text.as_bytes();
+                        for m in 0..rb.len() {
+                            let mut next_skip = blank();
+                            let mut next_have = blank();
+                            let mut all = blank();
+                            for j in 0..=n {
+                                next_skip.off_row[j] = off(&skip, j, 1);
+                                next_have.off_row[j] = off(&have, j, 1);
+                                if j > 0 && rb[m] == tb[j - 1] {
+                                    let prev = least(&skip, j - 1).min(least(&have, j - 1));
+                                    next_have.in_row[j] = next_have.in_row[j].min(prev);
+                                }
+                                if j > 0 && rb[m] != tb[j - 1] {
+                                    let sc = slip(rb[m], j);
+                                    let prev = off(&skip, j - 1, sc).min(off(&have, j - 1, sc));
+                                    next_have.off_row[j] = next_have.off_row[j].min(prev);
+                                }
+                                if m > 0 && j >= 2 && rb[m] == tb[j - 2] && rb[m - 1] == tb[j - 1] {
+                                    let swap_v = add_cost(
+                                        least(&all_rows[m - 1], j - 2),
+                                        1u64 << EDIT_SHIFT,
+                                    );
+                                    next_have.in_row[j] = next_have.in_row[j].min(swap_v);
+                                }
+                            }
+                            excess(&mut next_have);
+                            for j in 0..=n {
+                                all.in_row[j] = next_skip.in_row[j].min(next_have.in_row[j]);
+                                all.off_row[j] = next_skip.off_row[j].min(next_have.off_row[j]);
+                            }
+                            skip = next_skip;
+                            have = next_have;
+                            all_rows.push(all);
+                        }
+                        for j in 0..=n {
+                            next.in_row[j] = next.in_row[j].min(have.in_row[j]);
+                            next.off_row[j] = next.off_row[j].min(have.off_row[j]);
+                        }
+                    }
+
+                    let cut_delta = if block_trailing_ng { 1u64 << CUT_SHIFT } else { 0 };
+                    for r in &rd {
+                        let rb = r.as_bytes();
+                        for len in 1..rb.len() {
+                            let is_ng_fuzzy_cut =
+                                len + 1 == rb.len() && r.ends_with("ng") && !r.ends_with("ong");
+                            for j in len..=n {
+                                if is_ng_fuzzy_cut && (j < n || block_trailing_ng) {
+                                    continue;
+                                }
+                                if &tb[j - len..j] == &rb[..len] {
+                                    let v = add_cost(least(&at, j - len), cut_delta);
+                                    next.in_row[j] = next.in_row[j].min(v);
+                                }
+                            }
+                        }
+                    }
+                    excess(&mut next);
+                }
+            }
+            at = next;
+            let min_in = at.in_row.iter().copied().min().unwrap_or(INF) >> EDIT_SHIFT;
+            let min_off = at.off_row.iter().copied().min().unwrap_or(INF) >> EDIT_SHIFT;
+            if min_in > TYPOS as u64 && min_off > TYPOS as u64 {
+                return MatchResult {
+                    edits: TYPOS + 1,
+                    ..Default::default()
+                };
+            }
+        }
+        let best = least(&at, n);
+        let e = best >> EDIT_SHIFT;
+        if e > TYPOS as u64 {
+            return MatchResult {
+                edits: TYPOS + 1,
+                ..Default::default()
+            };
+        }
+        MatchResult {
+            edits: e as i32,
+            cut_short: ((best >> CUT_SHIFT) & 0xff) as i32,
+            enabled_fuzzy: (best & 0xff) as i32,
+            double_fuzzy: ((best >> DBL_SHIFT) & 0xff) as i32,
+            disabled_fuzzy: ((best >> DIS_SHIFT) & 0xff) as i32,
+            disabled_double_fuzzy: ((best >> DIS_DBL_SHIFT) & 0xff) as i32,
+        }
+    }
+
+    pub(super) fn edits(&mut self, text: &str, typed: &str, fuzzy_mask: u16) -> i32 {
+        self.match_text(text, typed, fuzzy_mask, false).edits
+    }
+
+    fn variants(readings: &[String], fuzzy_mask: u16) -> Vec<Variant> {
+        let mut out: Vec<Variant> = Vec::new();
+        let mut add = |s: String, en: i32, dbl: i32, dis: i32, dis_dbl: i32| {
+            if s.is_empty() {
+                return;
+            }
+            if let Some(v) = out.iter_mut().find(|v| v.text == s) {
+                if (dis, dis_dbl, dbl, en)
+                    < (
+                        v.disabled_fuzzy,
+                        v.disabled_double_fuzzy,
+                        v.double_fuzzy,
+                        v.enabled_fuzzy,
+                    )
+                {
+                    v.enabled_fuzzy = en;
+                    v.double_fuzzy = dbl;
+                    v.disabled_fuzzy = dis;
+                    v.disabled_double_fuzzy = dis_dbl;
+                }
+                return;
+            }
+            out.push(Variant {
+                text: s,
+                enabled_fuzzy: en,
+                double_fuzzy: dbl,
+                disabled_fuzzy: dis,
+                disabled_double_fuzzy: dis_dbl,
+            });
+        };
+
+        const INITIAL_RULES: [(u16, &str, &str, bool); 7] = [
+            (fuzzy::Z_ZH, "z", "zh", true),
+            (fuzzy::C_CH, "c", "ch", true),
+            (fuzzy::S_SH, "s", "sh", true),
+            (fuzzy::L_N, "l", "n", false),
+            (fuzzy::F_H, "f", "h", false),
+            (fuzzy::R_L, "r", "l", false),
+            (fuzzy::K_G, "k", "g", false),
+        ];
+
+        for r in readings {
+            let mut init_vars = vec![Variant {
+                text: r.clone(),
+                enabled_fuzzy: 0,
+                double_fuzzy: 0,
+                disabled_fuzzy: 0,
+                disabled_double_fuzzy: 0,
+            }];
+            let mut try_swap_prefix = |from: &str, to: &str, enabled: bool, allow_disabled: bool| {
+                if !enabled && !allow_disabled {
+                    return;
+                }
+                if let Some(rest) = r.strip_prefix(from) {
+                    if from.len() == 1
+                        && matches!(from.as_bytes()[0], b'z' | b'c' | b's')
+                        && r.as_bytes().get(1) == Some(&b'h')
+                    {
+                        return;
+                    }
+                    init_vars.push(Variant {
+                        text: format!("{to}{rest}"),
+                        enabled_fuzzy: i32::from(enabled),
+                        double_fuzzy: 0,
+                        disabled_fuzzy: i32::from(!enabled),
+                        disabled_double_fuzzy: 0,
+                    });
+                }
+            };
+            for &(flag, a, b, allow_disabled) in &INITIAL_RULES {
+                let enabled = (fuzzy_mask & flag) != 0;
+                try_swap_prefix(a, b, enabled, allow_disabled);
+                try_swap_prefix(b, a, enabled, allow_disabled);
+            }
+
+            for iv in &init_vars {
+                add(
+                    iv.text.clone(),
+                    iv.enabled_fuzzy,
+                    iv.double_fuzzy,
+                    iv.disabled_fuzzy,
+                    iv.disabled_double_fuzzy,
+                );
+                let mut try_final = |from: &str, to: &str, enabled: bool| {
+                    if let Some(stem) = iv.text.strip_suffix(from) {
+                        let any_disabled = iv.disabled_fuzzy > 0 || !enabled;
+                        let swapped_init = iv.enabled_fuzzy > 0 || iv.disabled_fuzzy > 0;
+                        add(
+                            format!("{stem}{to}"),
+                            i32::from(!any_disabled),
+                            i32::from(!any_disabled && swapped_init),
+                            i32::from(any_disabled),
+                            i32::from(any_disabled && swapped_init),
+                        );
+                    }
+                };
+                let is_ian = iv.text.ends_with("ian") || iv.text.ends_with("iang");
+                let is_uan = iv.text.ends_with("uan") || iv.text.ends_with("uang");
+                if !is_ian && !is_uan {
+                    let en = (fuzzy_mask & fuzzy::AN_ANG) != 0;
+                    try_final("an", "ang", en);
+                    try_final("ang", "an", en);
+                }
+                let en_eng = (fuzzy_mask & fuzzy::EN_ENG) != 0;
+                try_final("en", "eng", en_eng);
+                try_final("eng", "en", en_eng);
+                let in_ing = (fuzzy_mask & fuzzy::IN_ING) != 0;
+                try_final("in", "ing", in_ing);
+                try_final("ing", "in", in_ing);
+                if is_ian {
+                    let en = (fuzzy_mask & fuzzy::IAN_IANG) != 0;
+                    try_final("ian", "iang", en);
+                    try_final("iang", "ian", en);
+                }
+                if is_uan {
+                    let en = (fuzzy_mask & fuzzy::UAN_UANG) != 0;
+                    try_final("uan", "uang", en);
+                    try_final("uang", "uan", en);
+                }
+            }
+        }
+        out
+    }
+}

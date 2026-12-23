@@ -1,0 +1,359 @@
+//! Background LM worker thread loop and rank-dump completion for [`super::Chinese`].
+
+use std::collections::HashMap;
+use std::io::{self, Write};
+use std::sync::atomic::Ordering as AtomicOrdering;
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use sebtype_core::trace::TraceSection;
+use sebtype_core::{Candidate, Engine};
+use sebtype_lm::zh_lm::ZhLm;
+
+use super::readings::Readings;
+use super::rerank::rank_job;
+use super::types::{
+    whole_input, ChineseRankDump, DumpFixCandidate, Item, Job, Shared, WorkerConfig,
+    NEXT_WORDS_COUNT, TYPOS,
+};
+
+pub(super) fn make_own<F: Fn(&str) -> String>(text: &str, traditional: bool, s2t: &F) -> Item {
+    Item {
+        candidate: Candidate::new(if traditional {
+            s2t(text)
+        } else {
+            text.to_owned()
+        }),
+        rime: None,
+        simplified: text.to_owned(),
+        misread: false,
+        after_page1: false,
+        deferred: false,
+        page_end: false,
+        code: String::new(),
+    }
+}
+
+pub(super) fn worker_loop(
+    rime: Arc<Mutex<Box<dyn Engine>>>,
+    shared: Arc<Shared>,
+    cfg: WorkerConfig,
+    ready: Option<Box<dyn Fn() + Send>>,
+) {
+    #[cfg(target_os = "android")]
+    {
+        extern "C" {
+            fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+        }
+        const PRIO_PROCESS: i32 = 0;
+        // SAFETY: `setpriority(PRIO_PROCESS, 0, 5)` raises only the current worker thread's
+        // nice value (lowering its scheduling priority) on Android so background LM inference
+        // does not starve UI input threads.
+        unsafe {
+            let _ = setpriority(PRIO_PROCESS, 0, 5);
+        }
+    }
+
+    let s2t = |s: &str| -> String {
+        if s.is_empty() {
+            return String::new();
+        }
+        rime.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .to_traditional(s)
+    };
+    let t2s = |s: &str| -> String {
+        if s.is_empty() {
+            return String::new();
+        }
+        rime.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .to_simplified(s)
+    };
+    let mut readings = Readings::new(&cfg.readings, Arc::clone(&rime));
+
+    let mut model: Option<ZhLm> = None;
+    {
+        let _trace = TraceSection::new(c"SebType zh load");
+        if !cfg.model.is_empty() {
+            match ZhLm::open(
+                &cfg.model,
+                cfg.threads,
+                cfg.polling,
+                cfg.model_offset,
+                cfg.model_length,
+            ) {
+                Ok(mut m) => {
+                    if cfg.next_words {
+                        m.set_context_budget(128, 224);
+                    } else {
+                        m.set_context_budget(192, 320);
+                    }
+                    model = Some(m);
+                }
+                Err(e) => {
+                    let _ = writeln!(io::stderr(), "sebtype: {e}");
+                }
+            }
+        }
+    }
+
+    let mut st = shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
+    st.loading = false;
+    st.model = model.is_some();
+    shared.done.notify_all();
+    let Some(mut model) = model else {
+        let held = st.asked_rev == shared.rev_now.load(AtomicOrdering::SeqCst);
+        drop(st);
+        if held {
+            if let Some(ref cb) = ready {
+                cb();
+            }
+        }
+        return;
+    };
+
+    let stale_shared = Arc::clone(&shared);
+    model.set_stale_check(move || {
+        stale_shared.rev_now.load(AtomicOrdering::Relaxed)
+            != stale_shared.working.load(AtomicOrdering::Relaxed)
+    });
+
+    loop {
+        while !st.stop && st.wanted.is_none() && !st.trim_wanted {
+            st = shared.wake.wait(st).unwrap_or_else(|e| e.into_inner());
+        }
+        if st.stop {
+            return;
+        }
+        if st.wanted.is_none() && st.trim_wanted {
+            st.trim_wanted = false;
+            drop(st);
+            model.trim();
+            st = shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
+            continue;
+        }
+        st.trim_wanted = false;
+        let job = st.wanted.take().unwrap();
+        shared.working.store(job.rev, AtomicOrdering::SeqCst);
+        drop(st);
+
+        let context = if job.traditional {
+            t2s(&job.context)
+        } else {
+            job.context.clone()
+        };
+        let mut dump = (job.dump && !job.input.is_empty()).then(ChineseRankDump::default);
+        let mut plain_cache: HashMap<String, f32> = HashMap::new();
+        let raw_letters: String = job.input.chars().filter(|&c| c != '\'').collect();
+        let canon_syls = if job.nine_key {
+            Vec::new()
+        } else {
+            readings.canonicalize_swaps(&job.syllables, raw_letters.len())
+        };
+        let model_letters = if !canon_syls.is_empty() {
+            canon_syls.concat()
+        } else {
+            raw_letters.clone()
+        };
+
+        let has_dump = dump.is_some();
+        let mut items: Vec<Item> = if job.input.is_empty() {
+            let _trace = TraceSection::new(c"SebType zh next");
+            match model.next_words(&context, NEXT_WORDS_COUNT) {
+                Ok(words) => words
+                    .into_iter()
+                    .map(|w| make_own(&w.text, job.traditional, &s2t))
+                    .collect(),
+                Err(e) => {
+                    let _ = writeln!(io::stderr(), "sebtype: {e}");
+                    Vec::new()
+                }
+            }
+        } else {
+            let _trace = TraceSection::new(c"SebType zh rank");
+            match rank_job(
+                &mut model,
+                &mut readings,
+                &shared,
+                &cfg,
+                &job,
+                &context,
+                &raw_letters,
+                &model_letters,
+                &canon_syls,
+                &t2s,
+                &s2t,
+                dump.as_mut(),
+                has_dump.then_some(&mut plain_cache),
+            ) {
+                Ok(ranked) => ranked,
+                Err(e) => {
+                    let _ = writeln!(io::stderr(), "sebtype: {e}");
+                    dump = None;
+                    Vec::new()
+                }
+            }
+        };
+
+        if let Some(ref mut d) = dump {
+            if job.rev == shared.rev_now.load(AtomicOrdering::SeqCst) {
+                if let Err(e) = finish_dump(
+                    &mut model,
+                    &mut readings,
+                    &cfg,
+                    &job,
+                    &context,
+                    &raw_letters,
+                    &model_letters,
+                    &s2t,
+                    d,
+                    &mut plain_cache,
+                ) {
+                    let _ = writeln!(io::stderr(), "sebtype: dump: {e}");
+                } else if job.rev == shared.rev_now.load(AtomicOrdering::SeqCst) {
+                    if let Some(ref cb) = cfg.on_dump {
+                        cb(d);
+                    }
+                }
+            }
+        }
+
+        if !cfg.rank_delay.is_zero() {
+            thread::sleep(cfg.rank_delay);
+        }
+
+        st = shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
+        if job.rev != shared.rev_now.load(AtomicOrdering::SeqCst) {
+            continue;
+        }
+        let learn_syls = if canon_syls.is_empty() {
+            &job.syllables
+        } else {
+            &canon_syls
+        };
+        if !learn_syls.is_empty() && learn_syls.iter().all(|s| readings.syllables.contains(s)) {
+            let code = learn_syls.join(" ");
+            for it in &mut items {
+                if it.rime.is_none()
+                    && whole_input(&it.simplified, learn_syls.len())
+                    && (canon_syls.is_empty()
+                        || readings.spell(&it.simplified, &canon_syls, job.fuzzy_mask))
+                {
+                    it.code = code.clone();
+                }
+            }
+        }
+        st.result = items;
+        st.result_rev = job.rev;
+        if job.rev == st.asked_rev {
+            st.wait_from = None;
+        }
+        shared.results.fetch_add(1, AtomicOrdering::SeqCst);
+        shared.done.notify_all();
+        drop(st);
+        if let Some(ref cb) = ready {
+            cb();
+        }
+        st = shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_dump<F: Fn(&str) -> String>(
+    model: &mut ZhLm,
+    readings: &mut Readings,
+    cfg: &WorkerConfig,
+    job: &Job,
+    context: &str,
+    raw_letters: &str,
+    model_letters: &str,
+    s2t: &F,
+    dump: &mut ChineseRankDump,
+    plain_cache: &mut HashMap<String, f32>,
+) -> Result<(), String> {
+    if cfg.dump_score_count > job.score_count {
+        let extra_idx: Vec<usize> = dump
+            .rime
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.whole && !r.scored && r.index < cfg.dump_score_count)
+            .map(|(i, _)| i)
+            .collect();
+        for chunk_idx in extra_idx.chunks(4) {
+            let chunk: Vec<String> = chunk_idx
+                .iter()
+                .map(|&i| dump.rime[i].simplified.clone())
+                .collect();
+            let scores = model.score(context, model_letters, &chunk)?;
+            for (k, &ri) in chunk_idx.iter().enumerate() {
+                dump.rime[ri].scored = true;
+                dump.rime[ri].cond = scores[k];
+            }
+        }
+    }
+    if !job.fix.is_empty() && dump.fix.is_none() {
+        let edits = readings.edits(&job.fix, raw_letters, job.fuzzy_mask);
+        let mut fx = DumpFixCandidate {
+            text: if job.traditional {
+                s2t(&job.fix)
+            } else {
+                job.fix.clone()
+            },
+            simplified: job.fix.clone(),
+            edits,
+            leaves_out: edits > TYPOS,
+            scored: false,
+            cond: 0.0,
+            plain: 0.0,
+        };
+        if edits <= TYPOS {
+            fx.cond = model.score(context, model_letters, std::slice::from_ref(&job.fix))?[0];
+            fx.plain = model.plain(context, std::slice::from_ref(&job.fix))?[0];
+            fx.scored = true;
+        }
+        dump.fix = Some(fx);
+    }
+
+    let mut need_plain: Vec<String> = Vec::new();
+    let mut add_need = |s: &str| {
+        if !plain_cache.contains_key(s) && !need_plain.iter().any(|x| x == s) {
+            need_plain.push(s.to_owned());
+        }
+    };
+    for r in dump.rime.iter().filter(|r| r.scored) {
+        add_need(&r.simplified);
+    }
+    for g in &dump.generated {
+        add_need(&g.simplified);
+    }
+    if let Some(ref fx) = dump.fix {
+        if fx.scored {
+            add_need(&fx.simplified);
+        }
+    }
+    for chunk in need_plain.chunks(3) {
+        let scores = model.plain(context, chunk)?;
+        for (k, s) in chunk.iter().enumerate() {
+            plain_cache.entry(s.clone()).or_insert(scores[k]);
+        }
+    }
+    for r in dump.rime.iter_mut().filter(|r| r.scored) {
+        if let Some(&p) = plain_cache.get(&r.simplified) {
+            r.plain = p;
+        }
+    }
+    for g in &mut dump.generated {
+        if let Some(&p) = plain_cache.get(&g.simplified) {
+            g.plain = p;
+        }
+    }
+    if let Some(ref mut fx) = dump.fix {
+        if fx.scored {
+            if let Some(&p) = plain_cache.get(&fx.simplified) {
+                fx.plain = p;
+            }
+        }
+    }
+    Ok(())
+}

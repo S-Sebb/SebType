@@ -1,5 +1,12 @@
-// SebType core: 中文 Pinyin engine & Chinese LM wrapper crate (`zh.dict`, `PinyinLattice`, `UserStore`,
-// `PinyinEngine`, `Chinese` / `with_chinese_model`). Zero external dependencies. Apache-2.0, SebType.
+//! SebType Chinese Pinyin input engine and neural language-model wrapper crate.
+//!
+//! Provides:
+//! - [`dict::PinyinDict`]: zero-copy memory-mapped `zh.dict` (`SBZH` v1) binary lexicon reader.
+//! - [`lattice::PinyinLattice`]: full-keyboard and 9-key (T9) syllable parser, fuzzy/typo matcher,
+//!   word lattice builder, and Viterbi + A* N-best decoder.
+//! - [`store::UserStore`]: crash-safe learning store, My words / user words, and CRDT sync merge.
+//! - [`engine::PinyinEngine`]: base interactive Pinyin [`sebtype_core::Engine`].
+//! - [`chinese::Chinese`]: asynchronous `ZhLm` reranking, typo recovery, and next-word wrapper.
 
 pub mod chinese;
 pub mod dict;
