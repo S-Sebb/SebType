@@ -4,13 +4,14 @@ use std::collections::HashMap;
 
 use super::nine_key::is_separable_vo;
 use super::types::{
-    desc_f32, expand_abbr_init, skip_quotes, strip_quotes, ArcKind, SylArc, WordArc, ABBR_PENALTY,
-    BRUSH_INSERT_EXTRA, CN_EN_ASCII_COST, CN_EN_HYBRID_COST, CONTEXT_BIGRAM_MAX_BONUS,
-    CONTEXT_BIGRAM_WEIGHT, CURATED_LATN_MIN_SCORE, LEARNED_BONUS, MAX_MULTI_POSTINGS,
-    MAX_SINGLE_POSTINGS, MAX_WORD_SYLS, MID_ABBR_SPLIT_EXTRA, MY_WORD_BONUS, PARTIAL_LAST_COST,
-    PASSTHROUGH_PENALTY, SUB_SPAN_LEARNED_BASE, SUB_SPAN_MY_WORD_BONUS, SUB_SPAN_USER_WORD_BONUS,
-    TOUCH_AMBIG_NEIGHBOR_D2, TOUCH_AMBIG_TYPED_D2, TOUCH_NEIGHBOR_MAX_D2, TOUCH_OPPOSITE_MAX_D2,
-    USER_WORD_BONUS,
+    desc_f32, expand_abbr_init, is_exempt_colloquial_single_reading, skip_quotes, strip_quotes,
+    ArcKind, SylArc, WordArc, ABBR_PENALTY, ARCHAIC_SINGLE_READING_EXTRA_MULT,
+    ARCHAIC_SINGLE_READING_THRESHOLD, BRUSH_INSERT_EXTRA, CN_EN_ASCII_COST, CN_EN_HYBRID_COST,
+    CONTEXT_BIGRAM_MAX_BONUS, CONTEXT_BIGRAM_WEIGHT, CURATED_LATN_MIN_SCORE, ERHUA_COST,
+    LEARNED_BONUS, MAX_MULTI_POSTINGS, MAX_SINGLE_POSTINGS, MAX_WORD_SYLS, MID_ABBR_SPLIT_EXTRA,
+    MY_WORD_BONUS, PARTIAL_LAST_COST, PASSTHROUGH_PENALTY, SUB_SPAN_LEARNED_BASE,
+    SUB_SPAN_MY_WORD_BONUS, SUB_SPAN_USER_WORD_BONUS, TOUCH_AMBIG_NEIGHBOR_D2,
+    TOUCH_AMBIG_TYPED_D2, TOUCH_NEIGHBOR_MAX_D2, TOUCH_OPPOSITE_MAX_D2, USER_WORD_BONUS,
 };
 use super::PinyinLattice;
 use crate::dict::{
@@ -95,6 +96,9 @@ impl PinyinLattice {
             return dag;
         }
 
+        let er_sid = dict.find_syllable("er");
+        let mut after_full_syl = vec![false; n + 1];
+
         for pos in 0..n {
             if bytes[pos] == b'\'' {
                 continue;
@@ -112,6 +116,9 @@ impl PinyinLattice {
                 let next_p = skip_quotes(bytes, pos + len) as u16;
                 let sid = dict.find_syllable(sub);
                 if sid != 0 {
+                    if len >= 2 && sid != er_sid && (next_p as usize) <= n {
+                        after_full_syl[next_p as usize] = true;
+                    }
                     dag[pos].push(SylArc {
                         start: pos as u16,
                         end,
@@ -146,6 +153,33 @@ impl PinyinLattice {
                         });
                     }
                 }
+            }
+
+            // 1b. Erhua (`儿化音`) trailing-`r` -> `er` arc immediately following a 2+-letter
+            //     exact syllable (e.g. `zhe+r` -> `这儿`, `na+r` -> `哪儿`/`那儿`, `wan+r` ->
+            //     `玩儿`, `hui+r` -> `会儿`, `shi+r` -> `事儿`, `bian+r` -> `边儿`, and mid-clause
+            //     `wanshangqunarwanr` -> `晚上去哪儿玩儿`), when `r` does not start an `r+vowel`
+            //     syllable.
+            if er_sid != 0
+                && after_full_syl[pos]
+                && bytes[pos] == b'r'
+                && (pos + 1 == n || !matches!(bytes[pos + 1], b'a' | b'e' | b'i' | b'o' | b'u'))
+            {
+                let end = (pos + 1) as u16;
+                let next_p = skip_quotes(bytes, pos + 1) as u16;
+                dag[pos].push(SylArc {
+                    start: pos as u16,
+                    end,
+                    next_pos: next_p,
+                    syl_id: er_sid,
+                    lo_syl: 1,
+                    hi_syl: 0,
+                    init_id: dict.syllable(er_sid).init_id,
+                    cost: ERHUA_COST,
+                    kind: ArcKind::Erhua,
+                    edits: 0,
+                    locked: false,
+                });
             }
 
             // 2. Partial-last-syllable arc.
@@ -690,6 +724,7 @@ impl PinyinLattice {
             edits: u8,
             cost: f32,
             exact_full: bool,
+            erhua_mask: u8,
             preedit: String,
             code: String,
         }
@@ -701,6 +736,7 @@ impl PinyinLattice {
             edits: 0,
             cost: 0.0,
             exact_full: true,
+            erhua_mask: 0,
             preedit: String::new(),
             code: String::new(),
         });
@@ -713,6 +749,9 @@ impl PinyinLattice {
                 if sa.kind == ArcKind::Initial {
                     continue;
                 }
+                if sa.kind == ArcKind::Erhua && (f.depth == 0 || corrections_only) {
+                    continue;
+                }
                 if sa.kind == ArcKind::Slip
                     && (!allow_slips || f.edits.saturating_add(sa.edits) > max_word_edits)
                 {
@@ -720,6 +759,11 @@ impl PinyinLattice {
                 }
                 let next_edits = f.edits.saturating_add(sa.edits);
                 let next_depth = f.depth + 1;
+                let next_erhua_mask = if sa.kind == ArcKind::Erhua {
+                    f.erhua_mask | (1u8 << f.depth)
+                } else {
+                    f.erhua_mask
+                };
 
                 if sa.kind == ArcKind::PartialLast {
                     if (corrections_only && f.edits > 0) || (sa.syl_id != 0 && next_depth == 1) {
@@ -730,6 +774,7 @@ impl PinyinLattice {
                         pen: f32,
                         word_id: u32,
                         syl_id: u16,
+                        text: String,
                     }
                     let mut hits: Vec<PartialHit> = Vec::new();
                     let cap = if next_depth == 1 { 4 } else { 3 };
@@ -738,14 +783,28 @@ impl PinyinLattice {
                             return;
                         }
                         let (pstart, pcount) = dict.postings_range(tgt);
-                        for i in 0..pcount.min(cap) {
+                        let mut taken = 0usize;
+                        for i in 0..pcount {
+                            if taken >= cap {
+                                break;
+                            }
                             let packed = dict.posting_at(pstart + i);
                             let wid = posting_word_id(packed);
+                            let text = dict.word_text(wid);
+                            if next_erhua_mask != 0
+                                && !text.chars().enumerate().all(|(ci, ch)| {
+                                    ci >= 8 || (next_erhua_mask & (1u8 << ci)) == 0 || ch == '儿'
+                                })
+                            {
+                                continue;
+                            }
+                            taken += 1;
                             hits.push(PartialHit {
                                 uni: dict.word_unigram(wid),
                                 pen: posting_reading_penalty(packed),
                                 word_id: wid,
                                 syl_id: sid,
+                                text,
                             });
                         }
                     });
@@ -777,7 +836,7 @@ impl PinyinLattice {
                             } else {
                                 0.0
                             };
-                        for hit in hits.iter().take(keep) {
+                        for hit in hits.into_iter().take(keep) {
                             let syl_txt = dict.syllable_text(hit.syl_id);
                             let code = if f.code.is_empty() {
                                 syl_txt.to_owned()
@@ -791,7 +850,7 @@ impl PinyinLattice {
                                     end: sa.end,
                                     next_pos: sa.next_pos,
                                     word_id: bigram_word_id(hit.word_id, next_depth, hit.pen),
-                                    text: dict.word_text(hit.word_id),
+                                    text: hit.text,
                                     preedit: pre.clone(),
                                     canonical_code: code,
                                     unigram: hit.uni,
@@ -835,8 +894,24 @@ impl PinyinLattice {
                 for i in 0..pcount.min(cap) {
                     let packed = dict.posting_at(pstart + i);
                     let wid = posting_word_id(packed);
+                    let text = dict.word_text(wid);
+                    if next_erhua_mask != 0
+                        && !text.chars().enumerate().all(|(ci, ch)| {
+                            ci >= 8 || (next_erhua_mask & (1u8 << ci)) == 0 || ch == '儿'
+                        })
+                    {
+                        continue;
+                    }
                     let uni = dict.word_unigram(wid);
                     let rpen = posting_reading_penalty(packed);
+                    let archaic_extra = if next_depth == 1
+                        && rpen >= ARCHAIC_SINGLE_READING_THRESHOLD
+                        && !is_exempt_colloquial_single_reading(&text, syl_txt)
+                    {
+                        rpen * ARCHAIC_SINGLE_READING_EXTRA_MULT
+                    } else {
+                        0.0
+                    };
                     add_word_arc(
                         lattice,
                         start_pos,
@@ -844,11 +919,11 @@ impl PinyinLattice {
                             end: sa.end,
                             next_pos: sa.next_pos,
                             word_id: bigram_word_id(wid, next_depth, rpen),
-                            text: dict.word_text(wid),
+                            text,
                             preedit: next_pre.clone(),
                             canonical_code: next_code.clone(),
                             unigram: uni,
-                            extra_cost: next_cost + rpen,
+                            extra_cost: next_cost + rpen + archaic_extra,
                             syl_count: next_depth,
                             edits: next_edits,
                             exact_full: next_exact,
@@ -865,6 +940,14 @@ impl PinyinLattice {
                         }
                         let packed = dict.posting_at(pstart + i);
                         let wid = posting_word_id(packed);
+                        let text = dict.word_text(wid);
+                        if next_erhua_mask != 0
+                            && !text.chars().enumerate().all(|(ci, ch)| {
+                                ci >= 8 || (next_erhua_mask & (1u8 << ci)) == 0 || ch == '儿'
+                            })
+                        {
+                            continue;
+                        }
                         let rpen = posting_reading_penalty(packed);
                         let Some(bg_wid) = bigram_word_id(wid, next_depth, rpen) else {
                             continue;
@@ -873,6 +956,14 @@ impl PinyinLattice {
                         if self.context_bigram_bonus(prev_word_id, Some(bg_wid), uni) <= 0.0 {
                             continue;
                         }
+                        let archaic_extra = if next_depth == 1
+                            && rpen >= ARCHAIC_SINGLE_READING_THRESHOLD
+                            && !is_exempt_colloquial_single_reading(&text, syl_txt)
+                        {
+                            rpen * ARCHAIC_SINGLE_READING_EXTRA_MULT
+                        } else {
+                            0.0
+                        };
                         add_word_arc(
                             lattice,
                             start_pos,
@@ -880,11 +971,11 @@ impl PinyinLattice {
                                 end: sa.end,
                                 next_pos: sa.next_pos,
                                 word_id: Some(bg_wid),
-                                text: dict.word_text(wid),
+                                text,
                                 preedit: next_pre.clone(),
                                 canonical_code: next_code.clone(),
                                 unigram: uni,
-                                extra_cost: next_cost + rpen,
+                                extra_cost: next_cost + rpen + archaic_extra,
                                 syl_count: next_depth,
                                 edits: next_edits,
                                 exact_full: next_exact,
@@ -907,6 +998,7 @@ impl PinyinLattice {
                         edits: next_edits,
                         cost: next_cost,
                         exact_full: next_exact,
+                        erhua_mask: next_erhua_mask,
                         preedit: next_pre,
                         code: next_code,
                     });
@@ -937,6 +1029,7 @@ impl PinyinLattice {
             cost: f32,
             min_syl_uni: f32,
             exact_full: bool,
+            erhua_mask: u32,
             preedit: String,
             code: String,
         }
@@ -948,6 +1041,7 @@ impl PinyinLattice {
             cost: 0.0,
             min_syl_uni: 0.0,
             exact_full: true,
+            erhua_mask: 0,
             preedit: String::new(),
             code: String::new(),
         }];
@@ -958,6 +1052,7 @@ impl PinyinLattice {
             for sa in &syl_dag[uf.pos] {
                 if sa.kind != ArcKind::Exact
                     && sa.kind != ArcKind::Fuzzy
+                    && !(sa.kind == ArcKind::Erhua && uf.depth >= 1)
                     && !(allow_slips
                         && sa.kind == ArcKind::Slip
                         && uf.edits.saturating_add(sa.edits) <= max_word_edits)
@@ -965,6 +1060,11 @@ impl PinyinLattice {
                     continue;
                 }
                 let next_edits = uf.edits.saturating_add(sa.edits);
+                let next_erhua_mask = if sa.kind == ArcKind::Erhua {
+                    uf.erhua_mask | (1u32 << uf.depth)
+                } else {
+                    uf.erhua_mask
+                };
                 let syl_txt = dict.syllable_text(sa.syl_id);
                 let next_code = if uf.code.is_empty() {
                     syl_txt.to_owned()
@@ -998,6 +1098,13 @@ impl PinyinLattice {
                 let next_exact = uf.exact_full && sa.kind == ArcKind::Exact;
                 let is_full_span = start_pos == start0 && sa.next_pos as usize == n;
                 for (mi, um) in store.lookup_exact(&next_code).iter().enumerate() {
+                    if next_erhua_mask != 0
+                        && !um.text.chars().enumerate().all(|(ci, ch)| {
+                            ci >= 32 || (next_erhua_mask & (1u32 << ci)) == 0 || ch == '儿'
+                        })
+                    {
+                        continue;
+                    }
                     let rank_tie = -(mi as f32) * 0.01;
                     let mut dict_wid = None;
                     let mut dict_uni = 0.0f32;
@@ -1072,6 +1179,7 @@ impl PinyinLattice {
                         cost: uf.cost + sa.cost,
                         min_syl_uni: next_min_syl_uni,
                         exact_full: next_exact,
+                        erhua_mask: next_erhua_mask,
                         preedit: next_pre,
                         code: next_code,
                     });

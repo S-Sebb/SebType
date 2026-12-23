@@ -210,7 +210,12 @@ impl PinyinLattice {
                     0
                 };
                 let (p_lo, p_hi) = dict.syllable_prefix_range(&pp.text);
+                // Preserve real initials (`iid != 0`) across 9+ digit inputs (`224348664` ->
+                // `b`/`c`), while restricting non-syllable partial stems (`jio` on `546`) strictly
+                // to mid-syllable incomplete typing (`avail_reaches_end && len == avail_len`) so
+                // `zhon`/`xion`/`zho`/`xio`/`din`/`tua`/`qion`/`qio` never leak.
                 let syl_reachable = p_lo <= p_hi
+                    && (iid != 0 || (avail_reaches_end && len == avail_len))
                     && (p_lo..=p_hi).any(|sid| {
                         if !self
                             .syl_trie_exists
@@ -224,7 +229,7 @@ impl PinyinLattice {
                             return false;
                         };
                         sd.len() > len
-                            && (avail.starts_with(sd.as_str())
+                            && ((iid != 0 && avail.starts_with(sd.as_str()))
                                 || (avail_reaches_end
                                     && avail.len() < sd.len()
                                     && sd.starts_with(avail)))

@@ -168,9 +168,11 @@ pub(super) fn worker_loop(
                     let mut out: Vec<Item> = Vec::with_capacity(NEXT_WORDS_COUNT);
                     for w in words {
                         let w_chars = w.text.chars().count();
+                        let item = make_own(&w.text, job.traditional, &s2t);
                         let dup_or_suffix = out.iter().any(|ex| {
                             let ex_chars = ex.simplified.chars().count();
                             ex.simplified == w.text
+                                || ex.candidate.text == item.candidate.text
                                 || (w_chars >= 2
                                     && ex.simplified.len() > w.text.len()
                                     && ex.simplified.ends_with(&w.text))
@@ -181,7 +183,7 @@ pub(super) fn worker_loop(
                         if dup_or_suffix {
                             continue;
                         }
-                        out.push(make_own(&w.text, job.traditional, &s2t));
+                        out.push(item);
                         if out.len() >= NEXT_WORDS_COUNT {
                             break;
                         }

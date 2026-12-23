@@ -212,6 +212,16 @@ impl PinyinEngine {
         self.dict.resolve_trailing_word_id(&ctx)
     }
 
+    fn dedup_traditional_cands(&mut self) {
+        if !self.traditional || self.cands.len() <= 1 {
+            return;
+        }
+        let mut seen: HashSet<String> = HashSet::with_capacity(self.cands.len());
+        let dict = &self.dict;
+        self.cands
+            .retain(|c| seen.insert(dict.to_traditional(&c.text)));
+    }
+
     fn ensure_candidates(&mut self, want: i32) {
         if !self.composing() || want <= 0 || self.cands_built_for >= want {
             return;
@@ -238,40 +248,80 @@ impl PinyinEngine {
                 })
                 .collect();
             let active = self.active_input_view().to_owned();
+            let mut decode_target = if self.traditional {
+                target.saturating_add((target / 2).max(24))
+            } else {
+                target
+            };
             let mut res = self.lattice.decode_nine_key(
                 &active,
                 &rel_locked,
                 Some(&self.store),
-                target,
+                decode_target,
                 self.emoji,
                 prev_word_id,
             );
+            let mut exhausted = (res.candidates.len() as i32) < decode_target;
+            self.cands = res.candidates;
+            self.dedup_traditional_cands();
+            if self.traditional && !exhausted && (self.cands.len() as i32) < target {
+                decode_target = target.saturating_mul(2).saturating_add(48);
+                res = self.lattice.decode_nine_key(
+                    &active,
+                    &rel_locked,
+                    Some(&self.store),
+                    decode_target,
+                    self.emoji,
+                    prev_word_id,
+                );
+                exhausted = (res.candidates.len() as i32) < decode_target;
+                self.cands = res.candidates;
+                self.dedup_traditional_cands();
+            }
             for e in &mut res.sidebar {
                 e.raw_start += base;
                 e.raw_end += base;
                 e.next_pos += base;
             }
-            self.cands = res.candidates;
             self.sidebar = res.sidebar;
-            self.cands_built_for = if (self.cands.len() as i32) < target {
+            self.cands_built_for = if exhausted {
                 i32::MAX
             } else {
-                target
+                target.min(self.cands.len() as i32)
             };
             return;
         }
         self.sidebar.clear();
         let active = self.active_input_view().to_owned();
         let active_taps = self.active_taps_view().to_vec();
+        let mut decode_target = if self.traditional {
+            target.saturating_add((target / 2).max(24))
+        } else {
+            target
+        };
         self.cands = self.lattice.decode_with_taps(
             &active,
             &active_taps,
             Some(&self.store),
-            target,
+            decode_target,
             self.emoji,
             prev_word_id,
         );
-        let exhausted = (self.cands.len() as i32) < target;
+        let mut exhausted = (self.cands.len() as i32) < decode_target;
+        self.dedup_traditional_cands();
+        if self.traditional && !exhausted && (self.cands.len() as i32) < target {
+            decode_target = target.saturating_mul(2).saturating_add(48);
+            self.cands = self.lattice.decode_with_taps(
+                &active,
+                &active_taps,
+                Some(&self.store),
+                decode_target,
+                self.emoji,
+                prev_word_id,
+            );
+            exhausted = (self.cands.len() as i32) < decode_target;
+            self.dedup_traditional_cands();
+        }
 
         if self.locked.is_empty() {
             let dt = date_time_candidates(&active);
@@ -290,7 +340,11 @@ impl PinyinEngine {
                 }
             }
         }
-        self.cands_built_for = if exhausted { i32::MAX } else { target };
+        self.cands_built_for = if exhausted {
+            i32::MAX
+        } else {
+            target.min(self.cands.len() as i32)
+        };
     }
 
     fn to_public_candidate(&self, c: &DecodedCandidate, is_first: bool) -> Candidate {
@@ -1050,7 +1104,11 @@ impl Engine for PinyinEngine {
     }
 
     fn set_alternate(&mut self, on: bool) {
-        self.traditional = on;
+        if self.traditional != on {
+            self.traditional = on;
+            self.highlighted = 0;
+            self.invalidate();
+        }
     }
 
     fn corrects(&mut self) -> bool {
@@ -1210,7 +1268,11 @@ impl Engine for PinyinEngine {
     fn apply_settings(&mut self, s: &Settings, learning: bool) {
         let mut dirty = false;
         if let Some(t) = s.traditional {
-            self.traditional = t;
+            if t != self.traditional {
+                self.traditional = t;
+                self.highlighted = 0;
+                dirty = true;
+            }
         }
         if let Some(fwp) = s.full_width_punctuation {
             self.full_width_punct = fwp;

@@ -524,3 +524,118 @@ fn c5_sidebar_filters_unreachable_partial_prefixes() {
         );
     }
 }
+
+#[test]
+fn live_trial_6_nine_key_no_post_prefix_sentences_late_abbrs_or_invalid_stems() {
+    let lat = load_real_lattice();
+
+    // 6a: Long sentences emit ALL retained full-span sentences BEFORE any partial prefix
+    // (zero 2-char -> 5/6/7-char length jumps).
+    let long_digits = [
+        "2374496924329463",
+        "642443265362",
+        "5468426842674436426",
+        "346443986",
+    ];
+    for digits in long_digits {
+        let res = lat.decode_nine_key(digits, &[], None, 80, false, u32::MAX);
+        let mut prev_len = usize::MAX;
+        for (i, c) in res.candidates.iter().enumerate() {
+            let len = c.text.chars().count();
+            assert!(
+                len <= prev_len,
+                "9-key `{digits}` length jumped at #{i} `{}` (len={len} > prev={prev_len})",
+                c.text
+            );
+            prev_len = len;
+        }
+    }
+
+    // 6b: Short inputs keep top natural words intact and never dump 3/4-char abbrs after rare
+    // 1-char glyphs (`䃔` -> `少女漫画`, `猯` -> `天庭饱满`).
+    let qiong = lat.decode_nine_key("74664", &[], None, 80, false, u32::MAX);
+    let q_texts: Vec<&str> = qiong.candidates.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(q_texts[0], "穷", "74664: {:?}", &q_texts[..10]);
+    assert!(
+        q_texts.iter().take(6).any(|&t| t == "亲密"),
+        "74664 missing 亲密 on Page 1: {:?}",
+        &q_texts[..10]
+    );
+    for bad in ["少女漫画", "少年漫画", "什么你"] {
+        assert!(
+            !q_texts.contains(&bad),
+            "74664 leaked late 3/4-char abbr `{bad}`: {:?}",
+            &q_texts[..q_texts.len().min(70)]
+        );
+    }
+
+    let tuan = lat.decode_nine_key("8826", &[], None, 80, false, u32::MAX);
+    let t_texts: Vec<&str> = tuan.candidates.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(t_texts[0], "团", "8826: {:?}", &t_texts[..10]);
+    assert!(
+        t_texts.iter().take(6).any(|&t| t == "图案"),
+        "8826 missing 图案 on Page 1: {:?}",
+        &t_texts[..10]
+    );
+    assert!(
+        !t_texts.contains(&"天庭饱满"),
+        "8826 leaked late 4-char abbr 天庭饱满"
+    );
+
+    // 6c: Sidebar never leaks invalid non-syllable stems when complete syllables exist, while
+    // preserving real initials (`b`, `c`) on 9+ digit inputs (`224348664`).
+    let stem_cases: &[(&str, &[&str])] = &[
+        ("94664486", &["zhon", "xion", "zho", "xio"]),
+        ("346443986", &["din"]),
+        ("8826", &["tua"]),
+        ("74664", &["qion", "qio"]),
+    ];
+    for &(digits, banned) in stem_cases {
+        let res = lat.decode_nine_key(digits, &[], None, 20, false, u32::MAX);
+        let sb: Vec<&str> = res.sidebar.iter().map(|e| e.text.as_str()).collect();
+        for &bad in banned {
+            assert!(
+                !sb.contains(&bad),
+                "9-key `{digits}` sidebar leaked invalid stem `{bad}`: {sb:?}"
+            );
+        }
+    }
+
+    let long_init = lat.decode_nine_key("224348664", &[], None, 20, false, u32::MAX);
+    let long_sb: Vec<&str> = long_init.sidebar.iter().map(|e| e.text.as_str()).collect();
+    for init in ["b", "c"] {
+        assert!(
+            long_sb.contains(&init),
+            "9-key `224348664` sidebar dropped real initial `{init}`: {long_sb:?}"
+        );
+    }
+
+    // 6d: Common single-char head cap (24) keeps everyday single chars reachable without burying
+    // them behind 2-char abbreviations (`54`: 几/技/继/历, `94`: 洗, `98`: 吴).
+    let d54 = lat.decode_nine_key("54", &[], None, 40, false, u32::MAX);
+    let t54: Vec<&str> = d54.candidates.iter().map(|c| c.text.as_str()).collect();
+    for ch in ["几", "技", "继", "历"] {
+        let pos = t54.iter().position(|&t| t == ch).expect(ch);
+        assert!(
+            pos < 30,
+            "9-key `54` buried `{ch}` at #{pos}: {:?}",
+            &t54[..30]
+        );
+    }
+    let d94 = lat.decode_nine_key("94", &[], None, 40, false, u32::MAX);
+    let t94: Vec<&str> = d94.candidates.iter().map(|c| c.text.as_str()).collect();
+    let xi_pos = t94.iter().position(|&t| t == "洗").expect("洗");
+    assert!(
+        xi_pos < 30,
+        "9-key `94` buried `洗` at #{xi_pos}: {:?}",
+        &t94[..30]
+    );
+    let d98 = lat.decode_nine_key("98", &[], None, 40, false, u32::MAX);
+    let t98: Vec<&str> = d98.candidates.iter().map(|c| c.text.as_str()).collect();
+    let wu_pos = t98.iter().position(|&t| t == "吴").expect("吴");
+    assert!(
+        wu_pos < 30,
+        "9-key `98` buried `吴` at #{wu_pos}: {:?}",
+        &t98[..30]
+    );
+}

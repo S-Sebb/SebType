@@ -7,8 +7,10 @@ use crate::dict::{
     pack_abbr_key, posting_reading_penalty, posting_word_id, PinyinDict, TRIE_LEAF_BIT,
 };
 use crate::lattice::types::{
-    desc_f32, expand_abbr_init, has_abbrev_token, push_unique, skip_quotes, utf8_cp_count, ArcKind,
-    DecodedCandidate, SylArc, WordArc, ABBR_PENALTY, COMMON_SINGLE_CHAR_FLOOR, MAX_WORD_SYLS,
+    desc_f32, expand_abbr_init, has_abbrev_token, is_exempt_colloquial_single_reading, push_unique,
+    skip_quotes, utf8_cp_count, ArcKind, DecodedCandidate, SylArc, WordArc, ABBR_PENALTY,
+    ARCHAIC_SINGLE_READING_EXTRA_MULT, ARCHAIC_SINGLE_READING_THRESHOLD, COMMON_SINGLE_CHAR_FLOOR,
+    MAX_WORD_SYLS,
 };
 use crate::lattice::PinyinLattice;
 
@@ -45,7 +47,7 @@ impl PinyinLattice {
             }
             let valid_full = dag1.get(pos).is_some_and(|arcs| {
                 arcs.iter().any(|sa| {
-                    (sa.kind == ArcKind::Exact || sa.kind == ArcKind::Fuzzy)
+                    matches!(sa.kind, ArcKind::Exact | ArcKind::Fuzzy | ArcKind::Erhua)
                         && sa.end as usize == end
                 })
             });
@@ -152,7 +154,7 @@ impl PinyinLattice {
             || (pass2_won && has_canon_slip_prefix);
         let top_fluent_cut_2 = out.first().and_then(|top| {
             let top_syls = pre_end_pairs.len();
-            if top.exact_full
+            if !top.has_passthrough
                 && top.sentence
                 && top.raw_end == n
                 && top_syls >= 4
@@ -274,6 +276,7 @@ impl PinyinLattice {
             edits: u8,
             cost: f32,
             exact_full: bool,
+            erhua_mask: u8,
             preedit: String,
             code: String,
         }
@@ -286,6 +289,7 @@ impl PinyinLattice {
                 edits: 0,
                 cost: 0.0,
                 exact_full: true,
+                erhua_mask: 0,
                 preedit: String::new(),
                 code: String::new(),
             }];
@@ -298,17 +302,35 @@ impl PinyinLattice {
                     for i in 0..pcount {
                         let packed = dict.posting_at(pstart + i);
                         let wid = posting_word_id(packed);
+                        let text = dict.word_text(wid);
+                        if f.erhua_mask != 0
+                            && !text.chars().enumerate().all(|(ci, ch)| {
+                                ci >= 8 || (f.erhua_mask & (1u8 << ci)) == 0 || ch == '儿'
+                            })
+                        {
+                            continue;
+                        }
                         let uni = dict.word_unigram(wid);
                         let rpen = posting_reading_penalty(packed);
+                        let archaic_extra = if f.depth == 1
+                            && rpen >= ARCHAIC_SINGLE_READING_THRESHOLD
+                            && !is_exempt_colloquial_single_reading(&text, &f.code)
+                        {
+                            rpen * ARCHAIC_SINGLE_READING_EXTRA_MULT
+                        } else {
+                            0.0
+                        };
                         let bg_wid = if f.depth == 1 && rpen > 0.5 {
                             None
                         } else {
                             Some(wid)
                         };
-                        let eff =
-                            uni + self.context_bigram_bonus(prev_wid, bg_wid, uni) - rpen - f.cost;
+                        let eff = uni + self.context_bigram_bonus(prev_wid, bg_wid, uni)
+                            - rpen
+                            - archaic_extra
+                            - f.cost;
                         deep_full.push(DecodedCandidate {
-                            text: dict.word_text(wid),
+                            text,
                             preedit: f.preedit.clone(),
                             canonical_code: f.code.clone(),
                             raw_end: n,
@@ -326,6 +348,7 @@ impl PinyinLattice {
                 for sa in &dag[f.pos] {
                     if sa.kind != ArcKind::Exact
                         && sa.kind != ArcKind::Fuzzy
+                        && !(sa.kind == ArcKind::Erhua && f.depth >= 1)
                         && !(max_edits > 0
                             && sa.kind == ArcKind::Slip
                             && f.edits.saturating_add(sa.edits) <= max_edits)
@@ -347,6 +370,11 @@ impl PinyinLattice {
                     } else {
                         format!("{} {}", f.code, syl_txt)
                     };
+                    let next_erhua_mask = if sa.kind == ArcKind::Erhua {
+                        f.erhua_mask | (1u8 << f.depth)
+                    } else {
+                        f.erhua_mask
+                    };
                     dstack.push(DeepFrame {
                         trie_target: next_tgt,
                         pos: sa.next_pos as usize,
@@ -354,6 +382,7 @@ impl PinyinLattice {
                         edits: f.edits.saturating_add(sa.edits),
                         cost: f.cost + sa.cost,
                         exact_full: f.exact_full && sa.kind == ArcKind::Exact,
+                        erhua_mask: next_erhua_mask,
                         preedit: next_pre,
                         code: next_code,
                     });
@@ -439,9 +468,9 @@ impl PinyinLattice {
         }
         if is_common_single_syl {
             // Keep all common exact/fuzzy 1-char homophones and exact 2-syllable splits grouped
-            // ahead of non-exact 2-char `Abbr`/`PartialLast` parses (`监管`, `建国`, `侠女`,
-            // `夏娜`, `第二`, `点儿`), while preserving `ne`->`那儿` / `ye`->`一二` right after
-            // common 1-char homophones.
+            // ahead of any remaining non-exact 2-char `PartialLast` parses (`侠女`, `夏娜`,
+            // `华南`), while suppressing non-exact 2-char abbreviations (`玩偶`, `第二`, `图案`)
+            // and short/`-ng` `PartialLast` splits (`河南`, `监管`).
             let deep_full = self.collect_deep_full(
                 dict,
                 active_input,
@@ -467,7 +496,13 @@ impl PinyinLattice {
                 if out.len() >= max_cands {
                     break;
                 }
-                if !a.exact_full && a.syl_count >= 2 && a.is_abbr && n > 2 {
+                // Suppress non-exact 2-char abbreviations (`玩偶`, `第二`, `零二`, `图案`) and
+                // `-ng`/short-syllable `PartialLast` splits (`监管`, `建国`, `河南`) so common
+                // single-syllable 1-char homophone lists are never split in half.
+                if !a.exact_full
+                    && a.syl_count >= 2
+                    && (a.is_abbr || n <= 3 || a.preedit.ends_with(" g"))
+                {
                     continue;
                 }
                 push_unique(out, seen, max_cands, a.to_candidate(n, a.effective_score()));
@@ -481,6 +516,8 @@ impl PinyinLattice {
             return;
         }
 
+        let top_len = out.first().map_or(0, |c| utf8_cp_count(&c.text));
+        let mut deferred_single_full: Vec<DecodedCandidate> = Vec::new();
         for a in full_arcs {
             if out.len() >= max_cands {
                 break;
@@ -498,7 +535,15 @@ impl PinyinLattice {
             {
                 continue;
             }
-            push_unique(out, seen, max_cands, a.to_candidate(n, a.effective_score()));
+            if top_len >= 2 && a.is_abbr && (a.syl_count as usize) > top_len {
+                continue;
+            }
+            let cand = a.to_candidate(n, a.effective_score());
+            if top_len >= 2 && utf8_cp_count(&cand.text) == 1 {
+                deferred_single_full.push(cand);
+            } else {
+                push_unique(out, seen, max_cands, cand);
+            }
         }
 
         let deep_full = self.collect_deep_full(
@@ -523,10 +568,18 @@ impl PinyinLattice {
             {
                 continue;
             }
-            push_unique(out, seen, max_cands, c);
+            if top_len >= 2 && utf8_cp_count(&c.text) == 1 {
+                deferred_single_full.push(c);
+            } else {
+                push_unique(out, seen, max_cands, c);
+            }
         }
 
-        if !has_exact_multi_syl_parse_t3 && !is_common_single_syl && out.len() < max_cands {
+        if !has_exact_multi_syl_parse_t3
+            && !is_common_single_syl
+            && deferred_single_full.is_empty()
+            && out.len() < max_cands
+        {
             struct AbbrWalk {
                 pos: usize,
                 len: u8,
@@ -542,6 +595,10 @@ impl PinyinLattice {
             let mut deep_abbr: Vec<DecodedCandidate> = Vec::new();
             while let Some(aw) = astack.pop() {
                 if aw.pos == n && aw.len >= 2 {
+                    // Never jump above `top_len` (e.g. `zher`: 3-char `朱二人` after 2-char `这儿`).
+                    if top_len >= 2 && (aw.len as usize) > top_len {
+                        continue;
+                    }
                     let mut opts = [[0u8; 2]; 4];
                     let mut cnt = [1usize; 4];
                     for i in 0..aw.len as usize {
@@ -605,6 +662,12 @@ impl PinyinLattice {
                 }
                 push_unique(out, seen, max_cands, c);
             }
+        }
+        for c in deferred_single_full {
+            if out.len() >= max_cands {
+                break;
+            }
+            push_unique(out, seen, max_cands, c);
         }
     }
 
@@ -887,12 +950,15 @@ impl PinyinLattice {
                 let nxt = a.next_pos as usize;
                 let rem_starts_exact = dag1.get(nxt).is_some_and(|arcs| {
                     arcs.iter().any(|sa| {
-                        (sa.kind == ArcKind::Exact
-                            && !matches!(
+                        let nasal_interj = sa.syl_id != 0
+                            && matches!(
                                 dict.syllable_text(sa.syl_id),
                                 "m" | "n" | "ng" | "hm" | "hng"
-                            ))
-                            || (is_common_single_syl && sa.kind == ArcKind::PartialLast)
+                            );
+                        (sa.kind == ArcKind::Exact && !nasal_interj)
+                            || (is_common_single_syl
+                                && sa.kind == ArcKind::PartialLast
+                                && !nasal_interj)
                     })
                 });
                 if !rem_starts_exact {
