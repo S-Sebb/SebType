@@ -7,9 +7,10 @@ use crate::dict::{
     pack_abbr_key, posting_reading_penalty, posting_word_id, PinyinDict, TRIE_LEAF_BIT,
 };
 use crate::lattice::types::{
-    desc_f32, expand_abbr_init, has_abbrev_token, push_unique, skip_quotes, utf8_cp_count, ArcKind,
-    DecodedCandidate, SylArc, WordArc, ABBR_PENALTY, ARCHAIC_SINGLE_READING_EXTRA_MULT,
-    ARCHAIC_SINGLE_READING_THRESHOLD, COMMON_SINGLE_CHAR_FLOOR, MAX_WORD_SYLS,
+    desc_f32, expand_abbr_init, has_abbrev_token, is_exempt_colloquial_single_reading, push_unique,
+    skip_quotes, utf8_cp_count, ArcKind, DecodedCandidate, SylArc, WordArc, ABBR_PENALTY,
+    ARCHAIC_SINGLE_READING_EXTRA_MULT, ARCHAIC_SINGLE_READING_THRESHOLD, COMMON_SINGLE_CHAR_FLOOR,
+    MAX_WORD_SYLS,
 };
 use crate::lattice::PinyinLattice;
 
@@ -311,19 +312,20 @@ impl PinyinLattice {
                         }
                         let uni = dict.word_unigram(wid);
                         let rpen = posting_reading_penalty(packed);
-                        let archaic_extra =
-                            if f.depth == 1 && rpen >= ARCHAIC_SINGLE_READING_THRESHOLD {
-                                rpen * ARCHAIC_SINGLE_READING_EXTRA_MULT
-                            } else {
-                                0.0
-                            };
+                        let archaic_extra = if f.depth == 1
+                            && rpen >= ARCHAIC_SINGLE_READING_THRESHOLD
+                            && !is_exempt_colloquial_single_reading(&text, &f.code)
+                        {
+                            rpen * ARCHAIC_SINGLE_READING_EXTRA_MULT
+                        } else {
+                            0.0
+                        };
                         let bg_wid = if f.depth == 1 && rpen > 0.5 {
                             None
                         } else {
                             Some(wid)
                         };
-                        let eff = uni
-                            + self.context_bigram_bonus(prev_wid, bg_wid, uni)
+                        let eff = uni + self.context_bigram_bonus(prev_wid, bg_wid, uni)
                             - rpen
                             - archaic_extra
                             - f.cost;
@@ -466,9 +468,9 @@ impl PinyinLattice {
         }
         if is_common_single_syl {
             // Keep all common exact/fuzzy 1-char homophones and exact 2-syllable splits grouped
-            // ahead of non-exact 2-char `Abbr`/`PartialLast` parses (`监管`, `建国`, `侠女`,
-            // `夏娜`, `第二`, `点儿`), while preserving `ne`->`那儿` / `ye`->`一二` right after
-            // common 1-char homophones.
+            // ahead of any remaining non-exact 2-char `PartialLast` parses (`侠女`, `夏娜`,
+            // `华南`), while suppressing non-exact 2-char abbreviations (`玩偶`, `第二`, `图案`)
+            // and short/`-ng` `PartialLast` splits (`河南`, `监管`).
             let deep_full = self.collect_deep_full(
                 dict,
                 active_input,
@@ -573,7 +575,11 @@ impl PinyinLattice {
             }
         }
 
-        if !has_exact_multi_syl_parse_t3 && !is_common_single_syl && out.len() < max_cands {
+        if !has_exact_multi_syl_parse_t3
+            && !is_common_single_syl
+            && deferred_single_full.is_empty()
+            && out.len() < max_cands
+        {
             struct AbbrWalk {
                 pos: usize,
                 len: u8,

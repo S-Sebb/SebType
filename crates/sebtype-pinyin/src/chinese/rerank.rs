@@ -591,8 +591,6 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         let c = raw_score[i];
         let char_cnt = texts[i].chars().count();
         let exempt_rare = real_word && char_cnt >= 2;
-        let archaic_single = char_cnt == 1
-            && m.rare_reading_penalty >= ARCHAIC_SINGLE_READING_THRESHOLD;
         let mut sc = c
             - rank_weight * (eff_rank as f32).ln_1p()
             - mismatch_penalty(&m, exempt_rare, char_cnt);
@@ -610,7 +608,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
                 simplified: texts[i].clone(),
                 misread: false,
                 after_page1: false,
-                deferred: archaic_single,
+                deferred: false,
                 page_end: false,
                 code: String::new(),
             },
@@ -655,8 +653,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             let pf_chars = pf.simp.chars().count();
             let mut it = make_own(&pf.simp, job.traditional, s2t);
             it.misread = misread;
-            if pf_chars == 1
-                && pf.matched.rare_reading_penalty >= ARCHAIC_SINGLE_READING_THRESHOLD
+            if pf_chars == 1 && pf.matched.rare_reading_penalty >= ARCHAIC_SINGLE_READING_THRESHOLD
             {
                 it.deferred = true;
             }
@@ -1779,7 +1776,9 @@ fn prune_and_place_fixes(
 
     let top_score = pool[order[0]].score;
     let tail_head_score = pool[order[plained_head - 1]].score;
-    if pool[f_idx].score > tail_head_score {
+    if pool[f_idx].item.page_end {
+        order.insert(pos.min(order.len()), f_idx);
+    } else if pool[f_idx].score > tail_head_score {
         let ins = order[..plained_head]
             .iter()
             .position(|&x| pool[x].score < pool[f_idx].score)
@@ -1830,7 +1829,8 @@ fn demote_low_confidence_edits(
         && (best_exact_plain_per_char > EDIT_EXACT_PLAIN_PER_CHAR
             || best_exact_cond_per_char > -1.2);
     let mut demoted_any = false;
-    for &i in order.iter() {
+    let mut page_ended_any = false;
+    for (pos, &i) in order.iter().enumerate() {
         let s = &mut pool[i];
         if s.item.rime.is_some()
             || s.item.misread
@@ -1845,9 +1845,10 @@ fn demote_low_confidence_edits(
             continue;
         }
         let cand_chars = s.item.simplified.chars().count().max(1);
-        // Never emit an `edits >= 1` candidate with MORE characters than `spell_syl_count` onto
-        // Page 1 or breaking monotonic length (e.g. `mudiyouyang` 4-syl -> `目的有严格` 5-char).
-        if real_edits >= 1 && cand_chars > spell_syl_count {
+        // Never emit a non-top `edits >= 1` candidate with MORE characters than `spell_syl_count`
+        // onto Page 1 or breaking monotonic length (e.g. `mudiyouyang` 4-syl -> `#4 目的有严格`
+        // 5-char), while preserving a genuine top-1 winner (`yeweijinruilang` -> `也未进入伊朗`).
+        if pos > 0 && real_edits >= 1 && cand_chars > spell_syl_count {
             s.item.misread = true;
             s.item.page_end = false;
             demoted_any = true;
@@ -1865,10 +1866,10 @@ fn demote_low_confidence_edits(
             (Some(ps), true) => Some(ps - best_exact_plain),
             _ => None,
         };
-        // Protect coherent exact multi-syllable sentences from being hijacked by a non-spatial
-        // letter omission/insertion guess (`kuaidianlaibangwozhua` -> `快点来帮我转` over
-        // `快点来帮我抓`), while preserving ultra-fluent everyday omission fixes (`wobuxingqu` ->
-        // `我不想去`, `plain_per_char >= -4.5`).
+        // Protect coherent exact multi-syllable sentences from being hijacked at `#1` by a
+        // non-spatial letter omission/insertion guess (`kuaidianlaibangwozhua` -> `快点来帮我转`
+        // over `快点来帮我抓`), while keeping the guess reachable via `page_end` (`yianjiudong` ->
+        // `一看就懂`) and preserving ultra-fluent everyday fixes (`wobuxingqu` -> `我不想去`).
         if !s.is_spatial_fix
             && real_edits >= 1
             && best_exact_plain_per_char > EDIT_EXACT_PLAIN_PER_CHAR
@@ -1877,9 +1878,8 @@ fn demote_low_confidence_edits(
             && s.plain.is_none_or(|ps| ps / chars < -4.5)
             && !readings.has_same_len_reading(&s.item.simplified, raw_letters.len())
         {
-            s.item.misread = true;
-            s.item.page_end = false;
-            demoted_any = true;
+            s.item.page_end = true;
+            page_ended_any = true;
             continue;
         }
         let need_blowout_gain = if real_edits >= 2 {
@@ -1915,6 +1915,20 @@ fn demote_low_confidence_edits(
     }
     if demoted_any {
         *clean_count = stable_partition_clean(order, pool);
+    }
+    if page_ended_any && *clean_count > 1 {
+        let n_clean = (*clean_count).min(order.len());
+        let mut head = Vec::with_capacity(n_clean);
+        let mut tail = Vec::new();
+        for &idx in order.iter().take(n_clean) {
+            if pool[idx].item.page_end {
+                tail.push(idx);
+            } else {
+                head.push(idx);
+            }
+        }
+        head.extend(tail);
+        order[..n_clean].copy_from_slice(&head);
     }
 }
 
@@ -1986,9 +2000,8 @@ fn demote_disabled_fuzzy(
                 && s.matched.disabled_fuzzy == 1
                 && best_exact_cond < -12.0
                 && s.cond - best_exact_cond >= 10.0
-                && s.plain.is_some_and(|ps| {
-                    best_exact_plain.is_finite() && ps - best_exact_plain >= 10.0
-                })
+                && s.plain
+                    .is_some_and(|ps| best_exact_plain.is_finite() && ps - best_exact_plain >= 10.0)
             {
                 rescued_fuzzy_blowouts.push(idx);
             }
@@ -2071,7 +2084,10 @@ fn defer_dominated_clones(pool: &mut [ScoredItem], order: &[usize]) {
         let is_exact = pool[idx].matched.is_exact();
         let char_cnt = pool[idx].item.simplified.chars().count();
         let cond_gap = best_cond - pool[idx].cond;
-        if top_is_strong_fix && char_cnt > top_chars {
+        if top_is_strong_fix
+            && char_cnt > top_chars
+            && (pool[idx].item.rime.is_some() || cond_gap >= 1.0)
+        {
             pool[idx].item.deferred = true;
             continue;
         }

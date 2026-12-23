@@ -582,7 +582,8 @@ fn live_trial_6_nine_key_no_post_prefix_sentences_late_abbrs_or_invalid_stems() 
         "8826 leaked late 4-char abbr 天庭饱满"
     );
 
-    // 6c: Sidebar never leaks invalid non-syllable stems when complete syllables exist.
+    // 6c: Sidebar never leaks invalid non-syllable stems when complete syllables exist, while
+    // preserving real initials (`b`, `c`) on 9+ digit inputs (`224348664`).
     let stem_cases: &[(&str, &[&str])] = &[
         ("94664486", &["zhon", "xion", "zho", "xio"]),
         ("346443986", &["din"]),
@@ -599,4 +600,42 @@ fn live_trial_6_nine_key_no_post_prefix_sentences_late_abbrs_or_invalid_stems() 
             );
         }
     }
+
+    let long_init = lat.decode_nine_key("224348664", &[], None, 20, false, u32::MAX);
+    let long_sb: Vec<&str> = long_init.sidebar.iter().map(|e| e.text.as_str()).collect();
+    for init in ["b", "c"] {
+        assert!(
+            long_sb.contains(&init),
+            "9-key `224348664` sidebar dropped real initial `{init}`: {long_sb:?}"
+        );
+    }
+
+    // 6d: Common single-char head cap (24) keeps everyday single chars reachable without burying
+    // them behind 2-char abbreviations (`54`: 几/技/继/历, `94`: 洗, `98`: 吴).
+    let d54 = lat.decode_nine_key("54", &[], None, 40, false, u32::MAX);
+    let t54: Vec<&str> = d54.candidates.iter().map(|c| c.text.as_str()).collect();
+    for ch in ["几", "技", "继", "历"] {
+        let pos = t54.iter().position(|&t| t == ch).expect(ch);
+        assert!(
+            pos < 30,
+            "9-key `54` buried `{ch}` at #{pos}: {:?}",
+            &t54[..30]
+        );
+    }
+    let d94 = lat.decode_nine_key("94", &[], None, 40, false, u32::MAX);
+    let t94: Vec<&str> = d94.candidates.iter().map(|c| c.text.as_str()).collect();
+    let xi_pos = t94.iter().position(|&t| t == "洗").expect("洗");
+    assert!(
+        xi_pos < 30,
+        "9-key `94` buried `洗` at #{xi_pos}: {:?}",
+        &t94[..30]
+    );
+    let d98 = lat.decode_nine_key("98", &[], None, 40, false, u32::MAX);
+    let t98: Vec<&str> = d98.candidates.iter().map(|c| c.text.as_str()).collect();
+    let wu_pos = t98.iter().position(|&t| t == "吴").expect("吴");
+    assert!(
+        wu_pos < 30,
+        "9-key `98` buried `吴` at #{wu_pos}: {:?}",
+        &t98[..30]
+    );
 }

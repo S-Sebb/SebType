@@ -10,6 +10,16 @@ pub(super) const PARTIAL_LAST_COST: f32 = 0.25;
 pub(super) const ERHUA_COST: f32 = 0.35;
 pub(super) const ARCHAIC_SINGLE_READING_THRESHOLD: f32 = 5.5;
 pub(super) const ARCHAIC_SINGLE_READING_EXTRA_MULT: f32 = 1.5;
+
+/// Colloquial everyday single-character readings that carry a high `zh.dict` reading penalty
+/// relative to their literary/dominant reading, yet must remain first-class on Page 1.
+#[inline]
+pub(super) fn is_exempt_colloquial_single_reading(text: &str, syl: &str) -> bool {
+    matches!(
+        (text, syl),
+        ("嗯", "ng") | ("那", "nei") | ("哪", "nei") | ("嗨", "hei") | ("咱", "za")
+    )
+}
 pub(super) const ABBR_PENALTY: f32 = 2.8;
 pub(super) const NINE_KEY_ABBR2_PENALTY: f32 = 2.5;
 pub(super) const NINE_KEY_ABBR3_PENALTY: f32 = 4.8;

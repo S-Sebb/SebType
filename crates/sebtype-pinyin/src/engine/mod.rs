@@ -1106,6 +1106,7 @@ impl Engine for PinyinEngine {
     fn set_alternate(&mut self, on: bool) {
         if self.traditional != on {
             self.traditional = on;
+            self.highlighted = 0;
             self.invalidate();
         }
     }
@@ -1269,6 +1270,7 @@ impl Engine for PinyinEngine {
         if let Some(t) = s.traditional {
             if t != self.traditional {
                 self.traditional = t;
+                self.highlighted = 0;
                 dirty = true;
             }
         }

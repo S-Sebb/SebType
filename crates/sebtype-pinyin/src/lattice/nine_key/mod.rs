@@ -263,8 +263,8 @@ impl PinyinLattice {
                     }
                 }
                 common_single.sort_by(|a, b| desc_f32(a.score, b.score));
-                if common_single.len() > 10 {
-                    rare_single.extend(common_single.drain(10..));
+                if common_single.len() > 24 {
+                    rare_single.extend(common_single.drain(24..));
                 }
                 multi_full.sort_by(|a, b| {
                     utf8_cp_count(&b.text)

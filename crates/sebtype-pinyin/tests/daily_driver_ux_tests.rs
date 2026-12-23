@@ -748,7 +748,14 @@ fn live_trial_1_context_preserves_blowout_typo_recovery() {
     let (mut pc, _t2) = make_engine("lt1_pc", false, false, 0);
     let layout = make_qwerty_layout();
 
-    for ctx in ["", "测试我在打字呢", "测试我在打字呢。", "你好啊", "今天天气很好", "我觉得不错"] {
+    for ctx in [
+        "",
+        "测试我在打字呢",
+        "测试我在打字呢。",
+        "你好啊",
+        "今天天气很好",
+        "我觉得不错",
+    ] {
         let t_plain = query_with_ctx(&mut *touch, ctx, "jinyian", 6);
         assert_eq!(
             t_plain[0], "今天",
@@ -807,7 +814,41 @@ fn live_trial_2_archaic_single_char_polyphones_suppressed_with_context() {
         // Real multi-char compounds keep their readings intact.
         assert_eq!(query(eng, "longtang", 6)[0], "弄堂");
         assert_eq!(query(eng, "youshui", 6)[0], "游说");
+
+        // Colloquial everyday readings remain first-class (exempt from archaic penalty).
+        let ng = query(eng, "ng", 10);
+        assert!(
+            ng.iter().any(|c| c == "嗯"),
+            "{label} ng missing 嗯 in top 10: {ng:?}"
+        );
+        let ng_sent = query(eng, "ngwozhidaole", 6);
+        assert!(
+            ng_sent.iter().take(3).any(|c| c == "嗯我知道了"),
+            "{label} ngwozhidaole missing 嗯我知道了 in top 3: {ng_sent:?}"
+        );
+        let nei = query(eng, "nei", 6);
+        assert!(
+            nei.iter().any(|c| c == "那") && nei.iter().any(|c| c == "哪"),
+            "{label} nei missing 那/哪 on Page 1: {nei:?}"
+        );
+        let hei = query(eng, "hei", 6);
+        assert!(
+            hei.iter().any(|c| c == "嗨"),
+            "{label} hei missing 嗨 on Page 1: {hei:?}"
+        );
+        let za = query(eng, "za", 6);
+        assert!(
+            za.iter().any(|c| c == "咱"),
+            "{label} za missing 咱 on Page 1: {za:?}"
+        );
     }
+
+    // `zhuai` keeps `转` reachable on PC around #3.
+    let zhuai_pc = query(&mut *pc, "zhuai", 6);
+    assert!(
+        zhuai_pc.iter().any(|c| c == "转"),
+        "PC zhuai missing 转 on Page 1: {zhuai_pc:?}"
+    );
 }
 
 #[test]
@@ -853,6 +894,25 @@ fn live_trial_3_traditional_mode_zero_duplicates() {
             );
         }
     }
+
+    // Highlight index 1 on simplified `gei`, toggle Traditional (collapses to 1 candidate `給`),
+    // and press Space -> resets highlight cleanly and commits `給`.
+    let mut py = make_pinyin(&PinyinPaths {
+        dict_file: zh_dict(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: tmp.str(),
+        touch: false,
+    });
+    for b in b"gei" {
+        let _ = py.key(&Key::press(*b as u32, 0));
+    }
+    py.highlight_at(1);
+    assert_eq!(py.highlighted(), 1);
+    py.set_alternate(true);
+    assert_eq!(py.highlighted(), 0);
+    let _ = py.key(&Key::press(sebtype_core::keysym::SPACE, 0));
+    assert_eq!(py.take_commit(), "給");
 }
 
 #[test]
@@ -934,6 +994,22 @@ fn live_trial_5_protects_clean_exact_inputs_and_ranks_disabled_fuzzy_blowout() {
         !zw_pc.iter().any(|c| c == "作为很好"),
         "PC zouweihenhao leaked 1-edit 作为很好 on Page 1: {zw_pc:?}"
     );
+
+    // Non-top/page_end candidate preservation checks from PR #916 review.
+    let ymy = query(&mut *touch, "yimyiyang", 6);
+    assert!(
+        ymy.iter().any(|c| c == "一模一样"),
+        "Touch yimyiyang missing 一模一样: {ymy:?}"
+    );
+    for (label, eng) in [("touch", touch.as_mut()), ("pc", pc.as_mut())] {
+        let yajd = query(eng, "yianjiudong", 8);
+        assert!(
+            yajd.iter().any(|c| c == "一看就懂"),
+            "{label} yianjiudong missing 一看就懂: {yajd:?}"
+        );
+    }
+    let yw = query_with_ctx(&mut *touch, "目前美军", "yeweijinruilang", 6);
+    assert_eq!(yw[0], "也未进入伊朗", "Touch ctx yeweijinruilang: {yw:?}");
 }
 
 #[test]
@@ -976,6 +1052,47 @@ fn live_trial_7_erhua_everyday_words_and_zher_monotonic() {
             );
         }
     }
+
+    // `erhua_mask` must also filter `PartialLast` hits in the lattice (`dirc` != `第二次`,
+    // `huarj` != `华尔街`).
+    let mut dict = sebtype_pinyin::PinyinDict::new();
+    assert!(dict.open_file(&zh_dict(), 0, 0));
+    let mut lat = sebtype_pinyin::PinyinLattice::new();
+    lat.init(std::sync::Arc::new(dict), true);
+    let dirc: Vec<String> = lat
+        .decode("dirc", None, 12, false, u32::MAX)
+        .into_iter()
+        .map(|c| c.text)
+        .collect();
+    assert!(
+        !dirc.iter().any(|c| c == "第二次"),
+        "lattice dirc leaked non-儿 PartialLast 第二次: {dirc:?}"
+    );
+    let huarj: Vec<String> = lat
+        .decode("huarj", None, 12, false, u32::MAX)
+        .into_iter()
+        .map(|c| c.text)
+        .collect();
+    assert!(
+        !huarj.iter().any(|c| c == "华尔街"),
+        "lattice huarj leaked non-儿 PartialLast 华尔街: {huarj:?}"
+    );
+
+    // Erhua learning: picking `玩儿` on `wanr` and `哪儿` on `nar` pins each to #1 on next type.
+    for (inp, want) in [("wanr", "玩儿"), ("nar", "哪儿")] {
+        let p1 = query(&mut *touch, inp, 6);
+        let idx = p1
+            .iter()
+            .position(|c| c == want)
+            .unwrap_or_else(|| panic!("missing {want} on {inp}: {p1:?}")) as i32;
+        touch.select_at(idx);
+        assert_eq!(touch.take_commit(), want);
+        let after = query(&mut *touch, inp, 6);
+        assert_eq!(
+            after[0], want,
+            "learned erhua {want} did not reach #1 on {inp}: {after:?}"
+        );
+    }
 }
 
 #[test]
@@ -985,10 +1102,7 @@ fn live_trial_8_single_syl_hygiene_ng_monotonic_and_typo_mashups() {
     // `hen`: no `he+n` partial leak (`和`/`合`/`河`) and no 2-char `河南` splitting 1-char list.
     let hen = query(&mut *touch, "hen", 48);
     for bad in ["和", "合", "河", "河南", "河内", "核能"] {
-        assert!(
-            !hen.iter().any(|c| c == bad),
-            "hen leaked `{bad}`: {hen:?}"
-        );
+        assert!(!hen.iter().any(|c| c == bad), "hen leaked `{bad}`: {hen:?}");
     }
 
     // Common single syllables: no 2-char abbrs/PartialLasts splitting 1-char homophone lists.

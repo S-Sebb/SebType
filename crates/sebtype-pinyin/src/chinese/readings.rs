@@ -657,7 +657,12 @@ impl Readings {
         ];
 
         for &(ref r, pen) in readings {
-            let is_common_particle = (cp == '地' && r == "de") || (cp == '得' && r == "dei");
+            let is_common_particle = (cp == '地' && r == "de")
+                || (cp == '得' && r == "dei")
+                || (cp == '嗯' && r == "ng")
+                || ((cp == '那' || cp == '哪') && r == "nei")
+                || (cp == '嗨' && r == "hei")
+                || (cp == '咱' && r == "za");
             let rare_q4 = if !is_common_particle && pen >= RARE_READING_PENALTY_THRESHOLD {
                 ((pen * 4.0).round() as u64).min(64)
             } else {
