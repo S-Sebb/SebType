@@ -3,7 +3,6 @@
 
 pub mod dict;
 pub mod engine;
-mod mmap;
 pub mod store;
 
 pub use crate::dict::{

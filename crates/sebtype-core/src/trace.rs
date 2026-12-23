@@ -31,6 +31,9 @@ mod imp {
     }
 
     unsafe fn resolve_pair(handle: *mut c_void) -> Option<AtraceFns> {
+        // SAFETY: `handle` is `RTLD_DEFAULT` or a live `dlopen` handle, and both symbol names are
+        // static NUL-terminated C strings. `ATrace_beginSection`/`ATrace_endSection` match the
+        // Android NDK `android/trace.h` ABI.
         let b = dlsym(handle, c"ATrace_beginSection".as_ptr());
         let e = dlsym(handle, c"ATrace_endSection".as_ptr());
         if !b.is_null() && !e.is_null() {
@@ -45,15 +48,19 @@ mod imp {
 
     fn fns() -> Option<&'static AtraceFns> {
         static FNS: OnceLock<Option<AtraceFns>> = OnceLock::new();
-        FNS.get_or_init(|| unsafe {
-            if let Some(pair) = resolve_pair(RTLD_DEFAULT) {
-                return Some(pair);
+        FNS.get_or_init(|| {
+            // SAFETY: `RTLD_DEFAULT` and `dlopen("libandroid.so", ...)` resolve NDK trace symbols
+            // once for process lifetime; the handle is intentionally kept open.
+            unsafe {
+                if let Some(pair) = resolve_pair(RTLD_DEFAULT) {
+                    return Some(pair);
+                }
+                let handle = dlopen(c"libandroid.so".as_ptr(), RTLD_LAZY | RTLD_LOCAL);
+                if handle.is_null() {
+                    return None;
+                }
+                resolve_pair(handle)
             }
-            let handle = dlopen(c"libandroid.so".as_ptr(), RTLD_LAZY | RTLD_LOCAL);
-            if handle.is_null() {
-                return None;
-            }
-            resolve_pair(handle)
         })
         .as_ref()
     }
@@ -66,6 +73,8 @@ mod imp {
         #[inline]
         pub fn new(name: &CStr) -> Self {
             if let Some(f) = fns() {
+                // SAFETY: `name` is a valid NUL-terminated C string and `f.begin` is resolved from
+                // Android's `libandroid.so`.
                 unsafe { (f.begin)(name.as_ptr()) };
                 Self { end: Some(f.end) }
             } else {
@@ -78,6 +87,7 @@ mod imp {
         #[inline]
         fn drop(&mut self) {
             if let Some(end) = self.end {
+                // SAFETY: Paired with `ATrace_beginSection` called in `TraceSection::new`.
                 unsafe { end() };
             }
         }
@@ -101,7 +111,7 @@ mod imp {
 /// RAII Perfetto/ATrace section guard (`ATrace_beginSection` / `ATrace_endSection` on Android).
 pub use imp::TraceSection;
 
-/// Convenience helper matching C++ `TraceSection section(name)`.
+/// Starts a scoped trace section (ends automatically when the returned guard drops).
 #[inline]
 pub fn section(name: &CStr) -> TraceSection {
     TraceSection::new(name)

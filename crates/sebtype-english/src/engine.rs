@@ -9,8 +9,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
+use sebtype_core::storage::now_unix_sec;
 use sebtype_core::{
     keysym, modifier, trace::TraceSection, Candidate, Edit, Engine, Field, Key, KeyRect, Keys,
     Lang, Layout, PersonalWord, Preedit, RecentContext, Segment, Settings,
@@ -92,21 +93,6 @@ pub struct EnglishPaths {
     pub model_length: i64,
     /// `0`: default (2 when hardware concurrency > 1, else 1).
     pub threads: usize,
-}
-
-#[inline]
-fn now_unix_sec() -> i64 {
-    if let Ok(v) = std::env::var("SEBTYPE_FIXED_NOW") {
-        if let Ok(t) = v.parse::<i64>() {
-            if t >= 0 {
-                return t;
-            }
-        }
-    }
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
 }
 
 #[inline]

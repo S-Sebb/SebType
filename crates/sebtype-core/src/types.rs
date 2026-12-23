@@ -119,7 +119,7 @@ pub const fn char_sym(c: char) -> u32 {
 
 /// Shift, Ctrl, Caps Lock, Meta, Alt, Super, Hyper (`0xffe1..=0xffee`) and AltGr (`ISO_Level3_Shift`).
 pub const fn is_modifier(sym: u32) -> bool {
-    (sym >= 0xffe1 && sym <= 0xffee) || sym == keysym::ISO_LEVEL3_SHIFT
+    matches!(sym, 0xffe1..=0xffee | keysym::ISO_LEVEL3_SHIFT)
 }
 
 /// A key that types: a press other than a modifier's or a Ctrl, Alt or Win shortcut.

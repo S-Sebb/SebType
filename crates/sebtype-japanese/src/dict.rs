@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-use crate::mmap::Mapping;
+use sebtype_core::mmap::MappedFile;
 
 // --- Constants matching SBJA v1 on-disk layout ---
 
@@ -636,7 +636,7 @@ struct ParsedSections {
 }
 
 pub struct JaDict {
-    mapping: Option<Mapping>,
+    mapping: Option<MappedFile>,
     sec: ParsedSections,
     valid: bool,
 }
@@ -662,7 +662,7 @@ impl JaDict {
         if path.as_os_str().is_empty() || offset < 0 || length < 0 {
             return false;
         }
-        let Some(mapping) = Mapping::open_file(path, offset, length) else {
+        let Some(mapping) = MappedFile::open_region(path, offset, length) else {
             return false;
         };
         let Some(sec) = Self::parse_mapped(mapping.as_slice()) else {
@@ -679,7 +679,7 @@ impl JaDict {
         if bytes.is_empty() {
             return false;
         }
-        let mapping = Mapping::Owned(bytes);
+        let mapping = MappedFile::from_vec(bytes);
         let Some(sec) = Self::parse_mapped(mapping.as_slice()) else {
             return false;
         };
@@ -702,12 +702,12 @@ impl JaDict {
 
     #[inline]
     pub fn is_mmapped(&self) -> bool {
-        self.valid && self.mapping.as_ref().is_some_and(Mapping::is_mmapped)
+        self.valid && self.mapping.as_ref().is_some_and(MappedFile::is_mmapped)
     }
 
     #[inline]
     fn bytes(&self) -> &[u8] {
-        self.mapping.as_ref().map_or(&[], Mapping::as_slice)
+        self.mapping.as_ref().map_or(&[], MappedFile::as_slice)
     }
 
     pub fn verify_checksum(&self) -> bool {

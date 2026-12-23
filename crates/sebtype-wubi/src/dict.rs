@@ -4,7 +4,8 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use crate::mmap::Mapping;
+use sebtype_core::mmap::MappedFile;
+use sebtype_core::opencc::{ConvTable, CONV_HEADER_SIZE};
 
 pub const FLAG_SINGLE_CHAR: u8 = 1 << 0;
 pub const FLAG_PHRASE: u8 = 1 << 1;
@@ -16,9 +17,6 @@ const ENTRY_HEADER_SIZE: usize = 16;
 const WB_ENTRY_SIZE: usize = 12;
 const REV_HEADER_SIZE: usize = 16;
 const WB_REV_ENTRY_SIZE: usize = 16;
-const CONV_HEADER_SIZE: usize = 32;
-const CONV_CHAR_SIZE: usize = 8;
-const CONV_PHRASE_SIZE: usize = 12;
 
 pub fn is_han(cp: char) -> bool {
     let c = cp as u32;
@@ -163,7 +161,7 @@ struct WbRevEntryRaw {
 
 #[derive(Default)]
 pub struct WubiDict {
-    backing: Option<Mapping>,
+    backing: Option<MappedFile>,
     valid: bool,
 
     entries_off: usize,
@@ -174,18 +172,7 @@ pub struct WubiDict {
     rev_off: usize,
     rev_count: u32,
 
-    s2t_chars_off: usize,
-    s2t_char_count: u32,
-    t2s_chars_off: usize,
-    t2s_char_count: u32,
-    s2t_phrases_off: usize,
-    s2t_phrase_count: u32,
-    t2s_phrases_off: usize,
-    t2s_phrase_count: u32,
-    s2t_max_phrase_bytes: u32,
-    t2s_max_phrase_bytes: u32,
-    conv_pool_off: usize,
-    conv_pool_bytes: u32,
+    conv: ConvTable,
 }
 
 impl WubiDict {
@@ -203,7 +190,7 @@ impl WubiDict {
         if path.as_os_str().is_empty() || offset < 0 || length < 0 {
             return false;
         }
-        let Some(mapping) = Mapping::open_file(path, offset, length) else {
+        let Some(mapping) = MappedFile::open_region(path, offset, length) else {
             return false;
         };
         if self.parse_mapped(mapping.as_slice()).is_none() {
@@ -220,7 +207,7 @@ impl WubiDict {
         if bytes.len() < HEADER_SIZE {
             return false;
         }
-        let mapping = Mapping::Owned(bytes);
+        let mapping = MappedFile::from_vec(bytes);
         if self.parse_mapped(mapping.as_slice()).is_none() {
             self.close();
             return false;
@@ -243,7 +230,7 @@ impl WubiDict {
     }
 
     fn data(&self) -> &[u8] {
-        self.backing.as_ref().map_or(&[], Mapping::as_slice)
+        self.backing.as_ref().map_or(&[], MappedFile::as_slice)
     }
 
     pub fn verify_checksum(&self) -> bool {
@@ -362,61 +349,7 @@ impl WubiDict {
         // 3. CONV (optional OpenCC s2t/t2s)
         if let Some((conv_sec_off, conv_sec_size)) = find_section(b"CONV") {
             if conv_sec_size >= CONV_HEADER_SIZE {
-                let s2t_char_count = read_u32_le(base, conv_sec_off);
-                let s2t_phrase_count = read_u32_le(base, conv_sec_off + 4);
-                let t2s_char_count = read_u32_le(base, conv_sec_off + 8);
-                let t2s_phrase_count = read_u32_le(base, conv_sec_off + 12);
-                let s2t_max_phrase_bytes = read_u32_le(base, conv_sec_off + 16);
-                let t2s_max_phrase_bytes = read_u32_le(base, conv_sec_off + 20);
-                let conv_pool_bytes = read_u32_le(base, conv_sec_off + 24);
-
-                let mut off = CONV_HEADER_SIZE;
-                let s2t_c_bytes = (s2t_char_count as usize).checked_mul(CONV_CHAR_SIZE)?;
-                let t2s_c_bytes = (t2s_char_count as usize).checked_mul(CONV_CHAR_SIZE)?;
-                let s2t_p_bytes = (s2t_phrase_count as usize).checked_mul(CONV_PHRASE_SIZE)?;
-                let t2s_p_bytes = (t2s_phrase_count as usize).checked_mul(CONV_PHRASE_SIZE)?;
-
-                if !span_fits(off, s2t_c_bytes, conv_sec_size) {
-                    return None;
-                }
-                let s2t_chars_off = conv_sec_off + off;
-                off += s2t_c_bytes;
-
-                if !span_fits(off, t2s_c_bytes, conv_sec_size) {
-                    return None;
-                }
-                let t2s_chars_off = conv_sec_off + off;
-                off += t2s_c_bytes;
-
-                if !span_fits(off, s2t_p_bytes, conv_sec_size) {
-                    return None;
-                }
-                let s2t_phrases_off = conv_sec_off + off;
-                off += s2t_p_bytes;
-
-                if !span_fits(off, t2s_p_bytes, conv_sec_size) {
-                    return None;
-                }
-                let t2s_phrases_off = conv_sec_off + off;
-                off += t2s_p_bytes;
-
-                if !span_fits(off, conv_pool_bytes as usize, conv_sec_size) {
-                    return None;
-                }
-                let conv_pool_off = conv_sec_off + off;
-
-                self.s2t_chars_off = s2t_chars_off;
-                self.s2t_char_count = s2t_char_count;
-                self.t2s_chars_off = t2s_chars_off;
-                self.t2s_char_count = t2s_char_count;
-                self.s2t_phrases_off = s2t_phrases_off;
-                self.s2t_phrase_count = s2t_phrase_count;
-                self.t2s_phrases_off = t2s_phrases_off;
-                self.t2s_phrase_count = t2s_phrase_count;
-                self.s2t_max_phrase_bytes = s2t_max_phrase_bytes;
-                self.t2s_max_phrase_bytes = t2s_max_phrase_bytes;
-                self.conv_pool_off = conv_pool_off;
-                self.conv_pool_bytes = conv_pool_bytes;
+                self.conv = ConvTable::parse(base, conv_sec_off, conv_sec_size)?;
             }
         }
 
@@ -784,137 +717,17 @@ impl WubiDict {
         code
     }
 
-    fn convert_opencc(
-        &self,
-        s: &str,
-        chars_off: usize,
-        char_count: u32,
-        phrases_off: usize,
-        phrase_count: u32,
-        max_phrase_bytes: u32,
-    ) -> String {
-        if !self.valid || s.is_empty() || (char_count == 0 && phrase_count == 0) {
+    pub fn to_traditional(&self, s: &str) -> String {
+        if !self.valid {
             return s.to_owned();
         }
-        let data = self.data();
-        let pool_bytes = self.conv_pool_bytes as usize;
-        let pool_base = self.conv_pool_off;
-
-        let find_phrase = |key: &str| -> Option<&str> {
-            if phrase_count == 0 {
-                return None;
-            }
-            let mut lo = 0u32;
-            let mut hi = phrase_count;
-            while lo < hi {
-                let mid = lo + (hi - lo) / 2;
-                let po = phrases_off + (mid as usize) * CONV_PHRASE_SIZE;
-                let key_off = read_u32_le(data, po) as usize;
-                let key_len = read_u16_le(data, po + 8) as usize;
-                if !span_fits(key_off, key_len, pool_bytes) {
-                    return None;
-                }
-                let k = &data[pool_base + key_off..pool_base + key_off + key_len];
-                if k < key.as_bytes() {
-                    lo = mid + 1;
-                } else {
-                    hi = mid;
-                }
-            }
-            if lo < phrase_count {
-                let po = phrases_off + (lo as usize) * CONV_PHRASE_SIZE;
-                let key_off = read_u32_le(data, po) as usize;
-                let val_off = read_u32_le(data, po + 4) as usize;
-                let key_len = read_u16_le(data, po + 8) as usize;
-                let val_len = read_u16_le(data, po + 10) as usize;
-                if span_fits(key_off, key_len, pool_bytes)
-                    && span_fits(val_off, val_len, pool_bytes)
-                    && &data[pool_base + key_off..pool_base + key_off + key_len] == key.as_bytes()
-                {
-                    return std::str::from_utf8(&data[pool_base + val_off..pool_base + val_off + val_len]).ok();
-                }
-            }
-            None
-        };
-
-        let find_char = |cp: char| -> char {
-            if char_count == 0 {
-                return cp;
-            }
-            let target = cp as u32;
-            let mut lo = 0u32;
-            let mut hi = char_count;
-            while lo < hi {
-                let mid = lo + (hi - lo) / 2;
-                let co = chars_off + (mid as usize) * CONV_CHAR_SIZE;
-                let src = read_u32_le(data, co);
-                if src < target {
-                    lo = mid + 1;
-                } else {
-                    hi = mid;
-                }
-            }
-            if lo < char_count {
-                let co = chars_off + (lo as usize) * CONV_CHAR_SIZE;
-                if read_u32_le(data, co) == target {
-                    let dst = read_u32_le(data, co + 4);
-                    return char::from_u32(dst).unwrap_or(cp);
-                }
-            }
-            cp
-        };
-
-        let mut out = String::with_capacity(s.len());
-        let mut pos = 0usize;
-        while pos < s.len() {
-            let mut matched = false;
-            if phrase_count > 0 && max_phrase_bytes > 0 {
-                let limit = s.len().min(pos.saturating_add(max_phrase_bytes as usize));
-                let mut ends = Vec::new();
-                for (rel, ch) in s[pos..].char_indices() {
-                    let end = pos + rel + ch.len_utf8();
-                    if end > limit {
-                        break;
-                    }
-                    ends.push(end);
-                }
-                for &end in ends.iter().rev() {
-                    if let Some(rep) = find_phrase(&s[pos..end]) {
-                        out.push_str(rep);
-                        pos = end;
-                        matched = true;
-                        break;
-                    }
-                }
-            }
-            if !matched {
-                let ch = s[pos..].chars().next().unwrap();
-                out.push(find_char(ch));
-                pos += ch.len_utf8();
-            }
-        }
-        out
-    }
-
-    pub fn to_traditional(&self, s: &str) -> String {
-        self.convert_opencc(
-            s,
-            self.s2t_chars_off,
-            self.s2t_char_count,
-            self.s2t_phrases_off,
-            self.s2t_phrase_count,
-            self.s2t_max_phrase_bytes,
-        )
+        self.conv.to_traditional(self.data(), s)
     }
 
     pub fn to_simplified(&self, s: &str) -> String {
-        self.convert_opencc(
-            s,
-            self.t2s_chars_off,
-            self.t2s_char_count,
-            self.t2s_phrases_off,
-            self.t2s_phrase_count,
-            self.t2s_max_phrase_bytes,
-        )
+        if !self.valid {
+            return s.to_owned();
+        }
+        self.conv.to_simplified(self.data(), s)
     }
 }

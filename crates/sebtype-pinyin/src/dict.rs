@@ -1,10 +1,10 @@
 // SebType core: mmapped binary Chinese lexicon reader (zh.dict, SBZH v1). Apache-2.0, SebType.
 
-use std::cmp::Ordering;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use crate::mmap::Mapping;
+use sebtype_core::mmap::MappedFile;
+use sebtype_core::opencc::{ConvTable, CONV_HEADER_SIZE};
 
 /// Special marker for direct single-posting leaves in Trie `edge_target[]`.
 pub const TRIE_LEAF_BIT: u32 = 0x8000_0000;
@@ -20,9 +20,6 @@ const TRIE_NODE_SIZE: usize = 12;
 const ABBR_HEADER_SIZE: usize = 16;
 const ABBR_ENTRY_SIZE: usize = 12;
 const BIGR_HEADER_SIZE: usize = 16;
-const CONV_HEADER_SIZE: usize = 32;
-const CONV_CHAR_SIZE: usize = 8;
-const CONV_PHRASE_SIZE: usize = 12;
 const EMOJ_HEADER_SIZE: usize = 16;
 const EMOJ_ENTRY_SIZE: usize = 12;
 const LATN_HEADER_SIZE: usize = 16;
@@ -264,18 +261,7 @@ struct DictLayout {
     bigr_count: u32,
 
     // CONV
-    s2t_chars_off: usize,
-    t2s_chars_off: usize,
-    s2t_phrases_off: usize,
-    t2s_phrases_off: usize,
-    conv_pool_off: usize,
-    s2t_char_count: u32,
-    t2s_char_count: u32,
-    s2t_phrase_count: u32,
-    t2s_phrase_count: u32,
-    s2t_max_phrase_bytes: u32,
-    t2s_max_phrase_bytes: u32,
-    conv_pool_bytes: u32,
+    conv: ConvTable,
 
     // EMOJ
     emoj_entries_off: usize,
@@ -292,7 +278,7 @@ struct DictLayout {
 
 #[derive(Default)]
 pub struct PinyinDict {
-    mapping: Option<Mapping>,
+    mapping: Option<MappedFile>,
     layout: DictLayout,
 }
 
@@ -307,7 +293,8 @@ impl PinyinDict {
         if path.as_os_str().is_empty() {
             return false;
         }
-        let Some(mapping) = Mapping::open_file(path, offset, length) else {
+        let Some(mapping) = MappedFile::open_region(path, offset, length).map(|m| m.into_aligned(4))
+        else {
             return false;
         };
         let Some(layout) = Self::parse_mapped(mapping.as_slice()) else {
@@ -326,7 +313,7 @@ impl PinyinDict {
         let Some(layout) = Self::parse_mapped(&bytes) else {
             return false;
         };
-        self.mapping = Some(Mapping::Owned(bytes));
+        self.mapping = Some(MappedFile::from_vec(bytes));
         self.layout = layout;
         true
     }
@@ -343,7 +330,7 @@ impl PinyinDict {
 
     #[inline]
     fn data(&self) -> &[u8] {
-        self.mapping.as_ref().map(Mapping::as_slice).unwrap_or(&[])
+        self.mapping.as_ref().map(MappedFile::as_slice).unwrap_or(&[])
     }
 
     pub fn verify_checksum(&self) -> bool {
@@ -573,49 +560,7 @@ impl PinyinDict {
         // 8. CONV (optional)
         if let Some(sec) = find_section(b"CONV") {
             if sec.size >= CONV_HEADER_SIZE {
-                let s2t_char_count = read_u32_le(base, sec.offset);
-                let s2t_phrase_count = read_u32_le(base, sec.offset + 4);
-                let t2s_char_count = read_u32_le(base, sec.offset + 8);
-                let t2s_phrase_count = read_u32_le(base, sec.offset + 12);
-                let s2t_max_phrase_bytes = read_u32_le(base, sec.offset + 16);
-                let t2s_max_phrase_bytes = read_u32_le(base, sec.offset + 20);
-                let string_pool_bytes = read_u32_le(base, sec.offset + 24);
-                let mut off = CONV_HEADER_SIZE;
-                let s2t_c = (s2t_char_count as usize).checked_mul(CONV_CHAR_SIZE)?;
-                let t2s_c = (t2s_char_count as usize).checked_mul(CONV_CHAR_SIZE)?;
-                let s2t_p = (s2t_phrase_count as usize).checked_mul(CONV_PHRASE_SIZE)?;
-                let t2s_p = (t2s_phrase_count as usize).checked_mul(CONV_PHRASE_SIZE)?;
-                if !span_fits(off, s2t_c, sec.size) {
-                    return None;
-                }
-                layout.s2t_chars_off = sec.offset + off;
-                off += s2t_c;
-                if !span_fits(off, t2s_c, sec.size) {
-                    return None;
-                }
-                layout.t2s_chars_off = sec.offset + off;
-                off += t2s_c;
-                if !span_fits(off, s2t_p, sec.size) {
-                    return None;
-                }
-                layout.s2t_phrases_off = sec.offset + off;
-                off += s2t_p;
-                if !span_fits(off, t2s_p, sec.size) {
-                    return None;
-                }
-                layout.t2s_phrases_off = sec.offset + off;
-                off += t2s_p;
-                if !span_fits(off, string_pool_bytes as usize, sec.size) {
-                    return None;
-                }
-                layout.conv_pool_off = sec.offset + off;
-                layout.s2t_char_count = s2t_char_count;
-                layout.t2s_char_count = t2s_char_count;
-                layout.s2t_phrase_count = s2t_phrase_count;
-                layout.t2s_phrase_count = t2s_phrase_count;
-                layout.s2t_max_phrase_bytes = s2t_max_phrase_bytes;
-                layout.t2s_max_phrase_bytes = t2s_max_phrase_bytes;
-                layout.conv_pool_bytes = string_pool_bytes;
+                layout.conv = ConvTable::parse(base, sec.offset, sec.size)?;
             }
         }
 
@@ -1293,145 +1238,18 @@ impl PinyinDict {
 
     // --- CONV (OpenCC s2t & t2s) ---
 
-    fn convert_opencc(
-        &self,
-        s: &str,
-        chars_off: usize,
-        char_count: u32,
-        phrases_off: usize,
-        phrase_count: u32,
-        max_phrase_bytes: u32,
-    ) -> String {
-        if !self.valid() || s.is_empty() || (char_count == 0 && phrase_count == 0) {
+    pub fn to_traditional(&self, s: &str) -> String {
+        if !self.valid() {
             return s.to_owned();
         }
-        let data = self.data();
-        let pool_off = self.layout.conv_pool_off;
-        let pool_bytes = self.layout.conv_pool_bytes as usize;
-
-        let find_phrase = |key: &[u8]| -> Option<&str> {
-            if phrase_count == 0 {
-                return None;
-            }
-            let mut lo = 0usize;
-            let mut hi = phrase_count as usize;
-            while lo < hi {
-                let mid = lo + (hi - lo) / 2;
-                let p_off = phrases_off + mid * CONV_PHRASE_SIZE;
-                let key_off = read_u32_le(data, p_off) as usize;
-                let key_len = read_u16_le(data, p_off + 8) as usize;
-                if key_off + key_len > pool_bytes {
-                    return None;
-                }
-                let cur = &data[pool_off + key_off..pool_off + key_off + key_len];
-                if cur < key {
-                    lo = mid + 1;
-                } else {
-                    hi = mid;
-                }
-            }
-            if lo < phrase_count as usize {
-                let p_off = phrases_off + lo * CONV_PHRASE_SIZE;
-                let key_off = read_u32_le(data, p_off) as usize;
-                let val_off = read_u32_le(data, p_off + 4) as usize;
-                let key_len = read_u16_le(data, p_off + 8) as usize;
-                let val_len = read_u16_le(data, p_off + 10) as usize;
-                if key_off + key_len <= pool_bytes
-                    && val_off + val_len <= pool_bytes
-                    && &data[pool_off + key_off..pool_off + key_off + key_len] == key
-                {
-                    return std::str::from_utf8(
-                        &data[pool_off + val_off..pool_off + val_off + val_len],
-                    )
-                    .ok();
-                }
-            }
-            None
-        };
-
-        let find_char = |cp: u32| -> u32 {
-            if char_count == 0 {
-                return cp;
-            }
-            let mut lo = 0usize;
-            let mut hi = char_count as usize;
-            while lo < hi {
-                let mid = lo + (hi - lo) / 2;
-                let src = read_u32_le(data, chars_off + mid * CONV_CHAR_SIZE);
-                match src.cmp(&cp) {
-                    Ordering::Less => lo = mid + 1,
-                    Ordering::Greater | Ordering::Equal => hi = mid,
-                }
-            }
-            if lo < char_count as usize {
-                let off = chars_off + lo * CONV_CHAR_SIZE;
-                if read_u32_le(data, off) == cp {
-                    return read_u32_le(data, off + 4);
-                }
-            }
-            cp
-        };
-
-        // Precompute UTF-8 codepoint byte boundaries via char_indices() — never slices mid-codepoint.
-        let mut bounds: Vec<usize> = Vec::with_capacity(s.len() / 2 + 2);
-        let mut chars: Vec<char> = Vec::with_capacity(s.len() / 2 + 1);
-        for (idx, ch) in s.char_indices() {
-            bounds.push(idx);
-            chars.push(ch);
-        }
-        bounds.push(s.len());
-
-        let mut out = String::with_capacity(s.len());
-        let n_chars = chars.len();
-        let max_bytes = max_phrase_bytes as usize;
-        let mut i = 0usize;
-        while i < n_chars {
-            let mut matched = false;
-            if phrase_count > 0 && max_bytes > 0 {
-                let mut max_end = i + 1;
-                while max_end < n_chars && (bounds[max_end + 1] - bounds[i]) <= max_bytes {
-                    max_end += 1;
-                }
-                for j in (i + 2..=max_end).rev() {
-                    let sub = &s.as_bytes()[bounds[i]..bounds[j]];
-                    if let Some(rep) = find_phrase(sub) {
-                        out.push_str(rep);
-                        i = j;
-                        matched = true;
-                        break;
-                    }
-                }
-            }
-            if !matched {
-                let ch = chars[i];
-                let dst = find_char(ch as u32);
-                out.push(char::from_u32(dst).unwrap_or(ch));
-                i += 1;
-            }
-        }
-        out
-    }
-
-    pub fn to_traditional(&self, s: &str) -> String {
-        self.convert_opencc(
-            s,
-            self.layout.s2t_chars_off,
-            self.layout.s2t_char_count,
-            self.layout.s2t_phrases_off,
-            self.layout.s2t_phrase_count,
-            self.layout.s2t_max_phrase_bytes,
-        )
+        self.layout.conv.to_traditional(self.data(), s)
     }
 
     pub fn to_simplified(&self, s: &str) -> String {
-        self.convert_opencc(
-            s,
-            self.layout.t2s_chars_off,
-            self.layout.t2s_char_count,
-            self.layout.t2s_phrases_off,
-            self.layout.t2s_phrase_count,
-            self.layout.t2s_max_phrase_bytes,
-        )
+        if !self.valid() {
+            return s.to_owned();
+        }
+        self.layout.conv.to_simplified(self.data(), s)
     }
 
     // --- EMOJ ---

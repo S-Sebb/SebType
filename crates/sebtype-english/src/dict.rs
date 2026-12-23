@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use crate::mmap::Mapping;
+use sebtype_core::mmap::MappedFile;
 use crate::unicode::{utf8_decode, utf8_encode};
 
 pub const MAX_WORD_LENGTH: usize = 48;
@@ -144,7 +144,7 @@ fn read_raw_string(buf: &[u8], pos: &mut usize, out: &mut Vec<u32>, table: Optio
 /// Zero-copy mmapped reader for SebType's `en_US.dict` (format 202 radix trie).
 #[derive(Default)]
 pub struct EnDict {
-    mapping: Option<Mapping>,
+    mapping: Option<MappedFile>,
     body_offset: usize,
     code_point_table: Vec<u32>,
     valid: bool,
@@ -167,7 +167,7 @@ impl EnDict {
         if bytes.is_empty() {
             return false;
         }
-        self.open_mapping(Mapping::Owned(bytes))
+        self.open_mapping(MappedFile::from_vec(bytes))
     }
 
     pub fn open_file(&mut self, path: impl AsRef<Path>, offset: i64, length: i64) -> bool {
@@ -176,13 +176,13 @@ impl EnDict {
         if path.as_os_str().is_empty() || offset < 0 || length < 0 {
             return false;
         }
-        let Some(mapping) = Mapping::open_file(path, offset, length) else {
+        let Some(mapping) = MappedFile::open_region(path, offset, length) else {
             return false;
         };
         self.open_mapping(mapping)
     }
 
-    fn open_mapping(&mut self, mapping: Mapping) -> bool {
+    fn open_mapping(&mut self, mapping: MappedFile) -> bool {
         let base = mapping.as_slice();
         if base.len() < 12 {
             return false;

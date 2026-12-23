@@ -9,7 +9,7 @@ use crate::format::{
     FLAG_HAS_CANON_CONV, FLAG_HAS_NGRAM, FLAG_HAS_QK_NORM, FLAG_NGRAM_Q4, QUANT_GROUP,
     SBLM_HEADER_SIZE, SBLM_MAGIC, SBLM_TENSOR_DESC_SIZE, SBLM_VERSION,
 };
-use crate::sys::Backing;
+use sebtype_core::mmap::MappedFile;
 use crate::tokenizer::Tokenizer;
 
 /// Byte offsets into `Model`'s read-only backing buffer for one transformer layer.
@@ -35,7 +35,7 @@ pub struct Model {
     header: SblmHeader,
     tokenizer: Tokenizer,
 
-    backing: Option<Backing>,
+    backing: Option<MappedFile>,
     tok_emb_off: usize,
     final_norm_off: usize,
     layers: Vec<LayerOffsets>,
@@ -114,7 +114,7 @@ impl Model {
             return false;
         }
         let align_mod4 = (bytes.as_ptr() as usize) & 3;
-        self.backing = Some(Backing::from_vec(bytes));
+        self.backing = Some(MappedFile::from_vec(bytes));
         if !self.parse_mapped(align_mod4) {
             self.close();
             return false;
@@ -124,9 +124,10 @@ impl Model {
 
     pub fn open_file(&mut self, path: impl AsRef<Path>, offset: i64, length: i64) -> bool {
         self.close();
-        let Some((backing, align_mod4)) = Backing::open_file(path.as_ref(), offset, length) else {
+        let Some(backing) = MappedFile::open_region_clamped(path.as_ref(), offset, length) else {
             return false;
         };
+        let align_mod4 = (backing.as_slice().as_ptr() as usize) & 3;
         self.backing = Some(backing);
         if !self.parse_mapped(align_mod4) {
             self.close();

@@ -7,6 +7,7 @@ license = "Apache-2.0"
 description = "SebType zero-dependency language model inference runtime and EN/ZH/JA wrappers (#870)"
 
 [dependencies]
+sebtype-core = { path = "../sebtype-core" }
 
 [[bin]]
 name = "sblm-bench"
