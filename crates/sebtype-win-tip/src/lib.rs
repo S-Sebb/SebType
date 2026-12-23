@@ -1,7 +1,8 @@
-// SebType Windows TSF text services (`sebtype.dll` and `sebtype-en.dll`, #870 Phase 4B).
-// Portable layout, tray-menu, and Win32 .res modules compile and test on both Linux and Windows;
-// COM/TSF, Direct2D/DirectWrite, and Win32 tray modules compile on Windows.
-// Apache-2.0, SebType.
+//! SebType Windows TSF text services (`sebtype.dll` and `sebtype-en.dll`).
+//!
+//! Portable layout, tray-menu, and Win32 `.res` modules compile and test on both
+//! Linux and Windows; COM/TSF, Direct2D/DirectWrite, and Win32 tray modules
+//! compile on Windows targets.
 
 pub mod candidate_layout;
 pub mod res_writer;

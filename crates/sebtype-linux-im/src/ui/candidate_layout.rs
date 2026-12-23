@@ -1,6 +1,5 @@
-// SebType Linux daemon: UTF-8 candidate popup & language pill layout and theme palettes.
-// Matches windows/src/tip/candidate_layout and SebType Picnic / KDE Breeze visuals.
-// Apache-2.0, SebType.
+//! UTF-8 candidate popup and language pill layout and theme palettes
+//! (shared SebType Picnic and KDE Breeze visual geometry).
 
 use sebtype_core::{
     pack_expanded_grid, ExpandedGridMetrics, ExpandedRow, EXPANDED_MAX_COLS,

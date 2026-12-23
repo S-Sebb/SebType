@@ -1,7 +1,5 @@
-// SebType on Windows: where the candidate window puts things, apart from Windows so it can be
-// tested on Linux and Windows. The window measures text with DirectWrite and draws what this
-// lays out: compact viewport scaling, page arrows, wrapping, expanded multi-row grid, and
-// themes (#276, #279, #849, #864, #871). Apache-2.0, SebType.
+//! Portable Windows candidate window layout math: viewport-proportional scaling,
+//! page arrows, wrapping, expanded multi-row grid, and system/Picnic themes.
 
 use sebtype_core::{pack_expanded_grid, EXPANDED_MAX_COLS};
 

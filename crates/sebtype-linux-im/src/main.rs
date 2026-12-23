@@ -1,4 +1,4 @@
-// SebType standalone Linux input method daemon (/usr/bin/sebtype-im). Apache-2.0, SebType.
+//! SebType standalone Linux input method daemon (`/usr/bin/sebtype-im`).
 #[cfg(has_system_libs)]
 use std::env;
 #[cfg(has_system_libs)]
@@ -113,6 +113,7 @@ fn main() -> ExitCode {
     }
 
     // Block SIGTERM and SIGINT before creating sd-event signal handlers so shutdown runs cleanly on the loop.
+    // SAFETY: `mask` is initialized on the stack and passed to POSIX `sigprocmask`.
     unsafe {
         let mut mask = libc_sys::sigset_t { val: [0; 16] };
         libc_sys::sigemptyset(&mut mask);
@@ -122,6 +123,7 @@ fn main() -> ExitCode {
     }
 
     let mut event: *mut sd_event = ptr::null_mut();
+    // SAFETY: `event` is a valid out-pointer for `sd_event_default`.
     let r = unsafe { sd_event_default(&mut event) };
     if r < 0 {
         eprintln!(
@@ -132,24 +134,28 @@ fn main() -> ExitCode {
     }
 
     let mut bus: *mut sd_bus = ptr::null_mut();
+    // SAFETY: `bus` is a valid out-pointer for `sd_bus_open_user`.
     let r = unsafe { sd_bus_open_user(&mut bus) };
     if r < 0 {
         eprintln!(
             "sebtype-im: sd_bus_open_user failed: {}",
             libc_sys::strerror_string(-r)
         );
+        // SAFETY: `event` was initialized by `sd_event_default`.
         unsafe {
             sd_event_unref(event);
         }
         return ExitCode::from(1);
     }
 
+    // SAFETY: Both `bus` and `event` are valid live libsystemd handles.
     let r = unsafe { sd_bus_attach_event(bus, event, 0) };
     if r < 0 {
         eprintln!(
             "sebtype-im: sd_bus_attach_event failed: {}",
             libc_sys::strerror_string(-r)
         );
+        // SAFETY: Cleaning up owned `bus` and `event` handles on attach failure.
         unsafe {
             sd_bus_unref(bus);
             sd_event_unref(event);
@@ -161,6 +167,7 @@ fn main() -> ExitCode {
 
     let mut sigterm_src: *mut sd_event_source = ptr::null_mut();
     let mut sigint_src: *mut sd_event_source = ptr::null_mut();
+    // SAFETY: `event` is live and `sigterm_src`/`sigint_src` are unreffed before `app` drops.
     unsafe {
         sd_event_add_signal(
             event,
@@ -181,6 +188,7 @@ fn main() -> ExitCode {
     let control = ControlService::new(Rc::clone(&app), bus);
     if !control.start() {
         eprintln!("sebtype-im: failed to export dev.sebb.SebType control service");
+        // SAFETY: Unreffing all owned libsystemd handles before early exit.
         unsafe {
             if !sigterm_src.is_null() {
                 sd_event_source_unref(sigterm_src);
@@ -210,6 +218,7 @@ fn main() -> ExitCode {
     let xim = XimServer::new(Rc::clone(&app), event, Some(Rc::clone(&popup)));
     xim.start();
 
+    // SAFETY: `event` is a valid configured `sd_event*` loop.
     let loop_res = unsafe { sd_event_loop(event) };
     if loop_res < 0 {
         eprintln!(
@@ -229,6 +238,7 @@ fn main() -> ExitCode {
     // Break Rc cycles before closing sd-bus / sd-event.
     app.set_popup_controller(None);
 
+    // SAFETY: All frontends are stopped and `app` is still alive; release owned libsystemd handles.
     unsafe {
         systemd::unref_event_source(&mut sigterm_src);
         systemd::unref_event_source(&mut sigint_src);

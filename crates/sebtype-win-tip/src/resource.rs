@@ -1,5 +1,5 @@
-// SebType on Windows: resource IDs shared between build.rs (.res generation) and runtime
-// LoadImageW / FindResourceW calls. Matches windows/src/tip/resource.h. Apache-2.0, SebType.
+//! Win32 resource IDs shared between build-time `.res` generation and runtime
+//! `LoadImageW` / `FindResourceW` lookups.
 
 pub const IDI_ZH: u16 = 101;
 pub const IDI_ZH_A: u16 = 102;

@@ -1,7 +1,7 @@
-// SebType on Windows: the language's button in the taskbar's input indicator: its icon by mode
-// (pc/icons), a left click for English letters and back, and its right-click / language-bar menu
-// with the language's switch and Open SebType Configurator (#872). Port of windows/src/tip/langbar.{h,cpp}.
-// Apache-2.0, SebType.
+//! Taskbar input-indicator button (`ITfLangBarItemButton` + `ITfSource`) for `sebtype.dll`.
+//!
+//! Displays the active mode icon, toggles English/Latin mode on left click, and opens
+//! the language switch + SebType Configurator menu on right click or language-bar click.
 
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -54,12 +54,14 @@ impl Deref for ServiceRef {
     type Target = TextService;
 
     fn deref(&self) -> &Self::Target {
+        // SAFETY: `ServiceRef` holds an active COM reference to `self.0` acquired via `add_ref`.
         unsafe { &*self.0 }
     }
 }
 
 impl Drop for ServiceRef {
     fn drop(&mut self) {
+        // SAFETY: Releases the COM reference taken when this `ServiceRef` was constructed.
         unsafe { (*self.0).release() };
     }
 }

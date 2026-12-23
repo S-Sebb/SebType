@@ -1,6 +1,5 @@
-// Pure-Rust Win32 binary resource (.res) writer for embedding multi-size PNG tray icons
-// (RT_ICON + RT_GROUP_ICON) and RCDATA (IDR_PIG PNG) directly into sebtype.dll and
-// sebtype-en.dll without invoking rc.exe or Python. Apache-2.0, SebType.
+//! Pure-Rust Win32 binary resource (`.res`) writer for embedding multi-size PNG
+//! tray icons (`RT_ICON` + `RT_GROUP_ICON`) and `RCDATA` (`IDR_PIG`) into Windows DLLs.
 
 pub const RT_ICON: u16 = 3;
 pub const RT_RCDATA: u16 = 10;

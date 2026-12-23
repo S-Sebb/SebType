@@ -1,0 +1,694 @@
+//! Unit tests for JNI marshaling, pending-exception bailouts, and local/global ref cleanup.
+
+use std::cell::RefCell;
+use std::ffi::{c_char, CStr};
+use std::ptr;
+
+use sebtype_core::{Core, Field, Keys, Lang, PersonalWord, Settings};
+
+use crate::env::VmHandles;
+use crate::jni_sys::{
+    Jarray, Jboolean, JbooleanArray, Jchar, Jclass, Jint, JintArray, JmethodId, JniEnv,
+    JniNativeInterface, JniNativeMethod, Jobject, JobjectArray, Jsize, Jstring, JValue, JNI_FALSE,
+    JNI_OK, JNI_TRUE,
+};
+use crate::lifecycle::init_vm_handles;
+use crate::marshal::{
+    build_state_with_handles, decode_field, decode_keys, decode_lang, extract_english_options,
+    to_jstring_array_with_class,
+};
+use crate::state::BridgeState;
+
+#[test]
+fn enum_decoders_match_native_core_constants() {
+    assert_eq!(decode_lang(0), Lang::English);
+    assert_eq!(decode_lang(1), Lang::Chinese);
+    assert_eq!(decode_lang(2), Lang::Japanese);
+    assert_eq!(decode_lang(99), Lang::English);
+
+    assert_eq!(decode_field(0), Field::Text);
+    assert_eq!(decode_field(1), Field::Plain);
+    assert_eq!(decode_field(2), Field::Number);
+    assert_eq!(decode_field(3), Field::Phone);
+    assert_eq!(decode_field(4), Field::Password);
+    assert_eq!(decode_field(-1), Field::Text);
+
+    assert_eq!(decode_keys(0), Keys::Kana);
+    assert_eq!(decode_keys(1), Keys::Letters);
+    assert_eq!(decode_keys(2), Keys::Symbols);
+    assert_eq!(decode_keys(3), Keys::NineKey);
+    assert_eq!(decode_keys(42), Keys::Kana);
+}
+
+#[test]
+fn phone_settings_override_commit_on_switch_and_english_options() {
+    let mut st = BridgeState::new();
+    st.phone_options.autocorrect = false;
+    st.phone_options.double_space_period = true;
+    st.phone_options.english_words.push(PersonalWord {
+        word: "SebType".to_owned(),
+        frequency: 250,
+        shortcut: "st".to_owned(),
+    });
+    let s = st.for_phone(Settings::parse("[Languages]\nOrder=en,zh\n"));
+    assert!(!s.commit_on_switch);
+    assert!(!s.autocorrect);
+    assert!(s.double_space_period);
+    assert_eq!(s.english_words.len(), 1);
+    assert_eq!(s.english_words[0].word, "SebType");
+    assert_eq!(s.languages, vec![Lang::English, Lang::Chinese]);
+}
+
+// ---- Strict -Xcheck:jni-style mock JNIEnv for pending-exception & ref-leak unit tests ----
+
+#[derive(Clone)]
+enum MockObj {
+    Str(Vec<u16>),
+    ObjArray(Vec<Option<usize>>),
+    IntArray(Vec<Jint>),
+    BoolArray(Vec<Jboolean>),
+    Class,
+    StateObj,
+}
+
+#[derive(Default)]
+struct MockJniState {
+    objects: Vec<Option<MockObj>>,
+    live_locals: usize,
+    live_globals: usize,
+    pending_exception: bool,
+    fail_new_string_on_call: Option<usize>,
+    new_string_calls: usize,
+    fail_get_obj_elem_on_call: Option<usize>,
+    get_obj_elem_calls: usize,
+    fail_static_method_name: Option<&'static str>,
+    new_object_calls: usize,
+}
+
+impl MockJniState {
+    fn assert_no_pending(&self, op: &str) {
+        assert!(
+            !self.pending_exception,
+            "JNI violation: called {op} while Java exception is pending"
+        );
+    }
+
+    fn alloc_local(&mut self, obj: MockObj) -> Jobject {
+        self.objects.push(Some(obj));
+        self.live_locals += 1;
+        self.objects.len() as Jobject
+    }
+
+    fn idx(obj: Jobject) -> usize {
+        (obj as usize).checked_sub(1).expect("invalid mock jobject")
+    }
+}
+
+thread_local! {
+    static MOCK: RefCell<MockJniState> = RefCell::new(MockJniState::default());
+}
+
+unsafe extern "C" fn mock_find_class(_env: *mut JniEnv, name: *const c_char) -> Jclass {
+    // SAFETY: Test harness passes valid NUL-terminated static C strings.
+    let name_str = unsafe { CStr::from_ptr(name) }.to_str().unwrap_or("");
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.assert_no_pending("FindClass");
+        match name_str {
+            "dev/sebb/sebtype/core/NativeCore"
+            | "java/lang/String"
+            | "dev/sebb/sebtype/core/NativeState" => st.alloc_local(MockObj::Class),
+            _ => {
+                st.pending_exception = true;
+                ptr::null_mut()
+            }
+        }
+    })
+}
+
+unsafe extern "C" fn mock_exception_clear(_env: *mut JniEnv) {
+    MOCK.with(|m| m.borrow_mut().pending_exception = false);
+}
+
+unsafe extern "C" fn mock_new_global_ref(_env: *mut JniEnv, obj: Jobject) -> Jobject {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.assert_no_pending("NewGlobalRef");
+        assert!(!obj.is_null());
+        st.live_globals += 1;
+        // Distinguish global handle from local handle by tagging high bit.
+        ((obj as usize) | 0x4000_0000) as Jobject
+    })
+}
+
+unsafe extern "C" fn mock_delete_global_ref(_env: *mut JniEnv, obj: Jobject) {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        assert!(!obj.is_null());
+        st.live_globals = st
+            .live_globals
+            .checked_sub(1)
+            .expect("double DeleteGlobalRef");
+    })
+}
+
+unsafe extern "C" fn mock_delete_local_ref(_env: *mut JniEnv, obj: Jobject) {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        assert!(!obj.is_null());
+        st.live_locals = st
+            .live_locals
+            .checked_sub(1)
+            .expect("double DeleteLocalRef");
+    })
+}
+
+unsafe extern "C" fn mock_new_object_a(
+    _env: *mut JniEnv,
+    _cls: Jclass,
+    _mid: JmethodId,
+    _args: *const JValue,
+) -> Jobject {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.assert_no_pending("NewObjectA");
+        st.new_object_calls += 1;
+        st.alloc_local(MockObj::StateObj)
+    })
+}
+
+unsafe extern "C" fn mock_get_method_id(
+    _env: *mut JniEnv,
+    _cls: Jclass,
+    _name: *const c_char,
+    _sig: *const c_char,
+) -> JmethodId {
+    MOCK.with(|m| {
+        let st = m.borrow();
+        st.assert_no_pending("GetMethodID");
+        0x101 as JmethodId
+    })
+}
+
+unsafe extern "C" fn mock_get_static_method_id(
+    _env: *mut JniEnv,
+    _cls: Jclass,
+    name: *const c_char,
+    _sig: *const c_char,
+) -> JmethodId {
+    // SAFETY: Test harness passes valid NUL-terminated static C strings.
+    let name_str = unsafe { CStr::from_ptr(name) }.to_str().unwrap_or("");
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.assert_no_pending("GetStaticMethodID");
+        if st.fail_static_method_name == Some(name_str) {
+            st.pending_exception = true;
+            return ptr::null_mut();
+        }
+        0x202 as JmethodId
+    })
+}
+
+unsafe extern "C" fn mock_call_static_void_method_a(
+    _env: *mut JniEnv,
+    _cls: Jclass,
+    _mid: JmethodId,
+    _args: *const JValue,
+) {
+    MOCK.with(|m| m.borrow().assert_no_pending("CallStaticVoidMethodA"));
+}
+
+unsafe extern "C" fn mock_new_string(
+    _env: *mut JniEnv,
+    chars: *const Jchar,
+    len: Jsize,
+) -> Jstring {
+    // SAFETY: Caller passes a valid UTF-16 buffer of `len` elements.
+    let slice = if len > 0 {
+        unsafe { std::slice::from_raw_parts(chars, len as usize) }
+    } else {
+        &[]
+    };
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.assert_no_pending("NewString");
+        st.new_string_calls += 1;
+        if st.fail_new_string_on_call == Some(st.new_string_calls) {
+            st.pending_exception = true;
+            return ptr::null_mut();
+        }
+        st.alloc_local(MockObj::Str(slice.to_vec()))
+    })
+}
+
+unsafe extern "C" fn mock_get_string_length(_env: *mut JniEnv, s: Jstring) -> Jsize {
+    MOCK.with(|m| {
+        let st = m.borrow();
+        st.assert_no_pending("GetStringLength");
+        let idx = MockJniState::idx(s);
+        match st.objects[idx].as_ref().unwrap() {
+            MockObj::Str(u) => u.len() as Jsize,
+            _ => panic!("not a string"),
+        }
+    })
+}
+
+unsafe extern "C" fn mock_get_string_chars(
+    _env: *mut JniEnv,
+    s: Jstring,
+    _is_copy: *mut Jboolean,
+) -> *const Jchar {
+    MOCK.with(|m| {
+        let st = m.borrow();
+        st.assert_no_pending("GetStringChars");
+        let idx = MockJniState::idx(s);
+        match st.objects[idx].as_ref().unwrap() {
+            MockObj::Str(u) => Box::into_raw(u.clone().into_boxed_slice()) as *const Jchar,
+            _ => panic!("not a string"),
+        }
+    })
+}
+
+unsafe extern "C" fn mock_release_string_chars(
+    _env: *mut JniEnv,
+    s: Jstring,
+    chars: *const Jchar,
+) {
+    let len = MOCK.with(|m| {
+        let st = m.borrow();
+        let idx = MockJniState::idx(s);
+        match st.objects[idx].as_ref().unwrap() {
+            MockObj::Str(u) => u.len(),
+            _ => panic!("not a string"),
+        }
+    });
+    let slice = ptr::slice_from_raw_parts_mut(chars as *mut Jchar, len);
+    // SAFETY: `chars` was allocated with `Box::into_raw` of exact length `len` in `mock_get_string_chars`.
+    drop(unsafe { Box::from_raw(slice) });
+}
+
+unsafe extern "C" fn mock_get_string_utf_chars(
+    _env: *mut JniEnv,
+    _s: Jstring,
+    _is_copy: *mut Jboolean,
+) -> *const c_char {
+    unimplemented!()
+}
+
+unsafe extern "C" fn mock_release_string_utf_chars(
+    _env: *mut JniEnv,
+    _s: Jstring,
+    _chars: *const c_char,
+) {
+    unimplemented!()
+}
+
+unsafe extern "C" fn mock_get_array_length(_env: *mut JniEnv, arr: Jarray) -> Jsize {
+    MOCK.with(|m| {
+        let st = m.borrow();
+        st.assert_no_pending("GetArrayLength");
+        let idx = MockJniState::idx(arr);
+        match st.objects[idx].as_ref().unwrap() {
+            MockObj::ObjArray(v) => v.len() as Jsize,
+            MockObj::IntArray(v) => v.len() as Jsize,
+            MockObj::BoolArray(v) => v.len() as Jsize,
+            _ => panic!("not an array"),
+        }
+    })
+}
+
+unsafe extern "C" fn mock_new_object_array(
+    _env: *mut JniEnv,
+    len: Jsize,
+    _cls: Jclass,
+    _init: Jobject,
+) -> JobjectArray {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.assert_no_pending("NewObjectArray");
+        st.alloc_local(MockObj::ObjArray(vec![None; len.max(0) as usize]))
+    })
+}
+
+unsafe extern "C" fn mock_get_object_array_element(
+    _env: *mut JniEnv,
+    arr: JobjectArray,
+    index: Jsize,
+) -> Jobject {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.assert_no_pending("GetObjectArrayElement");
+        st.get_obj_elem_calls += 1;
+        if st.fail_get_obj_elem_on_call == Some(st.get_obj_elem_calls) {
+            st.pending_exception = true;
+            return ptr::null_mut();
+        }
+        let idx = MockJniState::idx(arr);
+        let elem = match st.objects[idx].as_ref().unwrap() {
+            MockObj::ObjArray(v) => {
+                if index < 0 || (index as usize) >= v.len() {
+                    st.pending_exception = true;
+                    return ptr::null_mut();
+                }
+                v[index as usize]
+            }
+            _ => panic!("not an object array"),
+        };
+        match elem {
+            Some(target_idx) => {
+                let cloned = st.objects[target_idx].clone().unwrap();
+                st.alloc_local(cloned)
+            }
+            None => ptr::null_mut(),
+        }
+    })
+}
+
+unsafe extern "C" fn mock_set_object_array_element(
+    _env: *mut JniEnv,
+    arr: JobjectArray,
+    index: Jsize,
+    val: Jobject,
+) {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.assert_no_pending("SetObjectArrayElement");
+        let idx = MockJniState::idx(arr);
+        let val_idx = if val.is_null() {
+            None
+        } else {
+            Some(MockJniState::idx(val))
+        };
+        match st.objects[idx].as_mut().unwrap() {
+            MockObj::ObjArray(v) => {
+                if index < 0 || (index as usize) >= v.len() {
+                    st.pending_exception = true;
+                } else {
+                    v[index as usize] = val_idx;
+                }
+            }
+            _ => panic!("not an object array"),
+        }
+    })
+}
+
+unsafe extern "C" fn mock_new_boolean_array(_env: *mut JniEnv, len: Jsize) -> JbooleanArray {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.assert_no_pending("NewBooleanArray");
+        st.alloc_local(MockObj::BoolArray(vec![JNI_FALSE; len.max(0) as usize]))
+    })
+}
+
+unsafe extern "C" fn mock_get_int_array_region(
+    _env: *mut JniEnv,
+    arr: JintArray,
+    start: Jsize,
+    len: Jsize,
+    buf: *mut Jint,
+) {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.assert_no_pending("GetIntArrayRegion");
+        let idx = MockJniState::idx(arr);
+        match st.objects[idx].as_ref().unwrap() {
+            MockObj::IntArray(v) => {
+                if start < 0 || len < 0 || ((start + len) as usize) > v.len() {
+                    st.pending_exception = true;
+                    return;
+                }
+                let src = &v[start as usize..(start + len) as usize];
+                // SAFETY: Caller provides a writable buffer of at least `len` `Jint`s.
+                unsafe { ptr::copy_nonoverlapping(src.as_ptr(), buf, len as usize) };
+            }
+            _ => panic!("not an int array"),
+        }
+    })
+}
+
+unsafe extern "C" fn mock_set_boolean_array_region(
+    _env: *mut JniEnv,
+    arr: JbooleanArray,
+    start: Jsize,
+    len: Jsize,
+    buf: *const Jboolean,
+) {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.assert_no_pending("SetBooleanArrayRegion");
+        let idx = MockJniState::idx(arr);
+        match st.objects[idx].as_mut().unwrap() {
+            MockObj::BoolArray(v) => {
+                if start < 0 || len < 0 || ((start + len) as usize) > v.len() {
+                    st.pending_exception = true;
+                    return;
+                }
+                // SAFETY: Caller provides a readable buffer of at least `len` `Jboolean`s.
+                let slice = unsafe { std::slice::from_raw_parts(buf, len as usize) };
+                v[start as usize..(start + len) as usize].copy_from_slice(slice);
+            }
+            _ => panic!("not a boolean array"),
+        }
+    })
+}
+
+unsafe extern "C" fn mock_register_natives(
+    _env: *mut JniEnv,
+    _cls: Jclass,
+    _methods: *const JniNativeMethod,
+    _n: Jint,
+) -> Jint {
+    MOCK.with(|m| {
+        m.borrow().assert_no_pending("RegisterNatives");
+        JNI_OK
+    })
+}
+
+unsafe extern "C" fn mock_exception_check(_env: *mut JniEnv) -> Jboolean {
+    MOCK.with(|m| {
+        if m.borrow().pending_exception {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    })
+}
+
+fn make_mock_vtable() -> JniNativeInterface {
+    JniNativeInterface {
+        _pad0: [ptr::null(); 6],
+        find_class: mock_find_class,
+        _pad1: [ptr::null(); 10],
+        exception_clear: mock_exception_clear,
+        _pad2: [ptr::null(); 3],
+        new_global_ref: mock_new_global_ref,
+        delete_global_ref: mock_delete_global_ref,
+        delete_local_ref: mock_delete_local_ref,
+        _pad4: [ptr::null(); 6],
+        new_object_a: mock_new_object_a,
+        _pad5: [ptr::null(); 2],
+        get_method_id: mock_get_method_id,
+        _pad6: [ptr::null(); 79],
+        get_static_method_id: mock_get_static_method_id,
+        _pad7: [ptr::null(); 29],
+        call_static_void_method_a: mock_call_static_void_method_a,
+        _pad8: [ptr::null(); 19],
+        new_string: mock_new_string,
+        get_string_length: mock_get_string_length,
+        get_string_chars: mock_get_string_chars,
+        release_string_chars: mock_release_string_chars,
+        _pad9: [ptr::null(); 2],
+        get_string_utf_chars: mock_get_string_utf_chars,
+        release_string_utf_chars: mock_release_string_utf_chars,
+        get_array_length: mock_get_array_length,
+        new_object_array: mock_new_object_array,
+        get_object_array_element: mock_get_object_array_element,
+        set_object_array_element: mock_set_object_array_element,
+        new_boolean_array: mock_new_boolean_array,
+        _pad10: [ptr::null(); 27],
+        get_int_array_region: mock_get_int_array_region,
+        _pad11: [ptr::null(); 3],
+        set_boolean_array_region: mock_set_boolean_array_region,
+        _pad12: [ptr::null(); 7],
+        register_natives: mock_register_natives,
+        _pad13: [ptr::null(); 12],
+        exception_check: mock_exception_check,
+        _pad14: [ptr::null(); 4],
+    }
+}
+
+fn reset_mock() {
+    MOCK.with(|m| *m.borrow_mut() = MockJniState::default());
+}
+
+fn alloc_str_array(items: &[Option<&str>]) -> JobjectArray {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        let mut indices = Vec::with_capacity(items.len());
+        for item in items {
+            match item {
+                Some(s) => {
+                    let u: Vec<u16> = s.encode_utf16().collect();
+                    st.objects.push(Some(MockObj::Str(u)));
+                    indices.push(Some(st.objects.len() - 1));
+                }
+                None => indices.push(None),
+            }
+        }
+        st.objects.push(Some(MockObj::ObjArray(indices)));
+        st.objects.len() as JobjectArray
+    })
+}
+
+fn alloc_int_array(vals: &[Jint]) -> JintArray {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.objects.push(Some(MockObj::IntArray(vals.to_vec())));
+        st.objects.len() as JintArray
+    })
+}
+
+#[test]
+fn extract_english_options_clamps_mismatched_array_lengths_without_throwing() {
+    reset_mock();
+    let vtable = make_mock_vtable();
+    let mut env = JniEnv { functions: &vtable };
+
+    // 3 words, only 1 frequency, only 2 shortcuts (including a null element).
+    let words = alloc_str_array(&[Some("SebType"), Some("hello"), Some("world")]);
+    let freqs = alloc_int_array(&[250]);
+    let shortcuts = alloc_str_array(&[Some("st"), None]);
+
+    // SAFETY: Mock `JniEnv` and array handles were allocated in `MOCK` above.
+    let parsed = unsafe { extract_english_options(&mut env, words, freqs, shortcuts) }
+        .expect("mismatched lengths should clamp safely without throwing");
+    assert_eq!(parsed.len(), 3);
+    assert_eq!(
+        parsed[0],
+        PersonalWord {
+            word: "SebType".to_owned(),
+            frequency: 250,
+            shortcut: "st".to_owned(),
+        }
+    );
+    assert_eq!(
+        parsed[1],
+        PersonalWord {
+            word: "hello".to_owned(),
+            frequency: 0,
+            shortcut: String::new(),
+        }
+    );
+    assert_eq!(
+        parsed[2],
+        PersonalWord {
+            word: "world".to_owned(),
+            frequency: 0,
+            shortcut: String::new(),
+        }
+    );
+    MOCK.with(|m| {
+        let st = m.borrow();
+        assert!(!st.pending_exception);
+        assert_eq!(st.live_locals, 0);
+    });
+}
+
+#[test]
+fn extract_english_options_bails_immediately_on_pending_exception() {
+    reset_mock();
+    let vtable = make_mock_vtable();
+    let mut env = JniEnv { functions: &vtable };
+
+    let words = alloc_str_array(&[Some("one"), Some("two"), Some("three")]);
+    let freqs = alloc_int_array(&[100, 200, 300]);
+    let shortcuts = alloc_str_array(&[Some("1"), Some("2"), Some("3")]);
+
+    // Fail on the 3rd GetObjectArrayElement call (reading words[1]).
+    MOCK.with(|m| m.borrow_mut().fail_get_obj_elem_on_call = Some(3));
+
+    // SAFETY: Mock `JniEnv` and array handles were allocated in `MOCK` above.
+    let res = unsafe { extract_english_options(&mut env, words, freqs, shortcuts) };
+    assert!(res.is_none());
+    MOCK.with(|m| {
+        let st = m.borrow();
+        assert!(
+            st.pending_exception,
+            "pending Java exception must be preserved"
+        );
+        assert_eq!(
+            st.get_obj_elem_calls, 3,
+            "must not make further JNI calls after exception"
+        );
+        assert_eq!(st.live_locals, 0, "all temporary local refs must be released");
+    });
+}
+
+#[test]
+fn build_state_and_jstring_array_bail_on_oom_without_calling_further_jni() {
+    reset_mock();
+    let vtable = make_mock_vtable();
+    let mut env = JniEnv { functions: &vtable };
+
+    // 1. to_jstring_array_with_class bails on 2nd NewString failure and releases array ref.
+    MOCK.with(|m| m.borrow_mut().fail_new_string_on_call = Some(2));
+    // SAFETY: Mock `JniEnv` is backed by `make_mock_vtable()`.
+    let arr = unsafe {
+        to_jstring_array_with_class(&mut env, 3, ["a", "b", "c"].into_iter(), 0x10 as Jclass)
+    };
+    assert!(arr.is_null());
+    MOCK.with(|m| {
+        let st = m.borrow();
+        assert!(st.pending_exception);
+        assert_eq!(st.new_string_calls, 2);
+        assert_eq!(st.live_locals, 0);
+    });
+
+    // 2. build_state_with_handles bails if commit NewString fails, never calling NewObjectA.
+    reset_mock();
+    MOCK.with(|m| m.borrow_mut().fail_new_string_on_call = Some(1));
+    let mut core = Core::with_default_clock(Box::new(|_| None), Settings::default());
+    let handles = VmHandles {
+        vm: ptr::null_mut(),
+        native_core: 0x1 as Jclass,
+        string_class: 0x2 as Jclass,
+        native_state_class: 0x3 as Jclass,
+        native_state_init: 0x4 as JmethodId,
+        english_ready: 0x5 as JmethodId,
+        chinese_ready: 0x6 as JmethodId,
+        japanese_ready: 0x7 as JmethodId,
+    };
+    // SAFETY: Mock `JniEnv` and synthetic `VmHandles` are used only by the mock vtable.
+    let state_obj = unsafe { build_state_with_handles(&mut env, &mut core, true, &handles) };
+    assert!(state_obj.is_null());
+    MOCK.with(|m| {
+        let st = m.borrow();
+        assert!(st.pending_exception);
+        assert_eq!(st.new_object_calls, 0);
+        assert_eq!(st.live_locals, 0);
+    });
+}
+
+#[test]
+fn init_vm_handles_bails_and_frees_refs_on_missing_callback_method() {
+    reset_mock();
+    let vtable = make_mock_vtable();
+    let mut env = JniEnv { functions: &vtable };
+
+    MOCK.with(|m| m.borrow_mut().fail_static_method_name = Some("englishReady"));
+    // SAFETY: Mock `JniEnv` is backed by `make_mock_vtable()`.
+    let res = unsafe { init_vm_handles(ptr::null_mut(), &mut env, &[]) };
+    assert!(res.is_none());
+    MOCK.with(|m| {
+        let st = m.borrow();
+        assert!(
+            st.pending_exception,
+            "NoSuchMethodError must stay pending"
+        );
+        assert_eq!(st.live_locals, 0, "local refs must be cleaned up on failure");
+        assert_eq!(
+            st.live_globals, 0,
+            "global refs must be cleaned up on failure"
+        );
+    });
+}

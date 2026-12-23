@@ -1,5 +1,4 @@
-// SebType on Windows: shared COM/TSF registration helpers for sebtype.dll and sebtype-en.dll.
-// Port of windows/src/tip/reg_util.h. Apache-2.0, SebType.
+//! Shared COM/TSF registry and category registration helpers for `sebtype.dll` and `sebtype-en.dll`.
 
 use std::ffi::c_void;
 use std::ptr;
@@ -8,8 +7,27 @@ use crate::com::{com_release, ITfCategoryMgr};
 use crate::guids::{Guid, CLSID_TF_CATEGORY_MGR, IID_ITF_CATEGORY_MGR};
 use crate::win32::*;
 
+/// RAII wrapper for an open Win32 `HKEY` that closes it on drop.
+struct OwnedRegKey(HKEY);
+
+impl OwnedRegKey {
+    fn raw(&self) -> HKEY {
+        self.0
+    }
+}
+
+impl Drop for OwnedRegKey {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` is an open registry handle owned exclusively by this wrapper.
+            unsafe { RegCloseKey(self.0) };
+        }
+    }
+}
+
 pub fn guid_to_wide_string(guid: &Guid) -> Option<String> {
     let mut buf = [0u16; 39];
+    // SAFETY: `buf` has space for 39 UTF-16 code units (38 GUID chars + NUL).
     let len = unsafe { StringFromGUID2(guid, buf.as_mut_ptr(), buf.len() as i32) };
     if len <= 1 {
         return None;
@@ -26,7 +44,8 @@ pub fn register_clsid(clsid: &Guid, path: &str) -> HRESULT {
         return E_FAIL;
     };
     let subkey = to_wide_str(&format!("{base}\\InprocServer32"));
-    let mut key: HKEY = ptr::null_mut();
+    let mut raw_key: HKEY = ptr::null_mut();
+    // SAFETY: `subkey` is NUL-terminated UTF-16 and `raw_key` receives the opened `HKEY`.
     let mut err = unsafe {
         RegCreateKeyExW(
             HKEY_CLASSES_ROOT,
@@ -36,17 +55,19 @@ pub fn register_clsid(clsid: &Guid, path: &str) -> HRESULT {
             0,
             KEY_WRITE,
             ptr::null(),
-            &mut key,
+            &mut raw_key,
             ptr::null_mut(),
         )
     };
     if err != ERROR_SUCCESS {
         return hresult_from_win32(err as u32);
     }
+    let key = OwnedRegKey(raw_key);
     let path_w = to_wide_str(path);
+    // SAFETY: `key` is a valid open `HKEY` and `path_w` is NUL-terminated UTF-16 with exact byte length.
     err = unsafe {
         RegSetValueExW(
-            key,
+            key.raw(),
             ptr::null(),
             0,
             REG_SZ,
@@ -57,9 +78,10 @@ pub fn register_clsid(clsid: &Guid, path: &str) -> HRESULT {
     if err == ERROR_SUCCESS {
         let val_name = to_wide_str("ThreadingModel");
         let apartment = to_wide_str("Apartment");
+        // SAFETY: `key` is open and `val_name`/`apartment` are NUL-terminated UTF-16 buffers.
         err = unsafe {
             RegSetValueExW(
-                key,
+                key.raw(),
                 val_name.as_ptr(),
                 0,
                 REG_SZ,
@@ -68,7 +90,6 @@ pub fn register_clsid(clsid: &Guid, path: &str) -> HRESULT {
             )
         };
     }
-    unsafe { RegCloseKey(key) };
     if err == ERROR_SUCCESS {
         S_OK
     } else {
@@ -89,29 +110,32 @@ pub fn clear_profile_icon(clsid: &Guid, lang: LANGID, profile: &Guid) {
         "SOFTWARE\\Microsoft\\CTF\\TIP\\{clsid_str}\\LanguageProfile\\0x{:08X}\\{profile_str}",
         lang as u32
     ));
-    let mut key: HKEY = ptr::null_mut();
-    if unsafe {
+    let mut raw_key: HKEY = ptr::null_mut();
+    // SAFETY: `subkey` is NUL-terminated UTF-16 and `raw_key` receives the opened `HKEY`.
+    let open_err = unsafe {
         RegOpenKeyExW(
             HKEY_LOCAL_MACHINE,
             subkey.as_ptr(),
             0,
             KEY_SET_VALUE | KEY_WOW64_64KEY,
-            &mut key,
+            &mut raw_key,
         )
-    } == ERROR_SUCCESS
-    {
+    };
+    if open_err == ERROR_SUCCESS {
+        let key = OwnedRegKey(raw_key);
         let icon_file = to_wide_str("IconFile");
         let icon_index = to_wide_str("IconIndex");
+        // SAFETY: `key` is a valid open `HKEY` and value names are NUL-terminated UTF-16.
         unsafe {
-            RegDeleteValueW(key, icon_file.as_ptr());
-            RegDeleteValueW(key, icon_index.as_ptr());
-            RegCloseKey(key);
+            RegDeleteValueW(key.raw(), icon_file.as_ptr());
+            RegDeleteValueW(key.raw(), icon_index.as_ptr());
         }
     }
 }
 
 pub fn register_categories(clsid: &Guid, cats: &[&Guid]) -> HRESULT {
     let mut raw: *mut c_void = ptr::null_mut();
+    // SAFETY: Standard in-process COM instantiation of `ITfCategoryMgr`.
     let mut hr = unsafe {
         CoCreateInstance(
             &CLSID_TF_CATEGORY_MGR,
@@ -126,17 +150,20 @@ pub fn register_categories(clsid: &Guid, cats: &[&Guid]) -> HRESULT {
     }
     let mgr = raw as *mut ITfCategoryMgr;
     for cat in cats {
+        // SAFETY: `mgr` is a valid `ITfCategoryMgr` pointer.
         hr = unsafe { ITfCategoryMgr::register_category(mgr, clsid, cat, clsid) };
         if failed(hr) {
             break;
         }
     }
+    // SAFETY: Releases the COM interface returned by `CoCreateInstance`.
     unsafe { com_release(mgr) };
     hr
 }
 
 pub fn unregister_categories(clsid: &Guid, cats: &[&Guid]) {
     let mut raw: *mut c_void = ptr::null_mut();
+    // SAFETY: Standard in-process COM instantiation of `ITfCategoryMgr`.
     let hr = unsafe {
         CoCreateInstance(
             &CLSID_TF_CATEGORY_MGR,
@@ -149,10 +176,12 @@ pub fn unregister_categories(clsid: &Guid, cats: &[&Guid]) {
     if succeeded(hr) && !raw.is_null() {
         let mgr = raw as *mut ITfCategoryMgr;
         for cat in cats {
+            // SAFETY: `mgr` is a valid `ITfCategoryMgr` pointer.
             unsafe {
                 ITfCategoryMgr::unregister_category(mgr, clsid, cat, clsid);
             }
         }
+        // SAFETY: Releases the COM interface returned by `CoCreateInstance`.
         unsafe { com_release(mgr) };
     }
 }

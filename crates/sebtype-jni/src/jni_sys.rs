@@ -1,5 +1,4 @@
-// Minimal zero-dependency raw JNI ABI definitions matching Android NDK <jni.h>.
-// Apache-2.0, SebType.
+//! Minimal zero-dependency raw JNI ABI definitions matching Android NDK `<jni.h>`.
 
 #![allow(non_camel_case_types, dead_code)]
 

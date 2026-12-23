@@ -1,5 +1,7 @@
-// SebType Windows standalone English passthrough TSF DLL exports (`sebtype-en.dll`).
-// Apache-2.0, SebType.
+//! Windows standalone English passthrough TSF DLL exports (`sebtype-en.dll`).
+//!
+//! Exports only the four COM entrypoints (`DllGetClassObject`, `DllCanUnloadNow`,
+//! `DllRegisterServer`, `DllUnregisterServer`) plus the allocation-free `DllMain`.
 
 #[cfg(windows)]
 mod exports {

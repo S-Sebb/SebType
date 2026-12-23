@@ -225,14 +225,16 @@ pub mod live {
                 return false;
             }
             let mut screen_num: c_int = 0;
-            let conn = unsafe { xcb::xcb_connect(ptr::null(), &mut screen_num) };
-            if conn.is_null() || unsafe { xcb::xcb_connection_has_error(conn) != 0 } {
-                if !conn.is_null() {
-                    unsafe { xcb::xcb_disconnect(conn) };
+            // SAFETY: Connects to `$DISPLAY` and resolves the default XCB screen; errored or
+            // screenless connections are disconnected immediately.
+            let (conn, screen) = unsafe {
+                let conn = xcb::xcb_connect(ptr::null(), &mut screen_num);
+                if conn.is_null() || xcb::xcb_connection_has_error(conn) != 0 {
+                    if !conn.is_null() {
+                        xcb::xcb_disconnect(conn);
+                    }
+                    return false;
                 }
-                return false;
-            }
-            let screen = unsafe {
                 let setup = xcb::xcb_get_setup(conn);
                 let mut iter = xcb::xcb_setup_roots_iterator(setup);
                 for _ in 0..screen_num {
@@ -241,15 +243,16 @@ pub mod live {
                     }
                     xcb::xcb_screen_next(&mut iter);
                 }
-                iter.data
+                if iter.data.is_null() {
+                    xcb::xcb_disconnect(conn);
+                    return false;
+                }
+                (conn, iter.data)
             };
-            if screen.is_null() {
-                unsafe { xcb::xcb_disconnect(conn) };
-                return false;
-            }
 
             let mut visual = xcb::XCB_NONE;
             let mut depth = 32u8;
+            // SAFETY: `screen` is a valid screen descriptor owned by `conn`.
             unsafe {
                 let mut d_it = xcb::xcb_screen_allowed_depths_iterator(screen);
                 while d_it.rem > 0 {
@@ -274,10 +277,15 @@ pub mod live {
                 }
             }
 
-            let root = unsafe { (*screen).root };
-            let colormap = unsafe { xcb::xcb_generate_id(conn) };
-            let window = unsafe { xcb::xcb_generate_id(conn) };
-            let gc = unsafe { xcb::xcb_generate_id(conn) };
+            // SAFETY: `conn` and `screen` are live XCB handles; allocating X11 resource IDs.
+            let (root, colormap, window, gc) = unsafe {
+                (
+                    (*screen).root,
+                    xcb::xcb_generate_id(conn),
+                    xcb::xcb_generate_id(conn),
+                    xcb::xcb_generate_id(conn),
+                )
+            };
             let mask = xcb::XCB_CW_BACK_PIXEL
                 | xcb::XCB_CW_BORDER_PIXEL
                 | xcb::XCB_CW_OVERRIDE_REDIRECT
@@ -292,6 +300,8 @@ pub mod live {
                     | xcb::XCB_EVENT_MASK_EXPOSURE,
                 colormap,
             ];
+            // SAFETY: Creates the override-redirect popup window, colormap, GC, and subscribes
+            // to RandR monitor change notifications on live `conn`.
             let (has_randr, randr_base) = unsafe {
                 xcb::xcb_create_colormap(conn, xcb::XCB_COLORMAP_ALLOC_NONE, colormap, root, visual);
                 xcb::xcb_create_window(
@@ -343,11 +353,14 @@ pub mod live {
             self.setup_window_hints();
             self.refresh_scale();
             let _ = self.ensure_monitors();
-            unsafe { xcb::xcb_flush(conn) };
-
-            let fd = unsafe { xcb::xcb_get_file_descriptor(conn) };
+            // SAFETY: `conn` is live; `fd` stays valid until `stop()` unrefs `io_source`.
+            let fd = unsafe {
+                xcb::xcb_flush(conn);
+                xcb::xcb_get_file_descriptor(conn)
+            };
             if fd >= 0 {
                 let mut io_src = ptr::null_mut();
+                // SAFETY: `self.event` is live and `stop()` unrefs `io_source` before drop.
                 unsafe {
                     sd_event_add_io(
                         self.event,
@@ -365,6 +378,7 @@ pub mod live {
 
         pub fn stop(&self) {
             let mut st = self.state.borrow_mut();
+            // SAFETY: All event sources and XCB resources are owned by `self` and torn down once.
             unsafe {
                 systemd::unref_event_source(&mut st.drain_defer);
                 systemd::unref_event_source(&mut st.io_source);
@@ -400,6 +414,7 @@ pub mod live {
             if conn.is_null() || name.is_empty() {
                 return xcb::XCB_ATOM_NONE;
             }
+            // SAFETY: `conn` is live; the XCB reply is freed via `libc_sys::free`.
             let atom = unsafe {
                 let cookie = xcb::xcb_intern_atom(conn, 0, name.len() as u16, name.as_ptr() as *const c_char);
                 let reply = xcb::xcb_intern_atom_reply(conn, cookie, ptr::null_mut());
@@ -430,6 +445,7 @@ pub mod live {
             if conn.is_null() || window == xcb::XCB_NONE {
                 return;
             }
+            // SAFETY: `conn` is live and `window` is our owned popup window.
             unsafe {
                 if wm_type != xcb::XCB_ATOM_NONE && type_popup != xcb::XCB_ATOM_NONE {
                     xcb::xcb_change_property(
@@ -477,6 +493,7 @@ pub mod live {
             if conn.is_null() || screen.is_null() {
                 return;
             }
+            // SAFETY: `conn` and `screen` are live; `reply` is freed before returning.
             let dpi_opt = unsafe {
                 let root = (*screen).root;
                 let cookie = xcb::xcb_get_property(
@@ -520,6 +537,7 @@ pub mod live {
             let _ = dirty;
             let mut mons = Vec::new();
             if !conn.is_null() && !screen.is_null() && has_randr {
+                // SAFETY: `conn` and `screen` are live; every RandR reply is freed via `libc_sys::free`.
                 unsafe {
                     let root = (*screen).root;
                     let res_cookie = xcb::xcb_randr_get_screen_resources_current(conn, root);
@@ -567,6 +585,7 @@ pub mod live {
                 return 1200.0;
             }
             let monitors = self.ensure_monitors();
+            // SAFETY: `screen` is a non-null screen descriptor owned by live `conn`.
             let screen_w = unsafe { (*screen).width_in_pixels as i32 };
             monitor_logical_width_for_caret(caret, &monitors, screen_w, scale)
         }
@@ -576,6 +595,7 @@ pub mod live {
                 return false;
             }
             let conn = self.state.borrow().conn;
+            // SAFETY: `self.connected()` guarantees `conn` is non-null.
             if unsafe { xcb::xcb_connection_has_error(conn) != 0 } {
                 self.stop();
                 return false;
@@ -590,6 +610,7 @@ pub mod live {
             };
 
             let monitors = self.ensure_monitors();
+            // SAFETY: `screen` is a non-null screen descriptor owned by live `conn`.
             let (screen_w, screen_h) =
                 unsafe { ((*screen).width_in_pixels as i32, (*screen).height_in_pixels as i32) };
             let (x, y) = place_popup_rect(
@@ -608,6 +629,7 @@ pub mod live {
                 buffer.phys_height() as u32,
                 xcb::XCB_STACK_MODE_ABOVE,
             ];
+            // SAFETY: `conn` is live and `window` is our owned popup window.
             unsafe {
                 xcb::xcb_configure_window(
                     conn,
@@ -627,9 +649,11 @@ pub mod live {
                 m
             };
             if !was_mapped {
+                // SAFETY: `conn` is live and `window` is our owned popup window.
                 unsafe { xcb::xcb_map_window(conn, window) };
             }
             self.blit_last_buffer();
+            // SAFETY: `conn` is live.
             unsafe { xcb::xcb_flush(conn) };
             true
         }
@@ -651,10 +675,12 @@ pub mod live {
                 return;
             }
             let monitors = self.ensure_monitors();
+            // SAFETY: `screen` is a non-null screen descriptor owned by live `conn`.
             let (screen_w, screen_h) =
                 unsafe { ((*screen).width_in_pixels as i32, (*screen).height_in_pixels as i32) };
             let (x, y) = place_popup_rect(caret, cur_w, cur_h, &monitors, screen_w, screen_h);
             let cfg_vals: [u32; 2] = [x as u32, y as u32];
+            // SAFETY: `conn` is live and `window` is our owned popup window.
             unsafe {
                 xcb::xcb_configure_window(
                     conn,
@@ -678,6 +704,7 @@ pub mod live {
             let total_bytes = row_bytes * (phys_h as usize);
             let src = st.last_buffer.argb32();
             if stride == row_bytes {
+                // SAFETY: `src` is a validated `RenderedBuffer` slice of at least `total_bytes`.
                 unsafe {
                     xcb::xcb_put_image(
                         st.conn,
@@ -702,6 +729,7 @@ pub mod live {
                     packed[dst_off..dst_off + row_bytes]
                         .copy_from_slice(&src[src_off..src_off + row_bytes]);
                 }
+                // SAFETY: `packed` holds `phys_w * phys_h * 4` contiguous pixel bytes.
                 unsafe {
                     xcb::xcb_put_image(
                         st.conn,
@@ -730,6 +758,7 @@ pub mod live {
                 st.mapped = false;
                 (st.conn, st.window)
             };
+            // SAFETY: `conn` is live and `window` is our owned popup window.
             unsafe {
                 xcb::xcb_unmap_window(conn, window);
                 xcb::xcb_flush(conn);
@@ -737,6 +766,7 @@ pub mod live {
         }
 
         fn dispatch_event(&self, ev: *mut xcb::xcb_generic_event_t) {
+            // SAFETY: `ev` is a non-null libxcb event polled from our connection.
             let ty = unsafe { (*ev).response_type & !0x80 };
             let (has_randr, randr_base) = {
                 let st = self.state.borrow();
@@ -751,6 +781,7 @@ pub mod live {
             }
             match ty {
                 xcb::XCB_EXPOSE => {
+                    // SAFETY: Event type `XCB_EXPOSE` matches `xcb_expose_event_t`.
                     let ex = unsafe { &*(ev as *const xcb::xcb_expose_event_t) };
                     let (mapped, conn) = {
                         let st = self.state.borrow();
@@ -758,10 +789,12 @@ pub mod live {
                     };
                     if ex.count == 0 && mapped {
                         self.blit_last_buffer();
+                        // SAFETY: `conn` is live while mapped.
                         unsafe { xcb::xcb_flush(conn) };
                     }
                 }
                 xcb::XCB_BUTTON_PRESS => {
+                    // SAFETY: Event type `XCB_BUTTON_PRESS` matches `xcb_button_press_event_t`.
                     let bp = unsafe { &*(ev as *const xcb::xcb_button_press_event_t) };
                     let cb = self.state.borrow().on_scroll.clone();
                     if let Some(cb) = cb {
@@ -773,6 +806,7 @@ pub mod live {
                     }
                 }
                 xcb::XCB_BUTTON_RELEASE => {
+                    // SAFETY: `XCB_BUTTON_RELEASE` shares wire layout with `xcb_button_press_event_t`.
                     let br = unsafe { &*(ev as *const xcb::xcb_button_press_event_t) };
                     let (cb, scale) = {
                         let st = self.state.borrow();
@@ -795,6 +829,7 @@ pub mod live {
             }
             if st.drain_defer.is_null() {
                 let mut src = ptr::null_mut();
+                // SAFETY: `self.event` is live and `stop()` unrefs `drain_defer`.
                 unsafe {
                     sd_event_add_defer(
                         self.event,
@@ -805,6 +840,7 @@ pub mod live {
                 }
                 st.drain_defer = src;
             } else {
+                // SAFETY: `st.drain_defer` is a live `sd_event_source*`.
                 unsafe {
                     sd_event_source_set_enabled(st.drain_defer, SD_EVENT_ONESHOT);
                 }
@@ -817,11 +853,13 @@ pub mod live {
                 if conn.is_null() {
                     break;
                 }
+                // SAFETY: `conn` is live; polled events are freed via `libc_sys::free`.
                 let ev = unsafe { xcb::xcb_poll_for_queued_event(conn) };
                 if ev.is_null() {
                     break;
                 }
                 self.dispatch_event(ev);
+                // SAFETY: `ev` was allocated by libxcb with `malloc`.
                 unsafe { libc_sys::free(ev as *mut c_void) };
             }
         }
@@ -832,14 +870,17 @@ pub mod live {
                 if conn.is_null() {
                     break;
                 }
+                // SAFETY: `conn` is live; polled events are freed via `libc_sys::free`.
                 let ev = unsafe { xcb::xcb_poll_for_event(conn) };
                 if ev.is_null() {
                     break;
                 }
                 self.dispatch_event(ev);
+                // SAFETY: `ev` was allocated by libxcb with `malloc`.
                 unsafe { libc_sys::free(ev as *mut c_void) };
             }
             let conn = self.state.borrow().conn;
+            // SAFETY: `conn` is checked non-null before checking error state.
             if !conn.is_null() && unsafe { xcb::xcb_connection_has_error(conn) != 0 } {
                 self.stop();
             }

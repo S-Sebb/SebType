@@ -119,6 +119,7 @@ pub struct wl_message {
     pub signature: *const c_char,
     pub types: *const *const wl_interface,
 }
+// SAFETY: `wl_message` descriptors are immutable static metadata tables read by libwayland.
 unsafe impl Sync for wl_message {}
 
 #[repr(C)]
@@ -130,11 +131,20 @@ pub struct wl_interface {
     pub event_count: c_int,
     pub events: *const wl_message,
 }
+// SAFETY: `wl_interface` descriptors are immutable static metadata tables read by libwayland.
 unsafe impl Sync for wl_interface {}
 
 #[repr(transparent)]
 pub struct InterfacePtr(pub *const wl_interface);
+// SAFETY: `InterfacePtr` only wraps static `wl_interface` table pointers (or null).
 unsafe impl Sync for InterfacePtr {}
+
+const fn types_at(table: &'static [InterfacePtr], offset: usize) -> *const *const wl_interface {
+    assert!(offset < table.len());
+    // SAFETY: `offset < table.len()` is checked at compile time and `InterfacePtr` is `repr(transparent)`
+    // over `*const wl_interface`.
+    unsafe { (table.as_ptr() as *const *const wl_interface).add(offset) }
+}
 
 const _: () = {
     assert!(size_of::<wl_interface>() == 40);
@@ -243,7 +253,7 @@ static ZWP_INPUT_METHOD_CONTEXT_V1_REQUESTS: [wl_message; 14] = [
     msg(
         b"grab_keyboard\0",
         b"n\0",
-        unsafe { (INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface).add(5) },
+        types_at(&INPUT_METHOD_V1_TYPES, 5),
     ),
     msg(b"key\0", b"uuuu\0", INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface),
     msg(b"modifiers\0", b"uuuuu\0", INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface),
@@ -273,12 +283,12 @@ static ZWP_INPUT_METHOD_V1_EVENTS: [wl_message; 2] = [
     msg(
         b"activate\0",
         b"n\0",
-        unsafe { (INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface).add(6) },
+        types_at(&INPUT_METHOD_V1_TYPES, 6),
     ),
     msg(
         b"deactivate\0",
         b"o\0",
-        unsafe { (INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface).add(7) },
+        types_at(&INPUT_METHOD_V1_TYPES, 7),
     ),
 ];
 
@@ -294,7 +304,7 @@ pub static ZWP_INPUT_METHOD_V1_INTERFACE: wl_interface = wl_interface {
 static ZWP_INPUT_PANEL_V1_REQUESTS: [wl_message; 1] = [msg(
     b"get_input_panel_surface\0",
     b"no\0",
-    unsafe { (INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface).add(8) },
+    types_at(&INPUT_METHOD_V1_TYPES, 8),
 )];
 
 pub static ZWP_INPUT_PANEL_V1_INTERFACE: wl_interface = wl_interface {
@@ -310,7 +320,7 @@ static ZWP_INPUT_PANEL_SURFACE_V1_REQUESTS: [wl_message; 2] = [
     msg(
         b"set_toplevel\0",
         b"ou\0",
-        unsafe { (INPUT_METHOD_V1_TYPES.as_ptr() as *const *const wl_interface).add(10) },
+        types_at(&INPUT_METHOD_V1_TYPES, 10),
     ),
     msg(
         b"set_overlay_panel\0",
@@ -343,7 +353,7 @@ static WP_VIEWPORTER_REQUESTS: [wl_message; 2] = [
     msg(
         b"get_viewport\0",
         b"no\0",
-        unsafe { (VIEWPORTER_TYPES.as_ptr() as *const *const wl_interface).add(4) },
+        types_at(&VIEWPORTER_TYPES, 4),
     ),
 ];
 
@@ -383,7 +393,7 @@ static WP_FRACTIONAL_SCALE_MANAGER_V1_REQUESTS: [wl_message; 2] = [
     msg(
         b"get_fractional_scale\0",
         b"no\0",
-        unsafe { (FRACTIONAL_SCALE_TYPES.as_ptr() as *const *const wl_interface).add(1) },
+        types_at(&FRACTIONAL_SCALE_TYPES, 1),
     ),
 ];
 
@@ -458,17 +468,17 @@ static ORG_KDE_PLASMA_WINDOW_MANAGEMENT_REQUESTS: [wl_message; 4] = [
     msg(
         b"get_window\0",
         b"nu\0",
-        unsafe { (PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface).add(4) },
+        types_at(&PLASMA_WM_TYPES, 4),
     ),
     msg(
         b"get_window_by_uuid\0",
         b"12ns\0",
-        unsafe { (PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface).add(6) },
+        types_at(&PLASMA_WM_TYPES, 6),
     ),
     msg(
         b"get_stacking_order\0",
         b"17n\0",
-        unsafe { (PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface).add(8) },
+        types_at(&PLASMA_WM_TYPES, 8),
     ),
 ];
 
@@ -496,12 +506,12 @@ static ORG_KDE_PLASMA_WINDOW_REQUESTS: [wl_message; 15] = [
     msg(
         b"set_minimized_geometry\0",
         b"ouuuu\0",
-        unsafe { (PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface).add(9) },
+        types_at(&PLASMA_WM_TYPES, 9),
     ),
     msg(
         b"unset_minimized_geometry\0",
         b"o\0",
-        unsafe { (PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface).add(14) },
+        types_at(&PLASMA_WM_TYPES, 14),
     ),
     msg(b"close\0", b"\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
     msg(b"request_move\0", b"3\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
@@ -516,7 +526,7 @@ static ORG_KDE_PLASMA_WINDOW_REQUESTS: [wl_message; 15] = [
     msg(
         b"send_to_output\0",
         b"15o\0",
-        unsafe { (PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface).add(15) },
+        types_at(&PLASMA_WM_TYPES, 15),
     ),
 ];
 
@@ -531,7 +541,7 @@ static ORG_KDE_PLASMA_WINDOW_EVENTS: [wl_message; 19] = [
     msg(
         b"parent_window\0",
         b"5?o\0",
-        unsafe { (PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface).add(16) },
+        types_at(&PLASMA_WM_TYPES, 16),
     ),
     msg(b"geometry\0", b"6iiuu\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),
     msg(b"icon_changed\0", b"7\0", PLASMA_WM_TYPES.as_ptr() as *const *const wl_interface),

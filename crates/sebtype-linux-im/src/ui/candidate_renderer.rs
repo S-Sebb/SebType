@@ -129,6 +129,8 @@ impl RenderedBuffer {
             return false;
         };
         let mut copy = self.argb32.clone();
+        // SAFETY: `copy` holds `phys_height * stride` ARGB32 bytes; `surf` is destroyed before
+        // `copy` is dropped, and `c_path` is NUL-terminated.
         unsafe {
             let surf = cp::cairo_image_surface_create_for_data(
                 copy.as_mut_ptr(),
@@ -424,6 +426,7 @@ impl CandidateRenderer {
     #[cfg(has_system_libs)]
     pub fn load_pig_png(&mut self, path: &str) -> bool {
         if !self.pig_surface.is_null() {
+            // SAFETY: `self.pig_surface` is an owned Cairo image surface.
             unsafe { cp::cairo_surface_destroy(self.pig_surface) };
             self.pig_surface = ptr::null_mut();
         }
@@ -433,6 +436,8 @@ impl CandidateRenderer {
         let Ok(c_path) = CString::new(path) else {
             return false;
         };
+        // SAFETY: `c_path` is NUL-terminated; the returned Cairo surface is either destroyed on
+        // error or stored in `self.pig_surface` and destroyed on reload/drop.
         unsafe {
             let surf = cp::cairo_image_surface_create_from_png(c_path.as_ptr());
             if cp::cairo_surface_status(surf) != cp::CAIRO_STATUS_SUCCESS {
@@ -537,6 +542,7 @@ impl CandidateRenderer {
         #[cfg(has_system_libs)]
         {
             let font_spec = font_for_language(state.lang, state.ui_lang, state.traditional);
+            // SAFETY: Scratch Cairo/Pango objects are created and destroyed within this block.
             let resolved_cursor = unsafe {
                 let desc = make_font_desc(&font_spec, self.config.font_size);
                 let scratch_surf = cp::cairo_image_surface_create(cp::CAIRO_FORMAT_ARGB32, 1, 1);
@@ -655,6 +661,7 @@ impl CandidateRenderer {
         #[cfg(has_system_libs)]
         {
             let font_spec = font_for_language(pill.lang, pill.ui_lang, false);
+            // SAFETY: Scratch Cairo/Pango objects are created and destroyed within this block.
             unsafe {
                 let desc = make_font_desc(&font_spec, self.config.font_size);
                 let scratch_surf = cp::cairo_image_surface_create(cp::CAIRO_FORMAT_ARGB32, 1, 1);
@@ -773,6 +780,7 @@ impl CandidateRenderer {
         let phys_w = ((logical_w as f64) * (clamped_scale as f64)).round().max(1.0) as i32;
         let phys_h = ((logical_h as f64) * (clamped_scale as f64)).round().max(1.0) as i32;
 
+        // SAFETY: `cairo_format_stride_for_width` is a pure size calculation.
         let stride = unsafe { cp::cairo_format_stride_for_width(cp::CAIRO_FORMAT_ARGB32, phys_w) };
         if stride <= 0 {
             return RenderedBuffer::default();
@@ -792,6 +800,7 @@ impl CandidateRenderer {
             return RenderedBuffer::default();
         };
 
+        // SAFETY: `out.argb32` has `stride * phys_h` bytes and stays alive until `surf` is destroyed.
         unsafe {
             let surf = cp::cairo_image_surface_create_for_data(
                 out.argb32.as_mut_ptr(),
@@ -1120,6 +1129,7 @@ impl CandidateRenderer {
 impl Drop for CandidateRenderer {
     fn drop(&mut self) {
         if !self.pig_surface.is_null() {
+            // SAFETY: `self.pig_surface` is an owned Cairo image surface.
             unsafe { cp::cairo_surface_destroy(self.pig_surface) };
             self.pig_surface = ptr::null_mut();
         }

@@ -1,7 +1,7 @@
-// SebType on Windows: shared tray menu building, mode labels, Configurator path resolution, and
-// Win32 KB135788 popup menu helpers for sebtype.dll (中文 / 日本語) and sebtype-en.dll (English).
-// Portable logic stays outside #[cfg(windows)] so unit tests run natively on Linux and Windows.
-// Apache-2.0, SebType.
+//! Shared tray menu construction, mode labels, Configurator path resolution, and
+//! Win32 KB135788 popup menu helpers for `sebtype.dll` and `sebtype-en.dll`.
+//!
+//! Portable logic stays outside `#[cfg(windows)]` so unit tests run natively on Linux and Windows.
 
 use sebtype_core::{Lang, MenuItem, MenuItemKind};
 
@@ -199,53 +199,59 @@ pub mod win {
     /// sandboxed (#872). Allows `TokenElevationTypeDefault` (standard user / UAC disabled).
     pub fn can_launch_configurator() -> bool {
         static ALLOWED: OnceLock<bool> = OnceLock::new();
-        *ALLOWED.get_or_init(|| unsafe {
-            let mut token: HANDLE = ptr::null_mut();
-            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-                return false;
-            }
-            let mut elev_type: u32 = TOKEN_ELEVATION_TYPE_DEFAULT;
-            let mut n: DWORD = 0;
-            let elevated = if GetTokenInformation(
-                token,
-                TOKEN_ELEVATION_TYPE,
-                &mut elev_type as *mut u32 as *mut c_void,
-                std::mem::size_of::<u32>() as DWORD,
-                &mut n,
-            ) != 0
-            {
-                elev_type == TOKEN_ELEVATION_TYPE_FULL
-            } else {
-                let mut elev = TokenElevation {
-                    token_is_elevated: 0,
-                };
-                GetTokenInformation(
+        *ALLOWED.get_or_init(|| {
+            // SAFETY: Queries the current process token into stack-owned buffers and closes
+            // the token handle before returning.
+            unsafe {
+                let mut token: HANDLE = ptr::null_mut();
+                if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                    return false;
+                }
+                let mut elev_type: u32 = TOKEN_ELEVATION_TYPE_DEFAULT;
+                let mut n: DWORD = 0;
+                let elevated = if GetTokenInformation(
                     token,
-                    TOKEN_ELEVATION,
-                    &mut elev as *mut TokenElevation as *mut c_void,
-                    std::mem::size_of::<TokenElevation>() as DWORD,
+                    TOKEN_ELEVATION_TYPE,
+                    &mut elev_type as *mut u32 as *mut c_void,
+                    std::mem::size_of::<u32>() as DWORD,
                     &mut n,
                 ) != 0
-                    && elev.token_is_elevated != 0
-            };
-            let mut is_app_container: DWORD = 0;
-            n = 0;
-            let app_container = GetTokenInformation(
-                token,
-                TOKEN_IS_APP_CONTAINER,
-                &mut is_app_container as *mut DWORD as *mut c_void,
-                std::mem::size_of::<DWORD>() as DWORD,
-                &mut n,
-            ) != 0
-                && is_app_container != 0;
-            CloseHandle(token);
-            !elevated && !app_container
+                {
+                    elev_type == TOKEN_ELEVATION_TYPE_FULL
+                } else {
+                    let mut elev = TokenElevation {
+                        token_is_elevated: 0,
+                    };
+                    GetTokenInformation(
+                        token,
+                        TOKEN_ELEVATION,
+                        &mut elev as *mut TokenElevation as *mut c_void,
+                        std::mem::size_of::<TokenElevation>() as DWORD,
+                        &mut n,
+                    ) != 0
+                        && elev.token_is_elevated != 0
+                };
+                let mut is_app_container: DWORD = 0;
+                n = 0;
+                let app_container = GetTokenInformation(
+                    token,
+                    TOKEN_IS_APP_CONTAINER,
+                    &mut is_app_container as *mut DWORD as *mut c_void,
+                    std::mem::size_of::<DWORD>() as DWORD,
+                    &mut n,
+                ) != 0
+                    && is_app_container != 0;
+                CloseHandle(token);
+                !elevated && !app_container
+            }
         })
     }
 
     pub fn module_file_path(instance: HINSTANCE) -> String {
         let mut buf = vec![0u16; MAX_PATH];
         loop {
+            // SAFETY: `buf` is writable for `buf.len()` UTF-16 code units and `instance`
+            // is the module handle captured in `DllMain`.
             let len = unsafe {
                 GetModuleFileNameW(instance, buf.as_mut_ptr(), buf.len() as DWORD) as usize
             };
@@ -264,6 +270,7 @@ pub mod win {
 
     pub fn win_file_exists(path: &str) -> bool {
         let w = to_wide_str(path);
+        // SAFETY: `w` is NUL-terminated UTF-16.
         let attr = unsafe { GetFileAttributesW(w.as_ptr()) };
         attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0
     }
@@ -297,6 +304,8 @@ pub mod win {
             ..StartupInfoW::default()
         };
         let mut pi = ProcessInformation::default();
+        // SAFETY: All UTF-16 strings are NUL-terminated, `cmd_w` is mutable, `si` has valid `cb`,
+        // and `pi` receives the spawned handles.
         let ok = unsafe {
             CreateProcessW(
                 exe_w.as_ptr(),
@@ -314,6 +323,7 @@ pub mod win {
         if !ok {
             return false;
         }
+        // SAFETY: `CreateProcessW` succeeded so both handles are valid and closed once here.
         unsafe {
             CloseHandle(pi.h_thread);
             CloseHandle(pi.h_process);
@@ -334,6 +344,8 @@ pub mod win {
         if entries.is_empty() {
             return 0;
         }
+        // SAFETY: Creates a temporary Win32 popup menu and hidden tool-window owner, runs
+        // `TrackPopupMenuEx` synchronously on the calling UI thread, and destroys both before returning.
         unsafe {
             let menu = CreatePopupMenu();
             if menu.is_null() {

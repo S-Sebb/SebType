@@ -1,5 +1,4 @@
-// SebType on Windows: an edit session that runs a closure, the only way a text service may
-// change or read the app's text. Port of windows/src/tip/edit_session.h. Apache-2.0, SebType.
+//! Closure-backed `ITfEditSession` wrapper for synchronous and deferred TSF document edits.
 
 use std::cell::RefCell;
 use std::ffi::c_void;

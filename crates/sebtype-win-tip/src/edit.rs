@@ -1,6 +1,4 @@
-// SebType on Windows: what the server's reply does to the app's text, in an edit session: the
-// committed text, the composition and the candidate window at the caret. Port of
-// windows/src/tip/edit.cpp. Apache-2.0, SebType.
+//! TSF edit-session text mutations: commits, compositions, surrounding-text reads, and caret geometry.
 
 use std::ffi::c_void;
 use std::ptr;
@@ -125,8 +123,11 @@ fn length16(text: &str, bytes: usize) -> LONG {
     text[..b].encode_utf16().count() as LONG
 }
 
-/// The UTF-16 length of the last `chars` characters of `text`, or `-1` when it has fewer.
-fn suffix16(text: &[u16], mut chars: i32) -> i32 {
+/// The UTF-16 length of the last `chars` characters of `text`, or `None` when it has fewer.
+fn suffix16(text: &[u16], mut chars: i32) -> Option<usize> {
+    if chars < 0 {
+        return None;
+    }
     let mut at = text.len();
     while chars > 0 && at > 0 {
         at -= 1;
@@ -135,11 +136,7 @@ fn suffix16(text: &[u16], mut chars: i32) -> i32 {
         }
         chars -= 1;
     }
-    if chars != 0 {
-        -1
-    } else {
-        (text.len() - at) as i32
-    }
+    (chars == 0).then_some(text.len() - at)
 }
 
 /// The empty selection range, or null.
@@ -412,11 +409,9 @@ impl TextService {
 
     pub(crate) fn undone(&self, chars: i32) -> Vec<u16> {
         let committed = self.committed_snapshot();
-        let n = suffix16(&committed, chars);
-        if n < 0 {
-            Vec::new()
-        } else {
-            committed[committed.len() - n as usize..].to_vec()
+        match suffix16(&committed, chars) {
+            Some(n) => committed[committed.len() - n..].to_vec(),
+            None => Vec::new(),
         }
     }
 

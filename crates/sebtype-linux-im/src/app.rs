@@ -381,6 +381,7 @@ impl AppSharedConfig {
                 .join("sebtype-configurator");
             let is_exec = |p: &Path| -> bool {
                 CString::new(p.to_string_lossy().as_bytes())
+                    // SAFETY: `c` is a NUL-terminated path passed to POSIX `access(2)`.
                     .map(|c| unsafe { libc_sys::access(c.as_ptr(), libc_sys::X_OK) == 0 })
                     .unwrap_or(false)
             };
@@ -398,8 +399,11 @@ impl AppSharedConfig {
             let flag_c = CString::new("--migrate-stores").unwrap();
             let argv = [exe_c.as_ptr(), flag_c.as_ptr(), std::ptr::null()];
 
+            // SAFETY: Standard `fork` + async-signal-safe `sigprocmask`/`dup2`/`execv`/`_exit`
+            // sequence before worker threads start; `exe_c` and `argv` are valid C strings.
             let pid = unsafe { libc_sys::fork() };
             if pid == 0 {
+                // SAFETY: Child runs only async-signal-safe syscalls before `execv`/`_exit`.
                 unsafe {
                     let mut empty = libc_sys::sigset_t { val: [0; 16] };
                     libc_sys::sigemptyset(&mut empty);
@@ -418,6 +422,7 @@ impl AppSharedConfig {
                 let mut exited = false;
                 let deadline = Instant::now() + Duration::from_secs(10);
                 loop {
+                    // SAFETY: `pid` is our forked child and `status` is a valid writable `i32`.
                     let r = unsafe { libc_sys::waitpid(pid, &mut status, libc_sys::WNOHANG) };
                     if r == pid {
                         exited = true;
@@ -436,18 +441,21 @@ impl AppSharedConfig {
                 }
                 if !exited {
                     eprintln!("sebtype-im: legacy store migration timed out after 10 s; terminating child");
-                    unsafe { libc_sys::kill(pid, libc_sys::SIGTERM) };
-                    let kill_deadline = Instant::now() + Duration::from_millis(500);
-                    while unsafe { libc_sys::waitpid(pid, &mut status, libc_sys::WNOHANG) } == 0
-                        && Instant::now() < kill_deadline
-                    {
-                        thread::sleep(Duration::from_millis(25));
-                    }
-                    if unsafe { libc_sys::waitpid(pid, &mut status, libc_sys::WNOHANG) } == 0 {
-                        unsafe { libc_sys::kill(pid, libc_sys::SIGKILL) };
-                        while unsafe { libc_sys::waitpid(pid, &mut status, 0) } < 0
-                            && libc_sys::last_errno() == libc_sys::EINTR
-                        {}
+                    // SAFETY: `pid` is our still-unreaped child process; terminate and reap it.
+                    unsafe {
+                        libc_sys::kill(pid, libc_sys::SIGTERM);
+                        let kill_deadline = Instant::now() + Duration::from_millis(500);
+                        while libc_sys::waitpid(pid, &mut status, libc_sys::WNOHANG) == 0
+                            && Instant::now() < kill_deadline
+                        {
+                            thread::sleep(Duration::from_millis(25));
+                        }
+                        if libc_sys::waitpid(pid, &mut status, libc_sys::WNOHANG) == 0 {
+                            libc_sys::kill(pid, libc_sys::SIGKILL);
+                            while libc_sys::waitpid(pid, &mut status, 0) < 0
+                                && libc_sys::last_errno() == libc_sys::EINTR
+                            {}
+                        }
                     }
                 } else {
                     let normal_zero = (status & 0x7f) == 0 && ((status >> 8) & 0xff) == 0;
@@ -467,6 +475,7 @@ impl AppSharedConfig {
             let fd = self.lm_event_fd.load(Ordering::Acquire);
             if fd >= 0 {
                 let one: u64 = 1;
+                // SAFETY: `fd` is our live eventfd and `one` is an 8-byte counter value.
                 unsafe {
                     let _ = libc_sys::write(
                         fd,
@@ -633,6 +642,7 @@ impl SebTypeApp {
             options.allow_legacy_migration = false;
         }
 
+        // SAFETY: `eventfd(2)` creates an owned non-blocking CLOEXEC fd closed in `Drop`.
         #[cfg(target_os = "linux")]
         let lm_fd = unsafe { libc_sys::eventfd(0, libc_sys::EFD_NONBLOCK | libc_sys::EFD_CLOEXEC) };
         #[cfg(not(target_os = "linux"))]
@@ -694,6 +704,7 @@ impl SebTypeApp {
         #[cfg(has_system_libs)]
         if lm_fd >= 0 && !event.is_null() {
             let mut src = std::ptr::null_mut();
+            // SAFETY: `event` is live, `lm_fd` is owned by `app`, and `Drop` unrefs `lm_event_source`.
             unsafe {
                 sd_event_add_io(
                     event,
@@ -946,6 +957,7 @@ impl SebTypeApp {
                 let poll = self.state.borrow().poll_timer;
                 let mut enabled = SD_EVENT_OFF;
                 if !poll.is_null() {
+                    // SAFETY: `poll` is a live `sd_event_source*`.
                     unsafe {
                         sd_event_source_get_enabled(poll, &mut enabled);
                     }
@@ -956,6 +968,7 @@ impl SebTypeApp {
             } else {
                 let poll = self.state.borrow().poll_timer;
                 if !poll.is_null() {
+                    // SAFETY: `poll` is a live `sd_event_source*`.
                     unsafe {
                         sd_event_source_set_enabled(poll, SD_EVENT_OFF);
                     }
@@ -1163,6 +1176,7 @@ impl SebTypeApp {
             let quit = self.state.borrow().quit_defer;
             if quit.is_null() {
                 let mut src = std::ptr::null_mut();
+                // SAFETY: `self.event` is live and `Drop` unrefs `quit_defer`.
                 unsafe {
                     sd_event_add_defer(
                         self.event,
@@ -1173,6 +1187,7 @@ impl SebTypeApp {
                 }
                 self.state.borrow_mut().quit_defer = src;
             } else {
+                // SAFETY: `quit` is a live `sd_event_source*`.
                 unsafe {
                     sd_event_source_set_enabled(quit, SD_EVENT_ONESHOT);
                 }
@@ -1291,6 +1306,7 @@ impl SebTypeApp {
                 return;
             }
             let mut now_us: u64 = 0;
+            // SAFETY: `self.event` is live; `Drop` unrefs `wait_timer`.
             unsafe {
                 sd_event_now(self.event, libc_sys::CLOCK_MONOTONIC, &mut now_us);
             }
@@ -1298,6 +1314,7 @@ impl SebTypeApp {
             let wait_timer = self.state.borrow().wait_timer;
             if wait_timer.is_null() {
                 let mut src = std::ptr::null_mut();
+                // SAFETY: `self.event` is live and `Drop` unrefs `wait_timer`.
                 unsafe {
                     sd_event_add_time(
                         self.event,
@@ -1311,6 +1328,7 @@ impl SebTypeApp {
                 }
                 self.state.borrow_mut().wait_timer = src;
             } else {
+                // SAFETY: `wait_timer` is a live `sd_event_source*`.
                 unsafe {
                     sd_event_source_set_time(wait_timer, now_us + hold_us);
                     sd_event_source_set_enabled(wait_timer, SD_EVENT_ONESHOT);
@@ -1325,6 +1343,7 @@ impl SebTypeApp {
         st.wait_over = false;
         #[cfg(has_system_libs)]
         if !st.wait_timer.is_null() {
+            // SAFETY: `st.wait_timer` is a live `sd_event_source*`.
             unsafe {
                 sd_event_source_set_enabled(st.wait_timer, SD_EVENT_OFF);
             }
@@ -1337,6 +1356,7 @@ impl SebTypeApp {
             return;
         }
         let mut now_us: u64 = 0;
+        // SAFETY: `self.event` is live.
         unsafe {
             sd_event_now(self.event, libc_sys::CLOCK_MONOTONIC, &mut now_us);
         }
@@ -1344,6 +1364,7 @@ impl SebTypeApp {
         let poll_timer = self.state.borrow().poll_timer;
         if poll_timer.is_null() {
             let mut src = std::ptr::null_mut();
+            // SAFETY: `self.event` is live and `Drop` unrefs `poll_timer`.
             unsafe {
                 sd_event_add_time(
                     self.event,
@@ -1357,6 +1378,7 @@ impl SebTypeApp {
             }
             self.state.borrow_mut().poll_timer = src;
         } else {
+            // SAFETY: `poll_timer` is a live `sd_event_source*`.
             unsafe {
                 sd_event_source_set_time(poll_timer, now_us + poll_us);
                 sd_event_source_set_enabled(poll_timer, SD_EVENT_ONESHOT);
@@ -1373,12 +1395,14 @@ impl SebTypeApp {
                 return;
             }
             let mut now_us: u64 = 0;
+            // SAFETY: `self.event` is live.
             unsafe {
                 sd_event_now(self.event, libc_sys::CLOCK_MONOTONIC, &mut now_us);
             }
             let chores_timer = self.state.borrow().chores_timer;
             if chores_timer.is_null() {
                 let mut src = std::ptr::null_mut();
+                // SAFETY: `self.event` is live and `Drop` unrefs `chores_timer`.
                 unsafe {
                     sd_event_add_time(
                         self.event,
@@ -1392,6 +1416,7 @@ impl SebTypeApp {
                 }
                 self.state.borrow_mut().chores_timer = src;
             } else {
+                // SAFETY: `chores_timer` is a live `sd_event_source*`.
                 unsafe {
                     sd_event_source_set_time(chores_timer, now_us + delay_us);
                     sd_event_source_set_enabled(chores_timer, SD_EVENT_ONESHOT);
@@ -1508,6 +1533,7 @@ impl Drop for SebTypeApp {
         #[cfg(has_system_libs)]
         {
             let mut st = self.state.borrow_mut();
+            // SAFETY: All event sources are owned `sd_event_source*` handles or null.
             unsafe {
                 systemd::unref_event_source(&mut st.lm_event_source);
                 systemd::unref_event_source(&mut st.wait_timer);
@@ -1520,6 +1546,7 @@ impl Drop for SebTypeApp {
         {
             let fd = self.shared.lm_event_fd.swap(-1, Ordering::AcqRel);
             if fd >= 0 {
+                // SAFETY: `fd` is our owned eventfd and all workers/sources referencing it stopped.
                 unsafe {
                     libc_sys::close(fd);
                 }

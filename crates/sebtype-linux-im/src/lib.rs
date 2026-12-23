@@ -1,4 +1,5 @@
-// SebType standalone Linux input method daemon library modules. Apache-2.0, SebType.
+//! SebType standalone Linux input method daemon library modules.
+
 pub mod app;
 #[cfg(has_system_libs)]
 pub mod control_service;

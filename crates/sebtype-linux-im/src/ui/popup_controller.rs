@@ -174,6 +174,7 @@ impl PopupController {
             let bus = self.state.borrow().bus;
             if !bus.is_null() {
                 let mut slot: *mut sd_bus_slot = ptr::null_mut();
+                // SAFETY: `bus` is a live `sd_bus*` and `stop()` unrefs `portal_settings_slot`.
                 let r = unsafe {
                     sd_bus_match_signal(
                         bus,
@@ -199,6 +200,7 @@ impl PopupController {
         {
             let (wl_popup, x11_popup) = {
                 let mut st = self.state.borrow_mut();
+                // SAFETY: `notice_timer` and `portal_settings_slot` are owned handles or null.
                 unsafe {
                     systemd::unref_event_source(&mut st.notice_timer);
                     systemd::unref_bus_slot(&mut st.portal_settings_slot);
@@ -954,6 +956,7 @@ impl PopupController {
                 return;
             }
             let mut now_us: u64 = 0;
+            // SAFETY: `st.event` is live and `stop()` unrefs `notice_timer` before drop.
             unsafe {
                 sd_event_now(st.event, libc_sys::CLOCK_MONOTONIC, &mut now_us);
                 if st.notice_timer.is_null() {
@@ -986,6 +989,7 @@ impl PopupController {
         {
             let timer = self.state.borrow().notice_timer;
             if !timer.is_null() {
+                // SAFETY: `timer` is a live `sd_event_source*`.
                 unsafe {
                     sd_event_source_set_enabled(timer, SD_EVENT_OFF);
                 }
