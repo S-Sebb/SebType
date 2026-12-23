@@ -97,7 +97,7 @@ fi
 
 entries=()
 declare -A seen_dev_files=()
-while IFS=$'\t' read -r name file tier role fuzzy_mask touch nine_key session bar_tol; do
+while IFS=$'\t' read -r name file tier role fuzzy_mask touch nine_key session bar_tol extra_opts; do
   [[ -z $name || $name == name || $name == \#* ]] && continue
   if [[ $dev ]]; then
     set_path="$dev/dev-$file"
@@ -112,7 +112,7 @@ while IFS=$'\t' read -r name file tier role fuzzy_mask touch nine_key session ba
     fi
     run_name="$name"
   fi
-  entries+=("$run_name"$'\t'"$set_path"$'\t'"$fuzzy_mask"$'\t'"$touch"$'\t'"$nine_key"$'\t'"$session")
+  entries+=("$run_name"$'\t'"$set_path"$'\t'"$fuzzy_mask"$'\t'"$touch"$'\t'"$nine_key"$'\t'"$session"$'\t'"$extra_opts")
 done < "$manifest"
 
 # For --dev, warn and skip any unknown dev-*.tsv not listed in manifest.tsv (e.g. stale dev sets from older
@@ -141,10 +141,11 @@ done < <(
 jobs=()
 # Set by set, the stacks taking turns, so the stacks' latencies are measured under the same load.
 for e in "${ordered_entries[@]}"; do
-  IFS=$'\t' read -r name set fuzzy_mask touch nine_key session <<< "$e"
+  IFS=$'\t' read -r name set fuzzy_mask touch nine_key session extra_opts <<< "$e"
+  read -ra extra_arr <<< "${extra_opts:-}"
   for stack in "${stacks[@]}"; do
     user_dir="$work/user-$stack-$name"
-    set_opts=(fuzzyMask="$fuzzy_mask" touch="$touch" nineKey="$nine_key" session="$session")
+    set_opts=(fuzzyMask="$fuzzy_mask" touch="$touch" nineKey="$nine_key" session="$session" "${extra_arr[@]}")
     args=("$dict" "$user_dir" "$set" "$out/$stack.$name.tsv")
     [[ $stack == pinyin ]] && args+=("${set_opts[@]}" "${pinyin_options[@]}")
     [[ $stack == model ]] && args+=("$model" "${options[@]}" "${set_opts[@]}" "${pinyin_options[@]}")

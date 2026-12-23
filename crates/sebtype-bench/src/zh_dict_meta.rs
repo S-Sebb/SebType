@@ -7,6 +7,7 @@ use std::path::Path;
 pub struct ZhDictMeta {
     pub char_reads: HashMap<char, HashSet<String>>,
     pub words: HashMap<String, f64>,
+    pub all_words: HashSet<String>,
 }
 
 fn read_u16_le(data: &[u8], off: usize) -> u16 {
@@ -90,19 +91,20 @@ pub fn load_zh_dict_meta(path: &Path) -> Option<ZhDictMeta> {
     }
 
     let mut words: HashMap<String, f64> = HashMap::new();
+    let mut all_words: HashSet<String> = HashSet::with_capacity(word_cnt);
     for i in 0..word_cnt {
         let base = meta_off + i * 8;
         let co = read_u32_le(&data, base) as usize;
         let cl = read_u16_le(&data, base + 4) as usize;
         let q8 = read_i16_le(&data, base + 6);
+        let mut w = String::with_capacity(cl * 3);
+        for j in 0..cl {
+            w.push(chars[ch_ids[co + j]]);
+        }
         if (2..=4).contains(&cl) {
-            let mut w = String::with_capacity(cl * 3);
-            for j in 0..cl {
-                w.push(chars[ch_ids[co + j]]);
-            }
             let u = q8 as f64 / 256.0;
             words
-                .entry(w)
+                .entry(w.clone())
                 .and_modify(|prev| {
                     if u > *prev {
                         *prev = u;
@@ -110,9 +112,14 @@ pub fn load_zh_dict_meta(path: &Path) -> Option<ZhDictMeta> {
                 })
                 .or_insert(u);
         }
+        all_words.insert(w);
     }
 
-    Some(ZhDictMeta { char_reads, words })
+    Some(ZhDictMeta {
+        char_reads,
+        words,
+        all_words,
+    })
 }
 
 /// True iff `keys` can be partitioned into valid `zh.dict` readings for each char of `target`.
@@ -122,7 +129,6 @@ pub fn can_spell_exact(
     char_reads: &HashMap<char, HashSet<String>>,
 ) -> bool {
     let target_chars: Vec<char> = target.chars().collect();
-    let n = target_chars.len();
     let mut memo: HashMap<(usize, usize), bool> = HashMap::new();
 
     fn dfs(
@@ -170,6 +176,215 @@ pub fn can_spell_exact(
         false
     }
 
-    let _ = n;
+    dfs(0, 0, &target_chars, keys, char_reads, &mut memo)
+}
+
+/// True iff a prefix of `keys` can be partitioned into valid `zh.dict` readings for `target`.
+/// Used to distinguish legitimate exact partial candidates from misreads/speculative typo guesses.
+pub fn can_spell_exact_prefix(
+    target: &str,
+    keys: &str,
+    char_reads: &HashMap<char, HashSet<String>>,
+) -> bool {
+    let target_chars: Vec<char> = target.chars().collect();
+    if target_chars.is_empty() {
+        return false;
+    }
+    let mut memo: HashMap<(usize, usize), bool> = HashMap::new();
+
+    fn dfs(
+        ci: usize,
+        ki: usize,
+        target_chars: &[char],
+        keys: &str,
+        char_reads: &HashMap<char, HashSet<String>>,
+        memo: &mut HashMap<(usize, usize), bool>,
+    ) -> bool {
+        if ci == target_chars.len() {
+            return ki <= keys.len();
+        }
+        if let Some(&v) = memo.get(&(ci, ki)) {
+            return v;
+        }
+        let Some(allowed) = char_reads.get(&target_chars[ci]) else {
+            memo.insert((ci, ki), false);
+            return false;
+        };
+        let rest = &keys[ki..];
+        for rd in allowed {
+            if rest.starts_with(rd.as_str())
+                && dfs(ci + 1, ki + rd.len(), target_chars, keys, char_reads, memo)
+            {
+                memo.insert((ci, ki), true);
+                return true;
+            }
+            if rd == "lve"
+                && rest.starts_with("lue")
+                && dfs(ci + 1, ki + 3, target_chars, keys, char_reads, memo)
+            {
+                memo.insert((ci, ki), true);
+                return true;
+            }
+            if rd == "nve"
+                && rest.starts_with("nue")
+                && dfs(ci + 1, ki + 3, target_chars, keys, char_reads, memo)
+            {
+                memo.insert((ci, ki), true);
+                return true;
+            }
+        }
+        memo.insert((ci, ki), false);
+        false
+    }
+
+    dfs(0, 0, &target_chars, keys, char_reads, &mut memo)
+}
+
+const FUZZY_INITS: &[(&str, &str)] = &[
+    ("zh", "z"),
+    ("ch", "c"),
+    ("sh", "s"),
+    ("l", "n"),
+    ("f", "h"),
+    ("r", "l"),
+    ("k", "g"),
+];
+const FUZZY_FINALS: &[(&str, &str)] = &[
+    ("ang", "an"),
+    ("eng", "en"),
+    ("ing", "in"),
+    ("iang", "ian"),
+    ("uang", "uan"),
+];
+
+fn fuzzy_variants(rd: &str) -> Vec<String> {
+    let mut init_set = Vec::with_capacity(4);
+    init_set.push(rd.to_owned());
+    for &(a, b) in FUZZY_INITS {
+        if let Some(rest) = rd.strip_prefix(a) {
+            let v = format!("{}{}", b, rest);
+            if !init_set.contains(&v) {
+                init_set.push(v);
+            }
+        } else if let Some(rest) = rd.strip_prefix(b) {
+            if !(matches!(b, "z" | "c" | "s") && rest.starts_with('h')) {
+                let v = format!("{}{}", a, rest);
+                if !init_set.contains(&v) {
+                    init_set.push(v);
+                }
+            }
+        }
+    }
+    let mut out = init_set.clone();
+    for r in &init_set {
+        for &(a, b) in FUZZY_FINALS {
+            if let Some(stem) = r.strip_suffix(a) {
+                let v = format!("{}{}", stem, b);
+                if !out.contains(&v) {
+                    out.push(v);
+                }
+            } else if let Some(stem) = r.strip_suffix(b) {
+                if !r.ends_with(&format!("{}g", b)) {
+                    let v = format!("{}{}", stem, a);
+                    if !out.contains(&v) {
+                        out.push(v);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// True iff `keys` can be partitioned into fuzzy-equivalent readings (any of the 12 fuzzy pairs)
+/// for each char of `target`.
+pub fn can_spell_fuzzy(
+    target: &str,
+    keys: &str,
+    char_reads: &HashMap<char, HashSet<String>>,
+) -> bool {
+    let target_chars: Vec<char> = target.chars().collect();
+    let mut memo: HashMap<(usize, usize), bool> = HashMap::new();
+
+    fn dfs(
+        ci: usize,
+        ki: usize,
+        target_chars: &[char],
+        keys: &str,
+        char_reads: &HashMap<char, HashSet<String>>,
+        memo: &mut HashMap<(usize, usize), bool>,
+    ) -> bool {
+        if ci == target_chars.len() {
+            return ki == keys.len();
+        }
+        if let Some(&v) = memo.get(&(ci, ki)) {
+            return v;
+        }
+        let Some(allowed) = char_reads.get(&target_chars[ci]) else {
+            memo.insert((ci, ki), false);
+            return false;
+        };
+        let rest = &keys[ki..];
+        for rd in allowed {
+            for v in fuzzy_variants(rd) {
+                if rest.starts_with(v.as_str())
+                    && dfs(ci + 1, ki + v.len(), target_chars, keys, char_reads, memo)
+                {
+                    memo.insert((ci, ki), true);
+                    return true;
+                }
+            }
+        }
+        memo.insert((ci, ki), false);
+        false
+    }
+
+    dfs(0, 0, &target_chars, keys, char_reads, &mut memo)
+}
+
+/// True iff `keys` is a valid mixed full + abbreviated pinyin spelling for `target`
+/// (each char consumes a non-empty prefix of one of its `zh.dict` readings).
+pub fn can_spell_mixed_abbr(
+    target: &str,
+    keys: &str,
+    char_reads: &HashMap<char, HashSet<String>>,
+) -> bool {
+    let target_chars: Vec<char> = target.chars().collect();
+    let mut memo: HashMap<(usize, usize), bool> = HashMap::new();
+
+    fn dfs(
+        ci: usize,
+        ki: usize,
+        target_chars: &[char],
+        keys: &str,
+        char_reads: &HashMap<char, HashSet<String>>,
+        memo: &mut HashMap<(usize, usize), bool>,
+    ) -> bool {
+        if ci == target_chars.len() {
+            return ki == keys.len();
+        }
+        if let Some(&v) = memo.get(&(ci, ki)) {
+            return v;
+        }
+        let Some(allowed) = char_reads.get(&target_chars[ci]) else {
+            memo.insert((ci, ki), false);
+            return false;
+        };
+        let rest = &keys[ki..];
+        for rd in allowed {
+            let max_len = rd.len().min(rest.len());
+            for take in (1..=max_len).rev() {
+                if rest.as_bytes()[..take] == rd.as_bytes()[..take]
+                    && dfs(ci + 1, ki + take, target_chars, keys, char_reads, memo)
+                {
+                    memo.insert((ci, ki), true);
+                    return true;
+                }
+            }
+        }
+        memo.insert((ci, ki), false);
+        false
+    }
+
     dfs(0, 0, &target_chars, keys, char_reads, &mut memo)
 }

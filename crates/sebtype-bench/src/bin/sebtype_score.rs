@@ -14,7 +14,7 @@ use sebtype_bench::{en_score, ja_score, zh_score, zh_tools};
 
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  sebtype-score zh-score [OUT_DIR [SETS_DIR] | --compare A B | --table A B | --profile DIR | --bar [--baseline BASE] SUMMARY [STACK [BASE]]]\n  sebtype-score zh-check-sets [DEV_DIR]\n  sebtype-score zh-make-slips SETS_DIR [HARNESS_SETS_DIR] | --dev DEV_DIR\n  sebtype-score zh-tune-fix OUT_DIR SETS_DIR [MARGIN FLOOR]\n  sebtype-score ja-score [OUT_DIR [SETS_DIR] | --compare A B | --table A B | --bar [--baseline BASE] SUMMARY [CAND [BASE]]]\n  sebtype-score en-score [RUN_DIR | --compare S1 S2 | --table S1 S2 [T] | --bar S T]"
+        "usage:\n  sebtype-score zh-score [OUT_DIR [SETS_DIR] | --compare A B | --table A B | --profile DIR | --bar [--baseline BASE] SUMMARY [STACK [BASE]]]\n  sebtype-score zh-check-sets [DEV_DIR]\n  sebtype-score zh-audit-sets [DEV_DIR]\n  sebtype-score zh-make-slips SETS_DIR [HARNESS_SETS_DIR] | --dev DEV_DIR\n  sebtype-score zh-tune-fix OUT_DIR SETS_DIR [MARGIN FLOOR]\n  sebtype-score ja-score [OUT_DIR [SETS_DIR] | --compare A B | --table A B | --bar [--baseline BASE] SUMMARY [CAND [BASE]]]\n  sebtype-score en-score [RUN_DIR | --compare S1 S2 | --table S1 S2 [T] | --bar S T]"
     );
     std::process::exit(2);
 }
@@ -130,6 +130,17 @@ fn main() -> ExitCode {
         "zh-check-sets" => {
             let dev = rest.first().map(|s| Path::new(s.as_str()));
             match zh_tools::run_check_sets(dev) {
+                Ok((out, code)) => {
+                    print!("{}", out);
+                    ExitCode::from(code as u8)
+                }
+                Err(e) => die(e),
+            }
+        }
+
+        "zh-audit-sets" => {
+            let dev = rest.first().map(|s| Path::new(s.as_str()));
+            match zh_tools::run_audit_sets(dev) {
                 Ok((out, code)) => {
                     print!("{}", out);
                     ExitCode::from(code as u8)

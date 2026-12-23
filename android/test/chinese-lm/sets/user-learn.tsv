@@ -71,16 +71,12 @@
 	qingningcha	青柠茶	s=32;action=verify_recall
 	qingningshui	青柠水	s=32;action=verify_antipoison;no_hijack=青柠茶
 	waimia	外卖	s=33;action=commit_top1
-	waimai	外卖	s=33;action=verify_typo_learn
-	wai	外	s=33;action=verify_antipoison;no_hijack=外面
+	waimai	外卖	s=33;action=verify_antipoison;no_hijack=外米
 	xihuam	喜欢	s=34;action=commit_top1
-	xihuan	喜欢	s=34;action=verify_typo_learn
 	xihuan	喜欢	s=34;action=verify_antipoison;no_hijack=西华门
 	kaifei	咖啡	s=35;action=commit_top1
-	kafei	咖啡	s=35;action=verify_typo_learn
 	kafei	咖啡	s=35;action=verify_antipoison;no_hijack=凯菲
 	gongsiu	公司	s=36;action=commit_top1
-	gongsi	公司	s=36;action=verify_typo_learn
 	gongsi	公司	s=36;action=verify_antipoison;no_hijack=公司于
 	azhege	阿哲哥	s=37;action=commit
 	azhege	阿哲哥	s=37;action=verify_recall
@@ -94,3 +90,19 @@
 	xinghege	星河阁	s=40;action=commit
 	xinghege	星河阁	s=40;action=verify_recall
 	xinghege	星河阁	s=40;action=forget
+		星河阁	s=41;action=learn:xinghege
+	xinghge	星河阁	s=41;action=verify_typo_learn
+		林小鱼	s=42;action=learn:linxiaoyu
+	linxiaoy	林小鱼	s=42;action=verify_typo_learn
+		小橘子茶	s=43;action=learn:xiaojuzicha
+	xiaojuzihca	小橘子茶	s=43;action=verify_typo_learn
+		生椰拿铁	s=44;action=learn:shengyenatie
+	shengyenaite	生椰拿铁	s=44;action=verify_typo_learn
+		海盐芝士	s=45;action=learn:haiyanzhishi
+	haiyanzhihsi	海盐芝士	s=45;action=verify_typo_learn
+		芋泥麻薯	s=46;action=learn:yunimashu
+	yunimahsu	芋泥麻薯	s=46;action=verify_typo_learn
+		青柠茶	s=47;action=learn:qingningcha
+	qingnigncha	青柠茶	s=47;action=verify_typo_learn
+		蒜香大虾仁	s=48;action=learn:suanxiangdaxiaren
+	saunxiangdaxiaren	蒜香大虾仁	s=48;action=verify_typo_learn
