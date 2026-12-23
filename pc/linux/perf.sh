@@ -32,9 +32,9 @@ val() { sed -n "s/^$2=//p" "$work/$1.out" 2>/dev/null; }
 mb() { [[ -n $1 ]] && echo "$(( $1 / 1024 )) MB"; }
 
 # Preflight
-for x in python3 bwrap rpm2cpio devq; do command -v $x >/dev/null || { echo "preflight: $x missing"; exit 1; }; done
-python3 -c 'import dbus, gi' 2>/dev/null || { echo "preflight: python3-dbus or python3-gobject missing"; exit 1; }
+for x in bwrap rpm2cpio devq; do command -v $x >/dev/null || { echo "preflight: $x missing"; exit 1; }; done
 ((daemon_runs >= 2)) || { echo "preflight: SEBTYPE_RUNS must be 2 or more, to measure the noise"; exit 1; }
+tools_bin=$(sebtype_tools_bin) || { echo "preflight: sebtype-tools build failed"; exit 1; }
 sebtype_unpack "$own" || { echo "preflight: linux/build.sh failed"; exit 1; }
 
 printf '%s\n' nihongo konnichiha arigatou toukyou shinkansen watashihagakuseidesu kyouhaiitenkidesune \
@@ -44,7 +44,7 @@ printf '%s\n' nihao ranhou ranh lh hh zhongguo women xiexie zaijian shurufa dian
 
 machine=${SEBTYPE_HOST%%-kde-*}
 reference=$here/perf-reference/$machine.tsv
-harness=$(git -C "$here" rev-parse --short HEAD)$([[ -z $(git -C "$here" status --porcelain -- . ../../tools/perf_reference.py ':!perf-reference') ]] || echo +changes)
+harness=$(git -C "$here" rev-parse --short HEAD)$([[ -z $(git -C "$here" status --porcelain -- . ../../crates/sebtype-tools ':!perf-reference') ]] || echo +changes)
 
 # Without the model: hide chinese.sblm from both the unpacked tree and any system /usr/share/sebtype.
 cp -al "$own" "$work/own-pinyin"; rm "$work/own-pinyin/usr/share/sebtype/chinese.sblm"
@@ -63,7 +63,7 @@ for run in \$(seq $daemon_runs); do
       sebtype-pinyin) env=(${env_pinyin[*]@Q}) cmd=(${hide[*]@Q}) ;;
     esac
     private_dbus ${work@Q} -i PATH=${PATH@Q} "\${env[@]}" HOME="\$h" XDG_CONFIG_HOME="\$h/config" XDG_DATA_HOME="\$h/data" -- \
-      "\${cmd[@]}" timeout 600 python3 ${here@Q}/perf-sebtype.py ${out@Q} \$which \$run ${work@Q}/zh-inputs.txt ${work@Q}/romaji.txt \
+      "\${cmd[@]}" timeout 600 ${tools_bin@Q} perf-sebtype ${out@Q} \$which \$run ${work@Q}/zh-inputs.txt ${work@Q}/romaji.txt \
       > ${work@Q}/sebtype-\$which-\$run.out
     rc=\$?
     stop_sandbox "\$h"
@@ -82,7 +82,7 @@ write=(); [[ ${PERF_BASELINE-} == 1 ]] && grep -q '^PASS sebtype-runs' "$results
 [[ ${PERF_BASELINE-} == 1 && -z ${write[*]} ]] && result FAIL perf-baseline "not written: sebtype-runs failed"
 
 : > "$work/compare.out"
-python3 -I "$here/perf-compare.py" "$work" "$daemon_runs" "$here/perf-baseline.tsv" "$reference" "$machine" \
+"$tools_bin" perf-compare "$work" "$daemon_runs" "$here/perf-baseline.tsv" "$reference" "$machine" \
   "$harness" "$(stat -c %s "$own/usr/share/sebtype/chinese.sblm")" "${write[@]}" \
   > "$work/compare.out" 2> "$out/pc-perf-compare.log" || result FAIL sebtype-compare "see $out/pc-perf-compare.log"
 

@@ -4181,6 +4181,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "sebtype-tools"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "crc32fast",
+ "flate2",
+ "libc",
+ "png",
+ "regex",
+ "serde_json",
+ "x11rb",
+ "zbus",
+]
+
+[[package]]
 name = "sebtype-win-server"
 version = "0.1.0"
 dependencies = [

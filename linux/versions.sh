@@ -46,6 +46,7 @@ SEBTYPE_SOURCES=(VERSION Cargo.toml Cargo.lock linux pc/icons pc/linux/setup-ime
   crates/sebtype-linux-im/Cargo.toml crates/sebtype-linux-im/build.rs crates/sebtype-linux-im/src crates/sebtype-linux-im/tests
   crates/sebtype-lm/Cargo.toml crates/sebtype-lm/src
   crates/sebtype-pinyin/Cargo.toml crates/sebtype-pinyin/src
+  crates/sebtype-tools/Cargo.toml crates/sebtype-tools/src
   crates/sebtype-win-server/Cargo.toml crates/sebtype-win-server/src
   crates/sebtype-win-tip/Cargo.toml crates/sebtype-win-tip/src
   crates/sebtype-win-tip/dll/Cargo.toml crates/sebtype-win-tip/dll/build.rs crates/sebtype-win-tip/dll/sebtype.def crates/sebtype-win-tip/dll/src
@@ -59,7 +60,7 @@ SEBTYPE_SOURCES=(VERSION Cargo.toml Cargo.lock linux pc/icons pc/linux/setup-ime
   engines/sebtype-lm/chinese.sblm engines/sebtype-lm/japanese.sblm)
 # The files in SEBTYPE_SOURCES' folders that no build reads, left out of the packed sources and so of the keys:
 # a change to a test doesn't rebuild the RPM (#578).
-SEBTYPE_NOT_BUILT=(pc/configurator/test.sh pc/configurator/test-update.py pc/configurator/candidate-window.py
+SEBTYPE_NOT_BUILT=(pc/configurator/test.sh
   pc/configurator/build.sh linux/test-rpms.sh linux/test-parallel-build.sh)
 
 # fedora:44 as of 2026-11-09; its packages are what the builds link against.

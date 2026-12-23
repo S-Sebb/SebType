@@ -42,6 +42,8 @@ on:
       - crates/sebtype-lm/src/**
       - crates/sebtype-pinyin/Cargo.toml
       - crates/sebtype-pinyin/src/**
+      - crates/sebtype-tools/Cargo.toml
+      - crates/sebtype-tools/src/**
       - crates/sebtype-win-server/Cargo.toml
       - crates/sebtype-win-server/src/**
       - crates/sebtype-win-tip/Cargo.toml

@@ -18,8 +18,9 @@ work=$(mktemp -d "$TASK_OUT/game-keys.XXXXXX"); trap 'rm -rf "$work"' EXIT
 for x in kwin_wayland Xwayland devq xdotool; do
   command -v $x >/dev/null || { echo "preflight: $x missing"; exit 1; }
 done
-python3 -c 'import ctypes; ctypes.CDLL("libSDL2-2.0.so.0"); from gi.repository import Gio' 2>/dev/null ||
-  { echo "preflight: SDL2 (sdl2-compat) or python3-gobject missing"; exit 1; }
+ldconfig -p 2>/dev/null | grep -q 'libSDL2-2\.0\.so\.0' ||
+  { echo "preflight: SDL2 (libSDL2-2.0.so.0 / sdl2-compat) missing"; exit 1; }
+tools_bin=$(sebtype_tools_bin) || { echo "preflight: sebtype-tools build failed"; exit 1; }
 sebtype_unpack "$work/own" || { echo "preflight: linux/build.sh failed"; exit 1; }
 
 h=$work/home
@@ -30,7 +31,7 @@ Xwayland -displayfd 3 -geometry 1000x700 -noreset 3> "$work/display" > "$out/xwa
 for _ in \$(seq 100); do [[ -s "$work/display" ]] && break; sleep 0.1; done
 export DISPLAY=:\$(cat "$work/display")
 WAYLAND_DISPLAY= "\$SEBTYPE_IM" > "$out/sebtype-im.log" 2>&1 & f=\$!
-timeout 240 python3 -W ignore "$here/test-game-keys.py" "$out" "$here/sdl-game.py"; echo \$? > "$work/rc"
+timeout 240 "$tools_bin" test-game-keys "$out"; echo \$? > "$work/rc"
 kill \$f \$x
 EOF
 chmod +x "$work/inner.sh"

@@ -16,7 +16,7 @@ work=$(mktemp -d "$TASK_OUT/not-ready.XXXXXX"); trap 'rm -rf "$work"' EXIT
 for x in kwin_wayland plasmawindowed kded6 spectacle devq; do
   command -v $x >/dev/null || { echo "preflight: $x missing"; exit 1; }
 done
-python3 -c 'import dbus, Xlib, numpy, PIL' 2>/dev/null || { echo "preflight: python3-dbus, xlib, numpy or pillow missing"; exit 1; }
+tools_bin=$(sebtype_tools_bin) || { echo "preflight: sebtype-tools build failed"; exit 1; }
 sebtype_unpack "$work/own" || { echo "preflight: linux/build.sh failed"; exit 1; }
 
 h=$work/home
@@ -29,7 +29,7 @@ kded6 >/dev/null 2>&1 &
 plasmawindowed org.kde.plasma.systemtray >/dev/null 2>&1 &
 sleep 3
 WAYLAND_DISPLAY= "\$SEBTYPE_IM" > "$out/sebtype-im.log" 2>&1 & f=\$!
-timeout 300 python3 "$here/test-not-ready.py" "$out"; echo \$? > "$work/rc"
+timeout 300 "$tools_bin" test-not-ready "$out"; echo \$? > "$work/rc"
 kill \$f
 EOF
 chmod +x "$work/inner.sh"

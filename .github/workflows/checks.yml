@@ -20,6 +20,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: python3 tools/check-downloads.py --self-test
-      - run: python3 tools/check-downloads.py
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          shared-key: checks-sebtype-tools
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - run: cargo build --profile ci-test --locked --no-default-features -p sebtype-tools
+      - run: ./target/ci-test/sebtype-tools check-downloads --self-test
+      - run: ./target/ci-test/sebtype-tools check-downloads
       - run: tools/test-hf-fetch.sh
