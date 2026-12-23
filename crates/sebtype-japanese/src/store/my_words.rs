@@ -147,7 +147,7 @@ fn decode_shift_jis_to_utf8(raw: &[u8]) -> String {
     }
     #[cfg(all(unix, not(target_os = "android")))]
     {
-        use std::ffi::{c_char, c_int, c_void, CStr};
+        use std::ffi::{c_char, c_int, c_void};
 
         #[cfg_attr(target_os = "macos", link(name = "iconv"))]
         extern "C" {
@@ -163,10 +163,10 @@ fn decode_shift_jis_to_utf8(raw: &[u8]) -> String {
         }
 
         let invalid = usize::MAX as *mut c_void;
-        let to_ignore = CStr::from_bytes_with_nul(b"UTF-8//IGNORE\0").unwrap();
-        let to_plain = CStr::from_bytes_with_nul(b"UTF-8\0").unwrap();
-        let from_cp932 = CStr::from_bytes_with_nul(b"CP932\0").unwrap();
-        let from_sjis = CStr::from_bytes_with_nul(b"SHIFT_JIS\0").unwrap();
+        let to_ignore = c"UTF-8//IGNORE";
+        let to_plain = c"UTF-8";
+        let from_cp932 = c"CP932";
+        let from_sjis = c"SHIFT_JIS";
 
         // SAFETY: Both CStr pointers are NUL-terminated static strings.
         let mut cd = unsafe { iconv_open(to_ignore.as_ptr(), from_cp932.as_ptr()) };
@@ -186,15 +186,8 @@ fn decode_shift_jis_to_utf8(raw: &[u8]) -> String {
                 let mut out_left = out.len() - out_offset;
                 // SAFETY: `cd` is a valid iconv descriptor; `in_ptr` reads at most `in_left` bytes
                 // from `raw`, and `out_ptr` writes at most `out_left` bytes into `out`.
-                let r = unsafe {
-                    iconv(
-                        cd,
-                        &mut in_ptr,
-                        &mut in_left,
-                        &mut out_ptr,
-                        &mut out_left,
-                    )
-                };
+                let r =
+                    unsafe { iconv(cd, &mut in_ptr, &mut in_left, &mut out_ptr, &mut out_left) };
                 out_offset = out.len() - out_left;
                 if r == usize::MAX {
                     let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
@@ -356,7 +349,9 @@ impl JaStore {
             "名" | "FIRST_NAME" => 7,
             "組織" | "ORGANIZATION_NAME" => 8,
             "地名" | "地名その他" | "PLACE_NAME" => 9,
-            "名詞サ変" | "さ変名詞" | "サ変名詞" | "SA_IRREGULAR_CONJUGATION_NOUN" => 10,
+            "名詞サ変" | "さ変名詞" | "サ変名詞" | "SA_IRREGULAR_CONJUGATION_NOUN" => {
+                10
+            }
             "名詞形動" | "形容動詞" | "ADJECTIVE_VERBAL_NOUN" => 11,
             "数" | "NUMBER" => 12,
             "アルファベット" | "ALPHABET" => 13,
@@ -439,8 +434,10 @@ impl JaStore {
                 (
                     trim_view(cols[0]).to_owned(),
                     trim_view(cols[1]).to_owned(),
-                    cols.get(2).map_or_else(String::new, |s| trim_view(s).to_owned()),
-                    cols.get(3).map_or_else(String::new, |s| trim_view(s).to_owned()),
+                    cols.get(2)
+                        .map_or_else(String::new, |s| trim_view(s).to_owned()),
+                    cols.get(3)
+                        .map_or_else(String::new, |s| trim_view(s).to_owned()),
                 )
             } else if line.contains(',') {
                 let cols = parse_csv_line(line);
@@ -450,8 +447,10 @@ impl JaStore {
                 (
                     trim_view(&cols[0]).to_owned(),
                     trim_view(&cols[1]).to_owned(),
-                    cols.get(2).map_or_else(String::new, |s| trim_view(s).to_owned()),
-                    cols.get(3).map_or_else(String::new, |s| trim_view(s).to_owned()),
+                    cols.get(2)
+                        .map_or_else(String::new, |s| trim_view(s).to_owned()),
+                    cols.get(3)
+                        .map_or_else(String::new, |s| trim_view(s).to_owned()),
                 )
             } else {
                 continue;

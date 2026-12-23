@@ -109,7 +109,7 @@ pub fn pb_varint(out: &mut Vec<u8>, mut v: u64) {
 }
 
 pub fn pb_varint_field(out: &mut Vec<u8>, num: u32, v: u64) {
-    pb_varint(out, ((num as u64) << 3) | 0);
+    pb_varint(out, (num as u64) << 3);
     pb_varint(out, v);
 }
 
@@ -182,12 +182,42 @@ impl MiniJaDictBuilder {
             sknj_variants: Vec::new(),
             symbols: Vec::new(),
             user_pos: vec![
-                UsrpSpec { pos_type: 0, lid: 1, rid: 1, cost: 2500 },
-                UsrpSpec { pos_type: 1, lid: 1, rid: 1, cost: 2500 },
-                UsrpSpec { pos_type: 4, lid: 5, rid: 5, cost: 1500 },
-                UsrpSpec { pos_type: 12, lid: 1, rid: 1, cost: 1000 },
-                UsrpSpec { pos_type: 13, lid: 1, rid: 1, cost: 2500 },
-                UsrpSpec { pos_type: 44, lid: 1, rid: 1, cost: 1000 },
+                UsrpSpec {
+                    pos_type: 0,
+                    lid: 1,
+                    rid: 1,
+                    cost: 2500,
+                },
+                UsrpSpec {
+                    pos_type: 1,
+                    lid: 1,
+                    rid: 1,
+                    cost: 2500,
+                },
+                UsrpSpec {
+                    pos_type: 4,
+                    lid: 5,
+                    rid: 5,
+                    cost: 1500,
+                },
+                UsrpSpec {
+                    pos_type: 12,
+                    lid: 1,
+                    rid: 1,
+                    cost: 1000,
+                },
+                UsrpSpec {
+                    pos_type: 13,
+                    lid: 1,
+                    rid: 1,
+                    cost: 2500,
+                },
+                UsrpSpec {
+                    pos_type: 44,
+                    lid: 1,
+                    rid: 1,
+                    cost: 1000,
+                },
             ],
         };
         b.conn[0] = 0;
@@ -208,9 +238,9 @@ impl MiniJaDictBuilder {
         b.prefix_pen[2] = 3000;
         b.prefix_pen[3] = 2500;
 
-        b.bnd[1 * n + 2] = false;
+        b.bnd[n + 2] = false;
         b.bnd[5 * n + 2] = false;
-        b.bnd[1 * n + 3] = false;
+        b.bnd[n + 3] = false;
         b.bnd[4 * n + 3] = false;
         b
     }
@@ -231,8 +261,18 @@ impl MiniJaDictBuilder {
             sknj_variants: Vec::new(),
             symbols: Vec::new(),
             user_pos: vec![
-                UsrpSpec { pos_type: 0, lid: 1, rid: 1, cost: 2500 },
-                UsrpSpec { pos_type: 1, lid: 1, rid: 1, cost: 2500 },
+                UsrpSpec {
+                    pos_type: 0,
+                    lid: 1,
+                    rid: 1,
+                    cost: 2500,
+                },
+                UsrpSpec {
+                    pos_type: 1,
+                    lid: 1,
+                    rid: 1,
+                    cost: 2500,
+                },
             ],
         };
         b.conn[0] = 0;
@@ -248,8 +288,8 @@ impl MiniJaDictBuilder {
         b.set_conn(3, 0, 256);
         b.set_conn(4, 0, 512);
 
-        b.bnd[1 * n + 2] = false;
-        b.bnd[1 * n + 3] = false;
+        b.bnd[n + 2] = false;
+        b.bnd[n + 3] = false;
         b.bnd[4 * n + 3] = false;
         b
     }
@@ -278,7 +318,10 @@ impl MiniJaDictBuilder {
     }
 
     pub fn add_bigram(&mut self, prev_id: u32, next_id: u32, delta: i16) {
-        self.bigrams.entry(prev_id).or_default().push((next_id, delta));
+        self.bigrams
+            .entry(prev_id)
+            .or_default()
+            .push((next_id, delta));
     }
 
     pub fn add_suffix(&mut self, reading: &str, surface: &str, lid: u16, rid: u16, cost: i16) {
@@ -300,11 +343,13 @@ impl MiniJaDictBuilder {
     }
 
     pub fn add_single_kanji(&mut self, reading: &str, chars: &str) {
-        self.sknj_readings.push((reading.to_owned(), chars.to_owned()));
+        self.sknj_readings
+            .push((reading.to_owned(), chars.to_owned()));
     }
 
     pub fn add_variant(&mut self, target: &str, desc: &str) {
-        self.sknj_variants.push((target.to_owned(), desc.to_owned()));
+        self.sknj_variants
+            .push((target.to_owned(), desc.to_owned()));
     }
 
     pub fn add_symbol(&mut self, reading: &str, val: &str, desc: &str, kind: u8, cursor_off: i8) {
@@ -437,8 +482,8 @@ impl MiniJaDictBuilder {
 
         // CONN
         let pos_count = Self::POS_COUNT;
-        let words_per_row = (pos_count + 63) / 64;
-        let blocks_per_row = (words_per_row + 3) / 4;
+        let words_per_row = pos_count.div_ceil(64);
+        let blocks_per_row = words_per_row.div_ceil(4);
         let row_mode = vec![2048i16; pos_count as usize];
         let mut row_val_start = vec![0u32; pos_count as usize];
         let mut row_block_rank = Vec::new();
@@ -515,7 +560,7 @@ impl MiniJaDictBuilder {
         bigr_sec.extend_from_slice(&b_tgt);
 
         // BNDS
-        let bit_bytes = (pos_count * pos_count + 7) / 8;
+        let bit_bytes = (pos_count * pos_count).div_ceil(8);
         let mut bnd_bits = vec![0u8; bit_bytes as usize];
         for r in 0..pos_count {
             for l in 0..pos_count {
@@ -692,7 +737,7 @@ impl MiniJaDictBuilder {
         let hdr_size = 24u32;
         let tbl_size = (secs.len() * 16) as u32;
         let mut cur = hdr_size + tbl_size;
-        if cur % 8 != 0 {
+        if !cur.is_multiple_of(8) {
             cur += 8 - (cur % 8);
         }
         let table_pad = (cur - (hdr_size + tbl_size)) as usize;
@@ -700,7 +745,7 @@ impl MiniJaDictBuilder {
         let mut descs = Vec::new();
         let mut payload = Vec::new();
         for (tag, data, count) in secs {
-            while cur % 8 != 0 {
+            while !cur.is_multiple_of(8) {
                 payload.push(0);
                 cur += 1;
             }

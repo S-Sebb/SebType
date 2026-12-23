@@ -294,7 +294,11 @@ fn learned_words_and_my_words_stay_ahead_of_lm() {
     let dict_path = write_fixture_dict(&td.path);
     let user_dir = td.path.join("user");
     fs::create_dir_all(&user_dir).unwrap();
-    fs::write(user_dir.join("ja_my_words.tsv"), "はし\tマイ箸\t名詞\tpersonal\n").unwrap();
+    fs::write(
+        user_dir.join("ja_my_words.tsv"),
+        "はし\tマイ箸\t名詞\tpersonal\n",
+    )
+    .unwrap();
 
     let jp = JapanesePaths {
         dict_file: dict_path,
@@ -421,7 +425,11 @@ fn password_privacy_and_missing_model_fallback_and_clean_shutdown() {
             ..Default::default()
         };
         let mp = JapaneseModelPaths {
-            model: td.path.join("nonexistent.sblm").to_string_lossy().into_owned(),
+            model: td
+                .path
+                .join("nonexistent.sblm")
+                .to_string_lossy()
+                .into_owned(),
             synchronous: true,
             ..Default::default()
         };
@@ -501,7 +509,11 @@ fn password_privacy_and_missing_model_fallback_and_clean_shutdown() {
             ..Default::default()
         };
         let mp = JapaneseModelPaths {
-            model: td.path.join("nonexistent.sblm").to_string_lossy().into_owned(),
+            model: td
+                .path
+                .join("nonexistent.sblm")
+                .to_string_lossy()
+                .into_owned(),
             require_model: true,
             ..Default::default()
         };
@@ -646,10 +658,7 @@ fn lm_suggestion_on_partial_prefix_or_pending_romaji_does_not_pollute_learned_ts
         eng.set_context("東京から", "", false);
         type_ascii(eng.as_mut(), "shinkans");
         let cands = eng.candidates(10);
-        let shinkan_idx = cands
-            .iter()
-            .position(|c| c.text == "新幹線")
-            .unwrap() as i32;
+        let shinkan_idx = cands.iter().position(|c| c.text == "新幹線").unwrap() as i32;
         eng.select_at(shinkan_idx);
         assert_eq!(eng.take_commit(), "新幹線");
         eng.save();
@@ -665,7 +674,10 @@ fn lm_suggestion_on_partial_prefix_or_pending_romaji_does_not_pollute_learned_ts
             let reading = line.split('\t').next().unwrap_or("");
             assert_ne!(reading, "けいた", "Bogus prefix learned: {line}");
             assert_ne!(reading, "しんかん", "Bogus partial reading learned: {line}");
-            assert_ne!(reading, "しんかんs", "Bogus pending-ASCII reading learned: {line}");
+            assert_ne!(
+                reading, "しんかんs",
+                "Bogus pending-ASCII reading learned: {line}"
+            );
         }
     }
 }
@@ -874,7 +886,10 @@ fn full_dict_katakana_mode_ita_ranks_exact_ahead_of_same_reading_variant() {
         assert!(!cands.is_empty());
         assert_ne!(cands[0].text, "ヰタ");
         assert!(is_katakana_text(&cands[0].text));
-        let ita_idx = cands.iter().position(|c| c.text == "イタ").expect("イタ missing");
+        let ita_idx = cands
+            .iter()
+            .position(|c| c.text == "イタ")
+            .expect("イタ missing");
         if let Some(wi_idx) = cands.iter().position(|c| c.text == "ヰタ") {
             assert!(ita_idx < wi_idx);
         }
@@ -953,7 +968,11 @@ fn deep_context_backspace_recent_context_forget_and_session_cache() {
         eng.forget();
         *last_dump.lock().unwrap() = None;
         type_ascii(eng.as_mut(), "kiku");
-        let d = last_dump.lock().unwrap().clone().expect("dump missing after forget");
+        let d = last_dump
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("dump missing after forget");
         assert!(d.context.is_empty());
     }
 
@@ -1140,15 +1159,43 @@ fn device_tiered_score_count_widens_to_six_on_pc_only() {
 
     let count_scored = |d: &JapaneseRankDump| d.base.iter().filter(|c| c.scored).count();
 
-    assert_eq!(run_dump("kannkouchiku", false, false, 4, 0, "").base.len(), 6);
-    assert_eq!(run_dump("kannkouchiku", false, false, 2, 0, "").base.len(), 6);
-    assert_eq!(count_scored(&run_dump("kannkouchiku", true, true, 4, 0, "")), 4);
-    assert_eq!(run_dump("kannkouchiku", false, false, 4, 3, "").base.len(), 3);
-    assert_eq!(count_scored(&run_dump("kannkou", false, false, 4, 0, "")), 6);
-    assert_eq!(count_scored(&run_dump("kannkou", false, false, 2, 0, "")), 6);
-    assert_eq!(run_dump("kannkouchiku", false, true, 2, 0, "").base.len(), 4);
     assert_eq!(
-        count_scored(&run_dump("kannkouchiku", false, true, 2, 0, "新しい本を出版する")),
+        run_dump("kannkouchiku", false, false, 4, 0, "").base.len(),
+        6
+    );
+    assert_eq!(
+        run_dump("kannkouchiku", false, false, 2, 0, "").base.len(),
+        6
+    );
+    assert_eq!(
+        count_scored(&run_dump("kannkouchiku", true, true, 4, 0, "")),
+        4
+    );
+    assert_eq!(
+        run_dump("kannkouchiku", false, false, 4, 3, "").base.len(),
+        3
+    );
+    assert_eq!(
+        count_scored(&run_dump("kannkou", false, false, 4, 0, "")),
+        6
+    );
+    assert_eq!(
+        count_scored(&run_dump("kannkou", false, false, 2, 0, "")),
+        6
+    );
+    assert_eq!(
+        run_dump("kannkouchiku", false, true, 2, 0, "").base.len(),
+        4
+    );
+    assert_eq!(
+        count_scored(&run_dump(
+            "kannkouchiku",
+            false,
+            true,
+            2,
+            0,
+            "新しい本を出版する"
+        )),
         5
     );
 }
@@ -1275,7 +1322,13 @@ fn pc_hybrid_digit_selection_paging_and_async_conversion_catch_up() {
         b.add_entry("かん", w, 1, 1, 2200 + i as i16 * 50);
         let mut sfx = String::new();
         append_utf8(0x3042 + i as u32, &mut sfx);
-        b.add_entry(&format!("かん{sfx}"), &format!("感{i}"), 1, 1, 2600 + i as i16 * 40);
+        b.add_entry(
+            &format!("かん{sfx}"),
+            &format!("感{i}"),
+            1,
+            1,
+            2600 + i as i16 * 40,
+        );
     }
     b.add_entry("はし", "橋", 1, 1, 2500);
     b.add_entry("はし", "箸", 1, 1, 3100);
@@ -1368,7 +1421,10 @@ fn pc_hybrid_digit_selection_paging_and_async_conversion_catch_up() {
 
         type_ascii(eng.as_mut(), "hashi");
         eng.key(&Key::press(K_SPACE, 0));
-        assert!(eng.updating(), "conversion LM rerank should still be in flight");
+        assert!(
+            eng.updating(),
+            "conversion LM rerank should still be in flight"
+        );
         eng.key(&Key::press(pick_key, 0));
         assert!(!eng.composing());
         assert_eq!(eng.take_commit(), "箸");
@@ -1429,7 +1485,10 @@ fn pc_hybrid_digit_selection_paging_and_async_conversion_catch_up() {
             let (_g, res) = cv
                 .wait_timeout_while(guard, Duration::from_secs(15), |c| *c < 1)
                 .unwrap();
-            assert!(!res.timed_out(), "timed out waiting for late LM rerank ready callback");
+            assert!(
+                !res.timed_out(),
+                "timed out waiting for late LM rerank ready callback"
+            );
         }
         eng.select(0);
         assert!(!eng.composing());
@@ -1519,7 +1578,10 @@ fn pc_conversion_prefix_related_multi_segment_candidates_do_not_panic() {
             type_ascii(eng.as_mut(), romaji);
             assert!(eng.key(&Key::press(K_SPACE, 0)));
             let page = eng.page();
-            assert!(!page.is_empty(), "conversion page should not be empty for {romaji}");
+            assert!(
+                !page.is_empty(),
+                "conversion page should not be empty for {romaji}"
+            );
             assert!(eng.key(&Key::press(K_RETURN, 0)));
             assert!(!eng.take_commit().is_empty());
         }

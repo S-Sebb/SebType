@@ -25,7 +25,8 @@ use self::types::{
 use self::worker::worker_loop;
 
 pub use self::types::{
-    ChineseModelPaths, ChineseRankDump, DumpFixCandidate, DumpGenCandidate, DumpRimeCandidate,
+    ChineseModelPaths, ChineseRankDump, DumpCallback, DumpFixCandidate, DumpGenCandidate,
+    DumpRimeCandidate,
 };
 
 /// Wraps a base Chinese input engine with background `ZhLm` reranking, beam generation,
@@ -39,7 +40,7 @@ pub struct Chinese {
     score_count: i32,
     max_gen_syllables: i32,
     dump_active: Option<Box<dyn Fn() -> bool + Send>>,
-    on_dump: Option<Arc<dyn Fn(&ChineseRankDump) + Send + Sync>>,
+    on_dump: Option<DumpCallback>,
     dump_score_count: i32,
 
     field: Field,
@@ -71,11 +72,7 @@ pub struct Chinese {
 impl Drop for Chinese {
     fn drop(&mut self) {
         {
-            let mut st = self
-                .shared
-                .mutex
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut st = self.shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
             st.stop = true;
             self.shared.rev_now.store(u64::MAX, AtomicOrdering::SeqCst);
         }
@@ -301,11 +298,7 @@ impl Engine for Chinese {
                 }
             }
             let ready_top = {
-                let st = self
-                    .shared
-                    .mutex
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                let st = self.shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
                 if st.result_rev == self.rev {
                     st.result
                         .first()
@@ -613,7 +606,11 @@ impl Engine for Chinese {
     }
 
     fn set_context(&mut self, before: &str, after: &str, selection: bool) {
-        if before.as_bytes().last().is_none_or(|&b| !b.is_ascii_digit()) {
+        if before
+            .as_bytes()
+            .last()
+            .is_none_or(|&b| !b.is_ascii_digit())
+        {
             self.rime
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -645,11 +642,7 @@ impl Engine for Chinese {
         self.recent = recent;
         self.recent_scope = scope.to_owned();
         {
-            let mut st = self
-                .shared
-                .mutex
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut st = self.shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
             st.result.clear();
             st.result_rev = u64::MAX;
         }
@@ -686,10 +679,7 @@ impl Engine for Chinese {
     }
 
     fn forget(&mut self) {
-        self.rime
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .forget();
+        self.rime.lock().unwrap_or_else(|e| e.into_inner()).forget();
         self.context.clear();
         self.sync_base_context("", false);
         self.changed();
@@ -703,17 +693,11 @@ impl Engine for Chinese {
     }
 
     fn reload(&mut self) {
-        self.rime
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .reload();
+        self.rime.lock().unwrap_or_else(|e| e.into_inner()).reload();
     }
 
     fn deploy(&mut self) {
-        self.rime
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .deploy();
+        self.rime.lock().unwrap_or_else(|e| e.into_inner()).deploy();
         self.changed();
     }
 
@@ -723,11 +707,7 @@ impl Engine for Chinese {
 
     fn trim(&mut self) {
         self.rime.lock().unwrap_or_else(|e| e.into_inner()).trim();
-        let mut st = self
-            .shared
-            .mutex
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut st = self.shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
         if st.model && st.wanted.is_none() {
             st.trim_wanted = true;
             self.shared.wake.notify_one();

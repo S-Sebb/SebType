@@ -1,6 +1,4 @@
 //! A private standalone `sebtype-im` daemon on the session D-Bus, shared by Linux test/perf tools.
-//!
-//! Port of `pc/linux/private_sebtype.py` to Rust (using `zbus`).
 
 use std::env;
 use std::fs::File;
@@ -102,7 +100,10 @@ pub fn control_debug_info(conn: &Connection) -> Result<String, String> {
             &(),
         )
         .map_err(|e| e.to_string())?;
-    reply.body().deserialize::<String>().map_err(|e| e.to_string())
+    reply
+        .body()
+        .deserialize::<String>()
+        .map_err(|e| e.to_string())
 }
 
 pub fn control_quit(conn: &Connection) -> Result<(), String> {
@@ -186,7 +187,10 @@ pub fn ibus_process_key_event(
             &(sym, keycode, state),
         )
         .map_err(|e| e.to_string())?;
-    reply.body().deserialize::<bool>().map_err(|e| e.to_string())
+    reply
+        .body()
+        .deserialize::<bool>()
+        .map_err(|e| e.to_string())
 }
 
 /// Extract the text field (index 2) from an IBusText D-Bus Variant `(sa{sv}sv)`.
@@ -238,9 +242,7 @@ impl SebTypeDaemon {
         }
         cmd.stdout(Stdio::from(log_file))
             .stderr(Stdio::from(log_err));
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("spawn {exe}: {e}"))?;
+        let mut child = cmd.spawn().map_err(|e| format!("spawn {exe}: {e}"))?;
 
         let mut ready = false;
         for _ in 0..150 {
@@ -276,8 +278,8 @@ impl SebTypeDaemon {
             .path(ic_path.as_str())
             .map_err(|e| e.to_string())?
             .build();
-        let iter = MessageIterator::for_match_rule(rule, &conn, Some(256))
-            .map_err(|e| e.to_string())?;
+        let iter =
+            MessageIterator::for_match_rule(rule, &conn, Some(256)).map_err(|e| e.to_string())?;
         let typed_bg = Arc::clone(&typed);
         let last_bg = Arc::clone(&last_update_ns);
         let stop_bg = Arc::clone(&stop_listener);
@@ -339,13 +341,8 @@ impl SebTypeDaemon {
     pub fn key(&self, ch: char, state: u32) -> Result<bool, String> {
         let sym = char_to_keysym(ch);
         let taken = ibus_process_key_event(&self.conn, &self.ic_path, sym, 0, state)?;
-        let _ = ibus_process_key_event(
-            &self.conn,
-            &self.ic_path,
-            sym,
-            0,
-            state | IBUS_RELEASE_MASK,
-        )?;
+        let _ =
+            ibus_process_key_event(&self.conn, &self.ic_path, sym, 0, state | IBUS_RELEASE_MASK)?;
         Ok(taken)
     }
 
@@ -359,11 +356,7 @@ impl SebTypeDaemon {
             thread::sleep(Duration::from_millis(30));
         }
         thread::sleep(Duration::from_millis(200));
-        let out = self
-            .typed
-            .lock()
-            .map(|g| g.concat())
-            .unwrap_or_default();
+        let out = self.typed.lock().map(|g| g.concat()).unwrap_or_default();
         Ok(out)
     }
 

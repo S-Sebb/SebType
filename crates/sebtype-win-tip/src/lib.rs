@@ -13,25 +13,25 @@ pub mod tray_util;
 pub use sebtype_win_server::protocol;
 
 #[cfg(windows)]
-pub mod com;
+pub(crate) mod com;
 #[cfg(windows)]
 pub mod en_service;
 #[cfg(windows)]
 pub mod guids;
 #[cfg(windows)]
-pub mod reg_util;
+pub(crate) mod reg_util;
 #[cfg(windows)]
 pub mod win32;
 
 #[cfg(all(windows, feature = "full"))]
-pub mod candidate_window;
+pub(crate) mod candidate_window;
 #[cfg(all(windows, feature = "full"))]
 pub mod dll;
 #[cfg(all(windows, feature = "full"))]
-pub mod edit;
+pub(crate) mod edit;
 #[cfg(all(windows, feature = "full"))]
-pub mod edit_session;
+pub(crate) mod edit_session;
 #[cfg(all(windows, feature = "full"))]
-pub mod langbar;
+pub(crate) mod langbar;
 #[cfg(all(windows, feature = "full"))]
-pub mod textservice;
+pub(crate) mod textservice;

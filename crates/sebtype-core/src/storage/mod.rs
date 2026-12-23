@@ -17,7 +17,7 @@ pub use clock::{
 };
 pub use forgotten::ForgottenState;
 pub use lock::ProfileLock;
-pub use wal::append_wal_line;
+pub use wal::{append_wal_line, complete_lines};
 
 /// Parses a signed 64-bit decimal integer, rejecting empty strings and leading `'+'`.
 pub fn parse_i64_strict(s: &str) -> Option<i64> {

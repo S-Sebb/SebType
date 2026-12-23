@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 
 use crate::adb::{wait_for, Adb, Error, Result};
-use crate::ui::{edit_text, find_by_label, find_by_resource_id, parse_uiautomator_xml, Bounds, UiNode};
+use crate::ui::{
+    edit_text, find_by_label, find_by_resource_id, parse_uiautomator_xml, Bounds, UiNode,
+};
 
 pub const PKG: &str = "dev.sebb.sebtype";
 /// The keyboard keeps the FUTO-based app's service name, so an update from it stays selected (#262).
@@ -16,7 +18,8 @@ pub const FRAME_ID_NEW: &str = "dev.sebb.sebtype:id/keyboard";
 pub const FRAME_ID_OLD: &str = "dev.sebb.sebtype:id/main_keyboard_frame";
 pub const FIELD: &str = "dev.sebb.sebtype.perffield/.PerfField";
 pub const SETTINGS: &str = "dev.sebb.sebtype/.settings.SettingsActivity";
-pub const OLD_SETTINGS: &str = "dev.sebb.sebtype/org.futo.inputmethod.latin.uix.settings.SettingsActivity";
+pub const OLD_SETTINGS: &str =
+    "dev.sebb.sebtype/org.futo.inputmethod.latin.uix.settings.SettingsActivity";
 
 pub const SPACE_LABELS: &[&str] = &["Space", "空格", "スペース"];
 pub const FAILURE_NOTICES: &[&str] = &[
@@ -27,10 +30,19 @@ pub const PREPARING: &[&str] = &["正在准备中文", "Preparing Chinese"];
 
 pub const OPEN_BAR: &[&str] = &["Open Action Bar", "打开操作栏", "アクションバーを開く"];
 pub const CLOSE_BAR: &[&str] = &["Close Action Bar", "关闭操作栏", "アクションバーを閉じる"];
-pub const ALL_ACTIONS: &[&str] = &["All Actions", "所有操作项", "アクションリスト", "すべての操作"];
+pub const ALL_ACTIONS: &[&str] = &[
+    "All Actions",
+    "所有操作项",
+    "アクションリスト",
+    "すべての操作",
+];
 pub const BACK: &[&str] = &["Back", "返回", "戻る"];
 pub const UNDO_ACTION: &[&str] = &["Undo", "撤销", "元に戻す"];
-pub const PASTE_ACTION: &[&str] = &["Paste from Clipboard", "从剪贴板粘贴", "クリップボードから貼り付け"];
+pub const PASTE_ACTION: &[&str] = &[
+    "Paste from Clipboard",
+    "从剪贴板粘贴",
+    "クリップボードから貼り付け",
+];
 pub const EMOJI_ACTION: &[&str] = &["Emojis", "表情符号", "絵文字"];
 pub const CLIPBOARD_ACTION: &[&str] = &["Clipboard Manager", "剪贴板管理器", "クリップボード"];
 pub const MODES_ACTION: &[&str] = &["Keyboard Modes", "键盘模式", "キーボードモード"];
@@ -39,7 +51,11 @@ pub const KEEP_CLIPBOARD: &[&str] = &[
     "保留剪贴板历史",
     "クリップボード履歴を残す",
 ];
-pub const QUICK_CLIP: &[&str] = &["Paste copied text", "粘贴复制的文字", "コピーしたテキストを貼り付け"];
+pub const QUICK_CLIP: &[&str] = &[
+    "Paste copied text",
+    "粘贴复制的文字",
+    "コピーしたテキストを貼り付け",
+];
 pub const RESIZE: &[&str] = &["Resize Keyboard", "调整键盘大小", "キーボードのサイズ変更"];
 pub const TALLER: &[&str] = &["Taller", "调高", "高く"];
 pub const SHORTER: &[&str] = &["Shorter", "调低", "低く"];
@@ -48,7 +64,11 @@ pub const CLIPBOARD_SEARCH: &[&str] = &["Search clipboard", "搜索剪贴板", "
 pub const CLOSE_SEARCH: &[&str] = &["Close search", "关闭搜索", "検索を閉じる"];
 pub const FACES: &[&str] = &["ASCII", "颜文字", "顔文字"];
 pub const IMAGE_CLIP: &[&str] = &["Image", "图片", "画像"];
-pub const QUICK_IMAGE: &[&str] = &["Paste copied image", "粘贴复制的图片", "コピーした画像を貼り付け"];
+pub const QUICK_IMAGE: &[&str] = &[
+    "Paste copied image",
+    "粘贴复制的图片",
+    "コピーした画像を貼り付け",
+];
 pub const SETTINGS_ACTION: &[&str] = &["Settings", "设置", "設定"];
 pub const APPLY: &[&str] = &["Apply", "应用", "適用"];
 pub const RESET: &[&str] = &["Reset", "重置", "初期化"];
@@ -309,7 +329,11 @@ impl KeyboardDriver {
                 }
             }
         }
-        grid.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+        grid.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
         Ok(grid.into_iter().map(|(_, _, label)| label).collect())
     }
 
@@ -388,14 +412,14 @@ impl KeyboardDriver {
 
     /// Runs a single `monkey` script tapping `points` `gap_ms` milliseconds apart.
     pub fn monkey_taps(&self, points: &[(i32, i32)], gap_ms: u32) -> Result<()> {
-        let mut script =
-            String::from("type= raw events\ncount= 1\nspeed= 1.0\nstart data >>\n");
+        let mut script = String::from("type= raw events\ncount= 1\nspeed= 1.0\nstart data >>\n");
         for &(x, y) in points {
             script.push_str(&format!("Tap({x},{y})\nUserWait({gap_ms})\n"));
         }
         let local = self.logdir.join("fast-taps.txt");
         fs::write(&local, script)?;
-        self.adb.push(&local, "/data/local/tmp/sebtype-fast-taps.txt")?;
+        self.adb
+            .push(&local, "/data/local/tmp/sebtype-fast-taps.txt")?;
         self.adb
             .shell(&["monkey", "-f", "/data/local/tmp/sebtype-fast-taps.txt", "1"])?;
         self.adb
@@ -434,9 +458,7 @@ impl KeyboardDriver {
         });
         let period = ns
             .iter()
-            .find(|n| {
-                n.label() == "." && n.bounds.map(|b| b.top >= frame.top).unwrap_or(false)
-            })
+            .find(|n| n.label() == "." && n.bounds.map(|b| b.top >= frame.top).unwrap_or(false))
             .and_then(|n| n.center());
 
         let mut points = Vec::with_capacity(text.len());
@@ -465,10 +487,7 @@ impl KeyboardDriver {
         clip: Option<&str>,
         image: bool,
     ) -> Result<()> {
-        self.number_row = matches!(
-            kind,
-            Some("password" | "visible-password" | "email")
-        );
+        self.number_row = matches!(kind, Some("password" | "visible-password" | "email"));
         self.adb.input_keyevent("KEYCODE_BACK", false)?;
         self.adb.input_keyevent("KEYCODE_BACK", false)?;
 

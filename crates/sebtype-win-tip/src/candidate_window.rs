@@ -100,7 +100,8 @@ fn system_colors() -> SystemColors {
 
         let mut light: DWORD = 1;
         let mut size: DWORD = std::mem::size_of::<DWORD>() as DWORD;
-        let sub_pers = to_wide_str("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+        let sub_pers =
+            to_wide_str("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
         let val_light = to_wide_str("AppsUseLightTheme");
         RegGetValueW(
             HKEY_CURRENT_USER,
@@ -149,8 +150,9 @@ fn settings_file() -> Vec<u16> {
     let mut app_data = [0u16; MAX_PATH];
     let var = to_wide_str("APPDATA");
     // SAFETY: `var` is NUL-terminated UTF-16 and `app_data` is writable for `MAX_PATH` units.
-    let len = unsafe { GetEnvironmentVariableW(var.as_ptr(), app_data.as_mut_ptr(), MAX_PATH as DWORD) }
-        as usize;
+    let len =
+        unsafe { GetEnvironmentVariableW(var.as_ptr(), app_data.as_mut_ptr(), MAX_PATH as DWORD) }
+            as usize;
     let base = String::from_utf16_lossy(&app_data[..len.min(MAX_PATH)]);
     to_wide_str(&format!("{base}\\SebType\\sebtype.conf"))
 }
@@ -516,7 +518,8 @@ impl Inner {
     fn monitor_scale_changed(&self, dpi: UINT, work: &Rect) -> bool {
         let target_dpi = if dpi >= 72 { dpi } else { 96 };
         let probe = resolve_candidate_scale(DEFAULT_FONT_SIZE, target_dpi, to_rect_i(work));
-        target_dpi != self.style.dpi || (probe.compact_scale - self.style.compact_scale).abs() > 1e-3
+        target_dpi != self.style.dpi
+            || (probe.compact_scale - self.style.compact_scale).abs() > 1e-3
     }
 
     fn load_style(&mut self, dpi: UINT, work: &Rect) {
@@ -791,14 +794,12 @@ impl Inner {
             bounds.truncate(1);
             let mut i = 0usize;
             while i < t.len() {
-                let step = if i + 1 < t.len()
-                    && is_high_surrogate(t[i])
-                    && is_low_surrogate(t[i + 1])
-                {
-                    2
-                } else {
-                    1
-                };
+                let step =
+                    if i + 1 < t.len() && is_high_surrogate(t[i]) && is_low_surrogate(t[i + 1]) {
+                        2
+                    } else {
+                        1
+                    };
                 i += step;
                 bounds.push(i);
             }
@@ -808,7 +809,7 @@ impl Inner {
         let mut hi = bounds.len() - 1;
         let mut cand = Vec::with_capacity(t.len() + 1);
         while lo < hi {
-            let mid = (lo + hi + 1) / 2;
+            let mid = (lo + hi).div_ceil(2);
             cand.clear();
             cand.extend_from_slice(&t[..bounds[mid]]);
             cand.push(0x2026);
@@ -1173,15 +1174,7 @@ impl Inner {
                 alpha_format: AC_SRC_ALPHA,
             };
             UpdateLayeredWindow(
-                self.hwnd,
-                screen,
-                &pos,
-                &size,
-                dc,
-                &src,
-                0,
-                &blend,
-                ULW_ALPHA,
+                self.hwnd, screen, &pos, &size, dc, &src, 0, &blend, ULW_ALPHA,
             );
             SelectObject(dc, old);
             if !bitmap.is_null() {
@@ -1541,7 +1534,8 @@ impl CandidateWindow {
             let _screen = ScreenPixels::enter();
             g.update_active_row(cur);
             g.draw();
-        } else if res.kind == ExpandedKeyKind::PassThrough && !key.release && !is_modifier(key.sym) {
+        } else if res.kind == ExpandedKeyKind::PassThrough && !key.release && !is_modifier(key.sym)
+        {
             g.collapse_inner(false);
         }
         res

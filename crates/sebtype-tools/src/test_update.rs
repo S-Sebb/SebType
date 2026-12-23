@@ -1,6 +1,4 @@
 //! The daily update check (#422) on Linux, in a private D-Bus session (`test.sh`'s `update-check`).
-//!
-//! Port of `pc/configurator/test-update.py` to Rust.
 
 use std::collections::HashMap;
 use std::env;
@@ -138,11 +136,7 @@ impl ReleaseServer {
                     let mut reader = BufReader::new(&stream);
                     let mut line = String::new();
                     if reader.read_line(&mut line).is_ok() {
-                        let path = line
-                            .split_whitespace()
-                            .nth(1)
-                            .unwrap_or("/")
-                            .to_string();
+                        let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
                         req_c.lock().unwrap().push(path);
                         // Drain request headers
                         loop {
@@ -404,5 +398,9 @@ pub fn run(args: &[String]) -> i32 {
         ),
     );
 
-    if failed > 0 { 1 } else { 0 }
+    if failed > 0 {
+        1
+    } else {
+        0
+    }
 }

@@ -48,7 +48,8 @@ pub fn pipe_name_string() -> String {
 
 pub fn pipe_name() -> Vec<u16> {
     static NAME: OnceLock<Vec<u16>> = OnceLock::new();
-    NAME.get_or_init(|| to_wide_str(&pipe_name_string())).clone()
+    NAME.get_or_init(|| to_wide_str(&pipe_name_string()))
+        .clone()
 }
 
 /// Security descriptor allowing apps at any integrity level and in app containers (including
@@ -159,13 +160,10 @@ pub fn connect(connect_ms: u32) -> Result<PipeHandle, u32> {
 
 /// One request and its reply over an existing overlapped connection.
 /// On error returns `(win32_error, sent)` where `sent` is true if the request may have gone out.
-pub fn exchange(
-    pipe: PipeHandle,
-    request: &Request,
-    reply_ms: u32,
-) -> Result<Reply, (u32, bool)> {
+pub fn exchange(pipe: PipeHandle, request: &Request, reply_ms: u32) -> Result<Reply, (u32, bool)> {
     // SAFETY: Creates an owned manual-reset event wrapped in `OwnedHandle` so it always closes.
-    let Some(event) = (unsafe { OwnedHandle::from_raw(CreateEventW(ptr::null(), 1, 0, ptr::null())) })
+    let Some(event) =
+        (unsafe { OwnedHandle::from_raw(CreateEventW(ptr::null(), 1, 0, ptr::null())) })
     else {
         // SAFETY: Reads thread-local Win32 error immediately after failed `CreateEventW`.
         return Err((unsafe { GetLastError() }, false));
@@ -201,15 +199,7 @@ pub fn exchange(
     let out = encode_request(request);
     let mut n: DWORD = 0;
     // SAFETY: `pipe.0` is open; `out`, `n`, and `o` remain live until `finish` completes I/O.
-    let write_done = unsafe {
-        WriteFile(
-            pipe.0,
-            out.as_ptr(),
-            out.len() as DWORD,
-            &mut n,
-            &mut o,
-        )
-    };
+    let write_done = unsafe { WriteFile(pipe.0, out.as_ptr(), out.len() as DWORD, &mut n, &mut o) };
     let mut ok = finish(write_done, &mut o, &mut n) && (n as usize) == out.len();
     // SAFETY: Reads thread-local Win32 last-error code.
     let sent = ok || unsafe { GetLastError() } == ERROR_TIMEOUT;
@@ -220,15 +210,8 @@ pub fn exchange(
     while more {
         more = false;
         // SAFETY: `pipe.0` is open; `buf`, `n`, and `o` remain live until `finish` completes I/O.
-        let read_done = unsafe {
-            ReadFile(
-                pipe.0,
-                buf.as_mut_ptr(),
-                buf.len() as DWORD,
-                &mut n,
-                &mut o,
-            )
-        };
+        let read_done =
+            unsafe { ReadFile(pipe.0, buf.as_mut_ptr(), buf.len() as DWORD, &mut n, &mut o) };
         if finish(read_done, &mut o, &mut n) {
             if incoming.len().saturating_add(n as usize) > MAX_PIPE_MESSAGE_BYTES {
                 ok = false;

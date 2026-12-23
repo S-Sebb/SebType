@@ -255,7 +255,11 @@ impl JaLattice {
                     let max_end = m.min(s + 10);
                     for e in s..max_end {
                         let cp = if e == np + 1 { n_row } else { sl.cps[e] };
-                        let kid = if e == np + 1 { n_row_id } else { sl.kana_ids[e] };
+                        let kid = if e == np + 1 {
+                            n_row_id
+                        } else {
+                            sl.kana_ids[e]
+                        };
                         if kid == 0 || (cur & TRIE_LEAF_BIT) != 0 {
                             break;
                         }
@@ -264,7 +268,7 @@ impl JaLattice {
                         };
                         cur = nxt;
                         append_utf8(cp, &mut alt_read);
-                        if e >= np + 1 {
+                        if e > np {
                             let has_exact_span = by_start[s]
                                 .iter()
                                 .any(|ex| ex.end as usize == e + 1 && !ex.is_fallback);
@@ -432,13 +436,8 @@ impl JaLattice {
                         }
                         // 4d. Omitted common mora insertion
                         if (2..=8).contains(&len) {
-                            const OMIT_KANA: [u32; 5] = [
-                                'ん' as u32,
-                                'っ' as u32,
-                                0x30FC,
-                                'い' as u32,
-                                'う' as u32,
-                            ];
+                            const OMIT_KANA: [u32; 5] =
+                                ['ん' as u32, 'っ' as u32, 0x30FC, 'い' as u32, 'う' as u32];
                             let mut expanded = Vec::with_capacity(len + 1);
                             for ins in OMIT_KANA {
                                 let ins_id = char_to_kana_id(ins);

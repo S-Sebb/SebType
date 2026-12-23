@@ -1,5 +1,4 @@
-//! SebType zero-dependency inference runtime (`sebtype-lm`): parity CLI for Python-vs-Rust verification.
-//! Port of `engines/sebtype-lm/rt/sblm_parity.cpp`. Apache-2.0, SebType.
+//! SebType zero-dependency inference runtime (`sebtype-lm`): parity CLI for Python-vs-Rust verification. Apache-2.0, SebType.
 //!
 //! Modes:
 //!   sblm-parity --logits MODEL.sblm OUT_BIN [THREADS]
@@ -223,7 +222,11 @@ fn mode_tree(model_path: &str) -> i32 {
         }
     }
     println!("tree_nodes={total_nodes} max_tree_vs_seq_diff={max_diff:.6e}");
-    if max_diff < 1e-4 { 0 } else { 1 }
+    if max_diff < 1e-4 {
+        0
+    } else {
+        1
+    }
 }
 
 fn mode_tokenize(model_path: &str, add_bos: bool) -> i32 {

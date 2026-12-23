@@ -1,6 +1,4 @@
 //! Stored reference keyboard numbers, shared by Windows `compare-table` and Linux `perf-compare` (#684).
-//!
-//! Port of `tools/perf_reference.py` to Rust.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -87,10 +85,7 @@ pub fn stale(
     for &(k, v) in depends {
         let stored = meta.depends.get(k).map(|s| s.as_str());
         if stored != Some(v) {
-            why.push(format!(
-                "{k}: stored {}, now {v}",
-                stored.unwrap_or("none")
-            ));
+            why.push(format!("{k}: stored {}, now {v}", stored.unwrap_or("none")));
         }
     }
     for &(name, version) in versions {
@@ -135,7 +130,11 @@ pub fn format_g(v: f64) -> String {
         let raw = if frac_start <= 0 {
             format!("0.{}{}", "0".repeat((-frac_start) as usize), digits)
         } else if (frac_start as usize) >= digits.len() {
-            format!("{}{}", digits, "0".repeat(frac_start as usize - digits.len()))
+            format!(
+                "{}{}",
+                digits,
+                "0".repeat(frac_start as usize - digits.len())
+            )
         } else {
             let split = frac_start as usize;
             format!("{}.{}", &digits[..split], &digits[split..])
@@ -324,7 +323,12 @@ mod tests {
         );
 
         assert_eq!(
-            stale(&path, &depends, &[("en-text-p95", "1"), ("ja-text-p95", "1")]).unwrap(),
+            stale(
+                &path,
+                &depends,
+                &[("en-text-p95", "1"), ("ja-text-p95", "1")]
+            )
+            .unwrap(),
             vec!["row ja-text-p95: not stored"]
         );
 

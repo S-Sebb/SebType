@@ -79,7 +79,11 @@ pub struct ResolvedScale {
 /// 1440p@100%, 4K@150%, portrait 1080x1920@100%), gently compacts 1080p@100% (`~0.92x`), and
 /// smoothly scales down on compact / low-res screens (1366x768@100%, 1280x720@100%, 1920x1080@150%).
 pub fn viewport_compact_scale(logical_work_width: f32, logical_work_height: f32) -> f32 {
-    if !(logical_work_width > 0.0) || !(logical_work_height > 0.0) {
+    if logical_work_width.is_nan()
+        || logical_work_width <= 0.0
+        || logical_work_height.is_nan()
+        || logical_work_height <= 0.0
+    {
         return 1.0;
     }
     const MIN_H: f32 = 640.0;
@@ -169,7 +173,11 @@ pub struct LayoutCell {
 }
 
 impl LayoutCell {
-    pub fn new(label: impl Into<String>, text: impl Into<String>, comment: impl Into<String>) -> Self {
+    pub fn new(
+        label: impl Into<String>,
+        text: impl Into<String>,
+        comment: impl Into<String>,
+    ) -> Self {
         Self {
             label: label.into(),
             text: text.into(),
@@ -319,8 +327,9 @@ impl CandidateLayout {
         let min_width = (LAYOUT_MIN_WIDTH * s).round();
         let expanded_grid = self.expanded && !self.vertical;
         let initial_has_next = self.has_next;
-        let show_expand =
-            !self.vertical && !self.cells.is_empty() && (self.expanded || self.has_prev || initial_has_next);
+        let show_expand = !self.vertical
+            && !self.cells.is_empty()
+            && (self.expanded || self.has_prev || initial_has_next);
         let initial_arrows = self.has_prev || initial_has_next;
 
         let line = measure("‹›", 0.0, 0.0);
@@ -382,7 +391,13 @@ impl CandidateLayout {
                     comment_w: cw,
                     comment_h: ch,
                 });
-                expanded_item_widths.push(tw + if c.comment.is_empty() { 0.0 } else { space + cw });
+                expanded_item_widths.push(
+                    tw + if c.comment.is_empty() {
+                        0.0
+                    } else {
+                        space + cw
+                    },
+                );
                 expanded_item_heights.push(digit_h.max(th).max(ch));
             }
         }
@@ -425,7 +440,11 @@ impl CandidateLayout {
 
             let header_controls = initial_arrows || show_expand;
             let header_controls_w = (if initial_arrows { arrows_w } else { 0.0 })
-                + (if initial_arrows && show_expand { expand_gap } else { 0.0 })
+                + (if initial_arrows && show_expand {
+                    expand_gap
+                } else {
+                    0.0
+                })
                 + (if show_expand { expand_w } else { 0.0 });
 
             let mut y = margin;
@@ -481,8 +500,9 @@ impl CandidateLayout {
                 );
             }
             let arrow_top = y;
-            let has_header =
-                !self.preedit.is_empty() || !self.aux.is_empty() || (header_controls && !self.cells.is_empty());
+            let has_header = !self.preedit.is_empty()
+                || !self.aux.is_empty()
+                || (header_controls && !self.cells.is_empty());
             let mut header_bottom = y;
             if !self.preedit.is_empty() || !self.aux.is_empty() {
                 header_bottom = if self.aux.is_empty() {
@@ -641,8 +661,8 @@ impl CandidateLayout {
                         let cw = self.cells[i].all.r;
                         let ch = self.cells[i].all.b;
                         if i > 0 && x + cand_spacing + cw > self.width - margin {
-                            for j in row_start..i {
-                                self.cells[j].all.b = self.cells[j].all.t + h;
+                            for cell in &mut self.cells[row_start..i] {
+                                cell.all.b = cell.all.t + h;
                             }
                             self.rows.push(LayoutRow {
                                 start: row_start as i32,
@@ -662,8 +682,8 @@ impl CandidateLayout {
                         x += cw;
                         h = h.max(ch);
                     }
-                    for j in row_start..cell_count {
-                        self.cells[j].all.b = self.cells[j].all.t + h;
+                    for cell in &mut self.cells[row_start..cell_count] {
+                        cell.all.b = cell.all.t + h;
                     }
                     self.rows.push(LayoutRow {
                         start: row_start as i32,
@@ -675,7 +695,8 @@ impl CandidateLayout {
             }
 
             if expanded_grid && divider_y > 0.0 {
-                self.divider_box = LayoutBox::new(margin, divider_y, self.width - margin, divider_y + 1.0);
+                self.divider_box =
+                    LayoutBox::new(margin, divider_y, self.width - margin, divider_y + 1.0);
             }
 
             self.height = y + margin;
@@ -688,7 +709,11 @@ impl CandidateLayout {
             let effective_arrows = self.has_prev || effective_has_next;
             let effective_controls = effective_arrows || show_expand;
             let effective_controls_w = (if effective_arrows { arrows_w } else { 0.0 })
-                + (if effective_arrows && show_expand { expand_gap } else { 0.0 })
+                + (if effective_arrows && show_expand {
+                    expand_gap
+                } else {
+                    0.0
+                })
                 + (if show_expand { expand_w } else { 0.0 });
 
             // The controls: right on the top row, as tall as a text row and centred on it.
@@ -735,7 +760,11 @@ impl CandidateLayout {
                 let max_pig_h = if inner_h >= single_row_min_pig {
                     inner_h
                 } else {
-                    inner_h.max((self.height - 2.0 * pig_inset).max(1.0).min(single_row_min_pig))
+                    inner_h.max(
+                        (self.height - 2.0 * pig_inset)
+                            .max(1.0)
+                            .min(single_row_min_pig),
+                    )
                 };
                 pig_h = ((row_h + margin) * K_PIG_HEIGHT_RATIO)
                     .min(max_pig_h)
@@ -744,11 +773,12 @@ impl CandidateLayout {
                 shift = pig_w + (K_PIG_GAP * s).round();
                 continue;
             }
-            let mut pig_top = if self.preedit.is_empty() && self.aux.is_empty() && !effective_controls {
-                pig_inset
-            } else {
-                margin
-            };
+            let mut pig_top =
+                if self.preedit.is_empty() && self.aux.is_empty() && !effective_controls {
+                    pig_inset
+                } else {
+                    margin
+                };
             if !self.vertical && !expanded_grid {
                 // Vertically center the pig in compact horizontal bars so top/bottom margins look balanced (#871).
                 pig_top = pig_inset.max(((self.height - pig_h) * 0.5).round());
@@ -765,7 +795,12 @@ impl CandidateLayout {
                 self.divider_box.move_by(shift, 0.0);
             }
             for c in self.cells.iter_mut().take(self.visible_count) {
-                for b in [&mut c.all, &mut c.label_box, &mut c.text_box, &mut c.comment_box] {
+                for b in [
+                    &mut c.all,
+                    &mut c.label_box,
+                    &mut c.text_box,
+                    &mut c.comment_box,
+                ] {
                     if !b.is_empty() {
                         b.move_by(shift, 0.0);
                     }
@@ -1054,7 +1089,11 @@ pub fn system_palette(c: &SystemColors) -> Palette {
             faint: 0,
         }
     };
-    p.cand_hilite_back = if c.dark { c.accent_light2 } else { c.accent_dark1 };
+    p.cand_hilite_back = if c.dark {
+        c.accent_light2
+    } else {
+        c.accent_dark1
+    };
     p.cand_hilite_text =
         if contrast(0xffffff, p.cand_hilite_back) >= contrast(0x000000, p.cand_hilite_back) {
             0xffffff

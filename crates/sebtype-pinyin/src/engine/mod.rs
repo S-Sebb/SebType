@@ -261,8 +261,7 @@ impl PinyinEngine {
             let dt = date_time_candidates(&active);
             if !dt.is_empty() {
                 let insert_base = usize::from(self.cands.first().is_some_and(|c| c.exact_full));
-                let mut at = insert_base.min(self.cands.len());
-                for s in dt {
+                for (at, s) in (insert_base.min(self.cands.len())..).zip(dt) {
                     self.cands.insert(
                         at,
                         DecodedCandidate {
@@ -272,7 +271,6 @@ impl PinyinEngine {
                             ..Default::default()
                         },
                     );
-                    at += 1;
                 }
             }
         }
@@ -382,7 +380,13 @@ impl PinyinEngine {
             .map(|sp| sp.simplified_text.as_str())
             .collect();
         let cand_text = cand.text.clone();
-        let pick_char = |s: &str| if first { s.chars().next() } else { s.chars().next_back() };
+        let pick_char = |s: &str| {
+            if first {
+                s.chars().next()
+            } else {
+                s.chars().next_back()
+            }
+        };
         if let Some(ch) = pick_char(&cand_text) {
             let mut ctx_add = prefix_simp.clone();
             ctx_add.push(ch);
@@ -422,11 +426,7 @@ impl PinyinEngine {
         if let Some(first) = self.cands.first().filter(|c| !c.preedit.is_empty()) {
             let mut cur = min_pos;
             let raw_b = self.raw_input.as_bytes();
-            for tok in first
-                .preedit
-                .split(|c| c == ' ' || c == '\'')
-                .filter(|t| !t.is_empty())
-            {
+            for tok in first.preedit.split([' ', '\'']).filter(|t| !t.is_empty()) {
                 cur = max_pos.min(cur + tok.len());
                 while cur < max_pos && raw_b[cur] == b'\'' {
                     cur += 1;
@@ -927,7 +927,10 @@ impl Engine for PinyinEngine {
 
         if self.learning {
             let mut learned_spans: HashSet<(String, String)> = HashSet::new();
-            let mut learn_han = |store: &mut UserStore, code: &str, text: &str, min_chars: usize| {
+            let mut learn_han = |store: &mut UserStore,
+                                 code: &str,
+                                 text: &str,
+                                 min_chars: usize| {
                 if code.is_empty() || text.is_empty() {
                     return;
                 }

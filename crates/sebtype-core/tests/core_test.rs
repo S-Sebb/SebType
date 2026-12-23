@@ -122,7 +122,11 @@ impl Engine for FakeEngine {
 
     fn highlighted(&mut self) -> i32 {
         let s = self.state.lock().unwrap();
-        if s.typed.is_empty() { -1 } else { s.cursor }
+        if s.typed.is_empty() {
+            -1
+        } else {
+            s.cursor
+        }
     }
 
     fn select_at(&mut self, i: i32) {
@@ -327,7 +331,12 @@ fn each_app_keeps_its_language_and_a_new_one_starts_home() {
     assert_eq!(h.core.language(), Lang::English);
     assert_eq!(h.core.take_notice(false), "");
     assert_eq!(h.core.take_commit(), "");
-    assert!(h.engine_state(Lang::Chinese).lock().unwrap().typed.is_empty());
+    assert!(h
+        .engine_state(Lang::Chinese)
+        .lock()
+        .unwrap()
+        .typed
+        .is_empty());
     assert!(!h.press(b'w' as u32, 0));
     h.win_space(1);
     assert_eq!(h.core.language(), Lang::Chinese);
@@ -443,7 +452,12 @@ fn switching_commits_what_is_typed_and_first_language_is_home() {
     h.type_str("ni");
     h.core.select_language(Lang::English);
     assert_eq!(h.core.take_commit(), "");
-    assert!(h.engine_state(Lang::Chinese).lock().unwrap().typed.is_empty());
+    assert!(h
+        .engine_state(Lang::Chinese)
+        .lock()
+        .unwrap()
+        .typed
+        .is_empty());
     assert!(!h.engines.lock().unwrap().contains_key(&Lang::Japanese));
 }
 
@@ -455,13 +469,23 @@ fn focus_moving_away_types_in_what_is_typed_and_clear_drops_it() {
     assert_eq!(h.core.unfinished(), "ni");
     h.core.focus_out();
     assert_eq!(h.core.take_commit(), "ni");
-    assert!(h.engine_state(Lang::Chinese).lock().unwrap().typed.is_empty());
+    assert!(h
+        .engine_state(Lang::Chinese)
+        .lock()
+        .unwrap()
+        .typed
+        .is_empty());
     h.core.focus_out();
     assert_eq!(h.core.take_commit(), "");
     h.type_str("hao");
     h.core.clear();
     assert_eq!(h.core.take_commit(), "");
-    assert!(h.engine_state(Lang::Chinese).lock().unwrap().typed.is_empty());
+    assert!(h
+        .engine_state(Lang::Chinese)
+        .lock()
+        .unwrap()
+        .typed
+        .is_empty());
 }
 
 #[test]
@@ -560,7 +584,12 @@ fn switching_between_same_language_apps_resets_shift_english() {
     h.type_str("ni");
     h.press(SHIFT_L, 0);
     h.core.focus_app("browser", false);
-    assert!(h.engine_state(Lang::Chinese).lock().unwrap().typed.is_empty());
+    assert!(h
+        .engine_state(Lang::Chinese)
+        .lock()
+        .unwrap()
+        .typed
+        .is_empty());
     h.advance(Duration::from_millis(100));
     h.release(SHIFT_L, modifier::SHIFT);
     assert!(!h.core.latin());
@@ -698,7 +727,12 @@ fn shift_tap_guards_against_chords_mouse_repeat_and_focus_changes() {
     let mut h = CoreHarness::new();
     h.core.select_language(Lang::Chinese);
 
-    for m in [modifier::ALT, modifier::CTRL, modifier::SUPER, modifier::NO_TAP] {
+    for m in [
+        modifier::ALT,
+        modifier::CTRL,
+        modifier::SUPER,
+        modifier::NO_TAP,
+    ] {
         h.press(SHIFT_L, 0);
         h.advance(Duration::from_millis(100));
         h.release(SHIFT_L, modifier::SHIFT | m);
@@ -763,7 +797,14 @@ fn ctrl_shift_f_toggles_traditional_in_chinese_only() {
     assert_eq!(h.core.take_notice(false), "");
     assert_eq!(
         h.menu_labels(),
-        vec!["English", "中文", "日本語", "-", "繁 → 简\tCtrl+Shift+F", "-"]
+        vec![
+            "English",
+            "中文",
+            "日本語",
+            "-",
+            "繁 → 简\tCtrl+Shift+F",
+            "-"
+        ]
     );
     h.chord(modifier::CTRL | modifier::SHIFT, b'f' as u32);
     assert!(!h.core.alternate());
@@ -847,10 +888,7 @@ fn a_language_that_is_not_ready_greys_its_key_and_says_so_once() {
     h.engine_state(Lang::Japanese).lock().unwrap().loaded = false;
     assert_eq!(h.core.icon(), "hira-off");
     assert!(!h.tap(b'k' as u32, 0));
-    assert_eq!(
-        h.core.take_notice(false),
-        "日本語暂不可用 · 按英文字母输入"
-    );
+    assert_eq!(h.core.take_notice(false), "日本語暂不可用 · 按英文字母输入");
 
     h.engine_state(Lang::Japanese).lock().unwrap().loaded = true;
     h.type_str("ka");
@@ -1025,9 +1063,7 @@ fn expanded_grid_navigation_active_row_digits_variable_paging_and_esc_collapse()
             ExpandedRow { start: 7, end: 12 },
         ],
         cell_center_x: vec![
-            40.0, 120.0, 200.0, 280.0,
-            50.0, 160.0, 270.0,
-            30.0, 90.0, 150.0, 210.0, 270.0,
+            40.0, 120.0, 200.0, 280.0, 50.0, 160.0, 270.0, 30.0, 90.0, 150.0, 210.0, 270.0,
         ],
     };
     st.set_fetch_result(30, true);
@@ -1067,7 +1103,9 @@ fn expanded_grid_navigation_active_row_digits_variable_paging_and_esc_collapse()
             ExpandedRow { start: 0, end: 5 },
             ExpandedRow { start: 5, end: 10 },
         ],
-        cell_center_x: vec![30.0, 90.0, 150.0, 210.0, 270.0, 30.0, 90.0, 150.0, 210.0, 270.0],
+        cell_center_x: vec![
+            30.0, 90.0, 150.0, 210.0, 270.0, 30.0, 90.0, 150.0, 210.0, 270.0,
+        ],
     };
     st.set_fetch_result(10, false);
     assert!(!st.has_next(p1.visible_count));
@@ -1121,8 +1159,7 @@ fn expanded_grid_backward_paging_from_mid_offset_bounds_before_previous_page_sta
             ExpandedRow { start: 6, end: 12 },
         ],
         cell_center_x: vec![
-            30.0, 90.0, 150.0, 210.0, 270.0, 330.0,
-            30.0, 90.0, 150.0, 210.0, 270.0, 330.0,
+            30.0, 90.0, 150.0, 210.0, 270.0, 330.0, 30.0, 90.0, 150.0, 210.0, 270.0, 330.0,
         ],
     };
     st.set_fetch_result(30, true);
@@ -1175,8 +1212,7 @@ fn expanded_grid_backward_paging_aligns_end_when_capacity_smaller_than_offset() 
             ExpandedRow { start: 6, end: 12 },
         ],
         cell_center_x: vec![
-            30.0, 90.0, 150.0, 210.0, 270.0, 330.0,
-            30.0, 90.0, 150.0, 210.0, 270.0, 330.0,
+            30.0, 90.0, 150.0, 210.0, 270.0, 330.0, 30.0, 90.0, 150.0, 210.0, 270.0, 330.0,
         ],
     };
     st.set_fetch_result(30, true);
@@ -1200,7 +1236,9 @@ fn expanded_grid_backward_paging_aligns_end_when_capacity_smaller_than_offset() 
             ExpandedRow { start: 0, end: 5 },
             ExpandedRow { start: 5, end: 10 },
         ],
-        cell_center_x: vec![30.0, 90.0, 150.0, 210.0, 270.0, 30.0, 90.0, 150.0, 210.0, 270.0],
+        cell_center_x: vec![
+            30.0, 90.0, 150.0, 210.0, 270.0, 30.0, 90.0, 150.0, 210.0, 270.0,
+        ],
     };
     assert!(!st.needs_backward_align(10));
     assert_eq!(st.align_backward_trim(10), 0);
@@ -1213,9 +1251,8 @@ fn expanded_grid_backward_paging_aligns_end_when_capacity_smaller_than_offset() 
 #[test]
 fn expanded_grid_pack_uniform_columns_spanning_and_extreme_lengths() {
     let zh_mixed: Vec<f32> = vec![
-        38.0, 38.0, 38.0, 38.0, 38.0, 38.0,
-        38.0, 38.0, 19.0, 19.0, 19.0, 19.0,
-        19.0, 19.0, 19.0, 19.0, 76.0,
+        38.0, 38.0, 38.0, 38.0, 38.0, 38.0, 38.0, 38.0, 19.0, 19.0, 19.0, 19.0, 19.0, 19.0, 19.0,
+        19.0, 76.0,
     ];
     let zh_grid = pack_expanded_grid(&zh_mixed, 402.0, 19.0, 19.0, 10.0, 5, 0);
     assert_eq!(zh_grid.cols, 6);
@@ -1240,11 +1277,7 @@ fn expanded_grid_pack_uniform_columns_spanning_and_extreme_lengths() {
     assert_eq!(single_grid.cells.len(), 30);
 
     let en_extreme: Vec<f32> = vec![
-        30.0, 35.0, 55.0, 50.0, 48.0, 32.0,
-        170.0,
-        26.0,
-        480.0,
-        40.0, 42.0, 44.0, 46.0,
+        30.0, 35.0, 55.0, 50.0, 48.0, 32.0, 170.0, 26.0, 480.0, 40.0, 42.0, 44.0, 46.0,
     ];
     let en_grid = pack_expanded_grid(&en_extreme, 360.0, 19.0, 19.0, 10.0, 5, 0);
     assert!(en_grid.cols >= 4);
@@ -1337,8 +1370,10 @@ fn a_field_that_must_not_learn_turns_learning_off_in_every_engine() {
     assert!(!h.engine_state(Lang::Japanese).lock().unwrap().learning);
     h.core.set_field(Field::Text, true);
     assert!(h.engine_state(Lang::Chinese).lock().unwrap().learning);
-    let mut incognito = Settings::default();
-    incognito.learning = false;
+    let incognito = Settings {
+        learning: false,
+        ..Settings::default()
+    };
     h.core.set_settings(incognito);
     assert!(!h.engine_state(Lang::Japanese).lock().unwrap().learning);
 }
@@ -1414,7 +1449,9 @@ fn recent_context_scope_isolation_unnamed_rejection_lru_and_ttl_decay() {
 
     rc.record_turn("", "secret turn");
     rc.record_commit("", "SecretWord", "secretword", Lang::English);
-    assert!(rc.recent_text("", RecentContext::MAX_TURN_BYTES_PER_SCOPE).is_empty());
+    assert!(rc
+        .recent_text("", RecentContext::MAX_TURN_BYTES_PER_SCOPE)
+        .is_empty());
     assert_eq!(rc.recency_weight("", "SecretWord", None), 0.0);
     assert!(rc.matching_entries("", "sec", 8, None).is_empty());
     assert!(rc.is_empty());
@@ -1455,8 +1492,14 @@ fn recent_context_scope_isolation_unnamed_rejection_lru_and_ttl_decay() {
     rc.record_commit("app.chat", "猫狗就要", "mao gou ji ya", Lang::Chinese);
     rc.record_commit("app.chat", "SebType", "sebtype", Lang::English);
     assert!((rc.recency_weight("app.chat", "猫狗就要", Some(Lang::Chinese)) - 1.0).abs() < 1e-4);
-    assert_eq!(rc.recency_weight("app.chat", "猫狗就要", Some(Lang::English)), 0.0);
-    assert_eq!(rc.recency_weight("app.mail", "猫狗就要", Some(Lang::Chinese)), 0.0);
+    assert_eq!(
+        rc.recency_weight("app.chat", "猫狗就要", Some(Lang::English)),
+        0.0
+    );
+    assert_eq!(
+        rc.recency_weight("app.mail", "猫狗就要", Some(Lang::Chinese)),
+        0.0
+    );
 
     let by_full = rc.matching_entries("app.chat", "maogou", 8, Some(Lang::Chinese));
     assert_eq!(by_full.len(), 1);
@@ -1629,7 +1672,11 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
 
         fn highlighted(&mut self) -> i32 {
             let s = self.st.lock().unwrap();
-            if s.base.typed.is_empty() { -1 } else { s.base.cursor }
+            if s.base.typed.is_empty() {
+                -1
+            } else {
+                s.base.cursor
+            }
         }
 
         fn select_at(&mut self, i: i32) {
@@ -1722,8 +1769,10 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
     let now_clone = Arc::clone(&now);
     let zh_slot: Arc<Mutex<Option<Arc<Mutex<SpyState>>>>> = Arc::new(Mutex::new(None));
     let zh_slot_clone = Arc::clone(&zh_slot);
-    let mut settings = Settings::default();
-    settings.languages = vec![Lang::Chinese, Lang::English];
+    let mut settings = Settings {
+        languages: vec![Lang::Chinese, Lang::English],
+        ..Settings::default()
+    };
     let mut core = Core::new(
         Box::new(move |l| {
             if l != Lang::Chinese {
@@ -1819,7 +1868,8 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
         "你们\n再见"
     );
     assert_eq!(
-        core.recent_context().recency_weight("com.chat.app", "hunter2", None),
+        core.recent_context()
+            .recency_weight("com.chat.app", "hunter2", None),
         0.0
     );
 
@@ -1862,7 +1912,8 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
     assert_eq!(core.take_commit(), "今日は");
     assert!(!zh_spy.lock().unwrap().base.typed.is_empty());
     assert_eq!(
-        core.recent_context().recency_weight("com.chat.app", "今日は", None),
+        core.recent_context()
+            .recency_weight("com.chat.app", "今日は", None),
         0.0
     );
     assert!(core
@@ -2005,7 +2056,13 @@ fn keycap_colors_char_sym_and_compose_context() {
 
     assert_eq!(RecentContext::utf8_tail("你好世界", 6), "世界");
     assert_eq!(RecentContext::utf8_tail("你好世界", 5), "界");
-    assert_eq!(RecentContext::compose_context("今天", "明天", 64), "今天\n明天");
+    assert_eq!(
+        RecentContext::compose_context("今天", "明天", 64),
+        "今天\n明天"
+    );
     assert_eq!(RecentContext::compose_context("今天", "", 64), "今天\n");
-    assert_eq!(RecentContext::compose_context("今天", "今天很好", 64), "今天很好");
+    assert_eq!(
+        RecentContext::compose_context("今天", "今天很好", 64),
+        "今天很好"
+    );
 }

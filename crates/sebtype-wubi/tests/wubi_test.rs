@@ -85,13 +85,17 @@ impl MiniWubiDictBuilder {
     }
 
     fn add_s2t_char(&mut self, s: &str, t: &str) {
-        self.s2t_chars
-            .push((s.chars().next().unwrap() as u32, t.chars().next().unwrap() as u32));
+        self.s2t_chars.push((
+            s.chars().next().unwrap() as u32,
+            t.chars().next().unwrap() as u32,
+        ));
     }
 
     fn add_t2s_char(&mut self, t: &str, s: &str) {
-        self.t2s_chars
-            .push((t.chars().next().unwrap() as u32, s.chars().next().unwrap() as u32));
+        self.t2s_chars.push((
+            t.chars().next().unwrap() as u32,
+            s.chars().next().unwrap() as u32,
+        ));
     }
 
     fn add_s2t_phrase(&mut self, s: &str, t: &str) {
@@ -104,7 +108,7 @@ impl MiniWubiDictBuilder {
 
     fn build(&mut self) -> Vec<u8> {
         let align8 = |buf: &mut Vec<u8>| {
-            while buf.len() % 8 != 0 {
+            while !buf.len().is_multiple_of(8) {
                 buf.push(0);
             }
         };
@@ -263,7 +267,11 @@ impl MiniWubiDictBuilder {
         let secs: [(&[u8; 4], Vec<u8>, u32); 3] = [
             (b"ENTR", entr_sec, sorted.len() as u32),
             (b"REVX", rev_sec, rev_map.len() as u32),
-            (b"CONV", conv_sec, (self.s2t_chars.len() + s2t_p.len()) as u32),
+            (
+                b"CONV",
+                conv_sec,
+                (self.s2t_chars.len() + s2t_p.len()) as u32,
+            ),
         ];
 
         let mut body = vec![0u8; secs.len() * 16];
@@ -396,7 +404,10 @@ impl FakePinyinEngine {
         let mut table: BTreeMap<String, Vec<String>> = BTreeMap::new();
         table.insert("ni".into(), vec!["你".into(), "尼".into()]);
         table.insert("hao".into(), vec!["好".into(), "号".into()]);
-        table.insert("nihao".into(), vec!["你好".into(), "拟好".into(), "你".into()]);
+        table.insert(
+            "nihao".into(),
+            vec!["你好".into(), "拟好".into(), "你".into()],
+        );
         table.insert("zhong".into(), vec!["中".into(), "种".into(), "重".into()]);
         table.insert("zhongguo".into(), vec!["中国".into(), "忠国".into()]);
         table.insert("wubi".into(), vec!["五笔".into(), "无比".into()]);
@@ -413,7 +424,10 @@ impl FakePinyinEngine {
             "尩", "尫", "彺", "暀", "朢", "棢", "瀇", "焹", "盳", "罓", "莣", "菵", "蚟", "蛧",
             "蝄", "誷",
         ];
-        table.insert("wang".into(), wang.iter().map(|s| (*s).to_owned()).collect());
+        table.insert(
+            "wang".into(),
+            wang.iter().map(|s| (*s).to_owned()).collect(),
+        );
 
         let mut preedits = BTreeMap::new();
         preedits.insert("nihao".into(), "ni hao".into());
@@ -452,8 +466,11 @@ impl Engine for FakePinyinEngine {
         if !self.locked_prefix.is_empty() && !self.remaining_after_partial.is_empty() {
             p.segments
                 .push(Segment::new(self.locked_prefix.clone(), true, false));
-            p.segments
-                .push(Segment::new(self.remaining_after_partial.clone(), true, true));
+            p.segments.push(Segment::new(
+                self.remaining_after_partial.clone(),
+                true,
+                true,
+            ));
             return p;
         }
         if !self.raw.is_empty() {
@@ -529,7 +546,11 @@ impl Engine for FakePinyinEngine {
 
 fn setup_fixture(name: &str) -> (TempDir, String) {
     let dir = TempDir::new(name);
-    let dict_path = write_temp_file(dir.path(), "wb86.dict", &make_standard_wubi_fixture().build());
+    let dict_path = write_temp_file(
+        dir.path(),
+        "wb86.dict",
+        &make_standard_wubi_fixture().build(),
+    );
     (dir, dict_path)
 }
 
@@ -824,7 +845,11 @@ fn z_universal_wildcard_and_hints() {
 
     let mut e_py = make_wubi(WubiPaths {
         dict_file: dict_path,
-        user_dir: dir.path().join("user-py-wild").to_string_lossy().into_owned(),
+        user_dir: dir
+            .path()
+            .join("user-py-wild")
+            .to_string_lossy()
+            .into_owned(),
         pinyin_fallback: Some(Box::new(FakePinyinEngine::new())),
         ..Default::default()
     });
@@ -1081,15 +1106,27 @@ fn concurrent_stores_save_preserves_both_and_ctrl_delete_beats_future_synced() {
     let clk: sebtype_wubi::StoreClock = Arc::new(move || fake_now);
     let mut s1 = WubiStore::new();
     let mut s2 = WubiStore::new();
-    s1.init(user_dir.to_string_lossy().into_owned(), Some(&dict), Some(Arc::clone(&clk)));
-    s2.init(user_dir.to_string_lossy().into_owned(), Some(&dict), Some(Arc::clone(&clk)));
+    s1.init(
+        user_dir.to_string_lossy().into_owned(),
+        Some(&dict),
+        Some(Arc::clone(&clk)),
+    );
+    s2.init(
+        user_dir.to_string_lossy().into_owned(),
+        Some(&dict),
+        Some(Arc::clone(&clk)),
+    );
 
     s1.learn("krlg", "中打国", true, Some(&dict));
     s2.learn("klvb", "中国好", true, Some(&dict));
     s1.save();
 
     let mut s3 = WubiStore::new();
-    s3.init(user_dir.to_string_lossy().into_owned(), Some(&dict), Some(Arc::clone(&clk)));
+    s3.init(
+        user_dir.to_string_lossy().into_owned(),
+        Some(&dict),
+        Some(Arc::clone(&clk)),
+    );
     assert_eq!(s3.lookup_exact("krlg").len(), 1);
     assert_eq!(s3.lookup_exact("krlg")[0].text, "中打国");
     assert_eq!(s3.lookup_exact("klvb").len(), 1);
@@ -1099,11 +1136,19 @@ fn concurrent_stores_save_preserves_both_and_ctrl_delete_beats_future_synced() {
     fs::create_dir_all(&sync_dir).unwrap();
     fs::write(
         sync_dir.join("wb86_learned.txt"),
-        format!("{}wvlg\t你好国\t5\t{}\t0\n", WubiStore::HEADER, fake_now + 60),
+        format!(
+            "{}wvlg\t你好国\t5\t{}\t0\n",
+            WubiStore::HEADER,
+            fake_now + 60
+        ),
     )
     .unwrap();
     let mut s4 = WubiStore::new();
-    s4.init(user_dir.to_string_lossy().into_owned(), Some(&dict), Some(Arc::clone(&clk)));
+    s4.init(
+        user_dir.to_string_lossy().into_owned(),
+        Some(&dict),
+        Some(Arc::clone(&clk)),
+    );
     assert_eq!(s4.lookup_exact("wvlg").len(), 1);
     assert_eq!(s4.lookup_exact("wvlg")[0].text, "你好国");
     assert!(s4.remove_learned("wvlg", "你好国"));
@@ -1111,15 +1156,27 @@ fn concurrent_stores_save_preserves_both_and_ctrl_delete_beats_future_synced() {
     s4.save();
 
     let mut s5 = WubiStore::new();
-    s5.init(user_dir.to_string_lossy().into_owned(), Some(&dict), Some(Arc::clone(&clk)));
+    s5.init(
+        user_dir.to_string_lossy().into_owned(),
+        Some(&dict),
+        Some(Arc::clone(&clk)),
+    );
     assert!(s5.lookup_exact("wvlg").is_empty());
 
     let user_dir2 = dir.path().join("concurrent-forget");
     fs::create_dir_all(&user_dir2).unwrap();
     let mut f1 = WubiStore::new();
     let mut f2 = WubiStore::new();
-    f1.init(user_dir2.to_string_lossy().into_owned(), Some(&dict), Some(Arc::clone(&clk)));
-    f2.init(user_dir2.to_string_lossy().into_owned(), Some(&dict), Some(Arc::clone(&clk)));
+    f1.init(
+        user_dir2.to_string_lossy().into_owned(),
+        Some(&dict),
+        Some(Arc::clone(&clk)),
+    );
+    f2.init(
+        user_dir2.to_string_lossy().into_owned(),
+        Some(&dict),
+        Some(Arc::clone(&clk)),
+    );
     f1.learn("krlg", "中打国", true, Some(&dict));
     f1.learn("krlg", "中打国", true, Some(&dict));
     f2.forget();
@@ -1127,7 +1184,11 @@ fn concurrent_stores_save_preserves_both_and_ctrl_delete_beats_future_synced() {
 
     assert!(f1.lookup_exact("krlg").is_empty());
     let mut f3 = WubiStore::new();
-    f3.init(user_dir2.to_string_lossy().into_owned(), Some(&dict), Some(Arc::clone(&clk)));
+    f3.init(
+        user_dir2.to_string_lossy().into_owned(),
+        Some(&dict),
+        Some(Arc::clone(&clk)),
+    );
     assert!(f3.lookup_exact("krlg").is_empty());
 
     f1.learn("krlg", "中打国", true, Some(&dict));
@@ -1155,8 +1216,10 @@ fn paging_does_not_shift_lower_priority_candidate_on_last_page() {
         ..Default::default()
     });
     e.learn("zidingyici", "自定义词");
-    let mut s = Settings::default();
-    s.page_size = 5;
+    let s = Settings {
+        page_size: 5,
+        ..Settings::default()
+    };
     e.apply_settings(&s, true);
 
     type_str(&mut *e, "ipwy");
@@ -1222,7 +1285,13 @@ fn optional_lm_tie_breaking() {
     let lm = Box::new(|ctx: &str, texts: &[String]| -> Vec<f32> {
         texts
             .iter()
-            .map(|t| if ctx.contains("是一家") && t == "跨国" { -1.0 } else { -6.0 })
+            .map(|t| {
+                if ctx.contains("是一家") && t == "跨国" {
+                    -1.0
+                } else {
+                    -6.0
+                }
+            })
             .collect()
     });
     let mut e = make_wubi(WubiPaths {
@@ -1504,7 +1573,11 @@ fn real_wb86_dict_mmap_lookups_conv_and_core_integration() {
     assert!(dict.open_file(&real_dict, 0, 0));
     assert!(dict.valid());
     assert!(dict.verify_checksum());
-    assert!(dict.entry_count() > 50_000, "entry_count={}", dict.entry_count());
+    assert!(
+        dict.entry_count() > 50_000,
+        "entry_count={}",
+        dict.entry_count()
+    );
     assert!(dict.rev_count() > 20_000, "rev_count={}", dict.rev_count());
 
     // Canonical Wubi 86 一级简码 & multi-char phrases
@@ -1624,7 +1697,11 @@ fn store_tolerates_truncated_wal_invalid_utf8_strict_parsing_and_symlink_sync_di
     fs::write(wal_dir.join("wb86_learned.wal"), &wal_bytes).unwrap();
 
     let mut store = WubiStore::new();
-    store.init(wal_dir.to_string_lossy().into_owned(), Some(&dict), Some(Arc::clone(&clk)));
+    store.init(
+        wal_dir.to_string_lossy().into_owned(),
+        Some(&dict),
+        Some(Arc::clone(&clk)),
+    );
     assert_eq!(store.lookup_exact("krlg").len(), 1);
     assert_eq!(store.lookup_exact("krlg")[0].text, "中打国");
     assert_eq!(store.lookup_exact("wvlg").len(), 1);
@@ -1633,7 +1710,11 @@ fn store_tolerates_truncated_wal_invalid_utf8_strict_parsing_and_symlink_sync_di
 
     // After reload compacted the WAL, re-opening must still keep both valid learned entries!
     let mut store2 = WubiStore::new();
-    store2.init(wal_dir.to_string_lossy().into_owned(), Some(&dict), Some(Arc::clone(&clk)));
+    store2.init(
+        wal_dir.to_string_lossy().into_owned(),
+        Some(&dict),
+        Some(Arc::clone(&clk)),
+    );
     assert_eq!(store2.lookup_exact("krlg").len(), 1);
     assert_eq!(store2.lookup_exact("wvlg").len(), 1);
 
@@ -1649,14 +1730,22 @@ fn store_tolerates_truncated_wal_invalid_utf8_strict_parsing_and_symlink_sync_di
     fs::write(tsv_dir.join("wb86_learned.tsv"), &tsv_bytes).unwrap();
 
     let mut tsv_store = WubiStore::new();
-    tsv_store.init(tsv_dir.to_string_lossy().into_owned(), Some(&dict), Some(Arc::clone(&clk)));
+    tsv_store.init(
+        tsv_dir.to_string_lossy().into_owned(),
+        Some(&dict),
+        Some(Arc::clone(&clk)),
+    );
     assert_eq!(tsv_store.lookup_exact("krlg").len(), 1);
     assert_eq!(tsv_store.lookup_exact("krlg")[0].text, "中打国");
     assert!(tsv_store.lookup_exact("klvb").is_empty());
     assert!(tsv_store.lookup_exact("wvlg").is_empty());
     tsv_store.save();
     let mut tsv_reloaded = WubiStore::new();
-    tsv_reloaded.init(tsv_dir.to_string_lossy().into_owned(), Some(&dict), Some(Arc::clone(&clk)));
+    tsv_reloaded.init(
+        tsv_dir.to_string_lossy().into_owned(),
+        Some(&dict),
+        Some(Arc::clone(&clk)),
+    );
     assert_eq!(tsv_reloaded.lookup_exact("krlg").len(), 1);
 
     // 3. Symlinked device directory under sync/ is followed and loaded on Unix.
@@ -1675,7 +1764,11 @@ fn store_tolerates_truncated_wal_invalid_utf8_strict_parsing_and_symlink_sync_di
         symlink(&sym_target, sync_dir.join("linked-peer")).unwrap();
 
         let mut sym_store = WubiStore::new();
-        sym_store.init(tsv_dir.to_string_lossy().into_owned(), Some(&dict), Some(Arc::clone(&clk)));
+        sym_store.init(
+            tsv_dir.to_string_lossy().into_owned(),
+            Some(&dict),
+            Some(Arc::clone(&clk)),
+        );
         assert_eq!(sym_store.lookup_exact("klvb").len(), 1);
         assert_eq!(sym_store.lookup_exact("klvb")[0].text, "中国好");
     }
@@ -1702,7 +1795,11 @@ fn store_preserves_forgotten_on_read_error_and_guards_i64_max_timestamps() {
     )
     .unwrap();
     let mut s = WubiStore::new();
-    s.init(max_dir.to_string_lossy().into_owned(), Some(&dict), Some(Arc::clone(&clk)));
+    s.init(
+        max_dir.to_string_lossy().into_owned(),
+        Some(&dict),
+        Some(Arc::clone(&clk)),
+    );
     // Out-of-skew i64::MAX entry is ignored; valid entry loads; re-learning krlg works cleanly without overflow.
     assert!(s.lookup_exact("krlg").is_empty());
     assert_eq!(s.lookup_exact("klvb").len(), 1);
@@ -1728,7 +1825,11 @@ fn store_preserves_forgotten_on_read_error_and_guards_i64_max_timestamps() {
     .unwrap();
 
     let mut fs_store = WubiStore::new();
-    fs_store.init(forg_dir.to_string_lossy().into_owned(), Some(&dict), Some(Arc::clone(&clk)));
+    fs_store.init(
+        forg_dir.to_string_lossy().into_owned(),
+        Some(&dict),
+        Some(Arc::clone(&clk)),
+    );
     assert_eq!(fs_store.lookup_exact("wvlg").len(), 1);
     fs_store.forget();
     assert!(fs_store.lookup_exact("wvlg").is_empty());

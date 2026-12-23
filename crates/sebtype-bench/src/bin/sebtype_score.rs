@@ -104,7 +104,11 @@ fn main() -> ExitCode {
                     ) {
                         Ok((out, ok)) => {
                             print!("{}", out);
-                            if ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
+                            if ok {
+                                ExitCode::SUCCESS
+                            } else {
+                                ExitCode::from(1)
+                            }
                         }
                         Err(e) => die(e),
                     }
@@ -206,7 +210,11 @@ fn main() -> ExitCode {
                     ) {
                         Ok((out, ok)) => {
                             print!("{}", out);
-                            if ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
+                            if ok {
+                                ExitCode::SUCCESS
+                            } else {
+                                ExitCode::from(1)
+                            }
                         }
                         Err(e) => die(e),
                     }
@@ -237,7 +245,11 @@ fn main() -> ExitCode {
                     match en_score::compare(Path::new(&rest[1]), Path::new(&rest[2])) {
                         Ok((out, ok)) => {
                             print!("{}", out);
-                            if ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
+                            if ok {
+                                ExitCode::SUCCESS
+                            } else {
+                                ExitCode::from(1)
+                            }
                         }
                         Err(e) => die(e),
                     }
@@ -262,7 +274,11 @@ fn main() -> ExitCode {
                     match en_score::bar(Path::new(&rest[1]), Path::new(&rest[2])) {
                         Ok((out, ok)) => {
                             print!("{}", out);
-                            if ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
+                            if ok {
+                                ExitCode::SUCCESS
+                            } else {
+                                ExitCode::from(1)
+                            }
                         }
                         Err(e) => die(e),
                     }

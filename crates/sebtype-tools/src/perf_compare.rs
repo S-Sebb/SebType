@@ -1,6 +1,4 @@
 //! `perf.sh`'s rows from `perf-sebtype` runs (#659, #666, #789).
-//!
-//! Port of `pc/linux/perf-compare.py` to Rust.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -31,11 +29,7 @@ fn py_round(x: f64) -> usize {
     let f = x.floor();
     let frac = x - f;
     let base = f as usize;
-    if frac > 0.5 {
-        base + 1
-    } else if frac < 0.5 {
-        base
-    } else if base % 2 == 0 {
+    if frac < 0.5 || (frac == 0.5 && base.is_multiple_of(2)) {
         base
     } else {
         base + 1
@@ -276,7 +270,11 @@ pub fn perf_compare_to_writer(
             .iter()
             .map(|d| spec.extractor.eval(d))
             .collect::<Result<Vec<_>, _>>()?;
-        let cost: Vec<f64> = with_.iter().zip(without.iter()).map(|(a, b)| a - b).collect();
+        let cost: Vec<f64> = with_
+            .iter()
+            .zip(without.iter())
+            .map(|(a, b)| a - b)
+            .collect();
         let m = perf_reference::median(&cost);
         let mut noise = perf_reference::max_f64(&cost) - perf_reference::min_f64(&cost);
         new_rows.push(vec![

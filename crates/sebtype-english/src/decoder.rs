@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, VecDeque};
 
 use sebtype_core::Layout;
 
-use crate::dict::{EnDict, Lexicon, MemoryTrie, NodeView, ShortcutTarget, MAX_WORD_LENGTH, NO_OFFSET};
+use crate::dict::{
+    EnDict, Lexicon, MemoryTrie, NodeView, ShortcutTarget, MAX_WORD_LENGTH, NO_OFFSET,
+};
 use crate::unicode::{base_ascii_letter, to_base_lower, to_lower_latin, utf8_decode, utf8_encode};
 
 pub const MAX_RESULTS: usize = 18;
@@ -46,7 +48,7 @@ const MAX_EXACT_COMPLETION_VISITS: i32 = 4000;
 const MAX_EXACT_COMPLETION_VISITS_LEN1: i32 = 600;
 const MAX_COMPLETION_DEPTH: i32 = 14;
 
-const VOWEL_MASK: u32 = (1u32 << (b'a' - b'a'))
+const VOWEL_MASK: u32 = 1u32 // 'a'
     | (1u32 << (b'e' - b'a'))
     | (1u32 << (b'i' - b'a'))
     | (1u32 << (b'o' - b'a'))
@@ -547,7 +549,9 @@ fn score_char_step(
                 next_exact |= 2;
             } else {
                 next_exact |= 4;
-                if (to_lower_latin(ch) != ch) != (to_lower_latin(tap.primary_code) != tap.primary_code) {
+                if (to_lower_latin(ch) != ch)
+                    != (to_lower_latin(tap.primary_code) != tap.primary_code)
+                {
                     next_exact |= 2;
                 }
             }
@@ -582,8 +586,8 @@ fn beam_key(s: &BeamState) -> u64 {
         return ((s.node_offset as u64) << 16) | ((s.edge_pos as u64) << 8) | 1;
     }
     let mut h = 1469598103934665603u64;
-    for i in 0..s.word_len as usize {
-        h ^= s.word[i] as u64;
+    for &c in &s.word[..s.word_len as usize] {
+        h ^= c as u64;
         h = h.wrapping_mul(1099511628211);
     }
     h | (1u64 << 63)
@@ -826,9 +830,7 @@ fn collect_exact_completions<T: Lexicon>(
             }
             let mut buf = [0u32; MAX_WORD_LENGTH];
             buf[..cur_len].copy_from_slice(&cur.buf[..cur_len]);
-            for k in 0..cc {
-                buf[cur_len + k] = child.chars[k];
-            }
+            buf[cur_len..(cc + cur_len)].copy_from_slice(&child.chars[..cc]);
             let next_len = cur_len + cc;
             if child.terminal && !child.not_a_word && !child.offensive {
                 emit(&buf[..next_len], next_extra, child.freq);
@@ -861,7 +863,11 @@ fn run_suggest<T: Lexicon>(
     max_results: usize,
 ) -> Vec<DecoderWord> {
     let n = typed.len();
-    if n == 0 || n >= MAX_WORD_LENGTH || trie.root_children_offset() == NO_OFFSET || max_results == 0 {
+    if n == 0
+        || n >= MAX_WORD_LENGTH
+        || trie.root_children_offset() == NO_OFFSET
+        || max_results == 0
+    {
         return Vec::new();
     }
 
@@ -882,18 +888,25 @@ fn run_suggest<T: Lexicon>(
         ..BeamState::default()
     });
 
-    let eval_freq = |word: &str, raw_freq: u8| -> u8 {
-        freq_cb.map_or(raw_freq, |cb| cb(word, raw_freq))
-    };
+    let eval_freq =
+        |word: &str, raw_freq: u8| -> u8 { freq_cb.map_or(raw_freq, |cb| cb(word, raw_freq)) };
 
     for i in 0..n {
         if layers[i].is_empty() {
             continue;
         }
-        prune_layer(&mut layers[i], if i <= 1 { BEAM_WIDTH_FIRST } else { BEAM_WIDTH });
+        prune_layer(
+            &mut layers[i],
+            if i <= 1 { BEAM_WIDTH_FIRST } else { BEAM_WIDTH },
+        );
 
         let can_split_word = |st: &BeamState| -> Option<f32> {
-            if st.word_count != 1 || i == 0 || !st.is_terminal() || st.is_not_a_word() || st.is_offensive() {
+            if st.word_count != 1
+                || i == 0
+                || !st.is_terminal()
+                || st.is_not_a_word()
+                || st.is_offensive()
+            {
                 return None;
             }
             if (st.word_len as usize) + 2 >= MAX_WORD_LENGTH {
@@ -1021,14 +1034,9 @@ fn run_suggest<T: Lexicon>(
                 };
 
                 // 3a. Direct match / proximity / spelling confusion / substitution against tap[i].
-                if let Some((add_cost, is_prox, is_edit, next_exact)) = score_char_step(
-                    tap,
-                    n,
-                    max_edits,
-                    allow_edits && st.word_count == 1,
-                    st,
-                    ch,
-                ) {
+                if let Some((add_cost, is_prox, is_edit, next_exact)) =
+                    score_char_step(tap, n, max_edits, allow_edits && st.word_count == 1, st, ch)
+                {
                     let total = st.spatial_cost + add_cost + multi_upper_cost;
                     if total <= max_penalty {
                         let mut ns = make_ch_state();
@@ -1298,7 +1306,11 @@ fn run_suggest<T: Lexicon>(
                 } else {
                     advance_child_node(&cur_st, child_ptr.unwrap())
                 };
-                next.spatial_cost += if extra_depth == 0 { COMPLETE_COST } else { 0.01 };
+                next.spatial_cost += if extra_depth == 0 {
+                    COMPLETE_COST
+                } else {
+                    0.01
+                };
                 next.exact_flags = 0;
                 if next.spatial_cost > max_penalty + 0.55 {
                     return;
@@ -1484,7 +1496,8 @@ fn run_t9_suggest<T: Lexicon>(
 
     if matched_depth < steps.len() {
         if let Some(best_out) = best_prefix_out {
-            if matched_depth > 0 && !frontier.is_empty() && matched_depth > t9_step_count(best_out) {
+            if matched_depth > 0 && !frontier.is_empty() && matched_depth > t9_step_count(best_out)
+            {
                 let mut best_prob = -1i32;
                 let first = &frontier[0];
                 let mut best = utf8_encode(&first.word[..first.word_len as usize]);
@@ -1584,7 +1597,7 @@ fn run_t9_suggest<T: Lexicon>(
         });
     }
 
-    completions.sort_by(|a, b| b.prob.cmp(&a.prob));
+    completions.sort_by_key(|c| std::cmp::Reverse(c.prob));
     completions.truncate(MAX_RESULTS);
     exact.extend(completions);
     exact
@@ -1619,8 +1632,8 @@ pub fn damerau_levenshtein(a: &[u32], b: &[u32]) -> i32 {
     for i in 0..=nn {
         dp[i * stride] = i as i32;
     }
-    for j in 0..=mm {
-        dp[j] = j as i32;
+    for (j, slot) in dp.iter_mut().enumerate().take(mm + 1) {
+        *slot = j as i32;
     }
 
     for i in 1..=nn {
@@ -1666,10 +1679,7 @@ pub const fn t9_digit(c: u32) -> u8 {
     if b == 0 {
         return 0;
     }
-    const MAP: [u8; 26] = [
-        b'2', b'2', b'2', b'3', b'3', b'3', b'4', b'4', b'4', b'5', b'5', b'5', b'6', b'6', b'6',
-        b'7', b'7', b'7', b'7', b'8', b'8', b'8', b'9', b'9', b'9', b'9',
-    ];
+    const MAP: [u8; 26] = *b"22233344455566677778889999";
     MAP[(b - b'a') as usize]
 }
 
@@ -1692,13 +1702,16 @@ pub const fn t9_step_matches(step: &T9Step, cp: u32) -> bool {
         if step.literal == b'\'' as u32 {
             return cp == b'\'' as u32 || cp == 0x2019;
         }
-        return to_lower_latin(cp) == step.literal || (base_ascii_letter(cp) as u32) == step.literal;
+        return to_lower_latin(cp) == step.literal
+            || (base_ascii_letter(cp) as u32) == step.literal;
     }
     step.digit != 0 && t9_digit(cp) == step.digit
 }
 
 pub fn t9_step_count(s: &str) -> usize {
-    s.chars().filter(|&ch| ch != '\'' && ch != '\u{2019}').count()
+    s.chars()
+        .filter(|&ch| ch != '\'' && ch != '\u{2019}')
+        .count()
 }
 
 // --- Public Entry Points ---

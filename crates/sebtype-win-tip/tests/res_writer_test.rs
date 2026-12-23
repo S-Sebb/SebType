@@ -22,9 +22,15 @@ fn parse_res(bytes: &[u8]) -> Vec<ParsedRecord<'_>> {
         let data_size = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()) as usize;
         let header_size = u32::from_le_bytes(bytes[off + 4..off + 8].try_into().unwrap()) as usize;
         assert_eq!(header_size, 32, "expected 32-byte ordinal header");
-        assert_eq!(u16::from_le_bytes(bytes[off + 8..off + 10].try_into().unwrap()), 0xFFFF);
+        assert_eq!(
+            u16::from_le_bytes(bytes[off + 8..off + 10].try_into().unwrap()),
+            0xFFFF
+        );
         let res_type = u16::from_le_bytes(bytes[off + 10..off + 12].try_into().unwrap());
-        assert_eq!(u16::from_le_bytes(bytes[off + 12..off + 14].try_into().unwrap()), 0xFFFF);
+        assert_eq!(
+            u16::from_le_bytes(bytes[off + 12..off + 14].try_into().unwrap()),
+            0xFFFF
+        );
         let res_id = u16::from_le_bytes(bytes[off + 14..off + 16].try_into().unwrap());
         let data_start = off + header_size;
         let data_end = data_start + data_size;
@@ -96,7 +102,10 @@ fn res_writer_builds_sebtype_and_en_resources() {
 
     assert_eq!(groups_by_id.len(), SEBTYPE_ICONS.len());
     assert_eq!(icons_by_id.len(), SEBTYPE_ICONS.len() * ICON_SIZES.len());
-    assert_eq!(rcdata_by_id.get(&IDR_PIG).copied(), Some(pig_bytes.as_slice()));
+    assert_eq!(
+        rcdata_by_id.get(&IDR_PIG).copied(),
+        Some(pig_bytes.as_slice())
+    );
 
     // Verify each RT_GROUP_ICON points to valid PNG RT_ICON entries at every expected size.
     for &(group_id, _) in SEBTYPE_ICONS {

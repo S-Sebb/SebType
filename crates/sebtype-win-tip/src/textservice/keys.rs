@@ -24,11 +24,7 @@ thread_local! {
     static SHIFT_MOUSE_OWNER: Cell<*const TextService> = const { Cell::new(ptr::null()) };
 }
 
-unsafe extern "system" fn shift_mouse_proc(
-    code: i32,
-    w_param: WPARAM,
-    l_param: LPARAM,
-) -> LRESULT {
+unsafe extern "system" fn shift_mouse_proc(code: i32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
     let hook = SHIFT_MOUSE_HOOK.with(|h| h.get());
     if code >= 0 {
         let owner = SHIFT_MOUSE_OWNER.with(|o| o.get());
@@ -536,7 +532,12 @@ impl TextService {
             ];
             for vk in MOD_VKS {
                 let idx = vk as usize;
-                st[idx] = (st[idx] & 1) | if GetAsyncKeyState(vk as i32) < 0 { 0x80 } else { 0 };
+                st[idx] = (st[idx] & 1)
+                    | if GetAsyncKeyState(vk as i32) < 0 {
+                        0x80
+                    } else {
+                        0
+                    };
             }
             SetKeyboardState(st.as_ptr());
         }
@@ -550,8 +551,7 @@ impl TextService {
         l_param: LPARAM,
     ) -> LRESULT {
         let self_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const TextService;
-        if self_ptr.is_null()
-            || (msg != K_REPLAY_NEXT && msg != K_REPLAY_AFTER && msg != WM_TIMER)
+        if self_ptr.is_null() || (msg != K_REPLAY_NEXT && msg != K_REPLAY_AFTER && msg != WM_TIMER)
         {
             return DefWindowProcW(hwnd, msg, w_param, l_param);
         }
@@ -769,10 +769,10 @@ impl TextService {
         }
 
         let now = GetTickCount64() as u32;
-        let held_by_draw = self
-            .draw_queue
-            .borrow_mut()
-            .holds(q.clone(), Self::held_key(w_param, l_param), now);
+        let held_by_draw =
+            self.draw_queue
+                .borrow_mut()
+                .holds(q.clone(), Self::held_key(w_param, l_param), now);
         if held_by_draw {
             if self.draw_timer.get() == 0 {
                 DRAW_WAITING.with(|d| d.set(self as *const Self));

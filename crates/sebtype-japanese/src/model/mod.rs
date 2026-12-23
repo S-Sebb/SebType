@@ -330,7 +330,8 @@ impl JapaneseModel {
 impl Engine for JapaneseModel {
     fn key(&mut self, k: &Key) -> bool {
         self.sync_applied();
-        let plain = !k.release && (k.mods & (modifier::CTRL | modifier::ALT | modifier::SUPER)) == 0;
+        let plain =
+            !k.release && (k.mods & (modifier::CTRL | modifier::ALT | modifier::SUPER)) == 0;
         let is_touch = self
             .base
             .as_bridge()
@@ -385,7 +386,11 @@ impl Engine for JapaneseModel {
         let was_composing = self.base.as_engine_mut().composing();
         let taken = self.base.as_engine_mut().key(k);
 
-        if !k.release && !taken && !was_composing && !self.paths.field_text && !is_modifier_key(k.sym)
+        if !k.release
+            && !taken
+            && !was_composing
+            && !self.paths.field_text
+            && !is_modifier_key(k.sym)
         {
             let no_mod = (k.mods & (modifier::CTRL | modifier::ALT | modifier::SUPER)) == 0;
             if no_mod && k.sym == ks::BACK_SPACE {
@@ -543,7 +548,9 @@ impl Engine for JapaneseModel {
             let ps = self.base.as_engine_mut().page_size().max(1);
             self.list(index + 1 + ps, true);
         }
-        self.shown.get(index as usize).map(|it| it.candidate.clone())
+        self.shown
+            .get(index as usize)
+            .map(|it| it.candidate.clone())
     }
 
     fn highlighted(&mut self) -> i32 {
@@ -901,11 +908,7 @@ impl Engine for JapaneseModel {
         if self.paths.require_model {
             let mut st = self.shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
             while st.loading {
-                st = self
-                    .shared
-                    .done
-                    .wait(st)
-                    .unwrap_or_else(|e| e.into_inner());
+                st = self.shared.done.wait(st).unwrap_or_else(|e| e.into_inner());
             }
             if !st.model {
                 return false;
@@ -933,7 +936,7 @@ impl Engine for JapaneseModel {
             return Duration::from_millis(1);
         }
         let rem = until - now;
-        let ms = rem.as_millis() as u64 + u64::from(rem.subsec_nanos() % 1_000_000 != 0);
+        let ms = rem.as_millis() as u64 + u64::from(!rem.subsec_nanos().is_multiple_of(1_000_000));
         Duration::from_millis(ms.max(1))
     }
 }

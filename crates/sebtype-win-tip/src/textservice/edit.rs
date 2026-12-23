@@ -169,9 +169,11 @@ impl TextService {
 
         let mut found = InputField::Text;
         let mut prop: *mut ITfReadOnlyProperty = ptr::null_mut();
-        let has_prop =
-            succeeded(ITfContext::get_app_property(context, &GUID_PROP_INPUTSCOPE, &mut prop))
-                && !prop.is_null();
+        let has_prop = succeeded(ITfContext::get_app_property(
+            context,
+            &GUID_PROP_INPUTSCOPE,
+            &mut prop,
+        )) && !prop.is_null();
         if !has_prop && before_out.is_none() {
             self.field.set(found);
             return found;
@@ -264,9 +266,7 @@ impl TextService {
         if !context.is_null()
             && (!self.composition.get().is_null() || !self.reply.borrow().page.is_empty())
         {
-            self.draw_queue
-                .borrow_mut()
-                .ask(GetTickCount64() as u32);
+            self.draw_queue.borrow_mut().ask(GetTickCount64() as u32);
         }
         let generation = self.draw_gen.get();
         if !context.is_null() {
@@ -292,8 +292,7 @@ impl TextService {
                         return hr;
                     }
                     if svc.send_held() {
-                        let del =
-                            std::mem::replace(&mut svc.reply.borrow_mut().delete_before, 0);
+                        let del = std::mem::replace(&mut svc.reply.borrow_mut().delete_before, 0);
                         let undo = if del > 0 { svc.undone(del) } else { Vec::new() };
                         if del > 0 && undo.is_empty() {
                             svc.drop_undo();

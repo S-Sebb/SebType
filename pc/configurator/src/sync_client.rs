@@ -206,9 +206,8 @@ impl Drop for TempFile {
 // --- HTTP transport over curl + crate::proxy ---
 
 fn base64_encode(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0];
         let b1 = *chunk.get(1).unwrap_or(&0);
@@ -396,12 +395,11 @@ impl HttpTransport for CurlTransport {
             ));
         };
 
-        let header_file =
-            TempFile::create("sebtype-sync-hdr", None).map_err(TransportError::Io)?;
+        let header_file = TempFile::create("sebtype-sync-hdr", None).map_err(TransportError::Io)?;
         let body_file = match body {
-            Some(bytes) => {
-                Some(TempFile::create("sebtype-sync-body", Some(bytes)).map_err(TransportError::Io)?)
-            }
+            Some(bytes) => Some(
+                TempFile::create("sebtype-sync-body", Some(bytes)).map_err(TransportError::Io)?,
+            ),
             None => None,
         };
 
@@ -454,7 +452,12 @@ impl HttpTransport for CurlTransport {
             let mut arg = std::ffi::OsString::from("@");
             arg.push(bf.path());
             cmd.arg("--data-binary").arg(arg);
-            cmd.args(["-H", "Content-Type: application/octet-stream", "-H", "Expect:"]);
+            cmd.args([
+                "-H",
+                "Content-Type: application/octet-stream",
+                "-H",
+                "Expect:",
+            ]);
         }
 
         let injected_proxy = match &decision {
@@ -693,7 +696,8 @@ fn next_dict_id() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos() as u64);
     let seq = DICT_ID_SEQ.fetch_add(1, Ordering::Relaxed);
-    let mut x = nanos ^ (u64::from(std::process::id()) << 32) ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut x =
+        nanos ^ (u64::from(std::process::id()) << 32) ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     // SplitMix64 mixing so consecutive calls always produce distinct non-zero 63-bit IDs.
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
@@ -956,7 +960,10 @@ pub fn format_entries(entries: &BTreeMap<Key, Entry>) -> Vec<u8> {
     let mut lines: Vec<String> = Vec::with_capacity(entries.len());
     for e in entries.values() {
         if e.deleted {
-            lines.push(format!("{DELETED}{}\t{}\t\t\t{}", e.reading, e.word, e.time));
+            lines.push(format!(
+                "{DELETED}{}\t{}\t\t\t{}",
+                e.reading, e.word, e.time
+            ));
         } else if e.time != 0 {
             lines.push(format!(
                 "{}\t{}\t{}\t{}\t{}",
@@ -1014,20 +1021,41 @@ pub fn stamp(
             None => {
                 own.insert(
                     key.clone(),
-                    Entry::new(key.0.clone(), key.1.clone(), *pos, comment.clone(), when(None), false),
+                    Entry::new(
+                        key.0.clone(),
+                        key.1.clone(),
+                        *pos,
+                        comment.clone(),
+                        when(None),
+                        false,
+                    ),
                 );
             }
             Some(ref e) if e.deleted || e.pos != *pos => {
                 let t = when(Some(e));
                 own.insert(
                     key.clone(),
-                    Entry::new(key.0.clone(), key.1.clone(), *pos, comment.clone(), t, false),
+                    Entry::new(
+                        key.0.clone(),
+                        key.1.clone(),
+                        *pos,
+                        comment.clone(),
+                        t,
+                        false,
+                    ),
                 );
             }
             Some(ref e) if e.comment != *comment => {
                 own.insert(
                     key.clone(),
-                    Entry::new(key.0.clone(), key.1.clone(), *pos, comment.clone(), e.time, false),
+                    Entry::new(
+                        key.0.clone(),
+                        key.1.clone(),
+                        *pos,
+                        comment.clone(),
+                        e.time,
+                        false,
+                    ),
                 );
             }
             Some(_) => {}
@@ -1039,10 +1067,7 @@ pub fn stamp(
         let e = own[&key].clone();
         if !e.deleted && !have.contains_key(&key) {
             let t = when(Some(&e));
-            own.insert(
-                key.clone(),
-                Entry::new(key.0, key.1, NOUN, "", t, true),
-            );
+            own.insert(key.clone(), Entry::new(key.0, key.1, NOUN, "", t, true));
         }
     }
     own
@@ -1171,11 +1196,7 @@ pub fn rime_words(rime_dir: &Path) -> io::Result<Option<Vec<WordTuple>>> {
     Ok(Some(words))
 }
 
-pub fn save_rime_words(
-    rime_dir: &Path,
-    words: &[Key],
-    gone: &HashSet<Key>,
-) -> io::Result<()> {
+pub fn save_rime_words(rime_dir: &Path, words: &[Key], gone: &HashSet<Key>) -> io::Result<()> {
     let path = rime_dir.join(PHRASES);
     let mut lines: Vec<String> = match fs::read_to_string(&path) {
         Ok(t) => t.lines().map(str::to_string).collect(),
@@ -1644,7 +1665,10 @@ mod tests {
         initial.extend(proto::bytes_field(2, &off));
         write_file_atomic(&db, &initial).unwrap();
 
-        assert_eq!(push(&client, &device, &sync_dir, Some(&db), None).unwrap(), 2);
+        assert_eq!(
+            push(&client, &device, &sync_dir, Some(&db), None).unwrap(),
+            2
+        );
         let uploaded = client
             .request("GET", "/v1/files/pc-0003/mozc_dictionary.txt", None)
             .unwrap();
@@ -1662,7 +1686,11 @@ mod tests {
             )
             .unwrap();
         client
-            .request("PUT", "/v1/files/phone-0004/userdictionary.json", Some(b"[]"))
+            .request(
+                "PUT",
+                "/v1/files/phone-0004/userdictionary.json",
+                Some(b"[]"),
+            )
             .unwrap();
 
         assert_eq!(
@@ -1677,7 +1705,9 @@ mod tests {
         let words = mozc_words(&fs::read(&db).unwrap()).unwrap();
         assert!(words.contains(&("ぴよぽん".into(), "ピヨポン丸".into(), 0, "".into())));
         assert!(words.contains(&("ぷるもに".into(), "プルモニ語".into(), 1, "".into())));
-        assert!(root.join("mozc/user_dictionary.db.sebtype-backup").is_file());
+        assert!(root
+            .join("mozc/user_dictionary.db.sebtype-backup")
+            .is_file());
 
         // Deleted on the PC (its own dictionaries kept as they were), then the phone adds a word.
         let mut reset = proto::bytes_field(2, &mine);
@@ -1728,14 +1758,20 @@ mod tests {
         let mine = "# SebType mozc_learned 1\nもふしゃ\t模符社\t100\n".as_bytes();
         fs::write(mozc.join(LEARNED_FILE), mine).unwrap();
 
-        assert_eq!(push(&client, &device, &sync_dir, Some(&db), None).unwrap(), 3);
+        assert_eq!(
+            push(&client, &device, &sync_dir, Some(&db), None).unwrap(),
+            3
+        );
         assert_eq!(
             client
                 .request("GET", "/v1/files/pc-0009/mozc_learned.txt", None)
                 .unwrap(),
             mine
         );
-        assert_eq!(push(&client, &device, &sync_dir, Some(&db), None).unwrap(), 0);
+        assert_eq!(
+            push(&client, &device, &sync_dir, Some(&db), None).unwrap(),
+            0
+        );
 
         let phone = "# SebType mozc_learned 1\nぷるしゃ\t普留社\t90\n".as_bytes();
         client
@@ -1765,7 +1801,7 @@ mod tests {
 
         // One past MAX_LEARNED isn't downloaded at all.
         let mut big = b"# SebType mozc_learned 1\n".to_vec();
-        big.extend(std::iter::repeat(b'x').take(MAX_LEARNED as usize));
+        big.extend(std::iter::repeat_n(b'x', MAX_LEARNED as usize));
         client
             .request("PUT", "/v1/files/phone-0011/mozc_learned.txt", Some(&big))
             .unwrap();
@@ -1801,7 +1837,10 @@ mod tests {
             "alice",
             "made-up-pass",
         )));
-        assert_eq!(push(&pre409, &device, &sync_dir, Some(&db), None).unwrap(), 0);
+        assert_eq!(
+            push(&pre409, &device, &sync_dir, Some(&db), None).unwrap(),
+            0
+        );
         assert_eq!(
             client
                 .request("GET", "/v1/files/pc-0009/mozc_learned.txt", None)
@@ -1813,7 +1852,9 @@ mod tests {
         let rime_new = make_rime_dir(&root, "pc-0012");
         let (dev2, sync2) = rime_installation(&rime_new).unwrap();
         assert_eq!(
-            pull(&client, &dev2, &sync2, Some(&db), None).unwrap().learned,
+            pull(&client, &dev2, &sync2, Some(&db), None)
+                .unwrap()
+                .learned,
             0
         );
         assert!(!mozc.join(LEARNED_DIR).join("pc-0009.txt").exists());
@@ -1859,8 +1900,16 @@ mod tests {
             words
         };
 
-        edit(&db_a, &[("ぷにょ".into(), "プニョ島".into(), 9, "".into())], &[]);
-        edit(&db_b, &[("もちょ".into(), "モチョ".into(), 1, "".into())], &[]);
+        edit(
+            &db_a,
+            &[("ぷにょ".into(), "プニョ島".into(), 9, "".into())],
+            &[],
+        );
+        edit(
+            &db_b,
+            &[("もちょ".into(), "モチョ".into(), 1, "".into())],
+            &[],
+        );
         sync_pc(&dev_a, &sync_a, &db_a);
         sync_pc(&dev_b, &sync_b, &db_b);
         assert_eq!(sync_pc(&dev_a, &sync_a, &db_a), vec!["プニョ島", "モチョ"]);
@@ -1875,12 +1924,19 @@ mod tests {
         assert_eq!(sync_pc(&dev_b, &sync_b, &db_b), vec!["プニョ島"]);
         assert_eq!(sync_pc(&dev_a, &sync_a, &db_a), vec!["プニョ島"]);
 
-        edit(&db_b, &[("もちょ".into(), "モチョ".into(), 5, "".into())], &[]);
+        edit(
+            &db_b,
+            &[("もちょ".into(), "モチョ".into(), 5, "".into())],
+            &[],
+        );
         sync_pc(&dev_b, &sync_b, &db_b);
         assert_eq!(sync_pc(&dev_a, &sync_a, &db_a), vec!["プニョ島", "モチョ"]);
-        assert!(mozc_words(&fs::read(&db_a).unwrap())
-            .unwrap()
-            .contains(&("もちょ".into(), "モチョ".into(), 5, "".into())));
+        assert!(mozc_words(&fs::read(&db_a).unwrap()).unwrap().contains(&(
+            "もちょ".into(),
+            "モチョ".into(),
+            5,
+            "".into()
+        )));
 
         server.shutdown();
         let _ = fs::remove_dir_all(&root);
@@ -1902,16 +1958,32 @@ mod tests {
         };
 
         let cases = [
-            (None, Some(5), Entry::new("ぴぴ", "ピピ丸", 5, "", 30, false)),
-            (Some(5), None, Entry::new("ぴぴ", "ピピ丸", NOUN, "", 30, true)),
-            (Some(5), Some(9), Entry::new("ぴぴ", "ピピ丸", 9, "", 30, false)),
+            (
+                None,
+                Some(5),
+                Entry::new("ぴぴ", "ピピ丸", 5, "", 30, false),
+            ),
+            (
+                Some(5),
+                None,
+                Entry::new("ぴぴ", "ピピ丸", NOUN, "", 30, true),
+            ),
+            (
+                Some(5),
+                Some(9),
+                Entry::new("ぴぴ", "ピピ丸", 9, "", 30, false),
+            ),
         ];
         for (first, second, winner) in cases {
             let one = device(first, 20);
             let two = device(second, 30);
             for (own_in, other) in [(&one, &two), (&two, &one)] {
                 let mut own = own_in.clone();
-                merge(&mut own, &format_entries(other), Some(&format_entries(&start)));
+                merge(
+                    &mut own,
+                    &format_entries(other),
+                    Some(&format_entries(&start)),
+                );
                 assert_eq!(own[&word.key()], winner);
             }
         }
@@ -1942,8 +2014,22 @@ mod tests {
         )
         .unwrap();
         own_mozc(&db, &own, Some(1)).unwrap();
-        mozc_take_in(&db, &own, "#-\tぴぴ\tピピ\t\t\t20\n".as_bytes(), None, Some(30)).unwrap();
-        mozc_take_in(&db, &own, "ぴぴ\tピピ\t名詞\t\t10\n".as_bytes(), None, Some(40)).unwrap();
+        mozc_take_in(
+            &db,
+            &own,
+            "#-\tぴぴ\tピピ\t\t\t20\n".as_bytes(),
+            None,
+            Some(30),
+        )
+        .unwrap();
+        mozc_take_in(
+            &db,
+            &own,
+            "ぴぴ\tピピ\t名詞\t\t10\n".as_bytes(),
+            None,
+            Some(40),
+        )
+        .unwrap();
         let words: Vec<String> = mozc_words(&fs::read(&db).unwrap())
             .unwrap()
             .into_iter()
@@ -1962,7 +2048,14 @@ mod tests {
         d.extend(proto::bytes_field(4, &e));
         write_file_atomic(&db2, &proto::bytes_field(2, &d)).unwrap();
         own_mozc(&db2, &own2, Some(1)).unwrap();
-        mozc_take_in(&db2, &own2, "もふ\tモフ\t人名\t\t50\n".as_bytes(), None, Some(100)).unwrap();
+        mozc_take_in(
+            &db2,
+            &own2,
+            "もふ\tモフ\t人名\t\t50\n".as_bytes(),
+            None,
+            Some(100),
+        )
+        .unwrap();
         assert_eq!(
             mozc_words(&fs::read(&db2).unwrap()).unwrap(),
             vec![("もふ".into(), "モフ".into(), 5, "made up".into())]
@@ -2018,7 +2111,10 @@ mod tests {
                 .into_iter()
                 .map(|(p, w, _, _)| (p, w))
                 .collect();
-            let add: Vec<Key> = words.iter().map(|(p, w)| (p.to_string(), w.to_string())).collect();
+            let add: Vec<Key> = words
+                .iter()
+                .map(|(p, w)| (p.to_string(), w.to_string()))
+                .collect();
             save_rime_words(dir, &add, &have).unwrap();
         };
         let sync_pc = |dir: &Path, dev: &str, sync_dir: &Path| -> Vec<String> {
@@ -2064,7 +2160,11 @@ mod tests {
         for (peer, line) in [("zh-g", "pumoli\t噗莫里"), ("zh-h", "gulaxi\t咕拉西")] {
             let body = format!("{line}\t名詞\n");
             client
-                .request("PUT", &format!("/v1/files/{peer}/{ZH_FILE}"), Some(body.as_bytes()))
+                .request(
+                    "PUT",
+                    &format!("/v1/files/{peer}/{ZH_FILE}"),
+                    Some(body.as_bytes()),
+                )
                 .unwrap();
             write_file_atomic(&sync_f.join(peer).join(ZH_FILE), body.as_bytes()).unwrap();
         }
@@ -2130,14 +2230,20 @@ mod tests {
         let own_e = de.join("own.txt");
         assert!(rime_words(&de).unwrap().is_none());
         let ahead = "pumoli\t噗莫里\t名詞\t\t5000\n".as_bytes();
-        assert_eq!(rime_take_in(&de, &own_e, ahead, None, Some(100)).unwrap(), 1);
+        assert_eq!(
+            rime_take_in(&de, &own_e, ahead, None, Some(100)).unwrap(),
+            1
+        );
         let gone: HashSet<Key> = [("pumoli".into(), "噗莫里".into())].into_iter().collect();
         save_rime_words(&de, &[], &gone).unwrap();
         let own_entries = own_file(&own_e, rime_words(&de).unwrap().as_deref(), Some(200)).unwrap();
         let k = ("pumoli".to_string(), "噗莫里".to_string());
         assert_eq!(own_entries[&k].time, 5001);
         assert!(own_entries[&k].deleted);
-        assert_eq!(rime_take_in(&de, &own_e, ahead, None, Some(300)).unwrap(), 0);
+        assert_eq!(
+            rime_take_in(&de, &own_e, ahead, None, Some(300)).unwrap(),
+            0
+        );
 
         server.shutdown();
         let _ = fs::remove_dir_all(&root);

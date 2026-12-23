@@ -118,7 +118,12 @@ pub fn stale(
     for &(k, v) in depends {
         let stored = meta.depends_get(k);
         if stored != Some(v) {
-            why.push(format!("{}: stored {}, now {}", k, stored.unwrap_or("none"), v));
+            why.push(format!(
+                "{}: stored {}, now {}",
+                k,
+                stored.unwrap_or("none"),
+                v
+            ));
         }
     }
     for &(name, version) in versions {
@@ -224,7 +229,7 @@ mod tests {
         dir
     }
 
-    /// Direct port of the `perf_reference` assertions from `tools/test-perf-reference.py` (#684).
+    /// Verifies `perf_reference` round-trip, staleness checks, and comparison formatting (#684).
     #[test]
     fn perf_reference_round_trip_stale_and_compare() {
         let d = temp_dir("core");
@@ -255,7 +260,10 @@ mod tests {
 
         let dep_refs = [("device", "22011211C"), ("keyboard", "gboard 18.6.7")];
         let versions = [("en-text-p95", "1")];
-        assert_eq!(stale(&path, &dep_refs, &versions).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            stale(&path, &dep_refs, &versions).unwrap(),
+            Vec::<String>::new()
+        );
 
         let dep_new_kb = [("device", "22011211C"), ("keyboard", "gboard 18.7.0")];
         assert_eq!(
@@ -269,7 +277,12 @@ mod tests {
         );
 
         assert_eq!(
-            stale(&path, &dep_refs, &[("en-text-p95", "1"), ("ja-text-p95", "1")]).unwrap(),
+            stale(
+                &path,
+                &dep_refs,
+                &[("en-text-p95", "1"), ("ja-text-p95", "1")]
+            )
+            .unwrap(),
             vec!["row ja-text-p95: not stored"]
         );
 

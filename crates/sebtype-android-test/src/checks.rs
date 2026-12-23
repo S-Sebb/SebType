@@ -195,9 +195,15 @@ impl CheckRunner {
             .create(true)
             .append(true)
             .open(&self.times_path)
-            .map_err(|e| Error::fail(format!("failed to open {}: {e}", self.times_path.display())))?;
-        f.write_all(text.as_bytes())
-            .map_err(|e| Error::fail(format!("failed to write {}: {e}", self.times_path.display())))?;
+            .map_err(|e| {
+                Error::fail(format!("failed to open {}: {e}", self.times_path.display()))
+            })?;
+        f.write_all(text.as_bytes()).map_err(|e| {
+            Error::fail(format!(
+                "failed to write {}: {e}",
+                self.times_path.display()
+            ))
+        })?;
         Ok(())
     }
 
@@ -247,16 +253,16 @@ impl CheckRunner {
         }
         if self.timing_checks.contains(name) && !self.perf_run {
             if !self.prefixes.is_empty() {
-                self.record_result("SKIP", name, "timing check, runs only with PERF_RUN=1 (#54)")?;
+                self.record_result(
+                    "SKIP",
+                    name,
+                    "timing check, runs only with PERF_RUN=1 (#54)",
+                )?;
             }
             return Ok(());
         }
 
-        let runs = if self
-            .prefixes
-            .iter()
-            .any(|p| name.starts_with(p.as_str()))
-        {
+        let runs = if self.prefixes.iter().any(|p| name.starts_with(p.as_str())) {
             self.repeat
         } else {
             1
@@ -297,9 +303,11 @@ impl CheckRunner {
                             String::new()
                         };
                         let logcat_path = self.logdir.join(format!("{name}{suffix}.logcat"));
-                        if let Ok(dump) =
-                            adb.run(&["logcat", "-d"], std::time::Duration::from_secs(120), false)
-                        {
+                        if let Ok(dump) = adb.run(
+                            &["logcat", "-d"],
+                            std::time::Duration::from_secs(120),
+                            false,
+                        ) {
                             let _ = std::fs::write(logcat_path, dump);
                         }
                     }

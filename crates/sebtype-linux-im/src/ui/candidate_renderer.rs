@@ -486,7 +486,11 @@ impl CandidateRenderer {
             picnic: self.config.picnic,
             expanded: state.expanded && !self.config.vertical,
             max_rows: if state.expanded && !self.config.vertical {
-                if state.max_rows > 0 { state.max_rows } else { EXPANDED_ROWS }
+                if state.max_rows > 0 {
+                    state.max_rows
+                } else {
+                    EXPANDED_ROWS
+                }
             } else {
                 0
             },
@@ -574,8 +578,8 @@ impl CandidateRenderer {
                         rc = resolver(&layout.expanded_metrics());
                         layout.update_active_row(rc, &mut measure);
                     } else if !layout.cells.is_empty() {
-                        rc = (if rc < 0 { 0 } else { rc })
-                            .clamp(0, (layout.cells.len() as i32) - 1);
+                        rc =
+                            (if rc < 0 { 0 } else { rc }).clamp(0, (layout.cells.len() as i32) - 1);
                     } else {
                         rc = -1;
                     }
@@ -620,8 +624,12 @@ impl CandidateRenderer {
             let logical_w = (layout.width.ceil() as i32).max(1);
             let logical_h = (layout.height.ceil() as i32).max(1);
             let clamped_scale = scale.clamp(0.5, 4.0);
-            let phys_w = ((logical_w as f64) * (clamped_scale as f64)).round().max(1.0) as i32;
-            let phys_h = ((logical_h as f64) * (clamped_scale as f64)).round().max(1.0) as i32;
+            let phys_w = ((logical_w as f64) * (clamped_scale as f64))
+                .round()
+                .max(1.0) as i32;
+            let phys_h = ((logical_h as f64) * (clamped_scale as f64))
+                .round()
+                .max(1.0) as i32;
             let stride = match phys_w.checked_mul(4) {
                 Some(s) => s,
                 None => return RenderedBuffer::default(),
@@ -720,8 +728,12 @@ impl CandidateRenderer {
             let logical_w = (layout.width.ceil() as i32).max(1);
             let logical_h = (layout.height.ceil() as i32).max(1);
             let clamped_scale = scale.clamp(0.5, 4.0);
-            let phys_w = ((logical_w as f64) * (clamped_scale as f64)).round().max(1.0) as i32;
-            let phys_h = ((logical_h as f64) * (clamped_scale as f64)).round().max(1.0) as i32;
+            let phys_w = ((logical_w as f64) * (clamped_scale as f64))
+                .round()
+                .max(1.0) as i32;
+            let phys_h = ((logical_h as f64) * (clamped_scale as f64))
+                .round()
+                .max(1.0) as i32;
             let stride = match phys_w.checked_mul(4) {
                 Some(s) => s,
                 None => return RenderedBuffer::default(),
@@ -777,8 +789,12 @@ impl CandidateRenderer {
         let clamped_scale = scale.clamp(0.5, 4.0);
         let logical_w = (l.width.ceil() as i32).max(1);
         let logical_h = (l.height.ceil() as i32).max(1);
-        let phys_w = ((logical_w as f64) * (clamped_scale as f64)).round().max(1.0) as i32;
-        let phys_h = ((logical_h as f64) * (clamped_scale as f64)).round().max(1.0) as i32;
+        let phys_w = ((logical_w as f64) * (clamped_scale as f64))
+            .round()
+            .max(1.0) as i32;
+        let phys_h = ((logical_h as f64) * (clamped_scale as f64))
+            .round()
+            .max(1.0) as i32;
 
         // SAFETY: `cairo_format_stride_for_width` is a pure size calculation.
         let stride = unsafe { cp::cairo_format_stride_for_width(cp::CAIRO_FORMAT_ARGB32, phys_w) };
@@ -945,7 +961,7 @@ impl CandidateRenderer {
                 let mut lo = 0usize;
                 let mut hi = bounds.len() - 1;
                 while lo < hi {
-                    let mid = (lo + hi + 1) / 2;
+                    let mid = (lo + hi).div_ceil(2);
                     let cand = format!("{}{ELLIPSIS}", &text[..bounds[mid]]);
                     if measure_w(&cand) <= max_w + 0.5 {
                         lo = mid;
@@ -1006,7 +1022,16 @@ impl CandidateRenderer {
                 if hi {
                     fill_pill(b, PREEDIT_PAD_X, PREEDIT_PAD_Y, palette.hilite_back);
                 }
-                draw_text(seg, b, if hi { palette.hilite_text } else { palette.text }, false);
+                draw_text(
+                    seg,
+                    b,
+                    if hi {
+                        palette.hilite_text
+                    } else {
+                        palette.text
+                    },
+                    false,
+                );
             }
 
             if !l.aux.is_empty() {
@@ -1032,14 +1057,31 @@ impl CandidateRenderer {
                 cp::cairo_restore(cr);
             }
 
-            let cand_pad_x = if l.vertical { CAND_PAD_X_VERT } else { CAND_PAD_X_HORIZ };
+            let cand_pad_x = if l.vertical {
+                CAND_PAD_X_VERT
+            } else {
+                CAND_PAD_X_HORIZ
+            };
             for (i, c) in l.cells.iter().enumerate() {
                 let hi = (i as i32) == cursor;
                 if hi {
-                    fill_pill(l.highlight_box(i), cand_pad_x, CAND_PAD_Y, palette.cand_hilite_back);
+                    fill_pill(
+                        l.highlight_box(i),
+                        cand_pad_x,
+                        CAND_PAD_Y,
+                        palette.cand_hilite_back,
+                    );
                 }
-                let fg = if hi { palette.cand_hilite_text } else { palette.cand_text };
-                let label_fg = if l.expanded && !hi { palette.comment } else { fg };
+                let fg = if hi {
+                    palette.cand_hilite_text
+                } else {
+                    palette.cand_text
+                };
+                let label_fg = if l.expanded && !hi {
+                    palette.comment
+                } else {
+                    fg
+                };
                 if !c.label.is_empty() {
                     draw_text(&c.label, c.label_box, label_fg, false);
                 }

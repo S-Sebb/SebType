@@ -359,8 +359,8 @@ impl Engine for WubiEngine {
                         self.ensure_candidates(self.highlighted + 1);
                         let pick_idx = usize::try_from(self.highlighted)
                             .ok()
-                            .filter(|&i| i < self.cands.len() && !self.cands[i].from_pinyin())
-                            .or_else(|| self.cands.iter().position(|c| !c.from_pinyin()));
+                            .filter(|&i| i < self.cands.len() && !self.cands[i].is_from_pinyin())
+                            .or_else(|| self.cands.iter().position(|c| !c.is_from_pinyin()));
                         if let Some(idx) = pick_idx {
                             self.select_at(idx as i32);
                         } else if self.pinyin_fallback.is_none() {
@@ -389,7 +389,7 @@ impl Engine for WubiEngine {
                     self.pinyin_fallback.is_some() && is_exact_pinyin(&self.raw_input);
                 if !defer_for_exact_pinyin && self.unique_exact_wubi_count(&self.raw_input) == 1 {
                     self.ensure_candidates(1);
-                    if self.cands.first().is_some_and(|c| !c.from_pinyin()) {
+                    if self.cands.first().is_some_and(|c| !c.is_from_pinyin()) {
                         self.select_at(0);
                     }
                 }
@@ -885,7 +885,11 @@ impl Engine for WubiEngine {
     }
 
     fn set_context(&mut self, before: &str, _after: &str, _selection: bool) {
-        if before.as_bytes().last().is_none_or(|&b| !b.is_ascii_digit()) {
+        if before
+            .as_bytes()
+            .last()
+            .is_none_or(|&b| !b.is_ascii_digit())
+        {
             self.reset_digit_separator();
         }
         self.context_before = if self.field == Field::Password {

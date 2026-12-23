@@ -333,7 +333,11 @@ impl ZhLm {
         self.cached_cells.truncate(keep);
 
         let mut batch = Vec::with_capacity(prefix.len() - keep);
-        let mut parent = if keep > 0 { self.cached_cells[keep - 1] } else { -1 };
+        let mut parent = if keep > 0 {
+            self.cached_cells[keep - 1]
+        } else {
+            -1
+        };
         for i in keep..prefix.len() {
             let cell = self.session.alloc_cell(prefix[i], parent);
             if cell < 0 {
@@ -393,7 +397,11 @@ impl ZhLm {
         }
 
         let mut batch = Vec::with_capacity(want.len() - keep);
-        let mut parent = if keep > 0 { self.cached_cells[keep - 1] } else { -1 };
+        let mut parent = if keep > 0 {
+            self.cached_cells[keep - 1]
+        } else {
+            -1
+        };
         for &tok in &want[keep..] {
             let cell = self.session.alloc_cell(tok, parent);
             if cell < 0 {
@@ -470,7 +478,10 @@ impl ZhLm {
             keep += 1;
         }
         keep = keep.min(prefix.len() - 1);
-        let aside = allow_aside && !paths.is_empty() && keep + 1 == prefix.len() && self.cached.len() > prefix.len();
+        let aside = allow_aside
+            && !paths.is_empty()
+            && keep + 1 == prefix.len()
+            && self.cached.len() > prefix.len();
 
         self.clear_branches();
         if !aside {
@@ -482,7 +493,11 @@ impl ZhLm {
         }
 
         let mut batch = Vec::with_capacity((prefix.len() - keep) + paths.len());
-        let mut root_cell = if keep > 0 { self.cached_cells[keep - 1] } else { -1 };
+        let mut root_cell = if keep > 0 {
+            self.cached_cells[keep - 1]
+        } else {
+            -1
+        };
         for i in keep..prefix.len() {
             let c = self.session.alloc_cell(prefix[i], root_cell);
             if c < 0 {
@@ -634,7 +649,12 @@ impl ZhLm {
         Ok(())
     }
 
-    pub fn score(&mut self, context: &str, typed: &str, texts: &[String]) -> Result<Vec<f32>, String> {
+    pub fn score(
+        &mut self,
+        context: &str,
+        typed: &str,
+        texts: &[String],
+    ) -> Result<Vec<f32>, String> {
         let t0 = Instant::now();
         let ctx = self.context_tokens(context);
         let mut prefix = ctx.clone();
@@ -653,7 +673,7 @@ impl ZhLm {
         let mut followers = Vec::with_capacity(texts.len());
         for text in texts {
             let mut p = self.tokenize(text);
-            if p.len() + 1 <= max_cand_len {
+            if p.len() < max_cand_len {
                 followers.push(p.clone());
             }
             p.push(self.tok_e);
@@ -781,7 +801,11 @@ impl ZhLm {
         let mut batch = Vec::with_capacity((prefix.len() - keep) + paths.len());
         let mut logit_node_order = Vec::with_capacity(1 + paths.len());
 
-        let mut root_cell = if keep > 0 { self.cached_cells[keep - 1] } else { -1 };
+        let mut root_cell = if keep > 0 {
+            self.cached_cells[keep - 1]
+        } else {
+            -1
+        };
         for i in keep..prefix.len() {
             let c = self.session.alloc_cell(prefix[i], root_cell);
             if c < 0 {
@@ -1027,7 +1051,8 @@ impl ZhLm {
                     need_logits: true,
                 });
             }
-            self.profile.us[ProfileStep::BeamCache as usize] += t_cache.elapsed().as_secs_f64() * 1e6;
+            self.profile.us[ProfileStep::BeamCache as usize] +=
+                t_cache.elapsed().as_secs_f64() * 1e6;
 
             if !batch.is_empty() {
                 let t_dec = Instant::now();
@@ -1043,7 +1068,8 @@ impl ZhLm {
                 for (slot, &beam_idx) in decoded.iter().enumerate() {
                     next[beam_idx].logit_ref = LogitRef::Step(step_idx, slot);
                 }
-                self.profile.us[ProfileStep::BeamDecode as usize] += t_dec.elapsed().as_secs_f64() * 1e6;
+                self.profile.us[ProfileStep::BeamDecode as usize] +=
+                    t_dec.elapsed().as_secs_f64() * 1e6;
             }
             beams = next;
         }
@@ -1129,7 +1155,12 @@ impl ZhLm {
                     });
                 }
                 let norm = self.log_norm(l);
-                let k = (if item.tokens.is_empty() { NEXT_FIRST } else { 2 }).min(self.han_tokens.len());
+                let k = (if item.tokens.is_empty() {
+                    NEXT_FIRST
+                } else {
+                    2
+                })
+                .min(self.han_tokens.len());
                 let mut top_buf = [0i32; NEXT_FIRST];
                 let got = select_top_k(&self.han_tokens, l, k, &mut top_buf[..k]);
                 for &tok in &top_buf[..got] {
@@ -1145,7 +1176,9 @@ impl ZhLm {
                 options.truncate(NEXT_BEAM);
             }
             words.sort_by(|a, b| desc_f32(a.log_prob, b.log_prob));
-            if options.is_empty() || (words.len() >= n && words[n - 1].log_prob > options[0].log_prob) {
+            if options.is_empty()
+                || (words.len() >= n && words[n - 1].log_prob > options[0].log_prob)
+            {
                 break;
             }
 

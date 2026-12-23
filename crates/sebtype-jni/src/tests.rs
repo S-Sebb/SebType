@@ -8,9 +8,9 @@ use sebtype_core::{Core, Field, Keys, Lang, PersonalWord, Settings};
 
 use crate::env::VmHandles;
 use crate::jni_sys::{
-    Jarray, Jboolean, JbooleanArray, Jchar, Jclass, Jint, JintArray, JmethodId, JniEnv,
-    JniNativeInterface, JniNativeMethod, Jobject, JobjectArray, Jsize, Jstring, JValue, JNI_FALSE,
-    JNI_OK, JNI_TRUE,
+    JValue, Jarray, Jboolean, JbooleanArray, Jchar, Jclass, Jint, JintArray, JmethodId, JniEnv,
+    JniNativeInterface, JniNativeMethod, Jobject, JobjectArray, Jsize, Jstring, JNI_FALSE, JNI_OK,
+    JNI_TRUE,
 };
 use crate::lifecycle::{init_vm_handles, Java_dev_sebb_sebtype_core_NativeCore_setContext};
 use crate::marshal::{
@@ -278,11 +278,7 @@ unsafe extern "C" fn mock_get_string_chars(
     })
 }
 
-unsafe extern "C" fn mock_release_string_chars(
-    _env: *mut JniEnv,
-    s: Jstring,
-    chars: *const Jchar,
-) {
+unsafe extern "C" fn mock_release_string_chars(_env: *mut JniEnv, s: Jstring, chars: *const Jchar) {
     let len = MOCK.with(|m| {
         let st = m.borrow();
         let idx = MockJniState::idx(s);
@@ -629,7 +625,10 @@ fn extract_english_options_bails_immediately_on_pending_exception() {
             st.get_obj_elem_calls, 3,
             "must not make further JNI calls after exception"
         );
-        assert_eq!(st.live_locals, 0, "all temporary local refs must be released");
+        assert_eq!(
+            st.live_locals, 0,
+            "all temporary local refs must be released"
+        );
     });
 }
 
@@ -642,9 +641,7 @@ fn build_state_and_jstring_array_bail_on_oom_without_calling_further_jni() {
     // 1. to_jstring_array_with_class bails on 2nd NewString failure and releases array ref.
     MOCK.with(|m| m.borrow_mut().fail_new_string_on_call = Some(2));
     // SAFETY: Mock `JniEnv` is backed by `make_mock_vtable()`.
-    let arr = unsafe {
-        to_jstring_array_with_class(&mut env, 3, ["a", "b", "c"].into_iter(), 0x10 as Jclass)
-    };
+    let arr = unsafe { to_jstring_array_with_class(&mut env, 3, ["a", "b", "c"], 0x10 as Jclass) };
     assert!(arr.is_null());
     MOCK.with(|m| {
         let st = m.borrow();
@@ -690,11 +687,11 @@ fn init_vm_handles_bails_and_frees_refs_on_missing_callback_method() {
     assert!(res.is_none());
     MOCK.with(|m| {
         let st = m.borrow();
-        assert!(
-            st.pending_exception,
-            "NoSuchMethodError must stay pending"
+        assert!(st.pending_exception, "NoSuchMethodError must stay pending");
+        assert_eq!(
+            st.live_locals, 0,
+            "local refs must be cleaned up on failure"
         );
-        assert_eq!(st.live_locals, 0, "local refs must be cleaned up on failure");
         assert_eq!(
             st.live_globals, 0,
             "global refs must be cleaned up on failure"

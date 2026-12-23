@@ -125,9 +125,9 @@ mod unix {
             let aligned_off = (offset_i64 / page) * page;
             let delta = usize::try_from(offset_i64 - aligned_off)
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid page delta"))?;
-            let view_len = delta
-                .checked_add(data_len)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "mapping length overflow"))?;
+            let view_len = delta.checked_add(data_len).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "mapping length overflow")
+            })?;
             if view_len > isize::MAX as usize {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -309,9 +309,9 @@ mod windows {
             let aligned_off = (offset / gran) * gran;
             let delta = usize::try_from(offset - aligned_off)
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid view delta"))?;
-            let view_len = delta
-                .checked_add(data_len)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "mapping length overflow"))?;
+            let view_len = delta.checked_add(data_len).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "mapping length overflow")
+            })?;
             if view_len > isize::MAX as usize {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -322,7 +322,7 @@ mod windows {
             // SAFETY: `file.as_raw_handle()` is a valid open read-only file handle of non-zero size.
             let mh = unsafe {
                 CreateFileMappingW(
-                    file.as_raw_handle() as *mut c_void,
+                    file.as_raw_handle(),
                     std::ptr::null_mut(),
                     PAGE_READONLY,
                     0,
@@ -508,7 +508,11 @@ impl MappedFile {
         if path.as_os_str().is_empty() || offset < 0 || length < 0 {
             return None;
         }
-        let req = if length > 0 { Some(length as u64) } else { None };
+        let req = if length > 0 {
+            Some(length as u64)
+        } else {
+            None
+        };
         // SAFETY: Preconditions are forwarded directly to the caller.
         let mapped = unsafe { Self::open_range(path, offset as u64, req) }.ok()?;
         if mapped.is_empty() {
@@ -542,7 +546,11 @@ impl MappedFile {
             return None;
         }
         let avail = file_len - off;
-        let use_len = if req_len > 0 { req_len.min(avail) } else { avail };
+        let use_len = if req_len > 0 {
+            req_len.min(avail)
+        } else {
+            avail
+        };
         let data_len = usize::try_from(use_len).ok()?;
         if data_len == 0 || data_len > isize::MAX as usize {
             return None;
@@ -584,7 +592,7 @@ impl MappedFile {
     /// Panics if `align > 1` is not a power of two or if `self.len() + align` overflows `usize`.
     pub fn into_aligned(self, align: usize) -> Self {
         let src = self.as_slice();
-        if align <= 1 || (src.as_ptr() as usize) % align == 0 {
+        if align <= 1 || (src.as_ptr() as usize).is_multiple_of(align) {
             return self;
         }
         assert!(align.is_power_of_two(), "alignment must be a power of two");

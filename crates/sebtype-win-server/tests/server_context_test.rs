@@ -5,8 +5,8 @@
 use std::sync::{Arc, Mutex};
 
 use sebtype_core::{
-    Candidate, Core, Engine, Field, Key, Lang, MenuItemKind, Page, Preedit, RecentContext,
-    Segment, Settings,
+    Candidate, Core, Engine, Field, Key, Lang, MenuItemKind, Page, Preedit, RecentContext, Segment,
+    Settings,
 };
 use sebtype_win_server::protocol::{
     decode_reply, decode_request, encode_reply, encode_request, Composer, Op, Reply, Request,
@@ -45,7 +45,12 @@ struct MockEngine {
 impl MockEngine {
     fn new() -> (Self, Arc<Mutex<MockState>>) {
         let st = Arc::new(Mutex::new(MockState::default()));
-        (Self { st: Arc::clone(&st) }, st)
+        (
+            Self {
+                st: Arc::clone(&st),
+            },
+            st,
+        )
     }
 }
 
@@ -73,7 +78,8 @@ impl Engine for MockEngine {
         let st = self.st.lock().unwrap();
         let mut p = Preedit::default();
         if !st.preedit_text.is_empty() {
-            p.segments.push(Segment::new(st.preedit_text.clone(), true, false));
+            p.segments
+                .push(Segment::new(st.preedit_text.clone(), true, false));
         }
         p
     }
@@ -179,8 +185,10 @@ fn protocol_has_before_round_trip() {
 fn trusted_pid_scope_and_focus_out() {
     let zh_slot: Arc<Mutex<Option<Arc<Mutex<MockState>>>>> = Arc::new(Mutex::new(None));
     let zh_slot_cb = Arc::clone(&zh_slot);
-    let mut s = Settings::default();
-    s.languages = vec![Lang::Chinese, Lang::English];
+    let s = Settings {
+        languages: vec![Lang::Chinese, Lang::English],
+        ..Settings::default()
+    };
     let mut core = Core::with_default_clock(
         Box::new(move |l| {
             if l == Lang::Chinese {
@@ -223,8 +231,10 @@ fn trusted_pid_scope_and_focus_out() {
 fn hybrid_set_context_and_password_gating() {
     let zh_slot: Arc<Mutex<Option<Arc<Mutex<MockState>>>>> = Arc::new(Mutex::new(None));
     let zh_slot_cb = Arc::clone(&zh_slot);
-    let mut s = Settings::default();
-    s.languages = vec![Lang::Chinese, Lang::English];
+    let s = Settings {
+        languages: vec![Lang::Chinese, Lang::English],
+        ..Settings::default()
+    };
     let mut core = Core::with_default_clock(
         Box::new(move |l| {
             if l == Lang::Chinese {
@@ -316,8 +326,10 @@ fn hybrid_set_context_and_password_gating() {
 fn focus_in_does_not_cold_start_stopped_engine() {
     let factory_calls = Arc::new(Mutex::new(0usize));
     let fc_cb = Arc::clone(&factory_calls);
-    let mut s = Settings::default();
-    s.languages = vec![Lang::Chinese, Lang::English];
+    let s = Settings {
+        languages: vec![Lang::Chinese, Lang::English],
+        ..Settings::default()
+    };
     let mut core = Core::with_default_clock(
         Box::new(move |l| {
             if l == Lang::Chinese {
@@ -353,8 +365,10 @@ fn focus_in_does_not_cold_start_stopped_engine() {
 fn interleaved_focus_in_delayed_focus_out_and_first_key_takeover() {
     let zh_slot: Arc<Mutex<Option<Arc<Mutex<MockState>>>>> = Arc::new(Mutex::new(None));
     let zh_slot_cb = Arc::clone(&zh_slot);
-    let mut s = Settings::default();
-    s.languages = vec![Lang::Chinese, Lang::English];
+    let s = Settings {
+        languages: vec![Lang::Chinese, Lang::English],
+        ..Settings::default()
+    };
     let mut core = Core::with_default_clock(
         Box::new(move |l| {
             if l == Lang::Chinese {
@@ -397,10 +411,17 @@ fn interleaved_focus_in_delayed_focus_out_and_first_key_takeover() {
     b_focus_in.lang = Lang::Chinese;
     b_focus_in.before = "今天".to_owned();
     b_focus_in.has_before = true;
-    assert!(resolve_other_composer(&mut core, &mut composer, &b_focus_in));
+    assert!(resolve_other_composer(
+        &mut core,
+        &mut composer,
+        &b_focus_in
+    ));
     assert!(!zh.lock().unwrap().composing);
     assert_eq!(core.recent_context().recent_text("win-pid:100", 512), "你");
-    assert!(core.recent_context().recent_text("win-pid:200", 512).is_empty());
+    assert!(core
+        .recent_context()
+        .recent_text("win-pid:200", 512)
+        .is_empty());
 
     apply_client_scope(&mut core, 200);
     let focused_scope_pid = 200u32;
@@ -421,7 +442,10 @@ fn interleaved_focus_in_delayed_focus_out_and_first_key_takeover() {
         false
     ));
     assert_eq!(core.active_scope(), "win-pid:200");
-    assert!(core.recent_context().recent_text("win-pid:200", 512).is_empty());
+    assert!(core
+        .recent_context()
+        .recent_text("win-pid:200", 512)
+        .is_empty());
 
     // 4. First key from App B preserves FocusIn's context ("今天").
     let mut b_first_key = Request::new(Op::Key);
@@ -431,7 +455,11 @@ fn interleaved_focus_in_delayed_focus_out_and_first_key_takeover() {
     b_first_key.key = Key::new(b'n' as u32, 0, false);
     b_first_key.has_before = false;
     let clears_before = zh.lock().unwrap().clear_count;
-    assert!(!should_clear_on_take_over(&mut core, &composer, &b_first_key));
+    assert!(!should_clear_on_take_over(
+        &mut core,
+        &composer,
+        &b_first_key
+    ));
     composer.resets(&b_first_key);
     assert_eq!(zh.lock().unwrap().clear_count, clears_before);
     assert_eq!(zh.lock().unwrap().live_context, "今天");
@@ -443,15 +471,21 @@ fn interleaved_focus_in_delayed_focus_out_and_first_key_takeover() {
     c_direct_key.thread = 30;
     c_direct_key.lang = Lang::Chinese;
     c_direct_key.key = Key::new(b'n' as u32, 0, false);
-    assert!(should_clear_on_take_over(&mut core, &composer, &c_direct_key));
+    assert!(should_clear_on_take_over(
+        &mut core,
+        &composer,
+        &c_direct_key
+    ));
 }
 
 #[test]
 fn clear_live_context_on_idle_app_switch_and_composing_key_skip() {
     let zh_slot: Arc<Mutex<Option<Arc<Mutex<MockState>>>>> = Arc::new(Mutex::new(None));
     let zh_slot_cb = Arc::clone(&zh_slot);
-    let mut s = Settings::default();
-    s.languages = vec![Lang::Chinese, Lang::English];
+    let s = Settings {
+        languages: vec![Lang::Chinese, Lang::English],
+        ..Settings::default()
+    };
     let mut core = Core::with_default_clock(
         Box::new(move |l| {
             if l == Lang::Chinese {
@@ -524,12 +558,17 @@ fn expanded_protocol_and_composer() {
     assert_eq!(q_dec.client, 42);
     assert_eq!(q_dec.thread, 7);
 
-    let mut r = Reply::default();
-    r.refreshed = true;
-    r.has_more = true;
-    r.highlighted = 14;
-    r.page_size = 6;
-    r.page.items = vec![Candidate::new("是"), Candidate::new("时")];
+    let r = Reply {
+        refreshed: true,
+        has_more: true,
+        highlighted: 14,
+        page_size: 6,
+        page: Page {
+            items: vec![Candidate::new("是"), Candidate::new("时")],
+            ..Page::default()
+        },
+        ..Reply::default()
+    };
     let r_dec = decode_reply(&encode_reply(&r)).expect("decodes");
     assert!(r_dec.refreshed && r_dec.has_more);
     assert_eq!(r_dec.highlighted, 14);
@@ -569,8 +608,10 @@ fn tray_latin_menu_and_state_language_handling() {
     let zh_cb = Arc::clone(&zh_slot);
     let ja_cb = Arc::clone(&ja_slot);
 
-    let mut s = Settings::default();
-    s.languages = vec![Lang::English, Lang::Chinese, Lang::Japanese];
+    let s = Settings {
+        languages: vec![Lang::English, Lang::Chinese, Lang::Japanese],
+        ..Settings::default()
+    };
     let mut core = Core::with_default_clock(
         Box::new(move |l| match l {
             Lang::Chinese => {

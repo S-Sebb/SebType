@@ -41,7 +41,7 @@ pub fn is_valid_wubi_code(code: &str) -> bool {
 /// Returns `true` if `pattern` is a valid 1..=4 letter Wubi 86 pattern (`'a'..='z'`, where `'z'` is wildcard).
 pub fn is_valid_wubi_pattern(pattern: &str) -> bool {
     let bytes = pattern.as_bytes();
-    (1..=4).contains(&bytes.len()) && bytes.iter().all(|b| (b'a'..=b'z').contains(b))
+    (1..=4).contains(&bytes.len()) && bytes.iter().all(u8::is_ascii_lowercase)
 }
 
 /// Packs a 1..=4 char `'a'..='y'` Wubi 86 code into 20 bits preserving ASCII sort order.
@@ -50,9 +50,9 @@ pub fn pack_code(code: &str) -> u32 {
     if !is_valid_wubi_code(code) {
         return 0;
     }
-    code.bytes()
-        .enumerate()
-        .fold(0u32, |key, (i, b)| key | (((b - b'a' + 1) as u32) << ((3 - i) * 5)))
+    code.bytes().enumerate().fold(0u32, |key, (i, b)| {
+        key | (((b - b'a' + 1) as u32) << ((3 - i) * 5))
+    })
 }
 
 /// Returns the character length (`0..=4`) of a packed 20-bit Wubi key.
@@ -291,7 +291,7 @@ impl WubiDict {
                 if &base[off..off + 4] == tag {
                     let sec_off = read_u32_le(base, off + 4) as usize;
                     let sec_size = read_u32_le(base, off + 8) as usize;
-                    if (sec_off % 8) != 0 || !span_fits(sec_off, sec_size, size) {
+                    if !sec_off.is_multiple_of(8) || !span_fits(sec_off, sec_size, size) {
                         return None;
                     }
                     return Some((sec_off, sec_size));
@@ -637,7 +637,8 @@ impl WubiDict {
                 format!("{}{}", &k0[..2], &k1[..2])
             }
             [c0, c1, c2] => {
-                let (Some(k0), Some(k1), Some(k2)) = (char_full(*c0), char_full(*c1), char_full(*c2))
+                let (Some(k0), Some(k1), Some(k2)) =
+                    (char_full(*c0), char_full(*c1), char_full(*c2))
                 else {
                     return String::new();
                 };

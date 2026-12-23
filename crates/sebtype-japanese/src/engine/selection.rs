@@ -85,8 +85,7 @@ impl Engine for JapaneseEngine {
             if hi {
                 cur_byte = p.text().len() as i32;
             }
-            p.segments
-                .push(Segment::new(seg.surface.clone(), !hi, hi));
+            p.segments.push(Segment::new(seg.surface.clone(), !hi, hi));
         }
         p.cursor = cur_byte;
         p
@@ -103,9 +102,7 @@ impl Engine for JapaneseEngine {
             self.ensure_segment_candidates(self.focused_seg);
             let seg = &self.segments[self.focused_seg];
             if !seg.candidates.is_empty() {
-                let idx = seg
-                    .selected_index
-                    .clamp(0, seg.candidates.len() as i32 - 1);
+                let idx = seg.selected_index.clamp(0, seg.candidates.len() as i32 - 1);
                 let count = format!("{}/{}", idx + 1, seg.candidates.len());
                 return if seg.raw.is_empty() {
                     count
@@ -115,9 +112,7 @@ impl Engine for JapaneseEngine {
             }
         }
         if self.state == State::Prediction && !self.suggestions.is_empty() {
-            let idx = self
-                .pred_cursor
-                .clamp(0, self.suggestions.len() as i32 - 1);
+            let idx = self.pred_cursor.clamp(0, self.suggestions.len() as i32 - 1);
             let count = format!("{}/{}", idx + 1, self.suggestions.len());
             let raw = self.romaji.raw_ascii();
             return if raw.is_empty() {
@@ -208,12 +203,12 @@ impl Engine for JapaneseEngine {
         } else if matches!(self.state, State::Prediction | State::Composition)
             && !self.suggestions.is_empty()
         {
-            let sel = self
-                .pred_cursor
-                .clamp(0, self.suggestions.len() as i32 - 1);
+            let sel = self.pred_cursor.clamp(0, self.suggestions.len() as i32 - 1);
             let show = self.state == State::Prediction
-                || (!matches!(self.romaji.mode(), InputMode::HalfAlnum | InputMode::FullAlnum)
-                    && !self.romaji.in_latin_run());
+                || (!matches!(
+                    self.romaji.mode(),
+                    InputMode::HalfAlnum | InputMode::FullAlnum
+                ) && !self.romaji.in_latin_run());
             (false, sel, show)
         } else {
             return p;
@@ -350,9 +345,7 @@ impl Engine for JapaneseEngine {
         if max <= 0 {
             return out;
         }
-        if !self.touch
-            && self.state == State::Conversion
-            && self.focused_seg < self.segments.len()
+        if !self.touch && self.state == State::Conversion && self.focused_seg < self.segments.len()
         {
             self.ensure_segment_candidates(self.focused_seg);
         }
@@ -394,9 +387,7 @@ impl Engine for JapaneseEngine {
             return self.pred_cursor;
         }
         if self.state == State::Composition && !self.suggestions.is_empty() {
-            return self
-                .pred_cursor
-                .clamp(0, self.suggestions.len() as i32 - 1);
+            return self.pred_cursor.clamp(0, self.suggestions.len() as i32 - 1);
         }
         -1
     }

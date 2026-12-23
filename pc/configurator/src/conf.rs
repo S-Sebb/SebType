@@ -128,7 +128,7 @@ pub fn candidates_with_default_font(
             .map(|n| n.clamp(8, 72))
             .unwrap_or(default_font_size.clamp(8, 72)),
         picnic: get("Picnic").map_or(default_picnic, bool_val),
-        pinyin_row: get("PinyinRow").map_or(true, bool_val),
+        pinyin_row: get("PinyinRow").is_none_or(bool_val),
     }
 }
 
@@ -224,7 +224,12 @@ pub fn set_chinese(text: &str, c: &Chinese) -> String {
         .map(|(_, &name)| name)
         .collect();
     let fuzzy_val = (!fuzzy.is_empty()).then(|| fuzzy.join(","));
-    let out = set_key(text, "Chinese", "Traditional", c.traditional.then_some("true"));
+    let out = set_key(
+        text,
+        "Chinese",
+        "Traditional",
+        c.traditional.then_some("true"),
+    );
     let out = set_key(
         &out,
         "Chinese",
@@ -278,8 +283,16 @@ mod tests {
         assert_eq!(updated, "[Candidates]\nPinyinRow=0\n");
         let empty = set_key(&updated, "Candidates", "PinyinRow", None);
         assert_eq!(empty, "");
-        let added = set_key("[Languages]\nOrder=en,zh\n", "Candidates", "PageSize", Some("7"));
-        assert_eq!(added, "[Languages]\nOrder=en,zh\n[Candidates]\nPageSize=7\n");
+        let added = set_key(
+            "[Languages]\nOrder=en,zh\n",
+            "Candidates",
+            "PageSize",
+            Some("7"),
+        );
+        assert_eq!(
+            added,
+            "[Languages]\nOrder=en,zh\n[Candidates]\nPageSize=7\n"
+        );
     }
 
     #[test]
@@ -370,7 +383,10 @@ mod tests {
         assert!(!japanese(&off).half_width_space);
 
         let clean = set_japanese("[Languages]\nOrder=en,zh,ja\n", &on);
-        assert_eq!(clean, "[Languages]\nOrder=en,zh,ja\n[Japanese]\nHalfWidthSpace=true\n");
+        assert_eq!(
+            clean,
+            "[Languages]\nOrder=en,zh,ja\n[Japanese]\nHalfWidthSpace=true\n"
+        );
         assert_eq!(
             set_japanese(&clean, &crate::mozc::Japanese::default()),
             "[Languages]\nOrder=en,zh,ja\n"

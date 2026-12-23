@@ -87,7 +87,8 @@ impl Paths {
         let legacy_imfile = config.join("environment.d/90-sebtype-im.conf");
         let wechat_desktop = data.join("applications/wechat.desktop");
         let wechat_autostart = config.join("autostart/wechat.desktop");
-        let sys_fcitx5_autostart = sys_path(&sys_root, "/etc/xdg/autostart/org.fcitx.Fcitx5.desktop");
+        let sys_fcitx5_autostart =
+            sys_path(&sys_root, "/etc/xdg/autostart/org.fcitx.Fcitx5.desktop");
         let fcitx5_autostart = config.join("autostart/org.fcitx.Fcitx5.desktop");
         Self {
             home,
@@ -135,8 +136,7 @@ fn find_in_path(prog: &str) -> Option<PathBuf> {
 }
 
 fn is_executable(path: &Path) -> bool {
-    fs::metadata(path)
-        .is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
+    fs::metadata(path).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
 }
 
 fn path_exists_or_symlink(path: &Path) -> bool {
@@ -175,11 +175,8 @@ fn run_quiet(prog: &str, args: &[&str]) -> bool {
 
 fn save_deref(src: &Path, backup_dir: &Path, name: Option<&str>) -> io::Result<()> {
     fs::create_dir_all(backup_dir)?;
-    let fname = name.unwrap_or_else(|| {
-        src.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("backup")
-    });
+    let fname =
+        name.unwrap_or_else(|| src.file_name().and_then(|n| n.to_str()).unwrap_or("backup"));
     let dst = backup_dir.join(fname);
     fs::copy(src, &dst)?;
     if let Ok(meta) = fs::metadata(src) {
@@ -190,11 +187,8 @@ fn save_deref(src: &Path, backup_dir: &Path, name: Option<&str>) -> io::Result<(
 
 fn save_link(src: &Path, backup_dir: &Path, name: Option<&str>) -> io::Result<()> {
     fs::create_dir_all(backup_dir)?;
-    let fname = name.unwrap_or_else(|| {
-        src.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("backup")
-    });
+    let fname =
+        name.unwrap_or_else(|| src.file_name().and_then(|n| n.to_str()).unwrap_or("backup"));
     let dst = backup_dir.join(fname);
     if path_exists_or_symlink(&dst) {
         let _ = fs::remove_file(&dst);
@@ -212,7 +206,9 @@ fn save_link(src: &Path, backup_dir: &Path, name: Option<&str>) -> io::Result<()
 }
 
 fn restore_backup(src: &Path, dst: &Path) -> io::Result<()> {
-    let parent = dst.parent().ok_or_else(|| io::Error::other("no parent dir"))?;
+    let parent = dst
+        .parent()
+        .ok_or_else(|| io::Error::other("no parent dir"))?;
     fs::create_dir_all(parent)?;
     let stamp = format!(
         ".sebtype-restore-{}-{}",
@@ -225,11 +221,10 @@ fn restore_backup(src: &Path, dst: &Path) -> io::Result<()> {
     let prep = if is_symlink(src) {
         fs::read_link(src).and_then(|target| std::os::unix::fs::symlink(target, &tmp))
     } else {
-        fs::copy(src, &tmp).and_then(|_| {
+        fs::copy(src, &tmp).map(|_| {
             if let Ok(meta) = fs::metadata(src) {
                 let _ = fs::set_permissions(&tmp, meta.permissions());
             }
-            Ok(())
         })
     };
     if let Err(e) = prep {
@@ -244,7 +239,9 @@ fn restore_backup(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 fn write_atomic_mode(dst: &Path, content: &[u8], mode: u32) -> io::Result<()> {
-    let parent = dst.parent().ok_or_else(|| io::Error::other("no parent dir"))?;
+    let parent = dst
+        .parent()
+        .ok_or_else(|| io::Error::other("no parent dir"))?;
     fs::create_dir_all(parent)?;
     let tmp = parent.join(format!(
         ".sebtype-tmp-{}-{}",
@@ -272,10 +269,13 @@ fn has_kconfig() -> bool {
 }
 
 fn kread(file: &str, group: &str, key: &str) -> String {
-    run_capture("kreadconfig6", &["--file", file, "--group", group, "--key", key])
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default()
+    run_capture(
+        "kreadconfig6",
+        &["--file", file, "--group", group, "--key", key],
+    )
+    .filter(|o| o.status.success())
+    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    .unwrap_or_default()
 }
 
 fn kwin_reconfigure() {
@@ -288,7 +288,14 @@ fn kwin_reconfigure() {
     } else {
         let _ = run_quiet(
             "busctl",
-            &["--user", "call", "org.kde.KWin", "/KWin", "org.kde.KWin", "reconfigure"],
+            &[
+                "--user",
+                "call",
+                "org.kde.KWin",
+                "/KWin",
+                "org.kde.KWin",
+                "reconfigure",
+            ],
         );
     }
 }
@@ -296,7 +303,16 @@ fn kwin_reconfigure() {
 fn kwin_set_im(val: &str) -> bool {
     if run_quiet(
         "kwriteconfig6",
-        &["--notify", "--file", "kwinrc", "--group", "Wayland", "--key", "InputMethod", val],
+        &[
+            "--notify",
+            "--file",
+            "kwinrc",
+            "--group",
+            "Wayland",
+            "--key",
+            "InputMethod",
+            val,
+        ],
     ) {
         kwin_reconfigure();
         true
@@ -461,7 +477,11 @@ fn kwin_restart_sebtype_with(
         return 128 + sig;
     }
     let _ = wait_up();
-    if restored_ok { 0 } else { 1 }
+    if restored_ok {
+        0
+    } else {
+        1
+    }
 }
 
 fn kwin_restart_sebtype() -> i32 {
@@ -525,13 +545,25 @@ fn collect_env_files(p: &Paths) -> Vec<PathBuf> {
         }
     };
     push_if_file(&mut files, sys_path(&p.sys_root, "/etc/environment"));
-    files.extend(sorted_glob(&sys_path(&p.sys_root, "/etc/environment.d"), "conf"));
-    files.extend(sorted_glob(&sys_path(&p.sys_root, "/usr/lib/environment.d"), "conf"));
+    files.extend(sorted_glob(
+        &sys_path(&p.sys_root, "/etc/environment.d"),
+        "conf",
+    ));
+    files.extend(sorted_glob(
+        &sys_path(&p.sys_root, "/usr/lib/environment.d"),
+        "conf",
+    ));
     files.extend(sorted_glob(&p.config.join("environment.d"), "conf"));
     files.extend(sorted_glob(&p.config.join("plasma-workspace/env"), "sh"));
     push_if_file(&mut files, sys_path(&p.sys_root, "/etc/profile"));
     files.extend(sorted_glob(&sys_path(&p.sys_root, "/etc/profile.d"), "sh"));
-    for dot in [".profile", ".bash_profile", ".bashrc", ".zshenv", ".zprofile"] {
+    for dot in [
+        ".profile",
+        ".bash_profile",
+        ".bashrc",
+        ".zshenv",
+        ".zprofile",
+    ] {
         push_if_file(&mut files, p.home.join(dot));
     }
     files
@@ -659,8 +691,10 @@ pub fn run_apply(opts: ApplyOptions) -> i32 {
                 let _ = wait_sebtype_up();
             }
         } else if !opts.dry_run && kwin_runs_sebtype() {
-            let restart_now =
-                need_restart || !sebtype_on_dbus() || sebtype_has_deleted_exe() || !sebtype_under_kwin();
+            let restart_now = need_restart
+                || !sebtype_on_dbus()
+                || sebtype_has_deleted_exe()
+                || !sebtype_under_kwin();
             if restart_now && rep.change("restart SebType under KWin") {
                 if !sebtype_under_kwin() && sebtype_on_dbus() {
                     let _ = run_quiet(
@@ -799,7 +833,9 @@ pub fn run_apply(opts: ApplyOptions) -> i32 {
         let check_xmod = *f != p.imfile && *f != p.legacy_imfile;
         let (im_hits, xmod_hits) = scan_env_text(f, &text, check_xmod);
         for hit in im_hits {
-            rep.warn(&format!("global IM module set, remove it unless an app needs it: {hit}"));
+            rep.warn(&format!(
+                "global IM module set, remove it unless an app needs it: {hit}"
+            ));
         }
         all_xmod_hits.extend(xmod_hits);
     }
@@ -812,7 +848,9 @@ pub fn run_apply(opts: ApplyOptions) -> i32 {
     let session_env_now = systemctl_show_env();
     for line in session_env_now.lines() {
         if setup_common::im_module_line(line) {
-            rep.warn(&format!("global IM module in the session environment: {line}"));
+            rep.warn(&format!(
+                "global IM module in the session environment: {line}"
+            ));
         }
     }
 
@@ -843,7 +881,13 @@ pub fn run_apply(opts: ApplyOptions) -> i32 {
     } else {
         PathBuf::from("/usr/share/applications/wechat.desktop")
     };
-    if let Err(e) = fix_wechat_desktop(&p, &mut rep, &wechat_src, &p.wechat_desktop, "wechat.desktop") {
+    if let Err(e) = fix_wechat_desktop(
+        &p,
+        &mut rep,
+        &wechat_src,
+        &p.wechat_desktop,
+        "wechat.desktop",
+    ) {
         eprintln!("error: wechat launcher: {e}");
         return 1;
     }
@@ -923,7 +967,10 @@ pub fn run_apply(opts: ApplyOptions) -> i32 {
     // 8. Clean up legacy 0.4.x shims, mask Fcitx5 autostart, stop running Fcitx5
     let old_theme = p.data.join("icons/SebType");
     if old_theme.is_dir()
-        && rep.change(&format!("remove the old SebType icon theme {}", old_theme.display()))
+        && rep.change(&format!(
+            "remove the old SebType icon theme {}",
+            old_theme.display()
+        ))
     {
         if has_kconfig() && kread("kdeglobals", "Icons", "Theme") == "SebType" {
             let inherited = fs::read_to_string(old_theme.join("index.theme"))
@@ -937,17 +984,41 @@ pub fn run_apply(opts: ApplyOptions) -> i32 {
             if !inherited.is_empty() {
                 let _ = run_quiet(
                     "kwriteconfig6",
-                    &["--file", "kdeglobals", "--group", "Icons", "--key", "Theme", &inherited],
+                    &[
+                        "--file",
+                        "kdeglobals",
+                        "--group",
+                        "Icons",
+                        "--key",
+                        "Theme",
+                        &inherited,
+                    ],
                 );
             } else {
                 let _ = run_quiet(
                     "kwriteconfig6",
-                    &["--file", "kdeglobals", "--group", "Icons", "--key", "Theme", "--delete"],
+                    &[
+                        "--file",
+                        "kdeglobals",
+                        "--group",
+                        "Icons",
+                        "--key",
+                        "Theme",
+                        "--delete",
+                    ],
                 );
             }
             let _ = run_quiet(
                 "busctl",
-                &["--user", "emit", "/KIconLoader", "org.kde.KIconLoader", "iconChanged", "i", "0"],
+                &[
+                    "--user",
+                    "emit",
+                    "/KIconLoader",
+                    "org.kde.KIconLoader",
+                    "iconChanged",
+                    "i",
+                    "0",
+                ],
             );
             let _ = run_quiet(
                 "busctl",
@@ -967,9 +1038,11 @@ pub fn run_apply(opts: ApplyOptions) -> i32 {
     }
 
     let old_tray_conf = p.data.join("fcitx5/addon/notificationitem.conf");
-    if fs::read_to_string(&old_tray_conf)
-        .is_ok_and(|t| t.lines().any(|l| l == "Library=sebtype"))
-        && rep.change(&format!("remove legacy SebType tray shim {}", old_tray_conf.display()))
+    if fs::read_to_string(&old_tray_conf).is_ok_and(|t| t.lines().any(|l| l == "Library=sebtype"))
+        && rep.change(&format!(
+            "remove legacy SebType tray shim {}",
+            old_tray_conf.display()
+        ))
     {
         let _ = fs::remove_file(&old_tray_conf);
     }
@@ -1001,7 +1074,11 @@ pub fn run_apply(opts: ApplyOptions) -> i32 {
             && fs::read_to_string(&p.fcitx5_autostart)
                 .is_ok_and(|t| t.lines().any(|l| l == "X-SebType-Managed=true"));
         let content = if path_exists_or_symlink(&p.fcitx5_autostart) && !is_managed_regular {
-            if let Err(e) = save_link(&p.fcitx5_autostart, &p.backup, Some("autostart-fcitx5.desktop")) {
+            if let Err(e) = save_link(
+                &p.fcitx5_autostart,
+                &p.backup,
+                Some("autostart-fcitx5.desktop"),
+            ) {
                 eprintln!("error: backup {}: {e}", p.fcitx5_autostart.display());
                 return 1;
             }
@@ -1015,21 +1092,25 @@ pub fn run_apply(opts: ApplyOptions) -> i32 {
         }
     }
 
-    if fcitx5_running()
+    if (fcitx5_running()
         || run_quiet(
             "systemctl",
-            &["--user", "is-active", "--quiet", "app-org.fcitx.Fcitx5@autostart.service"],
-        )
+            &[
+                "--user",
+                "is-active",
+                "--quiet",
+                "app-org.fcitx.Fcitx5@autostart.service",
+            ],
+        ))
+        && rep.change("stop running Fcitx5 so it doesn't compete with SebType")
     {
-        if rep.change("stop running Fcitx5 so it doesn't compete with SebType") {
-            let _ = run_quiet(
-                "systemctl",
-                &["--user", "stop", "app-org.fcitx.Fcitx5@autostart.service"],
-            );
-            if fcitx5_running() && !run_quiet("fcitx5-remote", &["-e"]) {
-                let uid_s = current_euid().to_string();
-                let _ = run_quiet("pkill", &["-u", &uid_s, "-x", "fcitx5"]);
-            }
+        let _ = run_quiet(
+            "systemctl",
+            &["--user", "stop", "app-org.fcitx.Fcitx5@autostart.service"],
+        );
+        if fcitx5_running() && !run_quiet("fcitx5-remote", &["-e"]) {
+            let uid_s = current_euid().to_string();
+            let _ = run_quiet("pkill", &["-u", &uid_s, "-x", "fcitx5"]);
         }
     }
 
@@ -1054,38 +1135,42 @@ pub fn run_apply(opts: ApplyOptions) -> i32 {
         .ok()
         .is_some_and(|d| d == want_desktop);
 
-    if opts.configurator_stale || !src_bin_ok || !bin_matches || !desktop_matches || !icon_matches {
-        if rep.change(&format!(
+    if (opts.configurator_stale
+        || !src_bin_ok
+        || !bin_matches
+        || !desktop_matches
+        || !icon_matches)
+        && rep.change(&format!(
             "install SebType Configurator in {} with its app-menu entry (undo: {} --undo-configurator)",
             p.app_dir.display(),
             opts.self_cmd
-        )) {
-            if let Some(src_bin) = opts.source_bin.as_deref().filter(|s| is_executable(s)) {
-                let _ = fs::create_dir_all(&p.app_dir);
-                if let Some(parent) = p.app_desktop.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                if let Some(parent) = p.app_icon.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                let new_bin = p.app_dir.join("sebtype-configurator.new");
-                if let Err(e) = fs::copy(src_bin, &new_bin)
-                    .and_then(|_| fs::set_permissions(&new_bin, fs::Permissions::from_mode(0o755)))
-                    .and_then(|_| fs::rename(&new_bin, &p.app_bin))
-                {
-                    eprintln!("error: install configurator: {e}");
+        ))
+    {
+        if let Some(src_bin) = opts.source_bin.as_deref().filter(|s| is_executable(s)) {
+            let _ = fs::create_dir_all(&p.app_dir);
+            if let Some(parent) = p.app_desktop.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Some(parent) = p.app_icon.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let new_bin = p.app_dir.join("sebtype-configurator.new");
+            if let Err(e) = fs::copy(src_bin, &new_bin)
+                .and_then(|_| fs::set_permissions(&new_bin, fs::Permissions::from_mode(0o755)))
+                .and_then(|_| fs::rename(&new_bin, &p.app_bin))
+            {
+                eprintln!("error: install configurator: {e}");
+                return 1;
+            }
+            if let Some(src_icon) = opts.source_icon.as_deref() {
+                if let Err(e) = fs::copy(src_icon, &p.app_icon) {
+                    eprintln!("error: install configurator icon: {e}");
                     return 1;
                 }
-                if let Some(src_icon) = opts.source_icon.as_deref() {
-                    if let Err(e) = fs::copy(src_icon, &p.app_icon) {
-                        eprintln!("error: install configurator icon: {e}");
-                        return 1;
-                    }
-                }
-                if let Err(e) = fs::write(&p.app_desktop, &want_desktop) {
-                    eprintln!("error: write {}: {e}", p.app_desktop.display());
-                    return 1;
-                }
+            }
+            if let Err(e) = fs::write(&p.app_desktop, &want_desktop) {
+                eprintln!("error: write {}: {e}", p.app_desktop.display());
+                return 1;
             }
         }
     }
@@ -1098,7 +1183,9 @@ pub fn run_apply(opts: ApplyOptions) -> i32 {
         }
         if let Err(e) = crate::migrate_learning() {
             eprintln!("learning: {e}");
-            rep.warn("SebType Configurator couldn't migrate settings; it tries again when it starts");
+            rep.warn(
+                "SebType Configurator couldn't migrate settings; it tries again when it starts",
+            );
         }
     }
 
@@ -1124,7 +1211,10 @@ pub fn run_apply(opts: ApplyOptions) -> i32 {
             return 1;
         }
         let reloaded = run_quiet("systemctl", &["--user", "daemon-reload"])
-            && run_quiet("systemctl", &["--user", "enable", "--now", "sebtype-update.timer"]);
+            && run_quiet(
+                "systemctl",
+                &["--user", "enable", "--now", "sebtype-update.timer"],
+            );
         if !reloaded {
             rep.warn("the daily update check couldn't start: systemctl --user enable --now sebtype-update.timer");
         }
@@ -1150,7 +1240,10 @@ pub fn run_apply(opts: ApplyOptions) -> i32 {
     }
 
     if opts.dry_run {
-        println!("dry run: {} change(s) to make, {} warning(s)", rep.changes, rep.todo);
+        println!(
+            "dry run: {} change(s) to make, {} warning(s)",
+            rep.changes, rep.todo
+        );
     } else {
         println!("done: {} change(s), {} warning(s)", rep.changes, rep.todo);
     }
@@ -1165,7 +1258,11 @@ fn acquire_schedule_lock(lock_path: &Path) -> Option<fs::File> {
     if !lock_path.is_file() {
         return None;
     }
-    let Ok(file) = fs::OpenOptions::new().read(true).write(true).open(lock_path) else {
+    let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock_path)
+    else {
         return None;
     };
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -1226,8 +1323,25 @@ pub fn run_undo_configurator() -> i32 {
 
     if sync_units.join("sebtype-sync.timer").is_file() {
         println!("change: stop and remove SebType's sync timer and network trigger");
-        let _ = run_quiet("systemctl", &["--user", "disable", "--now", "sebtype-sync.timer", "sebtype-sync.path"]);
-        let _ = run_quiet("systemctl", &["--user", "stop", "sebtype-sync-soon.timer", "sebtype-sync-network.service"]);
+        let _ = run_quiet(
+            "systemctl",
+            &[
+                "--user",
+                "disable",
+                "--now",
+                "sebtype-sync.timer",
+                "sebtype-sync.path",
+            ],
+        );
+        let _ = run_quiet(
+            "systemctl",
+            &[
+                "--user",
+                "stop",
+                "sebtype-sync-soon.timer",
+                "sebtype-sync-network.service",
+            ],
+        );
         for name in [
             "sebtype-sync.timer",
             "sebtype-sync.path",
@@ -1242,11 +1356,17 @@ pub fn run_undo_configurator() -> i32 {
     }
     if p.data.join("sebtype/sync.json").is_file() && find_in_path("secret-tool").is_some() {
         println!("change: remove SebType's sync login from the keyring");
-        let _ = run_quiet("secret-tool", &["clear", "service", "SebType sync", "username", "login"]);
+        let _ = run_quiet(
+            "secret-tool",
+            &["clear", "service", "SebType sync", "username", "login"],
+        );
     }
     if sync_units.join("sebtype-update.timer").is_file() {
         println!("change: stop and remove SebType's daily update check");
-        let _ = run_quiet("systemctl", &["--user", "disable", "--now", "sebtype-update.timer"]);
+        let _ = run_quiet(
+            "systemctl",
+            &["--user", "disable", "--now", "sebtype-update.timer"],
+        );
         let _ = run_quiet("systemctl", &["--user", "stop", "sebtype-update.service"]);
         for name in ["sebtype-update.timer", "sebtype-update.service"] {
             if remove_file_checked(&sync_units.join(name)).is_err() {
@@ -1341,7 +1461,10 @@ pub fn run_undo_all(opts: UndoAllOptions) -> i32 {
                     );
                 }
                 prev_im.clear();
-                println!("change: clear KWin's virtual keyboard in {}/kwinrc", p.config.display());
+                println!(
+                    "change: clear KWin's virtual keyboard in {}/kwinrc",
+                    p.config.display()
+                );
             }
             if !kwin_set_im(&prev_im) {
                 undos_failed.push("kwin-inputmethod".into());
@@ -1386,7 +1509,11 @@ pub fn run_undo_all(opts: UndoAllOptions) -> i32 {
             if im_text.lines().any(|l| l == "IBUS_USE_PORTAL=1") {
                 had_sebtype_portal = true;
             }
-            println!("change: put back {} from {}", p.imfile.display(), b.display());
+            println!(
+                "change: put back {} from {}",
+                p.imfile.display(),
+                b.display()
+            );
             if restore_backup(&b, &p.imfile).is_ok() {
                 let restored = fs::read_to_string(&p.imfile).unwrap_or_default();
                 if restored.lines().any(|l| l == "XMODIFIERS=@im=sebtype") {
@@ -1456,7 +1583,10 @@ pub fn run_undo_all(opts: UndoAllOptions) -> i32 {
             && fs::read_to_string(&p.wechat_desktop)
                 .is_ok_and(|t| t.lines().any(|l| l == "X-SebType-Managed=true"))
         {
-            println!("change: remove SebType-managed {}", p.wechat_desktop.display());
+            println!(
+                "change: remove SebType-managed {}",
+                p.wechat_desktop.display()
+            );
             if remove_file_checked(&p.wechat_desktop).is_err() {
                 undos_failed.push("wechat.desktop".into());
             }
@@ -1488,7 +1618,10 @@ pub fn run_undo_all(opts: UndoAllOptions) -> i32 {
             && fs::read_to_string(&p.fcitx5_autostart)
                 .is_ok_and(|t| t.lines().any(|l| l == "X-SebType-Managed=true"))
         {
-            println!("change: remove SebType-managed {}", p.fcitx5_autostart.display());
+            println!(
+                "change: remove SebType-managed {}",
+                p.fcitx5_autostart.display()
+            );
             if remove_file_checked(&p.fcitx5_autostart).is_err() {
                 undos_failed.push("autostart-fcitx5.desktop".into());
             }
@@ -1510,7 +1643,9 @@ pub fn run_undo_all(opts: UndoAllOptions) -> i32 {
     if profile_path.is_file()
         && (groups_record.is_file() || oldest_backup_file(&p.backups_root, "profile").is_some())
     {
-        if let Err(e) = restore_legacy_fcitx5_profile(&profile_path, &p.backups_root, &groups_record) {
+        if let Err(e) =
+            restore_legacy_fcitx5_profile(&profile_path, &p.backups_root, &groups_record)
+        {
             eprintln!("error: fcitx5 profile restore: {e}");
             undos_failed.push("fcitx5-profile".into());
         }
@@ -1544,7 +1679,10 @@ pub fn run_undo_all(opts: UndoAllOptions) -> i32 {
     // Clean any legacy 0.4.x Fcitx5 shims left behind
     let tray_shim = p.data.join("fcitx5/addon/notificationitem.conf");
     if fs::read_to_string(&tray_shim).is_ok_and(|t| t.lines().any(|l| l == "Library=sebtype")) {
-        println!("change: remove legacy SebType tray shim {}", tray_shim.display());
+        println!(
+            "change: remove legacy SebType tray shim {}",
+            tray_shim.display()
+        );
         if remove_file_checked(&tray_shim).is_err() {
             undos_failed.push("notificationitem.conf".into());
         }
@@ -1570,7 +1708,11 @@ pub fn run_undo_all(opts: UndoAllOptions) -> i32 {
 
     if p.backups_root.is_dir() {
         let to = next_archive_path(&p.backups_root, &stamp);
-        println!("change: move {} to {}", p.backups_root.display(), to.display());
+        println!(
+            "change: move {} to {}",
+            p.backups_root.display(),
+            to.display()
+        );
         if let Err(e) = fs::rename(&p.backups_root, &to) {
             eprintln!("error: move {}: {e}", p.backups_root.display());
             return 1;
@@ -1723,8 +1865,10 @@ mod tests {
     use super::*;
 
     fn test_tmp(name: &str) -> PathBuf {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("target/test-tmp/setup-linux-{name}-{}", std::process::id()));
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "target/test-tmp/setup-linux-{name}-{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -1749,7 +1893,10 @@ mod tests {
         write_atomic_mode(&link, b"rewritten", 0o600).unwrap();
         assert!(!is_symlink(&link));
         assert_eq!(fs::read_to_string(&link).unwrap(), "rewritten");
-        assert_eq!(fs::metadata(&link).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&link).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         assert_eq!(fs::read_to_string(&target).unwrap(), "original-target");
 
         // Restore brings the symlink back cleanly

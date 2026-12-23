@@ -113,23 +113,19 @@ pub struct JniNativeInterface {
     pub _pad8: [*const c_void; 19], // 144..=162
     pub new_string: unsafe extern "C" fn(*mut JniEnv, *const Jchar, Jsize) -> Jstring, // 163
     pub get_string_length: unsafe extern "C" fn(*mut JniEnv, Jstring) -> Jsize, // 164
-    pub get_string_chars:
-        unsafe extern "C" fn(*mut JniEnv, Jstring, *mut Jboolean) -> *const Jchar, // 165
+    pub get_string_chars: unsafe extern "C" fn(*mut JniEnv, Jstring, *mut Jboolean) -> *const Jchar, // 165
     pub release_string_chars: unsafe extern "C" fn(*mut JniEnv, Jstring, *const Jchar), // 166
-    pub _pad9: [*const c_void; 2], // 167..=168
+    pub _pad9: [*const c_void; 2],                                                      // 167..=168
     pub get_string_utf_chars:
         unsafe extern "C" fn(*mut JniEnv, Jstring, *mut Jboolean) -> *const c_char, // 169
     pub release_string_utf_chars: unsafe extern "C" fn(*mut JniEnv, Jstring, *const c_char), // 170
-    pub get_array_length: unsafe extern "C" fn(*mut JniEnv, Jarray) -> Jsize, // 171
-    pub new_object_array:
-        unsafe extern "C" fn(*mut JniEnv, Jsize, Jclass, Jobject) -> JobjectArray, // 172
+    pub get_array_length: unsafe extern "C" fn(*mut JniEnv, Jarray) -> Jsize,           // 171
+    pub new_object_array: unsafe extern "C" fn(*mut JniEnv, Jsize, Jclass, Jobject) -> JobjectArray, // 172
     pub get_object_array_element: unsafe extern "C" fn(*mut JniEnv, JobjectArray, Jsize) -> Jobject, // 173
-    pub set_object_array_element:
-        unsafe extern "C" fn(*mut JniEnv, JobjectArray, Jsize, Jobject), // 174
+    pub set_object_array_element: unsafe extern "C" fn(*mut JniEnv, JobjectArray, Jsize, Jobject), // 174
     pub new_boolean_array: unsafe extern "C" fn(*mut JniEnv, Jsize) -> JbooleanArray, // 175
-    pub _pad10: [*const c_void; 27], // 176..=202
-    pub get_int_array_region:
-        unsafe extern "C" fn(*mut JniEnv, JintArray, Jsize, Jsize, *mut Jint), // 203
+    pub _pad10: [*const c_void; 27],                                                  // 176..=202
+    pub get_int_array_region: unsafe extern "C" fn(*mut JniEnv, JintArray, Jsize, Jsize, *mut Jint), // 203
     pub _pad11: [*const c_void; 3], // 204..=206
     pub set_boolean_array_region:
         unsafe extern "C" fn(*mut JniEnv, JbooleanArray, Jsize, Jsize, *const Jboolean), // 207
@@ -162,7 +158,10 @@ mod tests {
         assert_eq!(offset_of!(JniNativeInterface, delete_local_ref), 23 * p);
         assert_eq!(offset_of!(JniNativeInterface, new_object_a), 30 * p);
         assert_eq!(offset_of!(JniNativeInterface, get_method_id), 33 * p);
-        assert_eq!(offset_of!(JniNativeInterface, get_static_method_id), 113 * p);
+        assert_eq!(
+            offset_of!(JniNativeInterface, get_static_method_id),
+            113 * p
+        );
         assert_eq!(
             offset_of!(JniNativeInterface, call_static_void_method_a),
             143 * p

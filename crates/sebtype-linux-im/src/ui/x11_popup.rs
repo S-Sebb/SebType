@@ -221,7 +221,10 @@ pub mod live {
             if self.event.is_null() {
                 return false;
             }
-            if !std::env::var("DISPLAY").map(|v| !v.is_empty()).unwrap_or(false) {
+            if !std::env::var("DISPLAY")
+                .map(|v| !v.is_empty())
+                .unwrap_or(false)
+            {
                 return false;
             }
             let mut screen_num: c_int = 0;
@@ -303,7 +306,13 @@ pub mod live {
             // SAFETY: Creates the override-redirect popup window, colormap, GC, and subscribes
             // to RandR monitor change notifications on live `conn`.
             let (has_randr, randr_base) = unsafe {
-                xcb::xcb_create_colormap(conn, xcb::XCB_COLORMAP_ALLOC_NONE, colormap, root, visual);
+                xcb::xcb_create_colormap(
+                    conn,
+                    xcb::XCB_COLORMAP_ALLOC_NONE,
+                    colormap,
+                    root,
+                    visual,
+                );
                 xcb::xcb_create_window(
                     conn,
                     depth,
@@ -416,7 +425,12 @@ pub mod live {
             }
             // SAFETY: `conn` is live; the XCB reply is freed via `libc_sys::free`.
             let atom = unsafe {
-                let cookie = xcb::xcb_intern_atom(conn, 0, name.len() as u16, name.as_ptr() as *const c_char);
+                let cookie = xcb::xcb_intern_atom(
+                    conn,
+                    0,
+                    name.len() as u16,
+                    name.as_ptr() as *const c_char,
+                );
                 let reply = xcb::xcb_intern_atom_reply(conn, cookie, ptr::null_mut());
                 if reply.is_null() {
                     return xcb::XCB_ATOM_NONE;
@@ -551,8 +565,10 @@ pub mod live {
                         let crtcs = xcb::xcb_randr_get_screen_resources_current_crtcs(res);
                         let ts = (*res).config_timestamp;
                         for i in 0..n_crtc {
-                            let c_cookie = xcb::xcb_randr_get_crtc_info(conn, *crtcs.add(i as usize), ts);
-                            let ci = xcb::xcb_randr_get_crtc_info_reply(conn, c_cookie, ptr::null_mut());
+                            let c_cookie =
+                                xcb::xcb_randr_get_crtc_info(conn, *crtcs.add(i as usize), ts);
+                            let ci =
+                                xcb::xcb_randr_get_crtc_info_reply(conn, c_cookie, ptr::null_mut());
                             if !ci.is_null() {
                                 if (*ci).width > 0 && (*ci).height > 0 {
                                     mons.push(MonitorRect {
@@ -579,7 +595,11 @@ pub mod live {
         pub fn monitor_logical_width(&self, caret: CaretRect) -> f32 {
             let (connected, screen, scale) = {
                 let st = self.state.borrow();
-                (!st.conn.is_null() && st.window != xcb::XCB_NONE, st.screen, st.scale)
+                (
+                    !st.conn.is_null() && st.window != xcb::XCB_NONE,
+                    st.screen,
+                    st.scale,
+                )
             };
             if !connected || screen.is_null() {
                 return 1200.0;
@@ -611,8 +631,12 @@ pub mod live {
 
             let monitors = self.ensure_monitors();
             // SAFETY: `screen` is a non-null screen descriptor owned by live `conn`.
-            let (screen_w, screen_h) =
-                unsafe { ((*screen).width_in_pixels as i32, (*screen).height_in_pixels as i32) };
+            let (screen_w, screen_h) = unsafe {
+                (
+                    (*screen).width_in_pixels as i32,
+                    (*screen).height_in_pixels as i32,
+                )
+            };
             let (x, y) = place_popup_rect(
                 caret,
                 buffer.phys_width(),
@@ -676,8 +700,12 @@ pub mod live {
             }
             let monitors = self.ensure_monitors();
             // SAFETY: `screen` is a non-null screen descriptor owned by live `conn`.
-            let (screen_w, screen_h) =
-                unsafe { ((*screen).width_in_pixels as i32, (*screen).height_in_pixels as i32) };
+            let (screen_w, screen_h) = unsafe {
+                (
+                    (*screen).width_in_pixels as i32,
+                    (*screen).height_in_pixels as i32,
+                )
+            };
             let (x, y) = place_popup_rect(caret, cur_w, cur_h, &monitors, screen_w, screen_h);
             let cfg_vals: [u32; 2] = [x as u32, y as u32];
             // SAFETY: `conn` is live and `window` is our owned popup window.
@@ -901,7 +929,10 @@ pub mod live {
             0
         }
 
-        unsafe extern "C" fn on_drain_defer(_: *mut sd_event_source, userdata: *mut c_void) -> c_int {
+        unsafe extern "C" fn on_drain_defer(
+            _: *mut sd_event_source,
+            userdata: *mut c_void,
+        ) -> c_int {
             let this = &*(userdata as *const Self);
             this.drain_queued_events();
             let conn = this.state.borrow().conn;

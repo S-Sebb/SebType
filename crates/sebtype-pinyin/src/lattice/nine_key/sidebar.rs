@@ -264,5 +264,4 @@ impl PinyinLattice {
             .map(|se| se.entry)
             .collect()
     }
-
 }

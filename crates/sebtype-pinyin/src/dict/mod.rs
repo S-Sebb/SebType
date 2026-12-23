@@ -53,9 +53,7 @@ pub fn pack_abbr_key(inits: &[u8]) -> u32 {
 #[inline]
 pub const fn is_han(cp: char) -> bool {
     let c = cp as u32;
-    (c >= 0x3400 && c <= 0x4dbf)
-        || (c >= 0x4e00 && c <= 0x9fff)
-        || (c >= 0x20000 && c <= 0x3134f)
+    (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) || (c >= 0x20000 && c <= 0x3134f)
 }
 
 /// Initial IDs (`1..=26`): `a, b, c, ch, d, e, f, g, h, j, k, l, m, n, o, p, q, r, s, sh, t, w, x, y, z, zh`.
@@ -151,7 +149,11 @@ pub fn crc32(data: &[u8]) -> u32 {
 }
 
 #[inline]
-fn partition_point_usize(mut lo: usize, mut hi: usize, mut pred: impl FnMut(usize) -> bool) -> usize {
+fn partition_point_usize(
+    mut lo: usize,
+    mut hi: usize,
+    mut pred: impl FnMut(usize) -> bool,
+) -> usize {
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
         if pred(mid) {
@@ -258,7 +260,10 @@ impl PinyinDict {
 
     #[inline]
     fn data(&self) -> &[u8] {
-        self.mapping.as_ref().map(MappedFile::as_slice).unwrap_or(&[])
+        self.mapping
+            .as_ref()
+            .map(MappedFile::as_slice)
+            .unwrap_or(&[])
     }
 
     pub fn verify_checksum(&self) -> bool {
@@ -565,7 +570,14 @@ impl PinyinDict {
             None
         }
 
-        dfs(self, &char_ids[..len], &reading_ranges[..len], 0, 0, &mut steps)
+        dfs(
+            self,
+            &char_ids[..len],
+            &reading_ranges[..len],
+            0,
+            0,
+            &mut steps,
+        )
     }
 
     /// Resolves the longest matching trailing 1..=4 Han-character word in `simplified_context`

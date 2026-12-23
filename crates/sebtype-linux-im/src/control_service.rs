@@ -23,16 +23,76 @@ pub const INTERFACE: &[u8] = b"dev.sebb.SebType.Control1\0";
 
 static CONTROL_VTABLE: [sd_bus_vtable; 12] = [
     vtable_start(0),
-    vtable_method(b"State\0", b"\0", b"sbbs\0", ControlService::on_state, SD_BUS_VTABLE_UNPRIVILEGED),
-    vtable_method(b"SetLanguage\0", b"s\0", b"\0", ControlService::on_set_language, SD_BUS_VTABLE_UNPRIVILEGED),
-    vtable_method(b"Forget\0", b"s\0", b"s\0", ControlService::on_forget, SD_BUS_VTABLE_UNPRIVILEGED),
-    vtable_method(b"ReloadConfig\0", b"\0", b"\0", ControlService::on_reload_config, SD_BUS_VTABLE_UNPRIVILEGED),
-    vtable_method(b"Deploy\0", b"b\0", b"\0", ControlService::on_deploy, SD_BUS_VTABLE_UNPRIVILEGED),
-    vtable_method(b"ReloadJapanese\0", b"b\0", b"\0", ControlService::on_reload_japanese, SD_BUS_VTABLE_UNPRIVILEGED),
-    vtable_method(b"Save\0", b"\0", b"\0", ControlService::on_save, SD_BUS_VTABLE_UNPRIVILEGED),
-    vtable_method(b"Version\0", b"\0", b"s\0", ControlService::on_version, SD_BUS_VTABLE_UNPRIVILEGED),
-    vtable_method(b"DebugInfo\0", b"\0", b"s\0", ControlService::on_debug_info, SD_BUS_VTABLE_UNPRIVILEGED),
-    vtable_method(b"Quit\0", b"\0", b"\0", ControlService::on_quit, SD_BUS_VTABLE_UNPRIVILEGED),
+    vtable_method(
+        b"State\0",
+        b"\0",
+        b"sbbs\0",
+        ControlService::on_state,
+        SD_BUS_VTABLE_UNPRIVILEGED,
+    ),
+    vtable_method(
+        b"SetLanguage\0",
+        b"s\0",
+        b"\0",
+        ControlService::on_set_language,
+        SD_BUS_VTABLE_UNPRIVILEGED,
+    ),
+    vtable_method(
+        b"Forget\0",
+        b"s\0",
+        b"s\0",
+        ControlService::on_forget,
+        SD_BUS_VTABLE_UNPRIVILEGED,
+    ),
+    vtable_method(
+        b"ReloadConfig\0",
+        b"\0",
+        b"\0",
+        ControlService::on_reload_config,
+        SD_BUS_VTABLE_UNPRIVILEGED,
+    ),
+    vtable_method(
+        b"Deploy\0",
+        b"b\0",
+        b"\0",
+        ControlService::on_deploy,
+        SD_BUS_VTABLE_UNPRIVILEGED,
+    ),
+    vtable_method(
+        b"ReloadJapanese\0",
+        b"b\0",
+        b"\0",
+        ControlService::on_reload_japanese,
+        SD_BUS_VTABLE_UNPRIVILEGED,
+    ),
+    vtable_method(
+        b"Save\0",
+        b"\0",
+        b"\0",
+        ControlService::on_save,
+        SD_BUS_VTABLE_UNPRIVILEGED,
+    ),
+    vtable_method(
+        b"Version\0",
+        b"\0",
+        b"s\0",
+        ControlService::on_version,
+        SD_BUS_VTABLE_UNPRIVILEGED,
+    ),
+    vtable_method(
+        b"DebugInfo\0",
+        b"\0",
+        b"s\0",
+        ControlService::on_debug_info,
+        SD_BUS_VTABLE_UNPRIVILEGED,
+    ),
+    vtable_method(
+        b"Quit\0",
+        b"\0",
+        b"\0",
+        ControlService::on_quit,
+        SD_BUS_VTABLE_UNPRIVILEGED,
+    ),
     vtable_end(),
 ];
 
@@ -93,10 +153,10 @@ impl ControlService {
             sd_bus_match_signal(
                 self.bus,
                 &mut name_lost_slot,
-                b"org.freedesktop.DBus\0".as_ptr() as *const c_char,
-                b"/org/freedesktop/DBus\0".as_ptr() as *const c_char,
-                b"org.freedesktop.DBus\0".as_ptr() as *const c_char,
-                b"NameLost\0".as_ptr() as *const c_char,
+                c"org.freedesktop.DBus".as_ptr(),
+                c"/org/freedesktop/DBus".as_ptr(),
+                c"org.freedesktop.DBus".as_ptr(),
+                c"NameLost".as_ptr(),
                 Some(Self::on_name_lost),
                 userdata,
             )
@@ -164,7 +224,7 @@ impl ControlService {
         let icon_c = CString::new(icon).unwrap_or_default();
         sd_bus_reply_method_return(
             m,
-            b"sbbs\0".as_ptr() as *const c_char,
+            c"sbbs".as_ptr(),
             lang_c.as_ptr(),
             latin,
             alternate,
@@ -179,7 +239,7 @@ impl ControlService {
     ) -> c_int {
         let this = &*(userdata as *const Self);
         let mut id: *const c_char = ptr::null();
-        let r = sd_bus_message_read(m, b"s\0".as_ptr() as *const c_char, &mut id);
+        let r = sd_bus_message_read(m, c"s".as_ptr(), &mut id);
         if r < 0 {
             return r;
         }
@@ -189,7 +249,7 @@ impl ControlService {
             CStr::from_ptr(id).to_string_lossy().into_owned()
         };
         this.app.select_language_id(&s);
-        sd_bus_reply_method_return(m, b"\0".as_ptr() as *const c_char)
+        sd_bus_reply_method_return(m, c"".as_ptr())
     }
 
     unsafe extern "C" fn on_forget(
@@ -199,7 +259,7 @@ impl ControlService {
     ) -> c_int {
         let this = &*(userdata as *const Self);
         let mut id: *const c_char = ptr::null();
-        let r = sd_bus_message_read(m, b"s\0".as_ptr() as *const c_char, &mut id);
+        let r = sd_bus_message_read(m, c"s".as_ptr(), &mut id);
         if r < 0 {
             return r;
         }
@@ -210,7 +270,7 @@ impl ControlService {
         };
         let err = this.app.forget_id(&s);
         let err_c = CString::new(err).unwrap_or_default();
-        sd_bus_reply_method_return(m, b"s\0".as_ptr() as *const c_char, err_c.as_ptr())
+        sd_bus_reply_method_return(m, c"s".as_ptr(), err_c.as_ptr())
     }
 
     unsafe extern "C" fn on_reload_config(
@@ -220,7 +280,7 @@ impl ControlService {
     ) -> c_int {
         let this = &*(userdata as *const Self);
         this.app.reload_config();
-        sd_bus_reply_method_return(m, b"\0".as_ptr() as *const c_char)
+        sd_bus_reply_method_return(m, c"".as_ptr())
     }
 
     unsafe extern "C" fn on_deploy(
@@ -230,12 +290,12 @@ impl ControlService {
     ) -> c_int {
         let this = &*(userdata as *const Self);
         let mut when_idle: c_int = 0;
-        let r = sd_bus_message_read(m, b"b\0".as_ptr() as *const c_char, &mut when_idle);
+        let r = sd_bus_message_read(m, c"b".as_ptr(), &mut when_idle);
         if r < 0 {
             return r;
         }
         this.app.deploy(when_idle != 0);
-        sd_bus_reply_method_return(m, b"\0".as_ptr() as *const c_char)
+        sd_bus_reply_method_return(m, c"".as_ptr())
     }
 
     unsafe extern "C" fn on_reload_japanese(
@@ -245,12 +305,12 @@ impl ControlService {
     ) -> c_int {
         let this = &*(userdata as *const Self);
         let mut when_idle: c_int = 0;
-        let r = sd_bus_message_read(m, b"b\0".as_ptr() as *const c_char, &mut when_idle);
+        let r = sd_bus_message_read(m, c"b".as_ptr(), &mut when_idle);
         if r < 0 {
             return r;
         }
         this.app.reload_japanese(when_idle != 0);
-        sd_bus_reply_method_return(m, b"\0".as_ptr() as *const c_char)
+        sd_bus_reply_method_return(m, c"".as_ptr())
     }
 
     unsafe extern "C" fn on_save(
@@ -260,7 +320,7 @@ impl ControlService {
     ) -> c_int {
         let this = &*(userdata as *const Self);
         this.app.save(false);
-        sd_bus_reply_method_return(m, b"\0".as_ptr() as *const c_char)
+        sd_bus_reply_method_return(m, c"".as_ptr())
     }
 
     unsafe extern "C" fn on_version(
@@ -270,7 +330,7 @@ impl ControlService {
     ) -> c_int {
         let this = &*(userdata as *const Self);
         let ver_c = CString::new(this.app.options().version.as_str()).unwrap_or_default();
-        sd_bus_reply_method_return(m, b"s\0".as_ptr() as *const c_char, ver_c.as_ptr())
+        sd_bus_reply_method_return(m, c"s".as_ptr(), ver_c.as_ptr())
     }
 
     unsafe extern "C" fn on_debug_info(
@@ -281,7 +341,7 @@ impl ControlService {
         let this = &*(userdata as *const Self);
         let info = this.app.debug_info();
         let info_c = CString::new(info).unwrap_or_default();
-        sd_bus_reply_method_return(m, b"s\0".as_ptr() as *const c_char, info_c.as_ptr())
+        sd_bus_reply_method_return(m, c"s".as_ptr(), info_c.as_ptr())
     }
 
     unsafe extern "C" fn on_quit(
@@ -290,7 +350,7 @@ impl ControlService {
         _err: *mut sd_bus_error,
     ) -> c_int {
         let this = &*(userdata as *const Self);
-        let r = sd_bus_reply_method_return(m, b"\0".as_ptr() as *const c_char);
+        let r = sd_bus_reply_method_return(m, c"".as_ptr());
         this.app.request_quit();
         r
     }
@@ -302,17 +362,18 @@ impl ControlService {
     ) -> c_int {
         let this = &*(userdata as *const Self);
         let mut name: *const c_char = ptr::null();
-        if sd_bus_message_read(m, b"s\0".as_ptr() as *const c_char, &mut name) >= 0 && !name.is_null() {
-            if CStr::from_ptr(name).to_bytes_with_nul() == BUS_NAME {
-                let was_acquired = {
-                    let mut st = this.state.borrow_mut();
-                    let w = st.name_acquired;
-                    st.name_acquired = false;
-                    w
-                };
-                if was_acquired {
-                    this.app.request_quit();
-                }
+        if sd_bus_message_read(m, c"s".as_ptr(), &mut name) >= 0
+            && !name.is_null()
+            && CStr::from_ptr(name).to_bytes_with_nul() == BUS_NAME
+        {
+            let was_acquired = {
+                let mut st = this.state.borrow_mut();
+                let w = st.name_acquired;
+                st.name_acquired = false;
+                w
+            };
+            if was_acquired {
+                this.app.request_quit();
             }
         }
         0

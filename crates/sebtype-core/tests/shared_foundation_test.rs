@@ -148,7 +148,8 @@ fn mapped_file_ranges_clamping_and_alignment() {
 
     // Zero-length range within file succeeds as empty.
     // SAFETY: `path` is immutable for the duration of this test.
-    let zero = unsafe { MappedFile::open_range(&path, off, Some(0)) }.expect("zero-length range ok");
+    let zero =
+        unsafe { MappedFile::open_range(&path, off, Some(0)) }.expect("zero-length range ok");
     assert!(zero.is_empty());
 
     // Strict `open_region` rejects out-of-bounds length, while `open_region_clamped` clamps to EOF.
@@ -350,9 +351,15 @@ fn build_conv_section(
     s2t_phrases: &[(&str, &str)],
     t2s_phrases: &[(&str, &str)],
 ) -> Vec<u8> {
-    let mut s2t_c: Vec<(u32, u32)> = s2t_chars.iter().map(|&(a, b)| (a as u32, b as u32)).collect();
+    let mut s2t_c: Vec<(u32, u32)> = s2t_chars
+        .iter()
+        .map(|&(a, b)| (a as u32, b as u32))
+        .collect();
     s2t_c.sort_unstable();
-    let mut t2s_c: Vec<(u32, u32)> = t2s_chars.iter().map(|&(a, b)| (a as u32, b as u32)).collect();
+    let mut t2s_c: Vec<(u32, u32)> = t2s_chars
+        .iter()
+        .map(|&(a, b)| (a as u32, b as u32))
+        .collect();
     t2s_c.sort_unstable();
 
     let mut s2t_p: Vec<(&str, &str)> = s2t_phrases.to_vec();

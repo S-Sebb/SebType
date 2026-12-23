@@ -35,11 +35,7 @@ impl WaylandIm {
         _: *const c_char,
     ) {
     }
-    unsafe extern "C" fn noop_stacking2(
-        _: *mut c_void,
-        _: *mut org_kde_plasma_window_management,
-    ) {
-    }
+    unsafe extern "C" fn noop_stacking2(_: *mut c_void, _: *mut org_kde_plasma_window_management) {}
 
     pub(super) unsafe extern "C" fn on_primary_global(
         data: *mut c_void,
@@ -122,12 +118,9 @@ impl WaylandIm {
                     ) as *mut zwp_input_panel_v1;
                 }
                 b"wp_viewporter" => {
-                    st.viewporter = wl::wl_registry_bind(
-                        reg,
-                        name,
-                        &raw const wl::WP_VIEWPORTER_INTERFACE,
-                        1,
-                    ) as *mut wp_viewporter;
+                    st.viewporter =
+                        wl::wl_registry_bind(reg, name, &raw const wl::WP_VIEWPORTER_INTERFACE, 1)
+                            as *mut wp_viewporter;
                 }
                 b"wp_fractional_scale_manager_v1" => {
                     st.fractional_scale_mgr = wl::wl_registry_bind(
@@ -135,7 +128,8 @@ impl WaylandIm {
                         name,
                         &raw const wl::WP_FRACTIONAL_SCALE_MANAGER_V1_INTERFACE,
                         1,
-                    ) as *mut wp_fractional_scale_manager_v1;
+                    )
+                        as *mut wp_fractional_scale_manager_v1;
                 }
                 b"wl_output" => {
                     let proxy = wl::wl_registry_bind(
@@ -544,8 +538,10 @@ impl WaylandIm {
             }
             st.xkb_keymap = km;
             st.xkb_state = st_xkb;
-            st.shift_idx =
-                xkb::xkb_keymap_mod_get_index(km, xkb::XKB_MOD_NAME_SHIFT.as_ptr() as *const c_char);
+            st.shift_idx = xkb::xkb_keymap_mod_get_index(
+                km,
+                xkb::XKB_MOD_NAME_SHIFT.as_ptr() as *const c_char,
+            );
             st.lock_idx =
                 xkb::xkb_keymap_mod_get_index(km, xkb::XKB_MOD_NAME_CAPS.as_ptr() as *const c_char);
             st.ctrl_idx =

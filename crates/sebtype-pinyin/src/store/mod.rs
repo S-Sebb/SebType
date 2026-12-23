@@ -265,7 +265,10 @@ impl UserStore {
             Ok(Some(tsv_data)) => {
                 for e in Self::parse_learned_tsv_bytes(tsv_data) {
                     let key = (e.code.clone(), e.text.clone());
-                    let replace = self.own.get(&key).is_none_or(|cur| e.last_time >= cur.last_time);
+                    let replace = self
+                        .own
+                        .get(&key)
+                        .is_none_or(|cur| e.last_time >= cur.last_time);
                     if replace {
                         self.own.insert(key, e);
                     }
@@ -604,7 +607,12 @@ impl UserStore {
             }
         }
         let list: Vec<LearnedEntry> = self.own.values().cloned().collect();
-        if atomic_write_str(&dir.join("zh_learned.tsv"), &Self::format_learned_tsv(&list)).is_ok() {
+        if atomic_write_str(
+            &dir.join("zh_learned.tsv"),
+            &Self::format_learned_tsv(&list),
+        )
+        .is_ok()
+        {
             let _ = fs::remove_file(dir.join("zh_learned.wal"));
             self.wal_writes = 0;
         }

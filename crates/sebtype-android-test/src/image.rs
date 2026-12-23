@@ -208,7 +208,7 @@ pub fn decode_png(bytes: &[u8]) -> Result<RgbaImage> {
         png::ColorType::Rgba => raw.to_vec(),
         png::ColorType::Rgb => {
             let mut out = Vec::with_capacity(px_count * 4);
-            for chunk in raw.chunks_exact(3) {
+            for chunk in raw.as_chunks::<3>().0 {
                 out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
             }
             out
@@ -222,7 +222,7 @@ pub fn decode_png(bytes: &[u8]) -> Result<RgbaImage> {
         }
         png::ColorType::GrayscaleAlpha => {
             let mut out = Vec::with_capacity(px_count * 4);
-            for chunk in raw.chunks_exact(2) {
+            for chunk in raw.as_chunks::<2>().0 {
                 out.extend_from_slice(&[chunk[0], chunk[0], chunk[0], chunk[1]]);
             }
             out
@@ -337,7 +337,13 @@ pub fn crop_from_top_and_scale(
     } else {
         img.clone()
     };
-    let (nw, nh) = scaled_dimensions(cropped.width, cropped.height, max_dim, extra_scale, round_dims);
+    let (nw, nh) = scaled_dimensions(
+        cropped.width,
+        cropped.height,
+        max_dim,
+        extra_scale,
+        round_dims,
+    );
     cropped.resize_lanczos(nw, nh)
 }
 
@@ -371,7 +377,9 @@ pub fn raw_screencap_colour_share(
         .and_then(|px| px.checked_mul(4))
         .ok_or_else(|| Error::fail(format!("screencap dimensions overflow: {w}x{h}")))?;
     if w == 0 || h == 0 {
-        return Err(Error::fail(format!("invalid raw screencap dimensions: {w}x{h}")));
+        return Err(Error::fail(format!(
+            "invalid raw screencap dimensions: {w}x{h}"
+        )));
     }
     let header_len = match raw.len().checked_sub(pixel_bytes) {
         Some(12) => 12,

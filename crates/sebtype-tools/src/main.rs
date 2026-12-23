@@ -57,14 +57,8 @@ fn run() -> i32 {
         #[cfg(all(target_os = "linux", feature = "linux-tools"))]
         "test-update" => sebtype_tools::test_update::run(rest),
         #[cfg(not(all(target_os = "linux", feature = "linux-tools")))]
-        "candidate-window"
-        | "perf-sebtype"
-        | "setup-wizard"
-        | "test-forget"
-        | "test-game-keys"
-        | "test-learned-sync"
-        | "test-not-ready"
-        | "test-update" => {
+        "candidate-window" | "perf-sebtype" | "setup-wizard" | "test-forget" | "test-game-keys"
+        | "test-learned-sync" | "test-not-ready" | "test-update" => {
             eprintln!("{cmd}: requires Linux build with `linux-tools` feature enabled");
             2
         }

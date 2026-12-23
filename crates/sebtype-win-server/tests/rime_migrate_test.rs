@@ -368,7 +368,10 @@ fn malformed_sst_fails_closed_without_stamp() {
             )],
             1,
         );
-        write_bytes(&rime.join("rime_ice.userdb").join("000005.ldb"), &compressed);
+        write_bytes(
+            &rime.join("rime_ice.userdb").join("000005.ldb"),
+            &compressed,
+        );
         let r = migrate_from_rime(&rime, &dest, None, 1_765_001_000);
         assert!(r.ran && !r.ok);
         assert!(!dest.join("zh_migrated.stamp").exists());
@@ -395,7 +398,8 @@ fn page_size_migration() {
         assert!(r.ran && r.ok);
         assert_eq!(r.migrated_page_size, 8);
         let text = fs::read_to_string(&conf).unwrap();
-        assert!(text.contains("[Candidates]\nVertical=1\nFontSize=14\nPageSize=8\n[Learning]\nOn=true\n"));
+        assert!(text
+            .contains("[Candidates]\nVertical=1\nFontSize=14\nPageSize=8\n[Learning]\nOn=true\n"));
     }
     // 2. Does NOT overwrite an explicit PageSize already present
     {
@@ -411,7 +415,10 @@ fn page_size_migration() {
         let r = migrate_from_rime(&rime, &dest, Some(&conf), 1_765_001_000);
         assert!(r.ran && r.ok);
         assert_eq!(r.migrated_page_size, 0);
-        assert_eq!(fs::read_to_string(&conf).unwrap(), "[Candidates]\nPageSize=5\n");
+        assert_eq!(
+            fs::read_to_string(&conf).unwrap(),
+            "[Candidates]\nPageSize=5\n"
+        );
     }
     // 3. Creates [Candidates] section when sebtype.conf does not exist yet
     {
@@ -426,7 +433,10 @@ fn page_size_migration() {
         let r = migrate_from_rime(&rime, &dest, Some(&conf), 1_765_001_000);
         assert!(r.ran && r.ok);
         assert_eq!(r.migrated_page_size, 7);
-        assert_eq!(fs::read_to_string(&conf).unwrap(), "[Candidates]\nPageSize=7\n");
+        assert_eq!(
+            fs::read_to_string(&conf).unwrap(),
+            "[Candidates]\nPageSize=7\n"
+        );
     }
 }
 
@@ -457,7 +467,10 @@ fn rust_migrated_marker_skips_snappy_leveldb() {
         )],
         1,
     );
-    write_bytes(&rime.join("rime_ice.userdb").join("000005.ldb"), &snappy_sst);
+    write_bytes(
+        &rime.join("rime_ice.userdb").join("000005.ldb"),
+        &snappy_sst,
+    );
     write_bytes(&dest.join(".rime-migrated"), b"1\n");
 
     let r = migrate_from_rime(&rime, &dest, None, 1_765_001_000);
@@ -471,7 +484,10 @@ fn failed_leveldb_defers_writes_until_clean_retry_and_preserves_raw_peer_sync_by
     let rime = tmp.path.join("Rime");
     let dest = tmp.path.join("chinese");
 
-    write_bytes(&rime.join("installation.yaml"), b"installation_id: \"pc-1\"\n");
+    write_bytes(
+        &rime.join("installation.yaml"),
+        b"installation_id: \"pc-1\"\n",
+    );
     // Older snapshot still has live "ni hao / 你好" at tick 20.
     write_bytes(
         &rime.join("rime_ice.userdb.txt"),
@@ -480,7 +496,10 @@ fn failed_leveldb_defers_writes_until_clean_retry_and_preserves_raw_peer_sync_by
     // Peer sync snapshot containing a raw non-UTF-8 byte (0xFF) in a comment line.
     let raw_peer: Vec<u8> = b"# Rime user dictionary\n# raw-\xff-marker\nshou ji \t\xe6\x89\x8b\xe6\x9c\xba\tc=4 d=1 t=50\n".to_vec();
     write_bytes(
-        &rime.join("sync").join("phone-raw").join("rime_ice.userdb.txt"),
+        &rime
+            .join("sync")
+            .join("phone-raw")
+            .join("rime_ice.userdb.txt"),
         &raw_peer,
     );
     // Corrupt LevelDB file causes first attempt to fail closed.
@@ -494,7 +513,11 @@ fn failed_leveldb_defers_writes_until_clean_retry_and_preserves_raw_peer_sync_by
     assert!(!dest.join("zh_migrated.stamp").exists());
     // Must NOT persist stale snapshot entries or peer sync files when source collection failed.
     assert!(!dest.join("zh_learned.tsv").exists());
-    assert!(!dest.join("sync").join("phone-raw").join("rime_ice.userdb.txt").exists());
+    assert!(!dest
+        .join("sync")
+        .join("phone-raw")
+        .join("rime_ice.userdb.txt")
+        .exists());
 
     // Now fix the LevelDB file with a newer deletion tombstone for "ni hao / 你好" (t=50)
     // and a new live word "wo men / 我们" (t=60).
@@ -526,6 +549,11 @@ fn failed_leveldb_defers_writes_until_clean_retry_and_preserves_raw_peer_sync_by
     assert!(learned.contains("wo men\t我们\t3\t1577836860\t0\n"));
 
     // Peer sync file is preserved byte-for-byte unchanged (including raw 0xFF byte).
-    let copied_peer = fs::read(dest.join("sync").join("phone-raw").join("rime_ice.userdb.txt")).unwrap();
+    let copied_peer = fs::read(
+        dest.join("sync")
+            .join("phone-raw")
+            .join("rime_ice.userdb.txt"),
+    )
+    .unwrap();
     assert_eq!(copied_peer, raw_peer);
 }

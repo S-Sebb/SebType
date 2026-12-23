@@ -126,14 +126,18 @@ pub fn unescape_xml(input: &str) -> Result<String> {
             "quot" => out.push('"'),
             "apos" => out.push('\''),
             _ if entity.starts_with('#') => {
-                let code = if let Some(hex) = entity.strip_prefix("#x").or_else(|| entity.strip_prefix("#X")) {
+                let code = if let Some(hex) = entity
+                    .strip_prefix("#x")
+                    .or_else(|| entity.strip_prefix("#X"))
+                {
                     u32::from_str_radix(hex, 16)
                 } else {
                     entity[1..].parse::<u32>()
                 }
                 .map_err(|_| Error::fault(format!("invalid numeric XML entity &{entity};")))?;
-                let ch = char::from_u32(code)
-                    .ok_or_else(|| Error::fault(format!("invalid Unicode code point {code} in XML entity")))?;
+                let ch = char::from_u32(code).ok_or_else(|| {
+                    Error::fault(format!("invalid Unicode code point {code} in XML entity"))
+                })?;
                 out.push(ch);
             }
             _ => {
@@ -216,7 +220,9 @@ pub fn parse_uiautomator_xml(raw: &str) -> Result<Vec<UiNode>> {
                 i += 1;
             }
             if i >= len || bytes[i] != b'>' {
-                return Err(Error::fault(format!("malformed closing tag </{close_name}")));
+                return Err(Error::fault(format!(
+                    "malformed closing tag </{close_name}"
+                )));
             }
             i += 1;
             match stack.pop() {
@@ -242,11 +248,7 @@ pub fn parse_uiautomator_xml(raw: &str) -> Result<Vec<UiNode>> {
         // Opening or self-closing tag: <name attr="val" ...> or <name .../>
         i += 1;
         let name_start = i;
-        while i < len
-            && !bytes[i].is_ascii_whitespace()
-            && bytes[i] != b'>'
-            && bytes[i] != b'/'
-        {
+        while i < len && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' && bytes[i] != b'/' {
             i += 1;
         }
         let tag_name = &s[name_start..i];
@@ -292,7 +294,9 @@ pub fn parse_uiautomator_xml(raw: &str) -> Result<Vec<UiNode>> {
             }
             if bytes[i] == b'/' {
                 if i + 1 >= len || bytes[i + 1] != b'>' {
-                    return Err(Error::fault(format!("malformed self-closing tag <{tag_name}")));
+                    return Err(Error::fault(format!(
+                        "malformed self-closing tag <{tag_name}"
+                    )));
                 }
                 self_closing = true;
                 i += 2;
@@ -311,7 +315,9 @@ pub fn parse_uiautomator_xml(raw: &str) -> Result<Vec<UiNode>> {
             }
             let attr_name = &s[attr_start..i];
             if attr_name.is_empty() {
-                return Err(Error::fault(format!("empty attribute name in <{tag_name}>")));
+                return Err(Error::fault(format!(
+                    "empty attribute name in <{tag_name}>"
+                )));
             }
             while i < len && bytes[i].is_ascii_whitespace() {
                 i += 1;

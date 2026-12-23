@@ -379,12 +379,14 @@ fn latest_pick(record: &[u8]) -> i64 {
     let whole = &lines[..lines.rfind('\n').map_or(0, |i| i + 1)];
     whole
         .lines()
-        .filter_map(|l| match l.trim_end_matches('\r').split('\t').collect::<Vec<_>>()[..] {
-            [reading, written, time] if !reading.is_empty() && !written.is_empty() => {
-                time.parse::<i64>().ok()
-            }
-            _ => None,
-        })
+        .filter_map(
+            |l| match l.trim_end_matches('\r').split('\t').collect::<Vec<_>>()[..] {
+                [reading, written, time] if !reading.is_empty() && !written.is_empty() => {
+                    time.parse::<i64>().ok()
+                }
+                _ => None,
+            },
+        )
         .max()
         .unwrap_or(0)
 }
@@ -544,7 +546,11 @@ pub fn parse_store_words(text: &str) -> Vec<Word> {
     let mut out = Vec::new();
     for line in text.lines() {
         let line = line.trim_end_matches('\r');
-        if line.is_empty() || line.starts_with('#') || line.starts_with('!') || line.starts_with("//") {
+        if line.is_empty()
+            || line.starts_with('#')
+            || line.starts_with('!')
+            || line.starts_with("//")
+        {
             continue;
         }
         let cols: Vec<&str> = line.split('\t').collect();
@@ -661,9 +667,7 @@ pub fn parse_ja_learned_tsv(text: &str) -> Vec<JaLearnedEntry> {
         let (Ok(commits), Ok(last_time)) = (cols[2].parse::<i32>(), cols[3].parse::<i64>()) else {
             continue;
         };
-        let deleted = cols
-            .get(4)
-            .is_some_and(|v| *v == "1" || *v == "true");
+        let deleted = cols.get(4).is_some_and(|v| *v == "1" || *v == "true");
         out.push(JaLearnedEntry {
             reading: cols[0].to_string(),
             surface: cols[1].to_string(),
@@ -936,7 +940,10 @@ fn validate_and_max_snapshot_time(snap: &Path, raw: &str) -> io::Result<i64> {
             let (Ok(_), Ok(last_time)) = (cols[2].parse::<i32>(), cols[3].parse::<i64>()) else {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("malformed ja_learned snapshot timestamp: {}", snap.display()),
+                    format!(
+                        "malformed ja_learned snapshot timestamp: {}",
+                        snap.display()
+                    ),
                 ));
             };
             max_t = max_t.max(last_time);
@@ -974,7 +981,10 @@ fn validate_and_max_snapshot_time(snap: &Path, raw: &str) -> io::Result<i64> {
         let Ok(last_time) = cols[2].parse::<i64>() else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("malformed mozc_learned snapshot timestamp: {}", snap.display()),
+                format!(
+                    "malformed mozc_learned snapshot timestamp: {}",
+                    snap.display()
+                ),
             ));
         };
         max_t = max_t.max(last_time);
@@ -1345,7 +1355,7 @@ mod tests {
         let (noun, name) = (word("もふ", "モフ", 0, None), word("もふ", "モフ", 1, None));
         save_words(&d, &[noun.clone(), name.clone()]).unwrap();
         remove(&name, 0);
-        assert_eq!(words(&d).unwrap(), [noun.clone()]);
+        assert_eq!(words(&d).unwrap(), std::slice::from_ref(&noun));
         // Of two identical entries with their own comments, Edit and Delete change the one chosen (its
         // occurrence), and Edit keeps that one's comment.
         let with = |comment: &str| Word {
@@ -1423,10 +1433,8 @@ mod tests {
 
     #[test]
     fn native_ja_store_words_learned_export_and_forget_watermarks() {
-        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
-            "target/test-tmp/ja-store-{}",
-            std::process::id()
-        ));
+        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("target/test-tmp/ja-store-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(d.join(OTHERS_LEARNED)).unwrap();
 
@@ -1566,7 +1574,10 @@ mod tests {
             || panic!("reload must not run on error"),
         );
         assert!(err.is_err());
-        assert!(!called, "run_forget must not run when snapshot validation fails");
+        assert!(
+            !called,
+            "run_forget must not run when snapshot validation fails"
+        );
         assert!(ja_dir.join(JA_LEARNED_TSV).is_file());
         assert!(bad_snap.is_file());
 
@@ -1584,7 +1595,11 @@ mod tests {
         )
         .unwrap();
         let bridge_own_txt = bridge_mozc.join(LEARNED);
-        fs::write(&bridge_own_txt, format!("{LEARNED_HEADER}きしゃ\t汽車\t1700000010\n")).unwrap();
+        fs::write(
+            &bridge_own_txt,
+            format!("{LEARNED_HEADER}きしゃ\t汽車\t1700000010\n"),
+        )
+        .unwrap();
 
         let mut reloaded = 0usize;
         let count = forget_with(
@@ -1610,7 +1625,8 @@ mod tests {
         assert!(!bad_snap.exists());
         assert!(!store_snap.exists());
         assert!(!bridge_own_txt.exists());
-        let wm = parse_ja_forgotten(&fs::read_to_string(ja_dir.join(JA_LEARNED_FORGOTTEN)).unwrap());
+        let wm =
+            parse_ja_forgotten(&fs::read_to_string(ja_dir.join(JA_LEARNED_FORGOTTEN)).unwrap());
         assert!(wm.here > 1_700_000_000);
         assert_eq!(wm.devices.get("phone"), Some(&1_700_000_800));
         assert_eq!(wm.devices.get("tablet"), Some(&1_700_000_700));
@@ -1643,7 +1659,10 @@ mod tests {
             !destructive_called,
             "run_forget must not run when persisting watermarks fails"
         );
-        assert!(bad_snap.is_file(), "snapshot must remain when watermark write fails");
+        assert!(
+            bad_snap.is_file(),
+            "snapshot must remain when watermark write fails"
+        );
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1684,8 +1703,11 @@ mod tests {
         assert!(read_snapshot_watermarks(std::slice::from_ref(&txt_snap)).is_err());
         fs::write(&tsv_snap, "garbage tsv\n").unwrap();
         assert!(read_snapshot_watermarks(std::slice::from_ref(&tsv_snap)).is_err());
-        fs::write(&tsv_snap, format!("{JA_LEARNED_HEADER}きしゃ\t汽車\tnotanint\t1700000100\n"))
-            .unwrap();
+        fs::write(
+            &tsv_snap,
+            format!("{JA_LEARNED_HEADER}きしゃ\t汽車\tnotanint\t1700000100\n"),
+        )
+        .unwrap();
         assert!(read_snapshot_watermarks(std::slice::from_ref(&tsv_snap)).is_err());
         fs::remove_file(&txt_snap).unwrap();
         fs::remove_file(&tsv_snap).unwrap();

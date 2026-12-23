@@ -248,9 +248,9 @@ impl JaLattice {
     }
 
     pub(super) fn exact_kata_cost_cap(&self) -> i32 {
-        let noun_conn = self
-            .valid_dict()
-            .map_or(0, |d| d.conn_cost(0, self.noun_pos) + d.conn_cost(self.noun_pos, 0));
+        let noun_conn = self.valid_dict().map_or(0, |d| {
+            d.conn_cost(0, self.noun_pos) + d.conn_cost(self.noun_pos, 0)
+        });
         noun_conn + EXACT_KATA_MAX_WORD_COST
     }
 

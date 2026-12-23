@@ -1,6 +1,4 @@
 //! `test-game-keys.sh`'s checks, inside its nested KWin (#665, #789).
-//!
-//! Port of `pc/linux/test-game-keys.py` to Rust.
 
 use std::env;
 use std::fs::{File, OpenOptions};
@@ -172,10 +170,7 @@ pub fn run(args: &[String]) -> i32 {
     let mut lines: Vec<String> = Vec::new();
     let read_for = |secs: f64, lines: &mut Vec<String>| {
         let end = Instant::now() + Duration::from_secs_f64(secs);
-        loop {
-            let Some(rem) = end.checked_duration_since(Instant::now()) else {
-                break;
-            };
+        while let Some(rem) = end.checked_duration_since(Instant::now()) {
             match rx.recv_timeout(rem.min(Duration::from_millis(50))) {
                 Ok(l) => lines.push(l),
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -243,9 +238,7 @@ pub fn run(args: &[String]) -> i32 {
     ok &= result(
         "game-keys-reach-sebtype",
         switched == "zh" && !got.iter().any(|l| l.starts_with("text")),
-        &format!(
-            "the game was in {was:?}, Win+Space there {switched:?}, then w a gave {got:?}"
-        ),
+        &format!("the game was in {was:?}, Win+Space there {switched:?}, then w a gave {got:?}"),
     );
 
     let _ = typed(&["super+space"]);
@@ -268,5 +261,9 @@ pub fn run(args: &[String]) -> i32 {
         &format!("the browser is in {:?} after the game", lang()),
     );
 
-    if ok { 0 } else { 1 }
+    if ok {
+        0
+    } else {
+        1
+    }
 }

@@ -124,7 +124,11 @@ pub struct EnglishEngine {
 impl EnglishEngine {
     pub fn new(paths: EnglishPaths, ready: Option<ReadyCallback>) -> Self {
         let mut main = EnDict::new();
-        if !main.open_file(&paths.dictionary, paths.dictionary_offset, paths.dictionary_length) {
+        if !main.open_file(
+            &paths.dictionary,
+            paths.dictionary_offset,
+            paths.dictionary_length,
+        ) {
             log_err(format_args!(
                 "sebtype: can't open the English dictionary {}",
                 paths.dictionary
@@ -369,8 +373,8 @@ impl Engine for EnglishEngine {
                 if c == b' ' as u32 { Some(now) } else { None },
             );
             // Two spaces after a word (or a space after a picked one): ". ", double-space period.
-            let rapid_double_space = last_space
-                .is_some_and(|prev| now.saturating_duration_since(prev) < DOUBLE_SPACE);
+            let rapid_double_space =
+                last_space.is_some_and(|prev| now.saturating_duration_since(prev) < DOUBLE_SPACE);
             if c == b' ' as u32
                 && self.double_space_period
                 && !self.composing_now()
@@ -541,7 +545,11 @@ impl Engine for EnglishEngine {
     }
 
     fn highlighted(&mut self) -> i32 {
-        if self.shown_correction { 0 } else { -1 }
+        if self.shown_correction {
+            0
+        } else {
+            -1
+        }
     }
 
     fn select_at(&mut self, index: i32) {
@@ -554,7 +562,12 @@ impl Engine for EnglishEngine {
         if self.shown_composing && !self.composing_now() {
             return;
         }
-        let cur_gen = self.shared.mutex.lock().unwrap_or_else(|e| e.into_inner()).gen;
+        let cur_gen = self
+            .shared
+            .mutex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .gen;
         if self.t9_composing() && self.shown_gen != cur_gen {
             return;
         }

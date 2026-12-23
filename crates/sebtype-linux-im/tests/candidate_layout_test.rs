@@ -76,8 +76,14 @@ fn config_parsing_defaults_and_clamping() {
     assert!(!custom.picnic);
     assert!(!custom.pinyin_row);
 
-    assert_eq!(CandidateConfig::parse("[Candidates]\nFontSize=2\n").font_size, 8);
-    assert_eq!(CandidateConfig::parse("[Candidates]\nFontSize=200\n").font_size, 72);
+    assert_eq!(
+        CandidateConfig::parse("[Candidates]\nFontSize=2\n").font_size,
+        8
+    );
+    assert_eq!(
+        CandidateConfig::parse("[Candidates]\nFontSize=200\n").font_size,
+        72
+    );
 }
 
 #[test]
@@ -363,8 +369,16 @@ fn expanded_multi_row_layout_geometry_hit_test_and_picnic_pig() {
         oversized.keep_width = col.width;
         oversized.cells = vec![
             cell("", "是", ""),
-            cell("", "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十", ""),
-            cell("", "时", "这是一个非常非常非常非常非常非常非常非常长的注释说明"),
+            cell(
+                "",
+                "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十",
+                "",
+            ),
+            cell(
+                "",
+                "时",
+                "这是一个非常非常非常非常非常非常非常非常长的注释说明",
+            ),
         ];
         oversized.run(fixed_measure);
         assert_float_eq(oversized.width, col.width);
@@ -535,7 +549,7 @@ fn x11_dpi_parsing_and_monitor_clamping() {
                 y: 100,
                 w: 2,
                 h: 20,
-                valid: true
+                valid: true,
             },
             &mixed_mons,
             3200,
@@ -550,7 +564,7 @@ fn x11_dpi_parsing_and_monitor_clamping() {
                 y: 100,
                 w: 2,
                 h: 20,
-                valid: true
+                valid: true,
             },
             &mixed_mons,
             3200,
@@ -672,7 +686,11 @@ fn headless_cairo_render_and_optional_preview_export() {
     let picnic_h1 = renderer.render_candidates(&zh_state, 1.0);
     assert!(!picnic_h1.is_empty());
     assert!(!renderer.last_layout().pig_box.is_empty());
-    assert!(near_rgb(sample_pixel(&picnic_h1, picnic_h1.phys_width() / 2, 1), 0x5b331c, 10));
+    assert!(near_rgb(
+        sample_pixel(&picnic_h1, picnic_h1.phys_width() / 2, 1),
+        0x5b331c,
+        10
+    ));
 
     let picnic_h2 = renderer.render_candidates(&zh_state, 2.0);
     assert!(!picnic_h2.is_empty());
@@ -688,7 +706,11 @@ fn headless_cairo_render_and_optional_preview_export() {
     let picnic_v1 = renderer.render_candidates(&zh_vert_state, 1.0);
     assert!(!picnic_v1.is_empty());
     assert!(picnic_v1.logical_height() > picnic_h1.logical_height());
-    assert!(near_rgb(sample_pixel(&picnic_v1, picnic_v1.phys_width() / 2, 1), 0x5b331c, 10));
+    assert!(near_rgb(
+        sample_pixel(&picnic_v1, picnic_v1.phys_width() / 2, 1),
+        0x5b331c,
+        10
+    ));
 
     // 3. System Light & Dark 1x
     cfg.picnic = false;
@@ -702,7 +724,11 @@ fn headless_cairo_render_and_optional_preview_export() {
     renderer.set_kde_colors(breeze_dark_colors());
     let sys_dark = renderer.render_candidates(&zh_state, 1.0);
     assert!(!sys_dark.is_empty());
-    assert!(near_rgb(sample_pixel(&sys_dark, sys_dark.phys_width() / 2, 4), 0x2a2e32, 15));
+    assert!(near_rgb(
+        sample_pixel(&sys_dark, sys_dark.phys_width() / 2, 4),
+        0x2a2e32,
+        15
+    ));
 
     // 4. Picnic language pills (EN / 中 / あ / ア / zh-wait) — verify exact keycap::base border colors!
     cfg.picnic = true;
@@ -728,14 +754,19 @@ fn headless_cairo_render_and_optional_preview_export() {
         assert!(!pb.is_empty());
         assert!(renderer.last_layout().pig_box.is_empty());
         assert!(
-            near_rgb(sample_pixel(&pb, pb.phys_width() / 2, 1), keycap::base(icon), 10),
+            near_rgb(
+                sample_pixel(&pb, pb.phys_width() / 2, 1),
+                keycap::base(icon),
+                10
+            ),
             "pill border color mismatch for icon {icon}"
         );
         pill_bufs.push(pb);
     }
 
     // Verify PNG writing works to a temp path.
-    let smoke_png = env::temp_dir().join(format!("sebtype-render-smoke-{}.png", std::process::id()));
+    let smoke_png =
+        env::temp_dir().join(format!("sebtype-render-smoke-{}.png", std::process::id()));
     assert!(picnic_h1.save_png(&smoke_png.to_string_lossy()));
     assert!(fs::metadata(&smoke_png).unwrap().len() > 500);
     let _ = fs::remove_file(&smoke_png);
@@ -755,38 +786,43 @@ fn headless_cairo_render_and_optional_preview_export() {
             let gap = 16;
             let mut total_w = pad;
             let mut max_h = 0;
-            for i in 0..4 {
-                total_w += pill_bufs[i].phys_width() + if i < 3 { gap } else { pad };
-                max_h = max_h.max(pill_bufs[i].phys_height());
+            for (i, pill) in pill_bufs.iter().enumerate() {
+                total_w += pill.phys_width() + if i < 3 { gap } else { pad };
+                max_h = max_h.max(pill.phys_height());
             }
             let total_h = max_h + 2 * pad;
             // SAFETY: Allocates an ARGB32 Cairo surface of validated positive dimensions, composites
             // pill buffers into it, writes the PNG, and destroys every Cairo object before returning.
             unsafe {
-                let comp = cp::cairo_image_surface_create(cp::CAIRO_FORMAT_ARGB32, total_w, total_h);
+                let comp =
+                    cp::cairo_image_surface_create(cp::CAIRO_FORMAT_ARGB32, total_w, total_h);
                 let cr = cp::cairo_create(comp);
                 cp::cairo_set_operator(cr, cp::CAIRO_OPERATOR_CLEAR);
                 cp::cairo_paint(cr);
                 cp::cairo_set_operator(cr, cp::CAIRO_OPERATOR_OVER);
                 let mut x = pad;
-                for i in 0..4 {
-                    let mut copy = pill_bufs[i].argb32().to_vec();
+                for pill in &pill_bufs {
+                    let mut copy = pill.argb32().to_vec();
                     let src = cp::cairo_image_surface_create_for_data(
                         copy.as_mut_ptr(),
                         cp::CAIRO_FORMAT_ARGB32,
-                        pill_bufs[i].phys_width(),
-                        pill_bufs[i].phys_height(),
-                        pill_bufs[i].stride(),
+                        pill.phys_width(),
+                        pill.phys_height(),
+                        pill.stride(),
                     );
-                    let y = pad + (max_h - pill_bufs[i].phys_height()) / 2;
+                    let y = pad + (max_h - pill.phys_height()) / 2;
                     cp::cairo_set_source_surface(cr, src, x as f64, y as f64);
                     cp::cairo_paint(cr);
                     cp::cairo_surface_destroy(src);
-                    x += pill_bufs[i].phys_width() + gap;
+                    x += pill.phys_width() + gap;
                 }
                 cp::cairo_destroy(cr);
-                let c_out = CString::new(out_dir.join("pills-1x.png").to_string_lossy().as_ref()).unwrap();
-                assert_eq!(cp::cairo_surface_write_to_png(comp, c_out.as_ptr()), cp::CAIRO_STATUS_SUCCESS);
+                let c_out =
+                    CString::new(out_dir.join("pills-1x.png").to_string_lossy().as_ref()).unwrap();
+                assert_eq!(
+                    cp::cairo_surface_write_to_png(comp, c_out.as_ptr()),
+                    cp::CAIRO_STATUS_SUCCESS
+                );
                 cp::cairo_surface_destroy(comp);
             }
         }
@@ -851,7 +887,8 @@ fn headless_cairo_render_and_optional_preview_export() {
             renderer.set_config(cfg);
             let pic_col = renderer.render_candidates(&make_collapsed("shi", &shi_cands), 2.0);
             let pic_w = renderer.last_layout().width;
-            let pic_exp = renderer.render_candidates(&make_expanded("shi", &shi_cands, pic_w, 7), 2.0);
+            let pic_exp =
+                renderer.render_candidates(&make_expanded("shi", &shi_cands, pic_w, 7), 2.0);
             assert_float_eq(renderer.last_layout().width, pic_w);
             assert!(pic_col.save_png(&out_dir.join("picnic-collapsed.png").to_string_lossy()));
             assert!(pic_exp.save_png(&out_dir.join("picnic-expanded.png").to_string_lossy()));
@@ -861,15 +898,19 @@ fn headless_cairo_render_and_optional_preview_export() {
             renderer.set_kde_colors(breeze_light_colors());
             let sys_col = renderer.render_candidates(&make_collapsed("shi", &shi_cands), 2.0);
             let sys_w = renderer.last_layout().width;
-            let sys_exp = renderer.render_candidates(&make_expanded("shi", &shi_cands, sys_w, 7), 2.0);
+            let sys_exp =
+                renderer.render_candidates(&make_expanded("shi", &shi_cands, sys_w, 7), 2.0);
             assert_float_eq(renderer.last_layout().width, sys_w);
             assert!(sys_col.save_png(&out_dir.join("system-collapsed.png").to_string_lossy()));
             assert!(sys_exp.save_png(&out_dir.join("system-expanded.png").to_string_lossy()));
 
             renderer.set_kde_colors(breeze_dark_colors());
-            let sys_dark_exp = renderer.render_candidates(&make_expanded("shi", &shi_cands, sys_w, 7), 2.0);
+            let sys_dark_exp =
+                renderer.render_candidates(&make_expanded("shi", &shi_cands, sys_w, 7), 2.0);
             assert_float_eq(renderer.last_layout().width, sys_w);
-            assert!(sys_dark_exp.save_png(&out_dir.join("system-dark-expanded.png").to_string_lossy()));
+            assert!(
+                sys_dark_exp.save_png(&out_dir.join("system-dark-expanded.png").to_string_lossy())
+            );
 
             cfg.picnic = true;
             renderer.set_config(cfg);
@@ -881,7 +922,8 @@ fn headless_cairo_render_and_optional_preview_export() {
             short_last.page.has_next = false;
             let pic_short_last = renderer.render_candidates(&short_last, 2.0);
             assert_float_eq(renderer.last_layout().width, pic_w);
-            assert!(pic_short_last.save_png(&out_dir.join("picnic-short-last-page.png").to_string_lossy()));
+            assert!(pic_short_last
+                .save_png(&out_dir.join("picnic-short-last-page.png").to_string_lossy()));
         }
     }
 }

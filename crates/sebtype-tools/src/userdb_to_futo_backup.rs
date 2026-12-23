@@ -1,6 +1,4 @@
 //! Puts a PC Rime userdb into a FUTO Keyboard settings backup, so its learned words carry over.
-//!
-//! Port of `tools/userdb-to-futo-backup.py` to Rust.
 
 use std::fs::{self, DirBuilder};
 use std::io::{self, Read, Write};
@@ -167,7 +165,11 @@ pub fn read_zip(bytes: &[u8]) -> Result<Vec<ZipEntry>, String> {
                     .map_err(|e| format!("deflate decode failed for '{name}': {e}"))?;
                 out
             }
-            m => return Err(format!("unsupported ZIP compression method {m} for '{name}'")),
+            m => {
+                return Err(format!(
+                    "unsupported ZIP compression method {m} for '{name}'"
+                ))
+            }
         };
         let actual_crc = crc32fast::hash(&data);
         if actual_crc != expected_crc {
@@ -361,7 +363,8 @@ mod leveldb {
     impl Lib {
         fn load() -> Result<Self, String> {
             let libname = CString::new("libleveldb.so.1").unwrap();
-            let handle = unsafe { libc::dlopen(libname.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+            let handle =
+                unsafe { libc::dlopen(libname.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
             if handle.is_null() {
                 let err = unsafe {
                     let p = libc::dlerror();

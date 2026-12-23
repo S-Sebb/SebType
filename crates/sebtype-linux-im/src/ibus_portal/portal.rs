@@ -166,10 +166,10 @@ impl IbusPortal {
                 sd_bus_match_signal(
                     self.bus,
                     &mut owner_slot,
-                    b"org.freedesktop.DBus\0".as_ptr() as *const c_char,
-                    b"/org/freedesktop/DBus\0".as_ptr() as *const c_char,
-                    b"org.freedesktop.DBus\0".as_ptr() as *const c_char,
-                    b"NameOwnerChanged\0".as_ptr() as *const c_char,
+                    c"org.freedesktop.DBus".as_ptr(),
+                    c"/org/freedesktop/DBus".as_ptr(),
+                    c"org.freedesktop.DBus".as_ptr(),
+                    c"NameOwnerChanged".as_ptr(),
                     Some(Self::on_name_owner_changed),
                     userdata,
                 )
@@ -453,8 +453,7 @@ impl IbusPortal {
 
         let mut client_name: *const c_char = ptr::null();
         // SAFETY: `m` has method signature `"s"` per `PORTAL_VTABLE`.
-        let r =
-            unsafe { sd_bus_message_read(m, b"s\0".as_ptr() as *const c_char, &mut client_name) };
+        let r = unsafe { sd_bus_message_read(m, c"s".as_ptr(), &mut client_name) };
         if r < 0 {
             return r;
         }
@@ -508,14 +507,14 @@ impl IbusPortal {
                 sd_bus_error_set(
                     ret_error,
                     SD_BUS_ERROR_FAILED.as_ptr() as *const c_char,
-                    b"Failed to export IBus InputContext\0".as_ptr() as *const c_char,
+                    c"Failed to export IBus InputContext".as_ptr(),
                 )
             };
         }
         this_rc.state.borrow_mut().contexts.insert(id, ctx);
         let path_c = CString::new(path).unwrap_or_default();
         // SAFETY: Replying with object path `"o"` matching `PORTAL_VTABLE`.
-        unsafe { sd_bus_reply_method_return(m, b"o\0".as_ptr() as *const c_char, path_c.as_ptr()) }
+        unsafe { sd_bus_reply_method_return(m, c"o".as_ptr(), path_c.as_ptr()) }
     }
 
     #[cfg(has_system_libs)]
@@ -526,13 +525,16 @@ impl IbusPortal {
     ) -> c_int {
         // SAFETY: `userdata` is the live `IbusPortal` registered with `sd_bus_match_signal`.
         let this = unsafe { &*(userdata as *const Self) };
-        let (mut name, mut old_owner, mut new_owner): (*const c_char, *const c_char, *const c_char) =
-            (ptr::null(), ptr::null(), ptr::null());
+        let (mut name, mut old_owner, mut new_owner): (
+            *const c_char,
+            *const c_char,
+            *const c_char,
+        ) = (ptr::null(), ptr::null(), ptr::null());
         // SAFETY: `NameOwnerChanged` carries signature `"sss"`.
         if unsafe {
             sd_bus_message_read(
                 m,
-                b"sss\0".as_ptr() as *const c_char,
+                c"sss".as_ptr(),
                 &mut name,
                 &mut old_owner,
                 &mut new_owner,

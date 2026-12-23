@@ -1,4 +1,4 @@
-// Comprehensive unit tests for sebtype-japanese (ported from core/test/japanese_test.cpp + Rust hardening).
+// Comprehensive unit and hardening tests for `sebtype-japanese`.
 // Apache-2.0, SebType.
 
 mod common;
@@ -9,10 +9,10 @@ use std::sync::Arc;
 
 use sebtype_core::{modifier, Core, Engine, Field, Key, Lang, Settings};
 use sebtype_japanese::{
-    append_utf8, is_katakana_text, make_japanese, next_codepoint, utf8_char_count,
-    BunsetsuSegment, JaDict, JaLattice, JaStore, JapaneseEngine, JapaneseModel, JapanesePaths,
-    LearnUndoRecord, PrevContext, RomajiBuffer, RomajiTable, TransitionUndoRecord, POS_NOUN,
-    POS_PROPER_NOUN, POS_SUPPRESSION_WORD,
+    append_utf8, is_katakana_text, make_japanese, next_codepoint, utf8_char_count, BunsetsuSegment,
+    JaDict, JaLattice, JaStore, JapaneseEngine, JapaneseModel, JapanesePaths, LearnUndoRecord,
+    PrevContext, RomajiBuffer, RomajiTable, TransitionUndoRecord, POS_NOUN, POS_PROPER_NOUN,
+    POS_SUPPRESSION_WORD,
 };
 
 use common::{
@@ -119,7 +119,10 @@ fn ja_dict_opens_unaligned_offset_and_apk_4100_subrange_zero_copy() {
     let mut d4100 = JaDict::new();
     assert!(d4100.open_file(&apk_4100, 4100, dict_bytes.len() as i64));
     assert!(d4100.valid());
-    assert!(d4100.is_mmapped(), "offset 4100 must map zero-copy without heap copy");
+    assert!(
+        d4100.is_mmapped(),
+        "offset 4100 must map zero-copy without heap copy"
+    );
     assert_eq!(d4100.conn_cost(1, 2), 128);
     assert_eq!(d4100.conn_cost(3, 3), 2048);
 
@@ -411,7 +414,11 @@ fn ja_store_migrates_legacy_mozc_directory_idempotently() {
         ),
     )
     .unwrap();
-    fs::write(mozc_dir.join("mozc_learned.forgotten"), format!("{}\n", now - 200)).unwrap();
+    fs::write(
+        mozc_dir.join("mozc_learned.forgotten"),
+        format!("{}\n", now - 200),
+    )
+    .unwrap();
 
     let mut e1 = Vec::new();
     pb_bytes_field(&mut e1, 1, "せぶ".as_bytes());
@@ -561,7 +568,10 @@ fn ja_store_migration_preserves_remote_device_files_without_inflating_local_lear
     .unwrap();
     fs::write(
         mozc_dir.join("mozc_learned.txt"),
-        format!("# SebType mozc_learned 1\nにほんご\tローカル新\t{}\n", now - 50),
+        format!(
+            "# SebType mozc_learned 1\nにほんご\tローカル新\t{}\n",
+            now - 50
+        ),
     )
     .unwrap();
     fs::write(
@@ -597,7 +607,10 @@ fn ja_store_migration_preserves_remote_device_files_without_inflating_local_lear
         Some(Arc::new(move || now)),
     );
     assert_eq!(reloaded.lookup_exact("とうきょう").len(), 1);
-    assert_eq!(reloaded.lookup_exact("とうきょう")[0].surface, "リモート有効");
+    assert_eq!(
+        reloaded.lookup_exact("とうきょう")[0].surface,
+        "リモート有効"
+    );
     assert!(reloaded.lookup_exact("ふるい").is_empty());
     assert_eq!(reloaded.lookup_exact("にほんご").len(), 1);
     assert_eq!(reloaded.lookup_exact("にほんご")[0].surface, "ローカル新");
@@ -840,8 +853,14 @@ fn ja_store_hardening_truncated_wal_invalid_utf8_i64_max_and_forgotten_read_erro
     assert_eq!(store.lookup_exact("にほんご").len(), 1);
     assert_eq!(store.lookup_exact("とうきょう").len(), 1);
     assert_eq!(store.lookup_exact("きょうと").len(), 1);
-    assert!(store.lookup_exact("おおさか").is_empty(), "truncated WAL line without newline must be ignored");
-    assert!(store.lookup_exact("ぷらす").is_empty(), "leading '+' integer must be rejected");
+    assert!(
+        store.lookup_exact("おおさか").is_empty(),
+        "truncated WAL line without newline must be ignored"
+    );
+    assert!(
+        store.lookup_exact("ぷらす").is_empty(),
+        "leading '+' integer must be rejected"
+    );
 
     // 1b. Truncated WAL tail repair: reload -> learn (no save) -> reload must not glue the new
     //     record onto the damaged trailing line.
@@ -1153,8 +1172,10 @@ fn japanese_engine_pc_conversion_segments_resize_partial_commit_f6_to_f10_and_un
     assert_eq!(eng.take_commit(), "　");
     eng.key(&Key::press(K_SPACE, modifier::CTRL));
     assert_eq!(eng.take_commit(), " ");
-    let mut s = Settings::default();
-    s.half_width_space = Some(true);
+    let s = Settings {
+        half_width_space: Some(true),
+        ..Settings::default()
+    };
     eng.apply_settings(&s, true);
     eng.key(&Key::press(K_SPACE, 0));
     assert_eq!(eng.take_commit(), " ");
@@ -1347,8 +1368,18 @@ fn ja_lattice_touch_predict_preserves_symbols_when_many_candidates_exist() {
     let mut lat = JaLattice::new();
     lat.init(Some(Arc::new(dict)), true);
 
-    let preds = lat.predict("かっこ", "kakko", None, true, 30, false, PrevContext::default());
-    assert!(preds.iter().any(|p| p.text == "「」" && p.cursor_offset == -1));
+    let preds = lat.predict(
+        "かっこ",
+        "kakko",
+        None,
+        true,
+        30,
+        false,
+        PrevContext::default(),
+    );
+    assert!(preds
+        .iter()
+        .any(|p| p.text == "「」" && p.cursor_offset == -1));
 }
 
 #[test]
@@ -1498,8 +1529,10 @@ fn japanese_engine_clamps_page_size_to_one_through_ten() {
     assert!(eng.available());
     assert_eq!(eng.page_size(), 6);
 
-    let mut s = Settings::default();
-    s.page_size = 25;
+    let mut s = Settings {
+        page_size: 25,
+        ..Settings::default()
+    };
     eng.apply_settings(&s, false);
     assert_eq!(eng.page_size(), 10);
 
@@ -1578,7 +1611,11 @@ fn ja_lattice_katakana_mode_predict_prioritizes_exact_and_katakana_completions()
     let mut lat = JaLattice::new();
     lat.init(Some(Arc::clone(&dict)), true);
 
-    fs::write(tmp.path.join("ja_my_words.tsv"), "せぶ\tセブタイプ\t固有名詞\n").unwrap();
+    fs::write(
+        tmp.path.join("ja_my_words.tsv"),
+        "せぶ\tセブタイプ\t固有名詞\n",
+    )
+    .unwrap();
     let mut store = JaStore::new();
     store.init(
         tmp.path.to_string_lossy().into_owned(),
@@ -2075,7 +2112,11 @@ fn japanese_engine_pc_aux_displays_raw_romaji_across_states_and_touch_stays_empt
 #[test]
 fn japanese_engine_full_dict_katakana_mode_exact_ita_beats_same_reading_variant_and_apk_offset() {
     let ja_dict = repo_ja_dict();
-    assert!(ja_dict.exists(), "data/japanese/ja.dict missing at {}", ja_dict.display());
+    assert!(
+        ja_dict.exists(),
+        "data/japanese/ja.dict missing at {}",
+        ja_dict.display()
+    );
     let tmp = TempDir::new("kata_full_dict");
 
     // Verify real data/japanese/ja.dict opens zero-copy at 4-byte-aligned APK subfile offset 4100
@@ -2113,8 +2154,14 @@ fn japanese_engine_full_dict_katakana_mode_exact_ita_beats_same_reading_variant_
         assert_eq!(eng.preedit().text(), "イタ");
         let cands = eng.candidates(15);
         assert!(!cands.is_empty());
-        let ita_idx = cands.iter().position(|c| c.text == "イタ").expect("イタ missing");
-        let wi_idx = cands.iter().position(|c| c.text == "ヰタ").expect("ヰタ missing");
+        let ita_idx = cands
+            .iter()
+            .position(|c| c.text == "イタ")
+            .expect("イタ missing");
+        let wi_idx = cands
+            .iter()
+            .position(|c| c.text == "ヰタ")
+            .expect("ヰタ missing");
         assert!(ita_idx < wi_idx, "イタ must outrank ヰタ (touch={touch})");
         for c in &cands[..ita_idx] {
             assert!(is_katakana_text(&c.text));
@@ -2167,7 +2214,10 @@ fn japanese_engine_preceding_context_activates_pos_bigram_and_store_transitions(
     // 1. Direct JaLattice tests
     {
         assert_eq!(
-            lattice.convert("えきまえ", Some(&store), true, PrevContext::default()).segments[0].surface,
+            lattice
+                .convert("えきまえ", Some(&store), true, PrevContext::default())
+                .segments[0]
+                .surface,
             "役前"
         );
         let tokyo_ctx = PrevContext {
@@ -2176,20 +2226,37 @@ fn japanese_engine_preceding_context_activates_pos_bigram_and_store_transitions(
             surface: "東京",
         };
         assert_eq!(
-            lattice.convert("えきまえ", Some(&store), true, tokyo_ctx).segments[0].surface,
+            lattice
+                .convert("えきまえ", Some(&store), true, tokyo_ctx)
+                .segments[0]
+                .surface,
             "駅前"
         );
         assert_eq!(
-            lattice.convert_n_best("えきまえ", Some(&store), true, 4, false, tokyo_ctx)[0].segments[0].surface,
+            lattice.convert_n_best("えきまえ", Some(&store), true, 4, false, tokyo_ctx)[0].segments
+                [0]
+            .surface,
             "駅前"
         );
         assert_eq!(
-            lattice.predict("えきまえ", "ekimae", Some(&store), true, 8, false, tokyo_ctx)[0].text,
+            lattice.predict(
+                "えきまえ",
+                "ekimae",
+                Some(&store),
+                true,
+                8,
+                false,
+                tokyo_ctx
+            )[0]
+            .text,
             "駅前"
         );
 
         assert_eq!(
-            lattice.convert("いく", Some(&store), true, PrevContext::default()).segments[0].surface,
+            lattice
+                .convert("いく", Some(&store), true, PrevContext::default())
+                .segments[0]
+                .surface,
             "域"
         );
         let ha_ctx = PrevContext {
@@ -2214,11 +2281,23 @@ fn japanese_engine_preceding_context_activates_pos_bigram_and_store_transitions(
             surface: "独自",
         };
         assert_eq!(
-            lattice.convert("えきまえ", Some(&store), true, store_ctx).segments[0].surface,
+            lattice
+                .convert("えきまえ", Some(&store), true, store_ctx)
+                .segments[0]
+                .surface,
             "液前"
         );
         assert_eq!(
-            lattice.predict("えきまえ", "ekimae", Some(&store), true, 8, false, store_ctx)[0].text,
+            lattice.predict(
+                "えきまえ",
+                "ekimae",
+                Some(&store),
+                true,
+                8,
+                false,
+                store_ctx
+            )[0]
+            .text,
             "液前"
         );
     }
@@ -2255,7 +2334,16 @@ fn japanese_engine_preceding_context_activates_pos_bigram_and_store_transitions(
     eng.key(&Key::press(K_ESCAPE, 0));
 
     for reset_ctx in [
-        "東京。", "東京！", "東京？", "東京!", "東京?", "東京.", "東京,", "東京\n", "", "別の文",
+        "東京。",
+        "東京！",
+        "東京？",
+        "東京!",
+        "東京?",
+        "東京.",
+        "東京,",
+        "東京\n",
+        "",
+        "別の文",
     ] {
         eng.clear();
         type_ascii(eng.as_mut(), "toukyou");
@@ -2350,7 +2438,11 @@ fn japanese_engine_preceding_context_activates_pos_bigram_and_store_transitions(
         eng.clear();
 
         let mut touch_jp = jp.clone();
-        touch_jp.user_dir = tmp.path.join("eng_touch_ctx").to_string_lossy().into_owned();
+        touch_jp.user_dir = tmp
+            .path
+            .join("eng_touch_ctx")
+            .to_string_lossy()
+            .into_owned();
         touch_jp.touch = true;
         let mut t_eng = make_japanese(&touch_jp);
         assert!(t_eng.available());
@@ -2448,7 +2540,11 @@ fn japanese_engine_preceding_context_activates_pos_bigram_and_store_transitions(
         e3.clear();
 
         let mut touch_jp3 = jp3;
-        touch_jp3.user_dir = tmp.path.join("eng_touch_conv").to_string_lossy().into_owned();
+        touch_jp3.user_dir = tmp
+            .path
+            .join("eng_touch_conv")
+            .to_string_lossy()
+            .into_owned();
         touch_jp3.touch = true;
         let mut t3 = make_japanese(&touch_jp3);
         assert!(t3.available());
@@ -2487,10 +2583,26 @@ fn japanese_engine_preceding_context_activates_pos_bigram_and_store_transitions(
             entry_id: u32::MAX,
             surface: "",
         };
-        assert_eq!(lat3.convert("た", None, false, prev3).segments[0].surface, "田");
-        let capped = lat3.segment_candidates("た", "ta", 3, 0, None, false, 10, false, u32::MAX, "", true);
+        assert_eq!(
+            lat3.convert("た", None, false, prev3).segments[0].surface,
+            "田"
+        );
+        let capped =
+            lat3.segment_candidates("た", "ta", 3, 0, None, false, 10, false, u32::MAX, "", true);
         assert_eq!(capped[0].text, "田");
-        let uncapped = lat3.segment_candidates("た", "ta", 3, 0, None, false, 10, false, u32::MAX, "", false);
+        let uncapped = lat3.segment_candidates(
+            "た",
+            "ta",
+            3,
+            0,
+            None,
+            false,
+            10,
+            false,
+            u32::MAX,
+            "",
+            false,
+        );
         assert_eq!(uncapped[0].text, "多");
 
         let mut segs = vec![BunsetsuSegment {
@@ -2520,12 +2632,20 @@ fn japanese_engine_pc_chinese_aligned_numbering_digits_paging_arrows_and_convers
     const K_EISU_TOGGLE: u32 = 0xff30;
 
     let mut b = MiniJaDictBuilder::new();
-    let kan_words = ["感", "観", "間", "館", "官", "管", "巻", "缶", "漢", "幹", "刊", "環"];
+    let kan_words = [
+        "感", "観", "間", "館", "官", "管", "巻", "缶", "漢", "幹", "刊", "環",
+    ];
     for (i, &w) in kan_words.iter().enumerate() {
         b.add_entry("かん", w, 1, 1, 2200 + i as i16 * 50);
         let mut sfx = String::new();
         append_utf8(0x3042 + i as u32, &mut sfx);
-        b.add_entry(&format!("かん{sfx}"), &format!("感{i}"), 1, 1, 2600 + i as i16 * 40);
+        b.add_entry(
+            &format!("かん{sfx}"),
+            &format!("感{i}"),
+            1,
+            1,
+            2600 + i as i16 * 40,
+        );
     }
     b.add_entry("らーめん", "ラーメン", 1, 1, 2200);
     b.add_entry("こーひー", "コーヒー", 1, 1, 2200);
@@ -2596,8 +2716,10 @@ fn japanese_engine_pc_chinese_aligned_numbering_digits_paging_arrows_and_convers
 
     // 3. pageSize == 10 labels 10th slot "0. "
     {
-        let mut s10 = Settings::default();
-        s10.page_size = 10;
+        let s10 = Settings {
+            page_size: 10,
+            ..Settings::default()
+        };
         eng.apply_settings(&s10, false);
         type_ascii(eng.as_mut(), "kann");
         let p10 = eng.page();
@@ -2612,8 +2734,10 @@ fn japanese_engine_pc_chinese_aligned_numbering_digits_paging_arrows_and_convers
         assert!(eng.key(&Key::press(K_KP0, 0)));
         assert_eq!(eng.take_commit(), all_kan[9].text);
 
-        let mut s6 = Settings::default();
-        s6.page_size = 6;
+        let s6 = Settings {
+            page_size: 6,
+            ..Settings::default()
+        };
         eng.apply_settings(&s6, false);
     }
 
@@ -2799,8 +2923,10 @@ fn core_integration_with_japanese_engine_alt_grave_katakana_expanded_and_trim() 
     let dict_str = dict_path.to_string_lossy().into_owned();
     let user_str = tmp.path.join("user").to_string_lossy().into_owned();
 
-    let mut settings = Settings::default();
-    settings.half_width_space = Some(true);
+    let settings = Settings {
+        half_width_space: Some(true),
+        ..Settings::default()
+    };
 
     let mut core = Core::new(
         Box::new(move |lang| {

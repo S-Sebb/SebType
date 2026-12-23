@@ -17,9 +17,7 @@ pub use crate::dict::{
     EnDict, Lexicon, MemoryTrie, NodeView, ShortcutTarget, WordInfo, MAX_WORD_LENGTH, NO_OFFSET,
 };
 pub use crate::engine::{default_layout, make_english, EnglishEngine, EnglishPaths, ReadyCallback};
-pub use crate::store::{
-    EnHistoryStore, EnPersonalStore, LegacyWord, NgramContext, PredictedWord,
-};
+pub use crate::store::{EnHistoryStore, EnPersonalStore, LegacyWord, NgramContext, PredictedWord};
 pub use crate::unicode::{
     append_utf8, base_ascii_letter, has_camel_transition, has_internal_upper_latin,
     is_latin_letter, is_lower_latin, is_unicode_letter, is_unicode_mark, is_unicode_number,

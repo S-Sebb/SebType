@@ -120,7 +120,7 @@ static POINTER_LISTENER: wl_pointer_listener = wl_pointer_listener {
 };
 
 impl WaylandPopup {
-    pub fn new(
+    pub(crate) fn new(
         display: *mut wl_display,
         compositor: *mut wl_compositor,
         shm: *mut wl_shm,
@@ -308,10 +308,7 @@ impl WaylandPopup {
         // SAFETY: Allocates an anonymous shm `memfd`, maps it read-write for `byte_size` bytes,
         // and creates a `wl_buffer` backed by it; `destroy_slot` destroys the buffer and unmaps.
         unsafe {
-            let fd = libc_sys::memfd_create(
-                b"sebtype-popup\0".as_ptr() as *const c_char,
-                libc_sys::MFD_CLOEXEC,
-            );
+            let fd = libc_sys::memfd_create(c"sebtype-popup".as_ptr(), libc_sys::MFD_CLOEXEC);
             if fd < 0 {
                 return false;
             }
@@ -446,13 +443,7 @@ impl WaylandPopup {
             } else {
                 wl::wl_surface_set_buffer_scale(surface, (buffer.scale().round() as i32).max(1));
             }
-            wl::wl_surface_damage_buffer(
-                surface,
-                0,
-                0,
-                buffer.phys_width(),
-                buffer.phys_height(),
-            );
+            wl::wl_surface_damage_buffer(surface, 0, 0, buffer.phys_width(), buffer.phys_height());
             wl::wl_surface_commit(surface);
             wl::wl_display_flush(display);
         }
@@ -545,7 +536,10 @@ impl WaylandPopup {
     ) {
         let this = &*(data as *const Self);
         let key = out as usize;
-        this.state.borrow_mut().entered_outputs.retain(|&o| o != key);
+        this.state
+            .borrow_mut()
+            .entered_outputs
+            .retain(|&o| o != key);
     }
 
     unsafe extern "C" fn on_surface_preferred_scale(
@@ -615,11 +609,7 @@ impl WaylandPopup {
         }
     }
 
-    unsafe extern "C" fn on_seat_capabilities(
-        data: *mut c_void,
-        _seat: *mut wl_seat,
-        caps: u32,
-    ) {
+    unsafe extern "C" fn on_seat_capabilities(data: *mut c_void, _seat: *mut wl_seat, caps: u32) {
         let this = &*(data as *const Self);
         if (caps & wl::WL_SEAT_CAPABILITY_POINTER) != 0 {
             this.bind_pointer(data);
@@ -699,7 +689,9 @@ impl WaylandPopup {
                 && button == libc_sys::BTN_LEFT
                 && state == wl::WL_POINTER_BUTTON_STATE_RELEASED
             {
-                st.on_click.clone().map(|cb| (cb, st.pointer_x, st.pointer_y))
+                st.on_click
+                    .clone()
+                    .map(|cb| (cb, st.pointer_x, st.pointer_y))
             } else {
                 None
             }
@@ -782,10 +774,7 @@ impl WaylandPopup {
         let this = &*(data as *const Self);
         let (cb_opt, steps) = {
             let mut st = this.state.borrow_mut();
-            if !st.pointer_on_surface
-                || !st.mapped
-                || axis != wl::WL_POINTER_AXIS_VERTICAL_SCROLL
-            {
+            if !st.pointer_on_surface || !st.mapped || axis != wl::WL_POINTER_AXIS_VERTICAL_SCROLL {
                 return;
             }
             st.got_axis120_this_frame = true;

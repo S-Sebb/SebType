@@ -184,7 +184,10 @@ pub(super) fn space_before_after_revert(c: u32) -> bool {
 
 #[inline]
 pub(super) fn keeps_phantom_space(c: u32) -> bool {
-    matches!(c, 0x2e | 0x2c | 0x3b | 0x3a | 0x21 | 0x3f | 0x29 | 0x5d | 0x7d)
+    matches!(
+        c,
+        0x2e | 0x2c | 0x3b | 0x3a | 0x21 | 0x3f | 0x29 | 0x5d | 0x7d
+    )
 }
 
 /// Whether `text` (before the cursor) ends inside a double quote or after a digit, where a double
@@ -358,10 +361,7 @@ pub(super) fn ngram_context(context: &str) -> NgramContext {
         Some(nl) => &context[nl + 1..],
         None => context,
     };
-    let words: Vec<&str> = line
-        .split(|c| c == ' ' || c == '\t')
-        .filter(|w| !w.is_empty())
-        .collect();
+    let words: Vec<&str> = line.split([' ', '\t']).filter(|w| !w.is_empty()).collect();
     let mut ctx = NgramContext::default();
     for i in 0..2 {
         let Some(at) = words.len().checked_sub(1 + i) else {

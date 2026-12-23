@@ -1,8 +1,7 @@
 //! The Chinese harness (#259, #564, #870): types each item of a set into SebType's 中文
 //! (`PinyinEngine` on `zh.dict`), one key at a time as a keyboard does, reading the candidates
 //! after every key, and with a model (`ZhLm` or `with_chinese_model`) re-ranks them and predicts
-//! next words.
-//! Port of `android/test/chinese-lm/src/main.cpp`. Apache-2.0, SebType.
+//! next words. Apache-2.0, SebType.
 //!
 //!   zhbench DICT USER SET OUT [MODEL.sblm] [NAME=VALUE...]
 
@@ -16,7 +15,9 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering as AtomicOrd};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use sebtype_bench::{json_escape, json_float, peak_rss_kb, pop_utf8_chars, split_fields, unescape_newlines};
+use sebtype_bench::{
+    json_escape, json_float, peak_rss_kb, pop_utf8_chars, split_fields, unescape_newlines,
+};
 use sebtype_core::{keysym, Candidate, Core, Engine, Field, Key, Keys, Lang, Settings};
 use sebtype_lm::zh_lm::{Profile, Text, ZhLm, PROFILE_NAMES};
 use sebtype_pinyin::{
@@ -263,7 +264,7 @@ fn write_core_dump(out: &mut dyn Write, item: i32, d: &ChineseRankDump) {
 fn commit_target_core(core_session: &mut Core, target: &str) -> String {
     let composing = core_session
         .engine(Lang::Chinese)
-        .map_or(false, |e| e.composing());
+        .is_some_and(|e| e.composing());
     if !composing || target.is_empty() {
         if let Some(e) = core_session.engine(Lang::Chinese) {
             if e.composing() {
@@ -290,7 +291,7 @@ fn commit_target_core(core_session: &mut Core, target: &str) -> String {
     for _ in 0..32 {
         let composing = core_session
             .engine(Lang::Chinese)
-            .map_or(false, |e| e.composing());
+            .is_some_and(|e| e.composing());
         if !composing || rem.is_empty() {
             break;
         }
@@ -406,14 +407,14 @@ fn rerank(
 
 enum Runner {
     Direct(Box<dyn Engine>),
-    Session(Core),
+    Session(Box<Core>),
 }
 
 impl Runner {
     fn composing(&mut self) -> bool {
         match self {
             Runner::Direct(e) => e.composing(),
-            Runner::Session(c) => c.engine(Lang::Chinese).map_or(false, |e| e.composing()),
+            Runner::Session(c) => c.engine(Lang::Chinese).is_some_and(|e| e.composing()),
         }
     }
     fn clear(&mut self) {
@@ -615,17 +616,21 @@ fn main() {
         eprintln!("failed to open pinyin dict {dict_path}");
         process::exit(1);
     }
-    let mut s = Settings::default();
-    s.page_size = opt.engine_page_size;
-    s.fuzzy_pinyin = opt.fuzzy_mask as u16;
+    let s = Settings {
+        page_size: opt.engine_page_size,
+        fuzzy_pinyin: opt.fuzzy_mask as u16,
+        ..Settings::default()
+    };
     engine.apply_settings(&s, true);
 
     if core {
-        let mut zh = ChineseModelPaths::default();
-        zh.model = model_path.clone();
-        zh.threads = opt.threads.max(1) as usize;
-        zh.synchronous = true;
-        zh.polling = opt.polling != 0;
+        let mut zh = ChineseModelPaths {
+            model: model_path.clone(),
+            threads: opt.threads.max(1) as usize,
+            synchronous: true,
+            polling: opt.polling != 0,
+            ..ChineseModelPaths::default()
+        };
         if opt.generate_set {
             zh.beam = if opt.generate > 0 {
                 opt.generate as i32
@@ -640,10 +645,7 @@ fn main() {
             zh.max_gen_syllables = opt.max_gen_syllables;
         }
         if opt.core_dump != 0 {
-            zh.dump_score_count = opt
-                .dump_rerank
-                .max(opt.rerank as i32)
-                .max(opt.score_count);
+            zh.dump_score_count = opt.dump_rerank.max(opt.rerank as i32).max(opt.score_count);
             let dn = Arc::clone(&dump_now);
             zh.dump_active = Some(Box::new(move || dn.load(AtomicOrd::Relaxed)));
             if let Some(df) = dump_file.clone() {
@@ -683,12 +685,12 @@ fn main() {
         }
         if !core_session
             .engine(Lang::Chinese)
-            .map_or(false, |e| e.available())
+            .is_some_and(|e| e.available())
         {
             eprintln!("failed to initialize Core Chinese session");
             process::exit(1);
         }
-        Runner::Session(core_session)
+        Runner::Session(Box::new(core_session))
     } else {
         Runner::Direct(engine)
     };
@@ -704,16 +706,19 @@ fn main() {
         eprintln!("failed to open out {}: {e}", args[4]);
         process::exit(1);
     }));
-    let mut keys_out =
-        BufWriter::new(File::create(format!("{}.keys", args[4])).unwrap_or_else(|e| {
+    let mut keys_out = BufWriter::new(File::create(format!("{}.keys", args[4])).unwrap_or_else(
+        |e| {
             eprintln!("failed to open {}.keys: {e}", args[4]);
             process::exit(1);
-        }));
+        },
+    ));
     let mut prof: Option<BufWriter<File>> = if opt.profile != 0 && model.is_some() {
-        let mut w = BufWriter::new(File::create(format!("{}.prof", args[4])).unwrap_or_else(|e| {
-            eprintln!("failed to open {}.prof: {e}", args[4]);
-            process::exit(1);
-        }));
+        let mut w = BufWriter::new(
+            File::create(format!("{}.prof", args[4])).unwrap_or_else(|e| {
+                eprintln!("failed to open {}.prof: {e}", args[4]);
+                process::exit(1);
+            }),
+        );
         let _ = write!(w, "letters\trime");
         for name in PROFILE_NAMES {
             let _ = write!(w, "\t{name}");
@@ -820,7 +825,10 @@ fn main() {
             for (i, &b) in bytes.iter().enumerate() {
                 let k0 = Instant::now();
                 let k = Key::press(b as u32, 0);
-                dump_now.store(opt.core_dump != 0 && i + 1 == bytes.len(), AtomicOrd::Relaxed);
+                dump_now.store(
+                    opt.core_dump != 0 && i + 1 == bytes.len(),
+                    AtomicOrd::Relaxed,
+                );
                 runner.key(&k);
                 dump_now.store(false, AtomicOrd::Relaxed);
                 let _ = runner.candidates(opt.page_size);
@@ -888,7 +896,9 @@ fn main() {
                     let mut base_tag: HashMap<String, String> = HashMap::new();
                     if last {
                         for c in &cand_objs {
-                            base_tag.entry(c.text.clone()).or_insert_with(|| cand_tag(c));
+                            base_tag
+                                .entry(c.text.clone())
+                                .or_insert_with(|| cand_tag(c));
                         }
                     }
                     let base_us = t0.elapsed().as_secs_f64() * 1e6;
@@ -916,10 +926,7 @@ fn main() {
                     if last {
                         tag_list.clear();
                         for txt in &list {
-                            let tag = base_tag
-                                .get(txt)
-                                .cloned()
-                                .unwrap_or_else(|| "G".to_owned());
+                            let tag = base_tag.get(txt).cloned().unwrap_or_else(|| "G".to_owned());
                             tag_list.push(tag);
                         }
                     }

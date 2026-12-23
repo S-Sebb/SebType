@@ -44,7 +44,10 @@ impl ResWriter {
 
         for &(size, png) in pngs {
             let icon_id = self.next_icon_id;
-            self.next_icon_id = self.next_icon_id.checked_add(1).expect("too many RT_ICON entries");
+            self.next_icon_id = self
+                .next_icon_id
+                .checked_add(1)
+                .expect("too many RT_ICON entries");
             self.write_record(
                 RT_ICON,
                 icon_id,
@@ -75,22 +78,24 @@ impl ResWriter {
 
     /// Appends an `RT_RCDATA` entry (e.g. `IDR_PIG = 201` PNG).
     pub fn add_rcdata(&mut self, id: u16, data: &[u8]) {
-        self.write_record(
-            RT_RCDATA,
-            id,
-            MEM_MOVEABLE | MEM_PURE,
-            LANG_EN_US,
-            data,
-        );
+        self.write_record(RT_RCDATA, id, MEM_MOVEABLE | MEM_PURE, LANG_EN_US, data);
     }
 
     pub fn into_bytes(self) -> Vec<u8> {
         self.buf
     }
 
-    fn write_record(&mut self, res_type: u16, res_id: u16, mem_flags: u16, lang_id: u16, data: &[u8]) {
+    fn write_record(
+        &mut self,
+        res_type: u16,
+        res_id: u16,
+        mem_flags: u16,
+        lang_id: u16,
+        data: &[u8],
+    ) {
         // 32-byte RESOURCEHEADER (both TYPE and NAME are numeric ordinals: 0xFFFF, id)
-        self.buf.extend_from_slice(&(data.len() as u32).to_le_bytes()); // DataSize
+        self.buf
+            .extend_from_slice(&(data.len() as u32).to_le_bytes()); // DataSize
         self.buf.extend_from_slice(&32u32.to_le_bytes()); // HeaderSize
         self.buf.extend_from_slice(&0xFFFFu16.to_le_bytes());
         self.buf.extend_from_slice(&res_type.to_le_bytes());

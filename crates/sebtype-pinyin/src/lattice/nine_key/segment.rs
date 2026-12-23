@@ -2,7 +2,9 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::dict::{pack_abbr_key, posting_reading_penalty, posting_word_id, PinyinDict, TRIE_LEAF_BIT};
+use crate::dict::{
+    pack_abbr_key, posting_reading_penalty, posting_word_id, PinyinDict, TRIE_LEAF_BIT,
+};
 use crate::lattice::types::{
     desc_f32, expand_abbr_init, initial_text_of, join_preedit, nine_key_digraph_initial,
     nine_key_single_initials, skip_quotes, ArcKind, LockedSyllable, SylArc, WordArc, LEARNED_BONUS,
@@ -200,8 +202,9 @@ impl PinyinLattice {
                 };
                 let can_split_exact = !has_exact
                     && max_len >= 2
-                    && (1..max_len)
-                        .any(|k| has_exact_trie_match(&sub[..k]) && has_exact_trie_match(&sub[k..]));
+                    && (1..max_len).any(|k| {
+                        has_exact_trie_match(&sub[..k]) && has_exact_trie_match(&sub[k..])
+                    });
                 if self
                     .nine_key_prefix_map
                     .get(sub)
@@ -437,7 +440,7 @@ impl PinyinLattice {
                     reachable[sa.next_pos as usize] = true;
                 }
             }
-            if pos + 1 <= n && syl_dag[pos].is_empty() {
+            if pos < n && syl_dag[pos].is_empty() {
                 reachable[skip_quotes(bytes, pos + 1)] = true;
             }
         }
@@ -547,14 +550,7 @@ impl PinyinLattice {
 
         // 7. Bounded synthetic `个`-split verb-object arc.
         if (6..=20).contains(&n) {
-            self.add_nine_key_ge_split_arcs(
-                dict,
-                syl_dag,
-                start0,
-                n,
-                &mut lattice,
-                &mut pos_dedup,
-            );
+            self.add_nine_key_ge_split_arcs(dict, syl_dag, start0, n, &mut lattice, &mut pos_dedup);
         }
 
         lattice
@@ -755,12 +751,11 @@ impl PinyinLattice {
                 };
                 let next_exact = f.exact_full && sa.kind == ArcKind::Exact;
                 let next_cost = f.cost + sa.cost;
-                let u_syl_id =
-                    if sa.start as usize == unlocked_start && sa.kind == ArcKind::Exact {
-                        sa.syl_id
-                    } else {
-                        f.u_syl_id
-                    };
+                let u_syl_id = if sa.start as usize == unlocked_start && sa.kind == ArcKind::Exact {
+                    sa.syl_id
+                } else {
+                    f.u_syl_id
+                };
 
                 let (pstart, pcount) = dict.postings_range(next_target);
                 let cap = if start_pos == start0 && sa.next_pos as usize == n && next_depth == 1 {
@@ -895,12 +890,11 @@ impl PinyinLattice {
                 let next_pre = join_preedit(&uf.preedit, uf.prev_sep, syl_txt);
                 let next_exact = uf.exact_full && sa.kind == ArcKind::Exact;
                 let is_full_span = start_pos == start0 && sa.next_pos as usize == n;
-                let u_syl_id =
-                    if sa.start as usize == unlocked_start && sa.kind == ArcKind::Exact {
-                        sa.syl_id
-                    } else {
-                        uf.u_syl_id
-                    };
+                let u_syl_id = if sa.start as usize == unlocked_start && sa.kind == ArcKind::Exact {
+                    sa.syl_id
+                } else {
+                    uf.u_syl_id
+                };
                 for (mi, um) in store.lookup_exact(&next_code).iter().enumerate() {
                     let rank_tie = -(mi as f32) * 0.01;
                     let mut dict_wid = None;
@@ -1046,8 +1040,7 @@ impl PinyinLattice {
                 let mut nxt_inits = af.inits;
                 let nxt_len = af.len + 1;
                 nxt_inits[af.len as usize] = sa.init_id;
-                let nxt_pre =
-                    join_preedit(&af.preedit, af.prev_sep, initial_text_of(sa.init_id));
+                let nxt_pre = join_preedit(&af.preedit, af.prev_sep, initial_text_of(sa.init_id));
                 let cur_sep = sa.locked || (sa.next_pos > sa.end);
                 let nxt_pos = sa.next_pos as usize;
 
@@ -1381,5 +1374,4 @@ impl PinyinLattice {
             }
         }
     }
-
 }

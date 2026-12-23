@@ -1,4 +1,4 @@
-//! Japanese evaluation scorer (exact port of `android/test/japanese-lm/score.py` and `test_score.py`, #565).
+//! Japanese evaluation scorer (#565).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -126,7 +126,9 @@ fn latency_pair(xs: &[f64]) -> JsonOut {
     }
 }
 
-fn parse_keys_file(path: &Path) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>, i64), String> {
+type KeysMetrics = (Vec<f64>, Vec<f64>, Vec<f64>, i64);
+
+fn parse_keys_file(path: &Path) -> Result<KeysMetrics, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("{}: {}", path.display(), e))?;
     let mut keys = Vec::new();
     let mut converts = Vec::new();
@@ -171,7 +173,10 @@ fn glob_stack_tsvs(dir: &Path, stack: &str) -> Vec<PathBuf> {
         for entry in rd.flatten() {
             let p = entry.path();
             if let Some(fname) = p.file_name().and_then(|s| s.to_str()) {
-                if fname.starts_with(&prefix) && fname.ends_with(".tsv") && fname.len() > prefix.len() + 4 {
+                if fname.starts_with(&prefix)
+                    && fname.ends_with(".tsv")
+                    && fname.len() > prefix.len() + 4
+                {
                     files.push(p);
                 }
             }
@@ -232,7 +237,12 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
             let items = read_tsv_lines(&sets_dir.join(format!("{}.tsv", name)))?;
             let rows = read_tsv_lines(&f)?;
             if rows.len() != items.len() {
-                return Err(format!("{}: {} of {} items", f.display(), rows.len(), items.len()));
+                return Err(format!(
+                    "{}: {} of {} items",
+                    f.display(),
+                    rows.len(),
+                    items.len()
+                ));
             }
             let all_ranks: Vec<i64> = rows
                 .iter()
@@ -353,7 +363,10 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
             m.push((
                 "top3".to_owned(),
                 JsonOut::Float(pct(
-                    scored_indices.iter().filter(|&&(_, r)| (0..3).contains(&r)).count(),
+                    scored_indices
+                        .iter()
+                        .filter(|&&(_, r)| (0..3).contains(&r))
+                        .count(),
                     n,
                 )),
             ));
@@ -383,7 +396,10 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
                 m.push((
                     "multiturn_metrics".to_owned(),
                     JsonOut::Obj(vec![
-                        ("setup_failures".to_owned(), JsonOut::Int(setup_fail_sessions.len() as i64)),
+                        (
+                            "setup_failures".to_owned(),
+                            JsonOut::Int(setup_fail_sessions.len() as i64),
+                        ),
                         ("turn_n".to_owned(), JsonOut::Int(tr.len() as i64)),
                         (
                             "turn_top1".to_owned(),
@@ -415,7 +431,10 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
                                 ent_cold_ranks.len(),
                             )),
                         ),
-                        ("entity_cold_non1_n".to_owned(), JsonOut::Int(ent_cold_non1_n as i64)),
+                        (
+                            "entity_cold_non1_n".to_owned(),
+                            JsonOut::Int(ent_cold_non1_n as i64),
+                        ),
                         (
                             "entity_learned_top1".to_owned(),
                             JsonOut::Float(pct(ent_learned_ok, ent_cold_non1_n)),
@@ -468,7 +487,9 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
                                             (
                                                 "top3".to_owned(),
                                                 JsonOut::Float(pct(
-                                                    v.iter().filter(|&&x| (0..3).contains(&x)).count(),
+                                                    v.iter()
+                                                        .filter(|&&x| (0..3).contains(&x))
+                                                        .count(),
                                                     v.len(),
                                                 )),
                                             ),
@@ -521,7 +542,9 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
                                             (
                                                 "top3".to_owned(),
                                                 JsonOut::Float(pct(
-                                                    v.iter().filter(|&&x| (0..3).contains(&x)).count(),
+                                                    v.iter()
+                                                        .filter(|&&x| (0..3).contains(&x))
+                                                        .count(),
                                                     v.len(),
                                                 )),
                                             ),
@@ -564,7 +587,10 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
                     }
                 }
                 if total_m > 0 {
-                    m.push(("morpheme_acc".to_owned(), JsonOut::Float(pct(right_m, total_m))));
+                    m.push((
+                        "morpheme_acc".to_owned(),
+                        JsonOut::Float(pct(right_m, total_m)),
+                    ));
                 }
                 m.push(("short".to_owned(), JsonOut::Float(pct(short, n))));
             }
@@ -619,7 +645,10 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
         s_obj.push(("key_ms".to_owned(), latency_pair(&keys)));
         s_obj.push(("convert_ms".to_owned(), latency_pair(&converts)));
         s_obj.push(("next_ms".to_owned(), latency_pair(&nxts)));
-        s_obj.push(("rss_mb".to_owned(), JsonOut::Int(py_round_i64(rss as f64 / 1024.0))));
+        s_obj.push((
+            "rss_mb".to_owned(),
+            JsonOut::Int(py_round_i64(rss as f64 / 1024.0)),
+        ));
         summary.push((stack.to_owned(), JsonOut::Obj(s_obj)));
     }
     Ok(JsonOut::Obj(summary))
@@ -710,7 +739,11 @@ pub fn compare(a: &Path, b: &Path) -> Result<(String, i32), String> {
     if !diff.is_empty() {
         let preview = diff[..diff.len().min(5)].join(", ");
         return Ok((
-            format!("{} items differ between the runs: {}\n", diff.len(), preview),
+            format!(
+                "{} items differ between the runs: {}\n",
+                diff.len(),
+                preview
+            ),
             1,
         ));
     }
@@ -787,7 +820,10 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
     };
     let fmt_lat = |s: &str, metric: &str| -> String {
         let va = sa[s].get(metric).and_then(Value::as_array);
-        let vb = sb.get(s).and_then(|v| v.get(metric)).and_then(Value::as_array);
+        let vb = sb
+            .get(s)
+            .and_then(|v| v.get(metric))
+            .and_then(Value::as_array);
         let Some(va) = va else {
             return "—".to_owned();
         };
@@ -874,7 +910,10 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
         };
         let n = vi(&sa[ref_s][&name], "items");
         push_row(
-            format!("Prefix prediction top-1 / top-3 / page-1 (2-5 mora, {}, {})", src, n),
+            format!(
+                "Prefix prediction top-1 / top-3 / page-1 (2-5 mora, {}, {})",
+                src, n
+            ),
             &|s| {
                 cell(s, &name, &|m| {
                     format!(
@@ -895,7 +934,10 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
         };
         let n = vi(&sa[ref_s][&name], "items");
         push_row(
-            format!("Next word top-1 / top-3 / page-1† (zero-query, {}, {})", src, n),
+            format!(
+                "Next word top-1 / top-3 / page-1† (zero-query, {}, {})",
+                src, n
+            ),
             &|s| {
                 cell(s, &name, &|m| {
                     let sk = vi(m, "skipped");
@@ -917,9 +959,15 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
     }
 
     for (name, title) in [
-        ("katakana-loanword", "Katakana loanwords top-1 / top-3 / page-1 / CER"),
+        (
+            "katakana-loanword",
+            "Katakana loanwords top-1 / top-3 / page-1 / CER",
+        ),
         ("proper-nouns", "Proper nouns top-1 / top-3 / page-1 / CER"),
-        ("hiragana-stay", "Hiragana-stay top-1 / top-3 / page-1 / CER"),
+        (
+            "hiragana-stay",
+            "Hiragana-stay top-1 / top-3 / page-1 / CER",
+        ),
     ] {
         let Some(ref_s) = any_stack(name) else {
             continue;
@@ -1014,7 +1062,11 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
                     &|s| {
                         cell(s, "ctx-long-span", &|m| {
                             if let Some(bm) = m.get("by_ctx_bin").and_then(|x| x.get(bk)) {
-                                format!("{} / {} %", py_float(vf(bm, "top1")), py_float(vf(bm, "top3")))
+                                format!(
+                                    "{} / {} %",
+                                    py_float(vf(bm, "top1")),
+                                    py_float(vf(bm, "top3"))
+                                )
                             } else {
                                 "—".to_owned()
                             }
@@ -1054,7 +1106,11 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
                             suffix
                         )
                     } else {
-                        format!("{} / {} %", py_float(vf(m, "top1")), py_float(vf(m, "top3")))
+                        format!(
+                            "{} / {} %",
+                            py_float(vf(m, "top1")),
+                            py_float(vf(m, "top3"))
+                        )
                     }
                 })
             },
@@ -1064,7 +1120,10 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
     if let Some(ref_cd) = any_stack("ctx-disambig") {
         let n = vi(&sa[ref_cd]["ctx-disambig"], "items");
         push_row(
-            format!("Context disambiguation top-1 / top-3 / page-1 / CER ({})", n),
+            format!(
+                "Context disambiguation top-1 / top-3 / page-1 / CER ({})",
+                n
+            ),
             &|s| {
                 cell(s, "ctx-disambig", &|m| {
                     format!(
@@ -1088,7 +1147,11 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
                     &|s| {
                         cell(s, "ctx-disambig", &|m| {
                             if let Some(tm) = m.get("by_tag").and_then(|x| x.get(tk)) {
-                                format!("{} / {} %", py_float(vf(tm, "top1")), py_float(vf(tm, "top3")))
+                                format!(
+                                    "{} / {} %",
+                                    py_float(vf(tm, "top1")),
+                                    py_float(vf(tm, "top3"))
+                                )
                             } else {
                                 "—".to_owned()
                             }
@@ -1102,7 +1165,10 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
     if let Some(ref_ncm) = any_stack("next-ctx-multiturn") {
         let n = vi(&sa[ref_ncm]["next-ctx-multiturn"], "items");
         push_row(
-            format!("Multi-turn next word top-1 / top-3 / page-1† (zero-query, {})", n),
+            format!(
+                "Multi-turn next word top-1 / top-3 / page-1† (zero-query, {})",
+                n
+            ),
             &|s| {
                 cell(s, "next-ctx-multiturn", &|m| {
                     let sk = vi(m, "skipped");
@@ -1123,9 +1189,10 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
         );
     }
 
-    push_row("Per key, ms p50 / p95 (run 2 in brackets)".to_owned(), &|s| {
-        fmt_lat(s, "key_ms")
-    });
+    push_row(
+        "Per key, ms p50 / p95 (run 2 in brackets)".to_owned(),
+        &|s| fmt_lat(s, "key_ms"),
+    );
     push_row(
         "Space convert, ms p50 / p95 (run 2 in brackets)".to_owned(),
         &|s| fmt_lat(s, "convert_ms"),
@@ -1157,6 +1224,7 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
     Ok(format!("{}{}\n", all.join("\n"), note))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn gate_sets(
     ours: &Value,
     cand: &str,
@@ -1245,12 +1313,20 @@ pub fn bar(
     let mut out = String::new();
 
     let Some(ours) = summary.get(cand) else {
-        let _ = writeln!(out, "FAIL bar: candidate stack {} missing from summary", py_repr(cand));
+        let _ = writeln!(
+            out,
+            "FAIL bar: candidate stack {} missing from summary",
+            py_repr(cand)
+        );
         return Ok((out, false));
     };
     if let Some(b) = base_arg {
         if summary.get(b).is_none() {
-            let _ = writeln!(out, "FAIL bar: baseline stack {} missing from summary", py_repr(b));
+            let _ = writeln!(
+                out,
+                "FAIL bar: baseline stack {} missing from summary",
+                py_repr(b)
+            );
             return Ok((out, false));
         }
         if cand == b {
@@ -1283,9 +1359,7 @@ pub fn bar(
         "combined"
     } else if has_pc {
         "pc"
-    } else if has_touch {
-        "touch"
-    } else if !ours_has_convert {
+    } else if has_touch || !ours_has_convert {
         "touch"
     } else {
         "pc"
@@ -1300,9 +1374,26 @@ pub fn bar(
             return Ok((out, false));
         }
         let mpc = &summary["mozc-pc"];
-        ok &= gate_sets(ours, cand, mpc, "mozc-pc", BAR_PC_SETS, 0.0, &mut checks, &mut out);
+        ok &= gate_sets(
+            ours,
+            cand,
+            mpc,
+            "mozc-pc",
+            BAR_PC_SETS,
+            0.0,
+            &mut checks,
+            &mut out,
+        );
         ok &= gate_latency(ours, cand, mpc, "mozc-pc", "key_ms", &mut checks, &mut out);
-        ok &= gate_latency(ours, cand, mpc, "mozc-pc", "convert_ms", &mut checks, &mut out);
+        ok &= gate_latency(
+            ours,
+            cand,
+            mpc,
+            "mozc-pc",
+            "convert_ms",
+            &mut checks,
+            &mut out,
+        );
     }
 
     if matches!(base_arg, None | Some("mozc-touch")) && matches!(protocol, "touch" | "combined") {
@@ -1316,11 +1407,36 @@ pub fn bar(
             touch_sets.extend_from_slice(BAR_PC_SETS);
         }
         touch_sets.extend_from_slice(BAR_PREDICT_SETS);
-        ok &= gate_sets(ours, cand, mt, "mozc-touch", &touch_sets, 0.0, &mut checks, &mut out);
+        ok &= gate_sets(
+            ours,
+            cand,
+            mt,
+            "mozc-touch",
+            &touch_sets,
+            0.0,
+            &mut checks,
+            &mut out,
+        );
         if protocol == "touch" {
-            ok &= gate_latency(ours, cand, mt, "mozc-touch", "key_ms", &mut checks, &mut out);
+            ok &= gate_latency(
+                ours,
+                cand,
+                mt,
+                "mozc-touch",
+                "key_ms",
+                &mut checks,
+                &mut out,
+            );
         }
-        ok &= gate_latency(ours, cand, mt, "mozc-touch", "next_ms", &mut checks, &mut out);
+        ok &= gate_latency(
+            ours,
+            cand,
+            mt,
+            "mozc-touch",
+            "next_ms",
+            &mut checks,
+            &mut out,
+        );
     }
 
     if has_ref && matches!(base_arg, None | Some("ref")) {
@@ -1334,7 +1450,16 @@ pub fn bar(
                 ref_sets.push(nm);
             }
         }
-        ok &= gate_sets(ours, cand, rf, "ref", &ref_sets, BAR_POINTS, &mut checks, &mut out);
+        ok &= gate_sets(
+            ours,
+            cand,
+            rf,
+            "ref",
+            &ref_sets,
+            BAR_POINTS,
+            &mut checks,
+            &mut out,
+        );
         ok &= gate_latency(ours, cand, rf, "ref", "key_ms", &mut checks, &mut out);
         if matches!(protocol, "pc" | "combined") {
             ok &= gate_latency(ours, cand, rf, "ref", "convert_ms", &mut checks, &mut out);
@@ -1473,12 +1598,15 @@ mod tests {
         dir
     }
 
+    type SetRows<'a> = &'a [(&'a str, &'a [(&'a str, &'a str, &'a str, &'a str)])];
+    type OutRows<'a> = &'a [(&'a str, &'a [(i64, &'a str, &'a str, &'a str)])];
+
     fn write_run(
         run_dir: &Path,
         sets_dir: &Path,
         stack: &str,
-        set_rows: &[(&str, &[(&str, &str, &str, &str)])],
-        out_rows: &[(&str, &[(i64, &str, &str, &str)])],
+        set_rows: SetRows<'_>,
+        out_rows: OutRows<'_>,
         key_lines: &[(&str, &[&str])],
     ) -> PathBuf {
         fs::create_dir_all(run_dir).unwrap();
@@ -1577,18 +1705,25 @@ mod tests {
             4
         );
         assert_eq!(
-            morphemes_right("私は学生です", &["私", "は", "学生", "です"], "私は学生です"),
+            morphemes_right(
+                "私は学生です",
+                &["私", "は", "学生", "です"],
+                "私は学生です"
+            ),
             4
         );
         // Insertion inside a morpheme ("振舞っ" vs "振る舞っ") must NOT count as matched
-        assert_eq!(morphemes_right("振舞った", &["振舞っ", "た"], "振る舞った"), 1);
+        assert_eq!(
+            morphemes_right("振舞った", &["振舞っ", "た"], "振る舞った"),
+            1
+        );
     }
 
     #[test]
     fn test_summarise_and_compare_and_table() {
         let root = temp_dir("sum-cmp-tbl");
         let sets_dir = root.join("sets");
-        let set_rows: &[(&str, &[(&str, &str, &str, &str)])] = &[
+        let set_rows: SetRows<'_> = &[
             (
                 "sent-chat",
                 &[
@@ -1598,18 +1733,29 @@ mod tests {
             ),
             (
                 "typo",
-                &[("", "nihonho", "日本語", "slip"), ("", "toukyo", "東京", "omit")],
+                &[
+                    ("", "nihonho", "日本語", "slip"),
+                    ("", "toukyo", "東京", "omit"),
+                ],
             ),
             (
                 "next-chat",
-                &[("明日は", "", "晴れ", "ha|は"), ("昨日は", "", "雨", "ha|は")],
+                &[
+                    ("明日は", "", "晴れ", "ha|は"),
+                    ("昨日は", "", "雨", "ha|は"),
+                ],
             ),
         ];
-        let out_rows: &[(&str, &[(i64, &str, &str, &str)])] = &[
+        let out_rows: OutRows<'_> = &[
             (
                 "sent-chat",
                 &[
-                    (0, "kyouhaiitenki", "今日はいい天気", "今日はいい天気|今日は良い天気"),
+                    (
+                        0,
+                        "kyouhaiitenki",
+                        "今日はいい天気",
+                        "今日はいい天気|今日は良い天気",
+                    ),
                     (1, "watashihagakusei", "私は学生", "私学生|私は学生"),
                 ],
             ),
@@ -1626,25 +1772,51 @@ mod tests {
             ),
         ];
         let keys1: &[(&str, &[&str])] = &[
-            ("sent-chat", &["key 100", "key 200", "convert 500", "rss_kb 51200"]),
+            (
+                "sent-chat",
+                &["key 100", "key 200", "convert 500", "rss_kb 51200"],
+            ),
             ("typo", &["key 150", "convert 600", "rss_kb 61440"]),
             ("next-chat", &["next 300", "rss_kb 40960"]),
         ];
         let keys2: &[(&str, &[&str])] = &[
-            ("sent-chat", &["key 110", "key 210", "convert 520", "rss_kb 51200"]),
+            (
+                "sent-chat",
+                &["key 110", "key 210", "convert 520", "rss_kb 51200"],
+            ),
             ("typo", &["key 160", "convert 620", "rss_kb 61440"]),
             ("next-chat", &["next 310", "rss_kb 40960"]),
         ];
-        let s1 = write_run(&root.join("r1"), &sets_dir, "mozc-pc", set_rows, out_rows, keys1);
-        let s2 = write_run(&root.join("r2"), &sets_dir, "mozc-pc", set_rows, out_rows, keys2);
+        let s1 = write_run(
+            &root.join("r1"),
+            &sets_dir,
+            "mozc-pc",
+            set_rows,
+            out_rows,
+            keys1,
+        );
+        let s2 = write_run(
+            &root.join("r2"),
+            &sets_dir,
+            "mozc-pc",
+            set_rows,
+            out_rows,
+            keys2,
+        );
 
         let d1 = &read_json(&s1).unwrap()["mozc-pc"];
         assert_eq!(d1["sent-chat"]["top1"], 50.0);
         assert_eq!(d1["sent-chat"]["top3"], 100.0);
         assert_eq!(d1["sent-chat"]["page1"], 100.0);
         assert_eq!(d1["sent-chat"]["short"], 50.0);
-        assert_eq!(d1["sent-chat"]["morpheme_acc"], py_round(100.0 * 6.0 / 7.0, 1));
-        assert_eq!(d1["typo"]["top1_by_kind"], json!({"omit": 0.0, "slip": 100.0}));
+        assert_eq!(
+            d1["sent-chat"]["morpheme_acc"],
+            py_round(100.0 * 6.0 / 7.0, 1)
+        );
+        assert_eq!(
+            d1["typo"]["top1_by_kind"],
+            json!({"omit": 0.0, "slip": 100.0})
+        );
         assert_eq!(d1["typo"]["page1"], 100.0);
         assert_eq!(d1["next-chat"]["items"], 2);
         assert_eq!(d1["next-chat"]["skipped"], 1);
@@ -1669,10 +1841,8 @@ mod tests {
     fn test_compare_rejects_latency_regression() {
         let root = temp_dir("lat-reg");
         let sets_dir = root.join("sets");
-        let set_rows: &[(&str, &[(&str, &str, &str, &str)])] =
-            &[("sent-chat", &[("", "a", "あ", "あ")])];
-        let out_rows: &[(&str, &[(i64, &str, &str, &str)])] =
-            &[("sent-chat", &[(0, "a", "あ", "あ")])];
+        let set_rows: SetRows<'_> = &[("sent-chat", &[("", "a", "あ", "あ")])];
+        let out_rows: OutRows<'_> = &[("sent-chat", &[(0, "a", "あ", "あ")])];
         let s1 = write_run(
             &root.join("r1"),
             &sets_dir,
@@ -1758,12 +1928,24 @@ mod tests {
             "next_ms": null,
             "rss_mb": 30
         });
-        fs::write(&s_path, json!({"mozc-pc": partial, "ja-core": partial}).to_string()).unwrap();
+        fs::write(
+            &s_path,
+            json!({"mozc-pc": partial, "ja-core": partial}).to_string(),
+        )
+        .unwrap();
         assert!(!bar(&s_path, None, None, None).unwrap().1);
 
         let pc_no_conv = full_stack(80.0, 90.0, false, None, None, None);
-        fs::write(&s_path, json!({"mozc-pc": mozc_pc, "ja-core": pc_no_conv}).to_string()).unwrap();
-        assert!(!bar(&s_path, Some("ja-core"), Some("mozc-pc"), None).unwrap().1);
+        fs::write(
+            &s_path,
+            json!({"mozc-pc": mozc_pc, "ja-core": pc_no_conv}).to_string(),
+        )
+        .unwrap();
+        assert!(
+            !bar(&s_path, Some("ja-core"), Some("mozc-pc"), None)
+                .unwrap()
+                .1
+        );
 
         let comb_no_next = full_stack(80.0, 90.0, true, Some([0.4, 1.0]), None, None);
         fs::write(
@@ -1776,7 +1958,11 @@ mod tests {
 
         fs::write(&s_path, json!({"mozc-pc": mozc_pc}).to_string()).unwrap();
         assert!(!bar(&s_path, None, None, None).unwrap().1);
-        assert!(!bar(&s_path, Some("mozc-pc"), Some("mozc-pc"), None).unwrap().1);
+        assert!(
+            !bar(&s_path, Some("mozc-pc"), Some("mozc-pc"), None)
+                .unwrap()
+                .1
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1791,7 +1977,8 @@ mod tests {
 
         fs::write(
             &s_path,
-            json!({"mozc-pc": mozc_pc, "mozc-touch": mozc_touch, "ja-core": touch_cand}).to_string(),
+            json!({"mozc-pc": mozc_pc, "mozc-touch": mozc_touch, "ja-core": touch_cand})
+                .to_string(),
         )
         .unwrap();
         assert!(bar(&s_path, None, None, None).unwrap().1);
@@ -1800,7 +1987,8 @@ mod tests {
         touch_slow["next_ms"] = json!([1.0, 2.0]);
         fs::write(
             &s_path,
-            json!({"mozc-pc": mozc_pc, "mozc-touch": mozc_touch, "ja-core": touch_slow}).to_string(),
+            json!({"mozc-pc": mozc_pc, "mozc-touch": mozc_touch, "ja-core": touch_slow})
+                .to_string(),
         )
         .unwrap();
         assert!(!bar(&s_path, None, None, None).unwrap().1);
@@ -1867,7 +2055,10 @@ mod tests {
     #[test]
     fn test_bar_archived_mozc_baseline_file() {
         let baseline = ja_dir().join("baselines/mozc.json");
-        assert!(baseline.is_file(), "archived baselines/mozc.json must exist");
+        assert!(
+            baseline.is_file(),
+            "archived baselines/mozc.json must exist"
+        );
         let archived = read_json(&baseline).unwrap();
         assert!(archived.get("mozc-pc").is_some());
         assert!(archived.get("mozc-touch").is_some());
@@ -1876,15 +2067,40 @@ mod tests {
         let s_path = root.join("summary.json");
         let mut ja_pc = archived["mozc-pc"].clone();
         let ja_touch = archived["mozc-touch"].clone();
-        fs::write(&s_path, json!({"ja-pc": ja_pc, "ja-touch": ja_touch}).to_string()).unwrap();
-        assert!(!bar(&s_path, Some("ja-pc"), Some("mozc-pc"), None).unwrap().1);
-        assert!(bar(&s_path, Some("ja-pc"), Some("mozc-pc"), Some(&baseline)).unwrap().1);
-        assert!(bar(&s_path, Some("ja-touch"), Some("mozc-touch"), Some(&baseline)).unwrap().1);
+        fs::write(
+            &s_path,
+            json!({"ja-pc": ja_pc, "ja-touch": ja_touch}).to_string(),
+        )
+        .unwrap();
+        assert!(
+            !bar(&s_path, Some("ja-pc"), Some("mozc-pc"), None)
+                .unwrap()
+                .1
+        );
+        assert!(
+            bar(&s_path, Some("ja-pc"), Some("mozc-pc"), Some(&baseline))
+                .unwrap()
+                .1
+        );
+        assert!(
+            bar(
+                &s_path,
+                Some("ja-touch"),
+                Some("mozc-touch"),
+                Some(&baseline)
+            )
+            .unwrap()
+            .1
+        );
 
         let cur = ja_pc["sent-chat"]["top1"].as_f64().unwrap();
         ja_pc["sent-chat"]["top1"] = json!(py_round(cur - 0.5, 1));
         fs::write(&s_path, json!({"ja-pc": ja_pc}).to_string()).unwrap();
-        assert!(!bar(&s_path, Some("ja-pc"), Some("mozc-pc"), Some(&baseline)).unwrap().1);
+        assert!(
+            !bar(&s_path, Some("ja-pc"), Some("mozc-pc"), Some(&baseline))
+                .unwrap()
+                .1
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1899,9 +2115,24 @@ mod tests {
             &[(
                 "ctx-multiturn",
                 &[
-                    ("", "kue-sa-", "クエーサー", "s=001;action=turn_commit;send=0"),
-                    ("", "kibannwokue-sa-he", "基盤をクエーサーへ", "s=001;action=turn_commit"),
-                    ("監視は", "kue-sa-", "クエーサー", "s=001;action=verify_entity"),
+                    (
+                        "",
+                        "kue-sa-",
+                        "クエーサー",
+                        "s=001;action=turn_commit;send=0",
+                    ),
+                    (
+                        "",
+                        "kibannwokue-sa-he",
+                        "基盤をクエーサーへ",
+                        "s=001;action=turn_commit",
+                    ),
+                    (
+                        "監視は",
+                        "kue-sa-",
+                        "クエーサー",
+                        "s=001;action=verify_entity",
+                    ),
                     ("", "kue-sa-", "クエーサー", "s=001;action=forget"),
                 ],
             )],
@@ -1909,7 +2140,12 @@ mod tests {
                 "ctx-multiturn",
                 &[
                     (2, "kue-sa-", "クエーサー", "食え|食えさ|クエーサー"),
-                    (0, "kibannwokue-sa-he", "基盤をクエーサーへ", "基盤をクエーサーへ"),
+                    (
+                        0,
+                        "kibannwokue-sa-he",
+                        "基盤をクエーサーへ",
+                        "基盤をクエーサーへ",
+                    ),
                     (0, "kue-sa-", "クエーサー", "クエーサー"),
                     (2, "kue-sa-", "クエーサー", "食え|食えさ|クエーサー"),
                 ],
@@ -1944,8 +2180,18 @@ mod tests {
         let sets_dir = root.join("sets");
         let cd_set: &[(&str, &str, &str, &str)] = &[
             ("川を渡る\\nその", "hashi", "橋", "tag=homophone;pair=はし"),
-            ("食事で使う\\nその", "hashi", "箸", "tag=homophone;pair=はし"),
-            ("大阪出張で乗る\\nその", "shinn", "新幹線", "tag=prefix;pair=しん"),
+            (
+                "食事で使う\\nその",
+                "hashi",
+                "箸",
+                "tag=homophone;pair=はし",
+            ),
+            (
+                "大阪出張で乗る\\nその",
+                "shinn",
+                "新幹線",
+                "tag=prefix;pair=しん",
+            ),
         ];
         let cd_out: &[(i64, &str, &str, &str)] = &[
             (0, "hashi", "橋", "橋|箸|端"),

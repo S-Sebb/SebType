@@ -38,13 +38,14 @@ use crate::ffi::systemd::{
     sd_bus_flush_close_unref, sd_bus_get_unique_name, sd_bus_match_signal, sd_bus_message,
     sd_bus_message_append_array, sd_bus_message_append_basic, sd_bus_message_close_container,
     sd_bus_message_enter_container, sd_bus_message_exit_container, sd_bus_message_get_error,
-    sd_bus_message_is_method_error, sd_bus_message_new_method_return, sd_bus_message_open_container,
-    sd_bus_message_read, sd_bus_message_read_basic, sd_bus_message_skip, sd_bus_message_unref,
-    sd_bus_open_user, sd_bus_reply_method_return, sd_bus_send, sd_bus_slot, sd_bus_vtable,
-    sd_event, sd_event_add_time, sd_event_now, sd_event_source, sd_event_source_set_enabled,
-    sd_event_source_set_time, vtable_end, vtable_method, vtable_property, vtable_signal,
-    vtable_start, SD_BUS_ERROR_INVALID_ARGS, SD_BUS_ERROR_UNKNOWN_PROPERTY,
-    SD_BUS_VTABLE_PROPERTY_CONST, SD_BUS_VTABLE_UNPRIVILEGED, SD_EVENT_ONESHOT,
+    sd_bus_message_is_method_error, sd_bus_message_new_method_return,
+    sd_bus_message_open_container, sd_bus_message_read, sd_bus_message_read_basic,
+    sd_bus_message_skip, sd_bus_message_unref, sd_bus_open_user, sd_bus_reply_method_return,
+    sd_bus_send, sd_bus_slot, sd_bus_vtable, sd_event, sd_event_add_time, sd_event_now,
+    sd_event_source, sd_event_source_set_enabled, sd_event_source_set_time, vtable_end,
+    vtable_method, vtable_property, vtable_signal, vtable_start, SD_BUS_ERROR_INVALID_ARGS,
+    SD_BUS_ERROR_UNKNOWN_PROPERTY, SD_BUS_VTABLE_PROPERTY_CONST, SD_BUS_VTABLE_UNPRIVILEGED,
+    SD_EVENT_ONESHOT,
 };
 
 /// Decoded PNG pixmap in SNI network-byte-order straight ARGB32 (A, R, G, B).
@@ -76,7 +77,9 @@ pub fn load_png_as_argb32(png_path: &Path) -> Option<TrayPixmap> {
         return None;
     }
     img.format = PNG_FORMAT_RGBA;
-    let byte_count = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    let byte_count = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
     let mut rgba = vec![0u8; byte_count];
     // SAFETY: `rgba` has exact size `width * height * 4` matching `PNG_FORMAT_RGBA`; `png_image_free`
     // is invoked unconditionally right after.
@@ -96,7 +99,12 @@ pub fn load_png_as_argb32(png_path: &Path) -> Option<TrayPixmap> {
     }
 
     let mut argb = vec![0u8; byte_count];
-    for (src, dst) in rgba.chunks_exact(4).zip(argb.chunks_exact_mut(4)) {
+    for (src, dst) in rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(argb.as_chunks_mut::<4>().0.iter_mut())
+    {
         dst[0] = src[3]; // A
         dst[1] = src[0]; // R
         dst[2] = src[1]; // G
@@ -340,46 +348,84 @@ pub mod live {
     }
 
     unsafe fn append_string_prop(reply: *mut sd_bus_message, key: &[u8], val: &str) -> c_int {
-        let mut r = sd_bus_message_open_container(reply, b'e' as c_char, b"sv\0".as_ptr() as *const c_char);
-        if r < 0 { return r; }
+        let mut r = sd_bus_message_open_container(reply, b'e' as c_char, c"sv".as_ptr());
+        if r < 0 {
+            return r;
+        }
         r = sd_bus_message_append_basic(reply, b's' as c_char, key.as_ptr() as *const c_void);
-        if r < 0 { return r; }
-        r = sd_bus_message_open_container(reply, b'v' as c_char, b"s\0".as_ptr() as *const c_char);
-        if r < 0 { return r; }
+        if r < 0 {
+            return r;
+        }
+        r = sd_bus_message_open_container(reply, b'v' as c_char, c"s".as_ptr());
+        if r < 0 {
+            return r;
+        }
         let cval = CString::new(val).unwrap_or_default();
         r = sd_bus_message_append_basic(reply, b's' as c_char, cval.as_ptr() as *const c_void);
-        if r < 0 { return r; }
+        if r < 0 {
+            return r;
+        }
         r = sd_bus_message_close_container(reply);
-        if r < 0 { return r; }
+        if r < 0 {
+            return r;
+        }
         sd_bus_message_close_container(reply)
     }
 
     unsafe fn append_bool_prop(reply: *mut sd_bus_message, key: &[u8], val: bool) -> c_int {
-        let mut r = sd_bus_message_open_container(reply, b'e' as c_char, b"sv\0".as_ptr() as *const c_char);
-        if r < 0 { return r; }
+        let mut r = sd_bus_message_open_container(reply, b'e' as c_char, c"sv".as_ptr());
+        if r < 0 {
+            return r;
+        }
         r = sd_bus_message_append_basic(reply, b's' as c_char, key.as_ptr() as *const c_void);
-        if r < 0 { return r; }
-        r = sd_bus_message_open_container(reply, b'v' as c_char, b"b\0".as_ptr() as *const c_char);
-        if r < 0 { return r; }
+        if r < 0 {
+            return r;
+        }
+        r = sd_bus_message_open_container(reply, b'v' as c_char, c"b".as_ptr());
+        if r < 0 {
+            return r;
+        }
         let b: c_int = if val { 1 } else { 0 };
-        r = sd_bus_message_append_basic(reply, b'b' as c_char, (&b as *const c_int) as *const c_void);
-        if r < 0 { return r; }
+        r = sd_bus_message_append_basic(
+            reply,
+            b'b' as c_char,
+            (&b as *const c_int) as *const c_void,
+        );
+        if r < 0 {
+            return r;
+        }
         r = sd_bus_message_close_container(reply);
-        if r < 0 { return r; }
+        if r < 0 {
+            return r;
+        }
         sd_bus_message_close_container(reply)
     }
 
     unsafe fn append_int_prop(reply: *mut sd_bus_message, key: &[u8], val: i32) -> c_int {
-        let mut r = sd_bus_message_open_container(reply, b'e' as c_char, b"sv\0".as_ptr() as *const c_char);
-        if r < 0 { return r; }
+        let mut r = sd_bus_message_open_container(reply, b'e' as c_char, c"sv".as_ptr());
+        if r < 0 {
+            return r;
+        }
         r = sd_bus_message_append_basic(reply, b's' as c_char, key.as_ptr() as *const c_void);
-        if r < 0 { return r; }
-        r = sd_bus_message_open_container(reply, b'v' as c_char, b"i\0".as_ptr() as *const c_char);
-        if r < 0 { return r; }
-        r = sd_bus_message_append_basic(reply, b'i' as c_char, (&val as *const i32) as *const c_void);
-        if r < 0 { return r; }
+        if r < 0 {
+            return r;
+        }
+        r = sd_bus_message_open_container(reply, b'v' as c_char, c"i".as_ptr());
+        if r < 0 {
+            return r;
+        }
+        r = sd_bus_message_append_basic(
+            reply,
+            b'i' as c_char,
+            (&val as *const i32) as *const c_void,
+        );
+        if r < 0 {
+            return r;
+        }
         r = sd_bus_message_close_container(reply);
-        if r < 0 { return r; }
+        if r < 0 {
+            return r;
+        }
         sd_bus_message_close_container(reply)
     }
 
@@ -388,56 +434,85 @@ pub mod live {
         entry: &TrayMenuEntry,
         filter: &HashSet<String>,
     ) -> c_int {
-        let mut r = sd_bus_message_open_container(reply, b'a' as c_char, b"{sv}\0".as_ptr() as *const c_char);
-        if r < 0 { return r; }
+        let mut r = sd_bus_message_open_container(reply, b'a' as c_char, c"{sv}".as_ptr());
+        if r < 0 {
+            return r;
+        }
 
         if entry.kind == TrayMenuEntryKind::Separator {
             if wants_property(filter, "type") {
                 r = append_string_prop(reply, b"type\0", "separator");
-                if r < 0 { return r; }
+                if r < 0 {
+                    return r;
+                }
             }
             if wants_property(filter, "visible") {
                 r = append_bool_prop(reply, b"visible\0", true);
-                if r < 0 { return r; }
+                if r < 0 {
+                    return r;
+                }
             }
         } else {
             if wants_property(filter, "label") {
                 r = append_string_prop(reply, b"label\0", &entry.label);
-                if r < 0 { return r; }
+                if r < 0 {
+                    return r;
+                }
             }
             if !entry.icon_name.is_empty() && wants_property(filter, "icon-name") {
                 r = append_string_prop(reply, b"icon-name\0", &entry.icon_name);
-                if r < 0 { return r; }
+                if r < 0 {
+                    return r;
+                }
             }
             if entry.is_radio {
                 if wants_property(filter, "toggle-type") {
                     r = append_string_prop(reply, b"toggle-type\0", "radio");
-                    if r < 0 { return r; }
+                    if r < 0 {
+                        return r;
+                    }
                 }
                 if wants_property(filter, "toggle-state") {
-                    r = append_int_prop(reply, b"toggle-state\0", if entry.checked { 1 } else { 0 });
-                    if r < 0 { return r; }
+                    r = append_int_prop(
+                        reply,
+                        b"toggle-state\0",
+                        if entry.checked { 1 } else { 0 },
+                    );
+                    if r < 0 {
+                        return r;
+                    }
                 }
             }
             if wants_property(filter, "enabled") {
                 r = append_bool_prop(reply, b"enabled\0", entry.enabled);
-                if r < 0 { return r; }
+                if r < 0 {
+                    return r;
+                }
             }
             if wants_property(filter, "visible") {
                 r = append_bool_prop(reply, b"visible\0", true);
-                if r < 0 { return r; }
+                if r < 0 {
+                    return r;
+                }
             }
         }
 
         sd_bus_message_close_container(reply)
     }
 
-    unsafe fn append_root_properties(reply: *mut sd_bus_message, filter: &HashSet<String>) -> c_int {
-        let mut r = sd_bus_message_open_container(reply, b'a' as c_char, b"{sv}\0".as_ptr() as *const c_char);
-        if r < 0 { return r; }
+    unsafe fn append_root_properties(
+        reply: *mut sd_bus_message,
+        filter: &HashSet<String>,
+    ) -> c_int {
+        let mut r = sd_bus_message_open_container(reply, b'a' as c_char, c"{sv}".as_ptr());
+        if r < 0 {
+            return r;
+        }
         if wants_property(filter, "children-display") {
             r = append_string_prop(reply, b"children-display\0", "submenu");
-            if r < 0 { return r; }
+            if r < 0 {
+                return r;
+            }
         }
         sd_bus_message_close_container(reply)
     }
@@ -447,25 +522,45 @@ pub mod live {
         entry: &TrayMenuEntry,
         filter: &HashSet<String>,
     ) -> c_int {
-        let mut r = sd_bus_message_open_container(reply, b'r' as c_char, b"ia{sv}av\0".as_ptr() as *const c_char);
-        if r < 0 { return r; }
-        r = sd_bus_message_append_basic(reply, b'i' as c_char, (&entry.id as *const i32) as *const c_void);
-        if r < 0 { return r; }
+        let mut r = sd_bus_message_open_container(reply, b'r' as c_char, c"ia{sv}av".as_ptr());
+        if r < 0 {
+            return r;
+        }
+        r = sd_bus_message_append_basic(
+            reply,
+            b'i' as c_char,
+            (&entry.id as *const i32) as *const c_void,
+        );
+        if r < 0 {
+            return r;
+        }
         r = append_entry_properties(reply, entry, filter);
-        if r < 0 { return r; }
-        r = sd_bus_message_open_container(reply, b'a' as c_char, b"v\0".as_ptr() as *const c_char);
-        if r < 0 { return r; }
+        if r < 0 {
+            return r;
+        }
+        r = sd_bus_message_open_container(reply, b'a' as c_char, c"v".as_ptr());
+        if r < 0 {
+            return r;
+        }
         r = sd_bus_message_close_container(reply);
-        if r < 0 { return r; }
+        if r < 0 {
+            return r;
+        }
         sd_bus_message_close_container(reply)
     }
 
     unsafe fn read_string_array(m: *mut sd_bus_message, out: &mut HashSet<String>) -> c_int {
-        let mut r = sd_bus_message_enter_container(m, b'a' as c_char, b"s\0".as_ptr() as *const c_char);
-        if r < 0 { return r; }
+        let mut r = sd_bus_message_enter_container(m, b'a' as c_char, c"s".as_ptr());
+        if r < 0 {
+            return r;
+        }
         let mut s: *const c_char = ptr::null();
         loop {
-            r = sd_bus_message_read_basic(m, b's' as c_char, (&mut s as *mut *const c_char) as *mut c_void);
+            r = sd_bus_message_read_basic(
+                m,
+                b's' as c_char,
+                (&mut s as *mut *const c_char) as *mut c_void,
+            );
             if r <= 0 {
                 break;
             }
@@ -473,33 +568,135 @@ pub mod live {
                 out.insert(CStr::from_ptr(s).to_string_lossy().into_owned());
             }
         }
-        if r < 0 { return r; }
+        if r < 0 {
+            return r;
+        }
         sd_bus_message_exit_container(m)
     }
 
     static SNI_VTABLE: [sd_bus_vtable; 27] = [
         vtable_start(0),
-        vtable_property(b"Category\0", b"s\0", TrayService::get_sni_category, SD_BUS_VTABLE_PROPERTY_CONST),
-        vtable_property(b"Id\0", b"s\0", TrayService::get_sni_id, SD_BUS_VTABLE_PROPERTY_CONST),
-        vtable_property(b"Title\0", b"s\0", TrayService::get_sni_title, SD_BUS_VTABLE_PROPERTY_CONST),
+        vtable_property(
+            b"Category\0",
+            b"s\0",
+            TrayService::get_sni_category,
+            SD_BUS_VTABLE_PROPERTY_CONST,
+        ),
+        vtable_property(
+            b"Id\0",
+            b"s\0",
+            TrayService::get_sni_id,
+            SD_BUS_VTABLE_PROPERTY_CONST,
+        ),
+        vtable_property(
+            b"Title\0",
+            b"s\0",
+            TrayService::get_sni_title,
+            SD_BUS_VTABLE_PROPERTY_CONST,
+        ),
         vtable_property(b"Status\0", b"s\0", TrayService::get_sni_status, 0),
-        vtable_property(b"WindowId\0", b"i\0", TrayService::get_sni_window_id, SD_BUS_VTABLE_PROPERTY_CONST),
+        vtable_property(
+            b"WindowId\0",
+            b"i\0",
+            TrayService::get_sni_window_id,
+            SD_BUS_VTABLE_PROPERTY_CONST,
+        ),
         vtable_property(b"IconName\0", b"s\0", TrayService::get_sni_empty_string, 0),
-        vtable_property(b"IconPixmap\0", b"a(iiay)\0", TrayService::get_sni_icon_pixmap, 0),
-        vtable_property(b"OverlayIconName\0", b"s\0", TrayService::get_sni_empty_string, 0),
-        vtable_property(b"OverlayIconPixmap\0", b"a(iiay)\0", TrayService::get_sni_empty_pixmaps, 0),
-        vtable_property(b"AttentionIconName\0", b"s\0", TrayService::get_sni_empty_string, 0),
-        vtable_property(b"AttentionIconPixmap\0", b"a(iiay)\0", TrayService::get_sni_empty_pixmaps, 0),
-        vtable_property(b"AttentionMovieName\0", b"s\0", TrayService::get_sni_empty_string, 0),
-        vtable_property(b"ToolTip\0", b"(sa(iiay)ss)\0", TrayService::get_sni_tooltip, 0),
-        vtable_property(b"ItemIsMenu\0", b"b\0", TrayService::get_sni_item_is_menu, SD_BUS_VTABLE_PROPERTY_CONST),
-        vtable_property(b"Menu\0", b"o\0", TrayService::get_sni_menu, SD_BUS_VTABLE_PROPERTY_CONST),
-        vtable_property(b"IconThemePath\0", b"s\0", TrayService::get_sni_empty_string, SD_BUS_VTABLE_PROPERTY_CONST),
-        vtable_method(b"Activate\0", b"ii\0", b"\0", TrayService::on_sni_activate, SD_BUS_VTABLE_UNPRIVILEGED),
-        vtable_method(b"SecondaryActivate\0", b"ii\0", b"\0", TrayService::on_sni_noop_point, SD_BUS_VTABLE_UNPRIVILEGED),
-        vtable_method(b"ContextMenu\0", b"ii\0", b"\0", TrayService::on_sni_noop_point, SD_BUS_VTABLE_UNPRIVILEGED),
-        vtable_method(b"ProvideXdgActivationToken\0", b"s\0", b"\0", TrayService::on_sni_provide_token, SD_BUS_VTABLE_UNPRIVILEGED),
-        vtable_method(b"Scroll\0", b"is\0", b"\0", TrayService::on_sni_scroll, SD_BUS_VTABLE_UNPRIVILEGED),
+        vtable_property(
+            b"IconPixmap\0",
+            b"a(iiay)\0",
+            TrayService::get_sni_icon_pixmap,
+            0,
+        ),
+        vtable_property(
+            b"OverlayIconName\0",
+            b"s\0",
+            TrayService::get_sni_empty_string,
+            0,
+        ),
+        vtable_property(
+            b"OverlayIconPixmap\0",
+            b"a(iiay)\0",
+            TrayService::get_sni_empty_pixmaps,
+            0,
+        ),
+        vtable_property(
+            b"AttentionIconName\0",
+            b"s\0",
+            TrayService::get_sni_empty_string,
+            0,
+        ),
+        vtable_property(
+            b"AttentionIconPixmap\0",
+            b"a(iiay)\0",
+            TrayService::get_sni_empty_pixmaps,
+            0,
+        ),
+        vtable_property(
+            b"AttentionMovieName\0",
+            b"s\0",
+            TrayService::get_sni_empty_string,
+            0,
+        ),
+        vtable_property(
+            b"ToolTip\0",
+            b"(sa(iiay)ss)\0",
+            TrayService::get_sni_tooltip,
+            0,
+        ),
+        vtable_property(
+            b"ItemIsMenu\0",
+            b"b\0",
+            TrayService::get_sni_item_is_menu,
+            SD_BUS_VTABLE_PROPERTY_CONST,
+        ),
+        vtable_property(
+            b"Menu\0",
+            b"o\0",
+            TrayService::get_sni_menu,
+            SD_BUS_VTABLE_PROPERTY_CONST,
+        ),
+        vtable_property(
+            b"IconThemePath\0",
+            b"s\0",
+            TrayService::get_sni_empty_string,
+            SD_BUS_VTABLE_PROPERTY_CONST,
+        ),
+        vtable_method(
+            b"Activate\0",
+            b"ii\0",
+            b"\0",
+            TrayService::on_sni_activate,
+            SD_BUS_VTABLE_UNPRIVILEGED,
+        ),
+        vtable_method(
+            b"SecondaryActivate\0",
+            b"ii\0",
+            b"\0",
+            TrayService::on_sni_noop_point,
+            SD_BUS_VTABLE_UNPRIVILEGED,
+        ),
+        vtable_method(
+            b"ContextMenu\0",
+            b"ii\0",
+            b"\0",
+            TrayService::on_sni_noop_point,
+            SD_BUS_VTABLE_UNPRIVILEGED,
+        ),
+        vtable_method(
+            b"ProvideXdgActivationToken\0",
+            b"s\0",
+            b"\0",
+            TrayService::on_sni_provide_token,
+            SD_BUS_VTABLE_UNPRIVILEGED,
+        ),
+        vtable_method(
+            b"Scroll\0",
+            b"is\0",
+            b"\0",
+            TrayService::on_sni_scroll,
+            SD_BUS_VTABLE_UNPRIVILEGED,
+        ),
         vtable_signal(b"NewIcon\0", b"\0", 0),
         vtable_signal(b"NewToolTip\0", b"\0", 0),
         vtable_signal(b"NewStatus\0", b"s\0", 0),
@@ -509,15 +706,65 @@ pub mod live {
 
     static MENU_VTABLE: [sd_bus_vtable; 13] = [
         vtable_start(0),
-        vtable_property(b"Version\0", b"u\0", TrayService::get_menu_version, SD_BUS_VTABLE_PROPERTY_CONST),
-        vtable_property(b"Status\0", b"s\0", TrayService::get_menu_status, SD_BUS_VTABLE_PROPERTY_CONST),
-        vtable_property(b"TextDirection\0", b"s\0", TrayService::get_menu_text_direction, SD_BUS_VTABLE_PROPERTY_CONST),
-        vtable_property(b"IconThemePath\0", b"as\0", TrayService::get_menu_icon_theme_path, SD_BUS_VTABLE_PROPERTY_CONST),
-        vtable_method(b"GetLayout\0", b"iias\0", b"u(ia{sv}av)\0", TrayService::on_menu_get_layout, SD_BUS_VTABLE_UNPRIVILEGED),
-        vtable_method(b"GetGroupProperties\0", b"aias\0", b"a(ia{sv})\0", TrayService::on_menu_get_group_properties, SD_BUS_VTABLE_UNPRIVILEGED),
-        vtable_method(b"GetProperty\0", b"is\0", b"v\0", TrayService::on_menu_get_property, SD_BUS_VTABLE_UNPRIVILEGED),
-        vtable_method(b"AboutToShow\0", b"i\0", b"b\0", TrayService::on_menu_about_to_show, SD_BUS_VTABLE_UNPRIVILEGED),
-        vtable_method(b"Event\0", b"isvu\0", b"\0", TrayService::on_menu_event, SD_BUS_VTABLE_UNPRIVILEGED),
+        vtable_property(
+            b"Version\0",
+            b"u\0",
+            TrayService::get_menu_version,
+            SD_BUS_VTABLE_PROPERTY_CONST,
+        ),
+        vtable_property(
+            b"Status\0",
+            b"s\0",
+            TrayService::get_menu_status,
+            SD_BUS_VTABLE_PROPERTY_CONST,
+        ),
+        vtable_property(
+            b"TextDirection\0",
+            b"s\0",
+            TrayService::get_menu_text_direction,
+            SD_BUS_VTABLE_PROPERTY_CONST,
+        ),
+        vtable_property(
+            b"IconThemePath\0",
+            b"as\0",
+            TrayService::get_menu_icon_theme_path,
+            SD_BUS_VTABLE_PROPERTY_CONST,
+        ),
+        vtable_method(
+            b"GetLayout\0",
+            b"iias\0",
+            b"u(ia{sv}av)\0",
+            TrayService::on_menu_get_layout,
+            SD_BUS_VTABLE_UNPRIVILEGED,
+        ),
+        vtable_method(
+            b"GetGroupProperties\0",
+            b"aias\0",
+            b"a(ia{sv})\0",
+            TrayService::on_menu_get_group_properties,
+            SD_BUS_VTABLE_UNPRIVILEGED,
+        ),
+        vtable_method(
+            b"GetProperty\0",
+            b"is\0",
+            b"v\0",
+            TrayService::on_menu_get_property,
+            SD_BUS_VTABLE_UNPRIVILEGED,
+        ),
+        vtable_method(
+            b"AboutToShow\0",
+            b"i\0",
+            b"b\0",
+            TrayService::on_menu_about_to_show,
+            SD_BUS_VTABLE_UNPRIVILEGED,
+        ),
+        vtable_method(
+            b"Event\0",
+            b"isvu\0",
+            b"\0",
+            TrayService::on_menu_event,
+            SD_BUS_VTABLE_UNPRIVILEGED,
+        ),
         vtable_signal(b"LayoutUpdated\0", b"ui\0", 0),
         vtable_signal(b"ItemsPropertiesUpdated\0", b"a(ia{sv})a(ias)\0", 0),
         vtable_end(),
@@ -548,7 +795,11 @@ pub mod live {
     }
 
     impl TrayService {
-        pub fn new(app: Rc<SebTypeApp>, session_bus: *mut sd_bus, event: *mut sd_event) -> Rc<Self> {
+        pub fn new(
+            app: Rc<SebTypeApp>,
+            session_bus: *mut sd_bus,
+            event: *mut sd_event,
+        ) -> Rc<Self> {
             Rc::new(Self {
                 app,
                 session_bus,
@@ -580,9 +831,9 @@ pub mod live {
             if self.session_bus.is_null() || self.event.is_null() {
                 return;
             }
-            let (menu, icon, title) = self.app.with_core_mut(|c| {
-                (c.menu(), c.icon(), lang_name(c.language()).to_string())
-            });
+            let (menu, icon, title) = self
+                .app
+                .with_core_mut(|c| (c.menu(), c.icon(), lang_name(c.language()).to_string()));
             {
                 let mut st = self.state.borrow_mut();
                 st.menu_model.rebuild(&menu);
@@ -606,15 +857,16 @@ pub mod live {
             }));
 
             let weak_dbg = Rc::downgrade(self);
-            self.app.add_debug_info_contributor(Rc::new(move |out: &mut String| {
-                if let Some(s) = weak_dbg.upgrade() {
-                    let _ = writeln!(
-                        out,
-                        "tray_registered={}",
-                        if s.is_registered() { "true" } else { "false" }
-                    );
-                }
-            }));
+            self.app
+                .add_debug_info_contributor(Rc::new(move |out: &mut String| {
+                    if let Some(s) = weak_dbg.upgrade() {
+                        let _ = writeln!(
+                            out,
+                            "tray_registered={}",
+                            if s.is_registered() { "true" } else { "false" }
+                        );
+                    }
+                }));
 
             let userdata = Rc::as_ptr(self) as *mut c_void;
             let mut match_slot = ptr::null_mut();
@@ -624,23 +876,23 @@ pub mod live {
                 sd_bus_match_signal(
                     self.session_bus,
                     &mut match_slot,
-                    b"org.freedesktop.DBus\0".as_ptr() as *const c_char,
-                    b"/org/freedesktop/DBus\0".as_ptr() as *const c_char,
-                    b"org.freedesktop.DBus\0".as_ptr() as *const c_char,
-                    b"NameOwnerChanged\0".as_ptr() as *const c_char,
+                    c"org.freedesktop.DBus".as_ptr(),
+                    c"/org/freedesktop/DBus".as_ptr(),
+                    c"org.freedesktop.DBus".as_ptr(),
+                    c"NameOwnerChanged".as_ptr(),
                     Some(Self::on_watcher_owner_changed),
                     userdata,
                 );
                 sd_bus_call_method_async(
                     self.session_bus,
                     &mut has_owner_slot,
-                    b"org.freedesktop.DBus\0".as_ptr() as *const c_char,
-                    b"/org/freedesktop/DBus\0".as_ptr() as *const c_char,
-                    b"org.freedesktop.DBus\0".as_ptr() as *const c_char,
-                    b"NameHasOwner\0".as_ptr() as *const c_char,
+                    c"org.freedesktop.DBus".as_ptr(),
+                    c"/org/freedesktop/DBus".as_ptr(),
+                    c"org.freedesktop.DBus".as_ptr(),
+                    c"NameHasOwner".as_ptr(),
                     Some(Self::on_name_has_owner_reply),
                     userdata,
-                    b"s\0".as_ptr() as *const c_char,
+                    c"s".as_ptr(),
                     WATCHER_SERVICE.as_ptr() as *const c_char,
                 );
             }
@@ -662,9 +914,9 @@ pub mod live {
         }
 
         pub fn update(&self) {
-            let (menu, icon, title) = self.app.with_core_mut(|c| {
-                (c.menu(), c.icon(), lang_name(c.language()).to_string())
-            });
+            let (menu, icon, title) = self
+                .app
+                .with_core_mut(|c| (c.menu(), c.icon(), lang_name(c.language()).to_string()));
             let (tray_bus, menu_changed, rev, icon_changed, tooltip_changed) = {
                 let mut st = self.state.borrow_mut();
                 let menu_changed = st.menu_model.rebuild(&menu);
@@ -691,8 +943,8 @@ pub mod live {
                         tray_bus,
                         MENU_PATH.as_ptr() as *const c_char,
                         MENU_INTERFACE.as_ptr() as *const c_char,
-                        b"LayoutUpdated\0".as_ptr() as *const c_char,
-                        b"ui\0".as_ptr() as *const c_char,
+                        c"LayoutUpdated".as_ptr(),
+                        c"ui".as_ptr(),
                         rev,
                         0i32,
                     );
@@ -702,8 +954,8 @@ pub mod live {
                         tray_bus,
                         SNI_PATH.as_ptr() as *const c_char,
                         SNI_INTERFACE.as_ptr() as *const c_char,
-                        b"NewIcon\0".as_ptr() as *const c_char,
-                        b"\0".as_ptr() as *const c_char,
+                        c"NewIcon".as_ptr(),
+                        c"".as_ptr(),
                     );
                 }
                 if tooltip_changed {
@@ -711,8 +963,8 @@ pub mod live {
                         tray_bus,
                         SNI_PATH.as_ptr() as *const c_char,
                         SNI_INTERFACE.as_ptr() as *const c_char,
-                        b"NewToolTip\0".as_ptr() as *const c_char,
-                        b"\0".as_ptr() as *const c_char,
+                        c"NewToolTip".as_ptr(),
+                        c"".as_ptr(),
                     );
                 }
             }
@@ -853,10 +1105,10 @@ pub mod live {
                     WATCHER_SERVICE.as_ptr() as *const c_char,
                     WATCHER_PATH.as_ptr() as *const c_char,
                     WATCHER_INTERFACE.as_ptr() as *const c_char,
-                    b"RegisterStatusNotifierItem\0".as_ptr() as *const c_char,
+                    c"RegisterStatusNotifierItem".as_ptr(),
                     Some(Self::on_register_reply),
                     userdata,
-                    b"s\0".as_ptr() as *const c_char,
+                    c"s".as_ptr(),
                     unique_name,
                 )
             };
@@ -941,7 +1193,7 @@ pub mod live {
             let mut new_owner: *const c_char = ptr::null();
             if sd_bus_message_read(
                 m,
-                b"sss\0".as_ptr() as *const c_char,
+                c"sss".as_ptr(),
                 &mut name,
                 &mut old_owner,
                 &mut new_owner,
@@ -973,9 +1225,7 @@ pub mod live {
                 return 0;
             }
             let mut has_owner: c_int = 0;
-            if sd_bus_message_read(m, b"b\0".as_ptr() as *const c_char, &mut has_owner) >= 0
-                && has_owner != 0
-            {
+            if sd_bus_message_read(m, c"b".as_ptr(), &mut has_owner) >= 0 && has_owner != 0 {
                 this.schedule_register(WATCHER_REGISTER_DELAY_MS);
             }
             0
@@ -1001,7 +1251,9 @@ pub mod live {
             if sd_bus_message_is_method_error(m, ptr::null()) != 0 {
                 let err = sd_bus_message_get_error(m);
                 let msg = if !err.is_null() && !(*err).message.is_null() {
-                    CStr::from_ptr((*err).message).to_string_lossy().into_owned()
+                    CStr::from_ptr((*err).message)
+                        .to_string_lossy()
+                        .into_owned()
                 } else {
                     "unknown error".to_string()
                 };
@@ -1030,60 +1282,110 @@ pub mod live {
         // --- StatusNotifierItem callbacks ---
 
         unsafe extern "C" fn get_sni_category(
-            _: *mut sd_bus, _: *const c_char, _: *const c_char, _: *const c_char,
-            reply: *mut sd_bus_message, _: *mut c_void, _: *mut sd_bus_error,
+            _: *mut sd_bus,
+            _: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+            reply: *mut sd_bus_message,
+            _: *mut c_void,
+            _: *mut sd_bus_error,
         ) -> c_int {
-            sd_bus_message_append_basic(reply, b's' as c_char, b"SystemServices\0".as_ptr() as *const c_void)
+            sd_bus_message_append_basic(
+                reply,
+                b's' as c_char,
+                c"SystemServices".as_ptr() as *const c_void,
+            )
         }
 
         unsafe extern "C" fn get_sni_id(
-            _: *mut sd_bus, _: *const c_char, _: *const c_char, _: *const c_char,
-            reply: *mut sd_bus_message, _: *mut c_void, _: *mut sd_bus_error,
+            _: *mut sd_bus,
+            _: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+            reply: *mut sd_bus_message,
+            _: *mut c_void,
+            _: *mut sd_bus_error,
         ) -> c_int {
-            sd_bus_message_append_basic(reply, b's' as c_char, b"SebType\0".as_ptr() as *const c_void)
+            sd_bus_message_append_basic(reply, b's' as c_char, c"SebType".as_ptr() as *const c_void)
         }
 
         unsafe extern "C" fn get_sni_title(
-            _: *mut sd_bus, _: *const c_char, _: *const c_char, _: *const c_char,
-            reply: *mut sd_bus_message, _: *mut c_void, _: *mut sd_bus_error,
+            _: *mut sd_bus,
+            _: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+            reply: *mut sd_bus_message,
+            _: *mut c_void,
+            _: *mut sd_bus_error,
         ) -> c_int {
-            sd_bus_message_append_basic(reply, b's' as c_char, b"SebType\0".as_ptr() as *const c_void)
+            sd_bus_message_append_basic(reply, b's' as c_char, c"SebType".as_ptr() as *const c_void)
         }
 
         unsafe extern "C" fn get_sni_status(
-            _: *mut sd_bus, _: *const c_char, _: *const c_char, _: *const c_char,
-            reply: *mut sd_bus_message, _: *mut c_void, _: *mut sd_bus_error,
+            _: *mut sd_bus,
+            _: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+            reply: *mut sd_bus_message,
+            _: *mut c_void,
+            _: *mut sd_bus_error,
         ) -> c_int {
-            sd_bus_message_append_basic(reply, b's' as c_char, b"Active\0".as_ptr() as *const c_void)
+            sd_bus_message_append_basic(reply, b's' as c_char, c"Active".as_ptr() as *const c_void)
         }
 
         unsafe extern "C" fn get_sni_window_id(
-            _: *mut sd_bus, _: *const c_char, _: *const c_char, _: *const c_char,
-            reply: *mut sd_bus_message, _: *mut c_void, _: *mut sd_bus_error,
+            _: *mut sd_bus,
+            _: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+            reply: *mut sd_bus_message,
+            _: *mut c_void,
+            _: *mut sd_bus_error,
         ) -> c_int {
             let win_id: i32 = 0;
-            sd_bus_message_append_basic(reply, b'i' as c_char, (&win_id as *const i32) as *const c_void)
+            sd_bus_message_append_basic(
+                reply,
+                b'i' as c_char,
+                (&win_id as *const i32) as *const c_void,
+            )
         }
 
         unsafe extern "C" fn get_sni_empty_string(
-            _: *mut sd_bus, _: *const c_char, _: *const c_char, _: *const c_char,
-            reply: *mut sd_bus_message, _: *mut c_void, _: *mut sd_bus_error,
+            _: *mut sd_bus,
+            _: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+            reply: *mut sd_bus_message,
+            _: *mut c_void,
+            _: *mut sd_bus_error,
         ) -> c_int {
-            sd_bus_message_append_basic(reply, b's' as c_char, b"\0".as_ptr() as *const c_void)
+            sd_bus_message_append_basic(reply, b's' as c_char, c"".as_ptr() as *const c_void)
         }
 
         unsafe extern "C" fn get_sni_empty_pixmaps(
-            _: *mut sd_bus, _: *const c_char, _: *const c_char, _: *const c_char,
-            reply: *mut sd_bus_message, _: *mut c_void, _: *mut sd_bus_error,
+            _: *mut sd_bus,
+            _: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+            reply: *mut sd_bus_message,
+            _: *mut c_void,
+            _: *mut sd_bus_error,
         ) -> c_int {
-            let r = sd_bus_message_open_container(reply, b'a' as c_char, b"(iiay)\0".as_ptr() as *const c_char);
-            if r < 0 { return r; }
+            let r = sd_bus_message_open_container(reply, b'a' as c_char, c"(iiay)".as_ptr());
+            if r < 0 {
+                return r;
+            }
             sd_bus_message_close_container(reply)
         }
 
         unsafe extern "C" fn get_sni_icon_pixmap(
-            _: *mut sd_bus, _: *const c_char, _: *const c_char, _: *const c_char,
-            reply: *mut sd_bus_message, userdata: *mut c_void, _: *mut sd_bus_error,
+            _: *mut sd_bus,
+            _: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+            reply: *mut sd_bus_message,
+            userdata: *mut c_void,
+            _: *mut sd_bus_error,
         ) -> c_int {
             let this = &*(userdata as *const Self);
             let icon = this.app.with_core_mut(|c| c.icon());
@@ -1094,59 +1396,127 @@ pub mod live {
                 .entry(icon.clone())
                 .or_insert_with(|| load_tray_pixmaps_for_icon(&dir, &icon));
 
-            let mut r = sd_bus_message_open_container(reply, b'a' as c_char, b"(iiay)\0".as_ptr() as *const c_char);
-            if r < 0 { return r; }
+            let mut r = sd_bus_message_open_container(reply, b'a' as c_char, c"(iiay)".as_ptr());
+            if r < 0 {
+                return r;
+            }
             for pm in pixmaps.iter() {
-                r = sd_bus_message_open_container(reply, b'r' as c_char, b"iiay\0".as_ptr() as *const c_char);
-                if r < 0 { return r; }
-                r = sd_bus_message_append_basic(reply, b'i' as c_char, (&pm.width as *const i32) as *const c_void);
-                if r < 0 { return r; }
-                r = sd_bus_message_append_basic(reply, b'i' as c_char, (&pm.height as *const i32) as *const c_void);
-                if r < 0 { return r; }
-                r = sd_bus_message_append_array(reply, b'y' as c_char, pm.argb.as_ptr() as *const c_void, pm.argb.len());
-                if r < 0 { return r; }
+                r = sd_bus_message_open_container(reply, b'r' as c_char, c"iiay".as_ptr());
+                if r < 0 {
+                    return r;
+                }
+                r = sd_bus_message_append_basic(
+                    reply,
+                    b'i' as c_char,
+                    (&pm.width as *const i32) as *const c_void,
+                );
+                if r < 0 {
+                    return r;
+                }
+                r = sd_bus_message_append_basic(
+                    reply,
+                    b'i' as c_char,
+                    (&pm.height as *const i32) as *const c_void,
+                );
+                if r < 0 {
+                    return r;
+                }
+                r = sd_bus_message_append_array(
+                    reply,
+                    b'y' as c_char,
+                    pm.argb.as_ptr() as *const c_void,
+                    pm.argb.len(),
+                );
+                if r < 0 {
+                    return r;
+                }
                 r = sd_bus_message_close_container(reply);
-                if r < 0 { return r; }
+                if r < 0 {
+                    return r;
+                }
             }
             sd_bus_message_close_container(reply)
         }
 
         unsafe extern "C" fn get_sni_tooltip(
-            _: *mut sd_bus, _: *const c_char, _: *const c_char, _: *const c_char,
-            reply: *mut sd_bus_message, userdata: *mut c_void, _: *mut sd_bus_error,
+            _: *mut sd_bus,
+            _: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+            reply: *mut sd_bus_message,
+            userdata: *mut c_void,
+            _: *mut sd_bus_error,
         ) -> c_int {
             let this = &*(userdata as *const Self);
             let (icon, title) = this.app.with_core_mut(|c| {
-                (SebTypeApp::icon_name(&c.icon()), lang_name(c.language()).to_string())
+                (
+                    SebTypeApp::icon_name(&c.icon()),
+                    lang_name(c.language()).to_string(),
+                )
             });
             let icon_c = CString::new(icon).unwrap_or_default();
             let title_c = CString::new(title).unwrap_or_default();
-            let mut r = sd_bus_message_open_container(reply, b'r' as c_char, b"sa(iiay)ss\0".as_ptr() as *const c_char);
-            if r < 0 { return r; }
-            r = sd_bus_message_append_basic(reply, b's' as c_char, icon_c.as_ptr() as *const c_void);
-            if r < 0 { return r; }
-            r = sd_bus_message_open_container(reply, b'a' as c_char, b"(iiay)\0".as_ptr() as *const c_char);
-            if r < 0 { return r; }
+            let mut r =
+                sd_bus_message_open_container(reply, b'r' as c_char, c"sa(iiay)ss".as_ptr());
+            if r < 0 {
+                return r;
+            }
+            r = sd_bus_message_append_basic(
+                reply,
+                b's' as c_char,
+                icon_c.as_ptr() as *const c_void,
+            );
+            if r < 0 {
+                return r;
+            }
+            r = sd_bus_message_open_container(reply, b'a' as c_char, c"(iiay)".as_ptr());
+            if r < 0 {
+                return r;
+            }
             r = sd_bus_message_close_container(reply);
-            if r < 0 { return r; }
-            r = sd_bus_message_append_basic(reply, b's' as c_char, title_c.as_ptr() as *const c_void);
-            if r < 0 { return r; }
-            r = sd_bus_message_append_basic(reply, b's' as c_char, b"\0".as_ptr() as *const c_void);
-            if r < 0 { return r; }
+            if r < 0 {
+                return r;
+            }
+            r = sd_bus_message_append_basic(
+                reply,
+                b's' as c_char,
+                title_c.as_ptr() as *const c_void,
+            );
+            if r < 0 {
+                return r;
+            }
+            r = sd_bus_message_append_basic(reply, b's' as c_char, c"".as_ptr() as *const c_void);
+            if r < 0 {
+                return r;
+            }
             sd_bus_message_close_container(reply)
         }
 
         unsafe extern "C" fn get_sni_item_is_menu(
-            _: *mut sd_bus, _: *const c_char, _: *const c_char, _: *const c_char,
-            reply: *mut sd_bus_message, _: *mut c_void, _: *mut sd_bus_error,
+            _: *mut sd_bus,
+            _: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+            reply: *mut sd_bus_message,
+            _: *mut c_void,
+            _: *mut sd_bus_error,
         ) -> c_int {
             let b: c_int = 0;
-            sd_bus_message_append_basic(reply, b'b' as c_char, (&b as *const c_int) as *const c_void)
+            sd_bus_message_append_basic(
+                reply,
+                b'b' as c_char,
+                (&b as *const c_int) as *const c_void,
+            )
         }
 
         unsafe extern "C" fn get_sni_menu(
-            _: *mut sd_bus, _: *const c_char, _: *const c_char, _: *const c_char,
-            reply: *mut sd_bus_message, _: *mut c_void, _: *mut sd_bus_error,
+            _: *mut sd_bus,
+            _: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+            reply: *mut sd_bus_message,
+            _: *mut c_void,
+            _: *mut sd_bus_error,
         ) -> c_int {
             sd_bus_message_append_basic(reply, b'o' as c_char, MENU_PATH.as_ptr() as *const c_void)
         }
@@ -1159,10 +1529,12 @@ pub mod live {
             let this = &*(userdata as *const Self);
             let mut x: i32 = 0;
             let mut y: i32 = 0;
-            let r = sd_bus_message_read(m, b"ii\0".as_ptr() as *const c_char, &mut x, &mut y);
-            if r < 0 { return r; }
+            let r = sd_bus_message_read(m, c"ii".as_ptr(), &mut x, &mut y);
+            if r < 0 {
+                return r;
+            }
             this.app.toggle_language();
-            sd_bus_reply_method_return(m, b"\0".as_ptr() as *const c_char)
+            sd_bus_reply_method_return(m, c"".as_ptr())
         }
 
         unsafe extern "C" fn on_sni_noop_point(
@@ -1172,9 +1544,11 @@ pub mod live {
         ) -> c_int {
             let mut x: i32 = 0;
             let mut y: i32 = 0;
-            let r = sd_bus_message_read(m, b"ii\0".as_ptr() as *const c_char, &mut x, &mut y);
-            if r < 0 { return r; }
-            sd_bus_reply_method_return(m, b"\0".as_ptr() as *const c_char)
+            let r = sd_bus_message_read(m, c"ii".as_ptr(), &mut x, &mut y);
+            if r < 0 {
+                return r;
+            }
+            sd_bus_reply_method_return(m, c"".as_ptr())
         }
 
         unsafe extern "C" fn on_sni_provide_token(
@@ -1183,9 +1557,11 @@ pub mod live {
             _err: *mut sd_bus_error,
         ) -> c_int {
             let mut token: *const c_char = ptr::null();
-            let r = sd_bus_message_read(m, b"s\0".as_ptr() as *const c_char, &mut token);
-            if r < 0 { return r; }
-            sd_bus_reply_method_return(m, b"\0".as_ptr() as *const c_char)
+            let r = sd_bus_message_read(m, c"s".as_ptr(), &mut token);
+            if r < 0 {
+                return r;
+            }
+            sd_bus_reply_method_return(m, c"".as_ptr())
         }
 
         unsafe extern "C" fn on_sni_scroll(
@@ -1196,8 +1572,10 @@ pub mod live {
             let this = &*(userdata as *const Self);
             let mut delta: i32 = 0;
             let mut orientation: *const c_char = ptr::null();
-            let r = sd_bus_message_read(m, b"is\0".as_ptr() as *const c_char, &mut delta, &mut orientation);
-            if r < 0 { return r; }
+            let r = sd_bus_message_read(m, c"is".as_ptr(), &mut delta, &mut orientation);
+            if r < 0 {
+                return r;
+            }
             if !orientation.is_null() {
                 let ori = CStr::from_ptr(orientation).to_string_lossy();
                 let steps = this.state.borrow_mut().scroll.add(delta, &ori);
@@ -1205,39 +1583,65 @@ pub mod live {
                     this.app.cycle_language(steps);
                 }
             }
-            sd_bus_reply_method_return(m, b"\0".as_ptr() as *const c_char)
+            sd_bus_reply_method_return(m, c"".as_ptr())
         }
 
         // --- DBusMenu callbacks ---
 
         unsafe extern "C" fn get_menu_version(
-            _: *mut sd_bus, _: *const c_char, _: *const c_char, _: *const c_char,
-            reply: *mut sd_bus_message, _: *mut c_void, _: *mut sd_bus_error,
+            _: *mut sd_bus,
+            _: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+            reply: *mut sd_bus_message,
+            _: *mut c_void,
+            _: *mut sd_bus_error,
         ) -> c_int {
             let ver: u32 = 2;
-            sd_bus_message_append_basic(reply, b'u' as c_char, (&ver as *const u32) as *const c_void)
+            sd_bus_message_append_basic(
+                reply,
+                b'u' as c_char,
+                (&ver as *const u32) as *const c_void,
+            )
         }
 
         unsafe extern "C" fn get_menu_status(
-            _: *mut sd_bus, _: *const c_char, _: *const c_char, _: *const c_char,
-            reply: *mut sd_bus_message, _: *mut c_void, _: *mut sd_bus_error,
+            _: *mut sd_bus,
+            _: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+            reply: *mut sd_bus_message,
+            _: *mut c_void,
+            _: *mut sd_bus_error,
         ) -> c_int {
-            sd_bus_message_append_basic(reply, b's' as c_char, b"normal\0".as_ptr() as *const c_void)
+            sd_bus_message_append_basic(reply, b's' as c_char, c"normal".as_ptr() as *const c_void)
         }
 
         unsafe extern "C" fn get_menu_text_direction(
-            _: *mut sd_bus, _: *const c_char, _: *const c_char, _: *const c_char,
-            reply: *mut sd_bus_message, _: *mut c_void, _: *mut sd_bus_error,
+            _: *mut sd_bus,
+            _: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+            reply: *mut sd_bus_message,
+            _: *mut c_void,
+            _: *mut sd_bus_error,
         ) -> c_int {
-            sd_bus_message_append_basic(reply, b's' as c_char, b"ltr\0".as_ptr() as *const c_void)
+            sd_bus_message_append_basic(reply, b's' as c_char, c"ltr".as_ptr() as *const c_void)
         }
 
         unsafe extern "C" fn get_menu_icon_theme_path(
-            _: *mut sd_bus, _: *const c_char, _: *const c_char, _: *const c_char,
-            reply: *mut sd_bus_message, _: *mut c_void, _: *mut sd_bus_error,
+            _: *mut sd_bus,
+            _: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+            reply: *mut sd_bus_message,
+            _: *mut c_void,
+            _: *mut sd_bus_error,
         ) -> c_int {
-            let r = sd_bus_message_open_container(reply, b'a' as c_char, b"s\0".as_ptr() as *const c_char);
-            if r < 0 { return r; }
+            let r = sd_bus_message_open_container(reply, b'a' as c_char, c"s".as_ptr());
+            if r < 0 {
+                return r;
+            }
             sd_bus_message_close_container(reply)
         }
 
@@ -1249,16 +1653,16 @@ pub mod live {
             let this = &*(userdata as *const Self);
             let mut parent_id: i32 = 0;
             let mut recursion_depth: i32 = -1;
-            let mut r = sd_bus_message_read(
-                m,
-                b"ii\0".as_ptr() as *const c_char,
-                &mut parent_id,
-                &mut recursion_depth,
-            );
-            if r < 0 { return r; }
+            let mut r =
+                sd_bus_message_read(m, c"ii".as_ptr(), &mut parent_id, &mut recursion_depth);
+            if r < 0 {
+                return r;
+            }
             let mut props = HashSet::new();
             r = read_string_array(m, &mut props);
-            if r < 0 { return r; }
+            if r < 0 {
+                return r;
+            }
 
             let menu = this.app.with_core_mut(|c| c.menu());
             let mut st = this.state.borrow_mut();
@@ -1266,32 +1670,42 @@ pub mod live {
 
             let mut reply: *mut sd_bus_message = ptr::null_mut();
             r = sd_bus_message_new_method_return(m, &mut reply);
-            if r < 0 { return r; }
+            if r < 0 {
+                return r;
+            }
 
             let rev = st.menu_model.revision();
-            r = sd_bus_message_append_basic(reply, b'u' as c_char, (&rev as *const u32) as *const c_void);
+            r = sd_bus_message_append_basic(
+                reply,
+                b'u' as c_char,
+                (&rev as *const u32) as *const c_void,
+            );
             if r < 0 {
                 sd_bus_message_unref(reply);
                 return r;
             }
 
             if parent_id == 0 {
-                r = sd_bus_message_open_container(reply, b'r' as c_char, b"ia{sv}av\0".as_ptr() as *const c_char);
+                r = sd_bus_message_open_container(reply, b'r' as c_char, c"ia{sv}av".as_ptr());
                 if r >= 0 {
-                    r = sd_bus_message_append_basic(reply, b'i' as c_char, (&parent_id as *const i32) as *const c_void);
+                    r = sd_bus_message_append_basic(
+                        reply,
+                        b'i' as c_char,
+                        (&parent_id as *const i32) as *const c_void,
+                    );
                 }
                 if r >= 0 {
                     r = append_root_properties(reply, &props);
                 }
                 if r >= 0 {
-                    r = sd_bus_message_open_container(reply, b'a' as c_char, b"v\0".as_ptr() as *const c_char);
+                    r = sd_bus_message_open_container(reply, b'a' as c_char, c"v".as_ptr());
                 }
                 if r >= 0 && recursion_depth != 0 {
                     for entry in st.menu_model.entries() {
                         r = sd_bus_message_open_container(
                             reply,
                             b'v' as c_char,
-                            b"(ia{sv}av)\0".as_ptr() as *const c_char,
+                            c"(ia{sv}av)".as_ptr(),
                         );
                         if r >= 0 {
                             r = append_entry_layout(reply, entry, &props);
@@ -1304,8 +1718,12 @@ pub mod live {
                         }
                     }
                 }
-                if r >= 0 { r = sd_bus_message_close_container(reply); }
-                if r >= 0 { r = sd_bus_message_close_container(reply); }
+                if r >= 0 {
+                    r = sd_bus_message_close_container(reply);
+                }
+                if r >= 0 {
+                    r = sd_bus_message_close_container(reply);
+                }
             } else if let Some(entry) = st.menu_model.find_by_id(parent_id) {
                 r = append_entry_layout(reply, entry, &props);
             } else {
@@ -1313,7 +1731,7 @@ pub mod live {
                 return sd_bus_error_set(
                     ret_error,
                     SD_BUS_ERROR_INVALID_ARGS.as_ptr() as *const c_char,
-                    b"Unknown menu item id\0".as_ptr() as *const c_char,
+                    c"Unknown menu item id".as_ptr(),
                 );
             }
 
@@ -1323,7 +1741,11 @@ pub mod live {
             }
             r = sd_bus_send(ptr::null_mut(), reply, ptr::null_mut());
             sd_bus_message_unref(reply);
-            if r < 0 { r } else { 1 }
+            if r < 0 {
+                r
+            } else {
+                1
+            }
         }
 
         unsafe extern "C" fn on_menu_get_group_properties(
@@ -1333,21 +1755,35 @@ pub mod live {
         ) -> c_int {
             let this = &*(userdata as *const Self);
             let mut ids: Vec<i32> = Vec::new();
-            let mut r = sd_bus_message_enter_container(m, b'a' as c_char, b"i\0".as_ptr() as *const c_char);
-            if r < 0 { return r; }
+            let mut r = sd_bus_message_enter_container(m, b'a' as c_char, c"i".as_ptr());
+            if r < 0 {
+                return r;
+            }
             let mut id: i32 = 0;
             loop {
-                r = sd_bus_message_read_basic(m, b'i' as c_char, (&mut id as *mut i32) as *mut c_void);
-                if r <= 0 { break; }
+                r = sd_bus_message_read_basic(
+                    m,
+                    b'i' as c_char,
+                    (&mut id as *mut i32) as *mut c_void,
+                );
+                if r <= 0 {
+                    break;
+                }
                 ids.push(id);
             }
-            if r < 0 { return r; }
+            if r < 0 {
+                return r;
+            }
             r = sd_bus_message_exit_container(m);
-            if r < 0 { return r; }
+            if r < 0 {
+                return r;
+            }
 
             let mut props = HashSet::new();
             r = read_string_array(m, &mut props);
-            if r < 0 { return r; }
+            if r < 0 {
+                return r;
+            }
 
             let menu = this.app.with_core_mut(|c| c.menu());
             let mut st = this.state.borrow_mut();
@@ -1355,27 +1791,53 @@ pub mod live {
 
             let mut reply: *mut sd_bus_message = ptr::null_mut();
             r = sd_bus_message_new_method_return(m, &mut reply);
-            if r < 0 { return r; }
+            if r < 0 {
+                return r;
+            }
 
-            r = sd_bus_message_open_container(reply, b'a' as c_char, b"(ia{sv})\0".as_ptr() as *const c_char);
+            r = sd_bus_message_open_container(reply, b'a' as c_char, c"(ia{sv})".as_ptr());
             if r >= 0 {
                 let emit_id = |item_id: i32, model: &TrayMenuModel| -> c_int {
                     if item_id == 0 {
-                        let mut rc = sd_bus_message_open_container(reply, b'r' as c_char, b"ia{sv}\0".as_ptr() as *const c_char);
+                        let mut rc = sd_bus_message_open_container(
+                            reply,
+                            b'r' as c_char,
+                            c"ia{sv}".as_ptr(),
+                        );
                         if rc >= 0 {
-                            rc = sd_bus_message_append_basic(reply, b'i' as c_char, (&item_id as *const i32) as *const c_void);
+                            rc = sd_bus_message_append_basic(
+                                reply,
+                                b'i' as c_char,
+                                (&item_id as *const i32) as *const c_void,
+                            );
                         }
-                        if rc >= 0 { rc = append_root_properties(reply, &props); }
-                        if rc >= 0 { rc = sd_bus_message_close_container(reply); }
+                        if rc >= 0 {
+                            rc = append_root_properties(reply, &props);
+                        }
+                        if rc >= 0 {
+                            rc = sd_bus_message_close_container(reply);
+                        }
                         return rc;
                     }
                     if let Some(entry) = model.find_by_id(item_id) {
-                        let mut rc = sd_bus_message_open_container(reply, b'r' as c_char, b"ia{sv}\0".as_ptr() as *const c_char);
+                        let mut rc = sd_bus_message_open_container(
+                            reply,
+                            b'r' as c_char,
+                            c"ia{sv}".as_ptr(),
+                        );
                         if rc >= 0 {
-                            rc = sd_bus_message_append_basic(reply, b'i' as c_char, (&entry.id as *const i32) as *const c_void);
+                            rc = sd_bus_message_append_basic(
+                                reply,
+                                b'i' as c_char,
+                                (&entry.id as *const i32) as *const c_void,
+                            );
                         }
-                        if rc >= 0 { rc = append_entry_properties(reply, entry, &props); }
-                        if rc >= 0 { rc = sd_bus_message_close_container(reply); }
+                        if rc >= 0 {
+                            rc = append_entry_properties(reply, entry, &props);
+                        }
+                        if rc >= 0 {
+                            rc = sd_bus_message_close_container(reply);
+                        }
                         return rc;
                     }
                     0
@@ -1384,23 +1846,33 @@ pub mod live {
                 if ids.is_empty() {
                     for entry in st.menu_model.entries() {
                         r = emit_id(entry.id, &st.menu_model);
-                        if r < 0 { break; }
+                        if r < 0 {
+                            break;
+                        }
                     }
                 } else {
                     for req_id in ids {
                         r = emit_id(req_id, &st.menu_model);
-                        if r < 0 { break; }
+                        if r < 0 {
+                            break;
+                        }
                     }
                 }
             }
-            if r >= 0 { r = sd_bus_message_close_container(reply); }
+            if r >= 0 {
+                r = sd_bus_message_close_container(reply);
+            }
             if r < 0 {
                 sd_bus_message_unref(reply);
                 return r;
             }
             r = sd_bus_send(ptr::null_mut(), reply, ptr::null_mut());
             sd_bus_message_unref(reply);
-            if r < 0 { r } else { 1 }
+            if r < 0 {
+                r
+            } else {
+                1
+            }
         }
 
         unsafe extern "C" fn on_menu_get_property(
@@ -1411,13 +1883,15 @@ pub mod live {
             let this = &*(userdata as *const Self);
             let mut id: i32 = 0;
             let mut name_ptr: *const c_char = ptr::null();
-            let mut r = sd_bus_message_read(m, b"is\0".as_ptr() as *const c_char, &mut id, &mut name_ptr);
-            if r < 0 { return r; }
+            let mut r = sd_bus_message_read(m, c"is".as_ptr(), &mut id, &mut name_ptr);
+            if r < 0 {
+                return r;
+            }
             if name_ptr.is_null() {
                 return sd_bus_error_set(
                     ret_error,
                     SD_BUS_ERROR_INVALID_ARGS.as_ptr() as *const c_char,
-                    b"Missing property name\0".as_ptr() as *const c_char,
+                    c"Missing property name".as_ptr(),
                 );
             }
             let name = CStr::from_ptr(name_ptr).to_string_lossy();
@@ -1428,26 +1902,52 @@ pub mod live {
 
             let mut reply: *mut sd_bus_message = ptr::null_mut();
             r = sd_bus_message_new_method_return(m, &mut reply);
-            if r < 0 { return r; }
+            if r < 0 {
+                return r;
+            }
 
             let reply_string = |v: &str| -> c_int {
-                let mut rc = sd_bus_message_open_container(reply, b'v' as c_char, b"s\0".as_ptr() as *const c_char);
+                let mut rc = sd_bus_message_open_container(reply, b'v' as c_char, c"s".as_ptr());
                 let c = CString::new(v).unwrap_or_default();
-                if rc >= 0 { rc = sd_bus_message_append_basic(reply, b's' as c_char, c.as_ptr() as *const c_void); }
-                if rc >= 0 { rc = sd_bus_message_close_container(reply); }
+                if rc >= 0 {
+                    rc = sd_bus_message_append_basic(
+                        reply,
+                        b's' as c_char,
+                        c.as_ptr() as *const c_void,
+                    );
+                }
+                if rc >= 0 {
+                    rc = sd_bus_message_close_container(reply);
+                }
                 rc
             };
             let reply_bool = |v: bool| -> c_int {
                 let b: c_int = if v { 1 } else { 0 };
-                let mut rc = sd_bus_message_open_container(reply, b'v' as c_char, b"b\0".as_ptr() as *const c_char);
-                if rc >= 0 { rc = sd_bus_message_append_basic(reply, b'b' as c_char, (&b as *const c_int) as *const c_void); }
-                if rc >= 0 { rc = sd_bus_message_close_container(reply); }
+                let mut rc = sd_bus_message_open_container(reply, b'v' as c_char, c"b".as_ptr());
+                if rc >= 0 {
+                    rc = sd_bus_message_append_basic(
+                        reply,
+                        b'b' as c_char,
+                        (&b as *const c_int) as *const c_void,
+                    );
+                }
+                if rc >= 0 {
+                    rc = sd_bus_message_close_container(reply);
+                }
                 rc
             };
             let reply_int = |v: i32| -> c_int {
-                let mut rc = sd_bus_message_open_container(reply, b'v' as c_char, b"i\0".as_ptr() as *const c_char);
-                if rc >= 0 { rc = sd_bus_message_append_basic(reply, b'i' as c_char, (&v as *const i32) as *const c_void); }
-                if rc >= 0 { rc = sd_bus_message_close_container(reply); }
+                let mut rc = sd_bus_message_open_container(reply, b'v' as c_char, c"i".as_ptr());
+                if rc >= 0 {
+                    rc = sd_bus_message_append_basic(
+                        reply,
+                        b'i' as c_char,
+                        (&v as *const i32) as *const c_void,
+                    );
+                }
+                if rc >= 0 {
+                    rc = sd_bus_message_close_container(reply);
+                }
                 rc
             };
 
@@ -1492,7 +1992,7 @@ pub mod live {
                 return sd_bus_error_set(
                     ret_error,
                     SD_BUS_ERROR_UNKNOWN_PROPERTY.as_ptr() as *const c_char,
-                    b"Unknown menu property\0".as_ptr() as *const c_char,
+                    c"Unknown menu property".as_ptr(),
                 );
             }
             if r < 0 {
@@ -1501,7 +2001,11 @@ pub mod live {
             }
             r = sd_bus_send(ptr::null_mut(), reply, ptr::null_mut());
             sd_bus_message_unref(reply);
-            if r < 0 { r } else { 1 }
+            if r < 0 {
+                r
+            } else {
+                1
+            }
         }
 
         unsafe extern "C" fn on_menu_about_to_show(
@@ -1511,12 +2015,14 @@ pub mod live {
         ) -> c_int {
             let this = &*(userdata as *const Self);
             let mut id: i32 = 0;
-            let r = sd_bus_message_read(m, b"i\0".as_ptr() as *const c_char, &mut id);
-            if r < 0 { return r; }
+            let r = sd_bus_message_read(m, c"i".as_ptr(), &mut id);
+            if r < 0 {
+                return r;
+            }
             let menu = this.app.with_core_mut(|c| c.menu());
             let changed = this.state.borrow_mut().menu_model.rebuild(&menu);
             let need_update: c_int = if changed { 1 } else { 0 };
-            sd_bus_reply_method_return(m, b"b\0".as_ptr() as *const c_char, need_update)
+            sd_bus_reply_method_return(m, c"b".as_ptr(), need_update)
         }
 
         unsafe extern "C" fn on_menu_event(
@@ -1527,13 +2033,19 @@ pub mod live {
             let this = &*(userdata as *const Self);
             let mut id: i32 = 0;
             let mut event_id: *const c_char = ptr::null();
-            let mut r = sd_bus_message_read(m, b"is\0".as_ptr() as *const c_char, &mut id, &mut event_id);
-            if r < 0 { return r; }
-            r = sd_bus_message_skip(m, b"v\0".as_ptr() as *const c_char);
-            if r < 0 { return r; }
+            let mut r = sd_bus_message_read(m, c"is".as_ptr(), &mut id, &mut event_id);
+            if r < 0 {
+                return r;
+            }
+            r = sd_bus_message_skip(m, c"v".as_ptr());
+            if r < 0 {
+                return r;
+            }
             let mut timestamp: u32 = 0;
-            r = sd_bus_message_read(m, b"u\0".as_ptr() as *const c_char, &mut timestamp);
-            if r < 0 { return r; }
+            r = sd_bus_message_read(m, c"u".as_ptr(), &mut timestamp);
+            if r < 0 {
+                return r;
+            }
 
             if !event_id.is_null() && CStr::from_ptr(event_id).to_bytes() == b"clicked" {
                 let entry = this.state.borrow().menu_model.find_by_id(id).cloned();
@@ -1541,7 +2053,7 @@ pub mod live {
                     this.schedule_menu_click(e);
                 }
             }
-            sd_bus_reply_method_return(m, b"\0".as_ptr() as *const c_char)
+            sd_bus_reply_method_return(m, c"".as_ptr())
         }
     }
 

@@ -1,5 +1,5 @@
 //! Builds SebType's keyboard emoji list from Unicode's `emoji-test.txt`, CLDR annotations,
-//! and SebType's `ascii.txt` (ported from `data/emoji/make.py`).
+//! and SebType's `ascii.txt`.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -13,10 +13,12 @@ fn is_tone(cp: u32) -> bool {
     TONES.contains(&cp)
 }
 
+type LangAnnotations = (HashMap<String, String>, HashMap<String, Vec<String>>);
+
 fn load_lang_annotations(
     annotations_json: &str,
     derived_json: &str,
-) -> Result<(HashMap<String, String>, HashMap<String, Vec<String>>), String> {
+) -> Result<LangAnnotations, String> {
     let mut names: HashMap<String, String> = HashMap::new();
     let mut keywords: HashMap<String, Vec<String>> = HashMap::new();
 
@@ -63,6 +65,7 @@ struct BaseEmoji {
 }
 
 /// Pure in-memory generator matching `data/emoji/make.py` byte-for-byte.
+#[allow(clippy::too_many_arguments)]
 pub fn generate_emoji_text(
     emoji_test: &str,
     ann_en: &str,
@@ -210,9 +213,7 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
                 .to_string(),
         );
     }
-    let read = |p: &str| {
-        fs::read_to_string(p).map_err(|e| format!("failed to read {p}: {e}"))
-    };
+    let read = |p: &str| fs::read_to_string(p).map_err(|e| format!("failed to read {p}: {e}"));
     let out_text = generate_emoji_text(
         &read(&args[1])?,
         &read(&args[2])?,

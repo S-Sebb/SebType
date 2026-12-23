@@ -212,9 +212,8 @@ fn redact_scheme_credentials(msg: &str) -> String {
 fn redact_schemeless_credentials(msg: &str) -> String {
     let mut out = String::with_capacity(msg.len());
     let mut start = 0usize;
-    let is_delim = |c: char| {
-        c.is_whitespace() || matches!(c, '\'' | '"' | '`' | '<' | '>' | '/' | '?' | '#')
-    };
+    let is_delim =
+        |c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '`' | '<' | '>' | '/' | '?' | '#');
     for (idx, ch) in msg.char_indices() {
         if is_delim(ch) {
             push_redacted_token(&msg[start..idx], &mut out);
@@ -469,10 +468,7 @@ fn matches_bypass_rule(target: &UrlTarget, raw_rule: &str) -> bool {
         return t_ip == p_ip;
     }
     // Plain hostname suffix match (e.g. `github.com` matches `api.github.com`), never for IPs.
-    if pattern.parse::<IpAddr>().is_err() && target.host.ends_with(&format!(".{pattern}")) {
-        return true;
-    }
-    false
+    pattern.parse::<IpAddr>().is_err() && target.host.ends_with(&format!(".{pattern}"))
 }
 
 fn split_rule_host_port(rule: &str) -> (&str, Option<u16>) {
@@ -650,7 +646,9 @@ fn format_host_and_port(host: &str, port: u16) -> Option<String> {
         }
         let hp = rest.rsplit_once('@').map_or(rest, |(_, hp)| hp);
         let has_port = if let Some(after_open) = hp.strip_prefix('[') {
-            after_open.split_once(']').is_some_and(|(_, t)| t.starts_with(':'))
+            after_open
+                .split_once(']')
+                .is_some_and(|(_, t)| t.starts_with(':'))
         } else {
             hp.bytes().filter(|&b| b == b':').count() == 1
         };
@@ -670,7 +668,9 @@ fn format_host_and_port(host: &str, port: u16) -> Option<String> {
 
     // Bare host (possibly already `host:port` or `[ipv6]:port`).
     let has_port = if let Some(after_open) = host.strip_prefix('[') {
-        after_open.split_once(']').is_some_and(|(_, t)| t.starts_with(':'))
+        after_open
+            .split_once(']')
+            .is_some_and(|(_, t)| t.starts_with(':'))
     } else {
         host.bytes().filter(|&b| b == b':').count() == 1
     };
@@ -798,10 +798,8 @@ pub fn parse_windows_proxy_server(proxy_server: &str, target_scheme: &str) -> Op
                             socks_proxy = normalize_proxy_url(val, "socks5h");
                         }
                     }
-                    "socks4" | "socks4a" => {
-                        if socks_proxy.is_none() {
-                            socks_proxy = normalize_proxy_url(val, "socks4a");
-                        }
+                    "socks4" | "socks4a" if socks_proxy.is_none() => {
+                        socks_proxy = normalize_proxy_url(val, "socks4a");
                     }
                     _ => {}
                 }
@@ -1048,8 +1046,8 @@ pub fn parse_kioslaverc(content: &str, target_scheme: &str) -> Option<DesktopPro
         if line.starts_with('[') && line.ends_with(']') {
             let section = &line[1..line.len() - 1];
             // KDE may append `[$i]` for immutable system-wide config groups.
-            in_proxy_section = section == "Proxy Settings"
-                || section.starts_with("Proxy Settings][");
+            in_proxy_section =
+                section == "Proxy Settings" || section.starts_with("Proxy Settings][");
             if in_proxy_section {
                 saw_proxy_section = true;
             }
@@ -1263,13 +1261,12 @@ where
                         .and_then(get_env)
                         .and_then(|v| normalize_proxy_url(&v, "socks5h"))
                 });
-            match proxy_url {
-                Some(url) => Some(Some(ResolvedProxy {
+            proxy_url.map(|url| {
+                Some(ResolvedProxy {
                     proxy_url: Some(url),
                     no_proxy: None,
-                })),
-                None => None,
-            }
+                })
+            })
         }
     }
 }
@@ -1300,7 +1297,9 @@ where
     let active = detect_active_desktop(get_env);
     let mut portal_queried = false;
 
-    let mut try_cfg = |cfg: DesktopProxyConfig, disabled_is_authoritative: bool| -> Option<Option<ResolvedProxy>> {
+    let mut try_cfg = |cfg: DesktopProxyConfig,
+                       disabled_is_authoritative: bool|
+     -> Option<Option<ResolvedProxy>> {
         if matches!(cfg, DesktopProxyConfig::Disabled) && !disabled_is_authoritative {
             return None;
         }
@@ -1750,9 +1749,8 @@ mod windows_proxy {
             lpsz_proxy_bypass: ptr::null_mut(),
         });
         // SAFETY: Valid session handle, NUL-terminated URL and PAC strings, valid out-struct.
-        let ok = unsafe {
-            WinHttpGetProxyForUrl(session.0, wide_url.as_ptr(), &mut opts, &mut info.0)
-        };
+        let ok =
+            unsafe { WinHttpGetProxyForUrl(session.0, wide_url.as_ptr(), &mut opts, &mut info.0) };
         if ok == 0 {
             return AutoProxyOutcome::Failed;
         }
@@ -1983,8 +1981,9 @@ mod tests {
 
         // Bypass matching with Windows ProxyOverride: `*.github.com` bypasses subdomains but NOT
         // apex `github.com`.
-        let api_gh = parse_url_target("https://api.github.com/repos/S-Sebb/SebType/releases/latest")
-            .unwrap();
+        let api_gh =
+            parse_url_target("https://api.github.com/repos/S-Sebb/SebType/releases/latest")
+                .unwrap();
         let apex_gh = parse_url_target("https://github.com/S-Sebb/SebType/releases").unwrap();
         let res = resolve_windows_manual(
             &api_gh,
@@ -2044,7 +2043,10 @@ mod tests {
             &split_bypass_list("notgithub.com")
         ));
 
-        assert!(matches_bypass_list(&intranet, &split_bypass_list("<local>")));
+        assert!(matches_bypass_list(
+            &intranet,
+            &split_bypass_list("<local>")
+        ));
         assert!(!matches_bypass_list(&gh, &split_bypass_list("<local>")));
         assert!(matches_bypass_list(&lan, &split_bypass_list("192.168.*")));
         assert!(matches_bypass_list(
@@ -2253,7 +2255,10 @@ NoProxyFor=CORP_NO_PROXY
                 no_proxy: None,
             }))
         );
-        assert_eq!(eval_desktop_config(&cfg_env, &gh, &empty_env, || None), None);
+        assert_eq!(
+            eval_desktop_config(&cfg_env, &gh, &empty_env, || None),
+            None
+        );
 
         // ProxyType=2 PAC script.
         let kde_pac = "\

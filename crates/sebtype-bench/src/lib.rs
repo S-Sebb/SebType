@@ -185,7 +185,10 @@ mod tests {
 
     #[test]
     fn json_escape_and_float() {
-        assert_eq!(json_escape("a\"b\\c\n\t\x01"), "\"a\\\"b\\\\c\\n\\t\\u0001\"");
+        assert_eq!(
+            json_escape("a\"b\\c\n\t\x01"),
+            "\"a\\\"b\\\\c\\n\\t\\u0001\""
+        );
         assert_eq!(json_float(f32::NAN), "\"nan\"");
         assert_eq!(json_float(f32::INFINITY), "\"inf\"");
         assert_eq!(json_float(f32::NEG_INFINITY), "\"-inf\"");
@@ -194,7 +197,8 @@ mod tests {
 
     #[test]
     fn read_layout_parses_repo_layout() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../android/test/english/layout.tsv");
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../android/test/english/layout.tsv");
         if path.is_file() {
             let layout = read_layout(&path).expect("read layout.tsv");
             assert!(layout.width > 0 && layout.height > 0);

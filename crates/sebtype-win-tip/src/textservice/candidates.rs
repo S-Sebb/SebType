@@ -61,7 +61,11 @@ impl TextService {
         let mut q = Request::new(Op::Candidates);
         q.lang = self.lang.get();
         q.index = offset;
-        q.count = if count > 0 { count } else { EXPANDED_FETCH_COUNT };
+        q.count = if count > 0 {
+            count
+        } else {
+            EXPANDED_FETCH_COUNT
+        };
         match server().call(q) {
             Ok(r) if r.refreshed => {
                 let caret = self.caret.get();

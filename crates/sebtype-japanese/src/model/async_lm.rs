@@ -229,12 +229,11 @@ impl JapaneseModel {
     pub(super) fn catch_up(&mut self, name: &CStr) {
         {
             let _trace = TraceSection::new(name);
-            let outcome;
             let mut st = self.shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
-            if st.result_rev == Some(self.rev) {
-                outcome = c"ready";
+            let outcome = if st.result_rev == Some(self.rev) {
+                c"ready"
             } else if !WorkerShared::holding(&st, self.rev) {
-                outcome = c"skipped";
+                c"skipped"
             } else {
                 let deadline = st.wait_from.unwrap() + LIST_WAIT;
                 while WorkerShared::coming(&st, self.rev) {
@@ -252,12 +251,12 @@ impl JapaneseModel {
                         break;
                     }
                 }
-                outcome = if WorkerShared::coming(&st, self.rev) {
+                if WorkerShared::coming(&st, self.rev) {
                     c"late"
                 } else {
                     c"waited"
-                };
-            }
+                }
+            };
             let _mark = TraceSection::new(outcome);
         }
         let needs_list = match self.base.as_bridge() {
@@ -318,11 +317,7 @@ impl JapaneseModel {
                 && self.shared.results.load(AtomicOrd::Relaxed) != before)
                 || (!st.loading && !st.model))
             {
-                st = self
-                    .shared
-                    .done
-                    .wait(st)
-                    .unwrap_or_else(|e| e.into_inner());
+                st = self.shared.done.wait(st).unwrap_or_else(|e| e.into_inner());
             }
         }
     }

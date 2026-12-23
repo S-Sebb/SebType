@@ -1,6 +1,4 @@
 //! `test-not-ready.sh`'s checks, inside its nested KWin (#275, #789).
-//!
-//! Port of `pc/linux/test-not-ready.py` to Rust (using `zbus`, `x11rb`, `png`).
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, Write};
@@ -40,14 +38,14 @@ fn read_rgba_png(path: &Path) -> Result<(u32, u32, Vec<u8>), String> {
         png::ColorType::Rgba => bytes.to_vec(),
         png::ColorType::Rgb => {
             let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
-            for chunk in bytes.chunks_exact(3) {
+            for chunk in bytes.as_chunks::<3>().0 {
                 out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
             }
             out
         }
         png::ColorType::GrayscaleAlpha => {
             let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
-            for chunk in bytes.chunks_exact(2) {
+            for chunk in bytes.as_chunks::<2>().0 {
                 out.extend_from_slice(&[chunk[0], chunk[0], chunk[0], chunk[1]]);
             }
             out
@@ -87,7 +85,7 @@ fn drawn(rgba: &[u8]) -> bool {
         return false;
     }
     let mut sums = [0.0f64; 3];
-    for px in rgba.chunks_exact(4) {
+    for px in rgba.as_chunks::<4>().0 {
         if px[3] != 255 {
             return false;
         }
@@ -97,7 +95,7 @@ fn drawn(rgba: &[u8]) -> bool {
     }
     let means = [sums[0] / n as f64, sums[1] / n as f64, sums[2] / n as f64];
     let mut vars = [0.0f64; 3];
-    for px in rgba.chunks_exact(4) {
+    for px in rgba.as_chunks::<4>().0 {
         for c in 0..3 {
             let d = px[c] as f64 - means[c];
             vars[c] += d * d;
@@ -257,7 +255,11 @@ pub fn run(args: &[String]) -> i32 {
     let _ = key(0xFF1B);
     thread::sleep(Duration::from_millis(1500));
     shot("zh");
-    result("chinese-ready", ready == "sebtype-zh", &format!("key {ready}"));
+    result(
+        "chinese-ready",
+        ready == "sebtype-zh",
+        &format!("key {ready}"),
+    );
 
     if let Ok(mut g) = typed.lock() {
         g.clear();
@@ -366,5 +368,9 @@ pub fn run(args: &[String]) -> i32 {
         }
     }
 
-    if failed > 0 { 1 } else { 0 }
+    if failed > 0 {
+        1
+    } else {
+        0
+    }
 }

@@ -1,6 +1,4 @@
 //! One run of a private standalone `sebtype-im` for `perf.sh` (#655, #659, #789).
-//!
-//! Port of `pc/linux/perf-sebtype.py` to Rust.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -24,9 +22,15 @@ fn memory(pid: u32) -> Result<(u64, u64), String> {
     for line in text.lines() {
         if let Some((k, v)) = line.split_once(':') {
             if k == "VmRSS" {
-                rss = v.split_whitespace().next().and_then(|s| s.parse::<u64>().ok());
+                rss = v
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse::<u64>().ok());
             } else if k == "VmHWM" {
-                hwm = v.split_whitespace().next().and_then(|s| s.parse::<u64>().ok());
+                hwm = v
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse::<u64>().ok());
             }
         }
     }
@@ -170,8 +174,11 @@ pub fn run(args: &[String]) -> i32 {
             .collect();
 
         let log_prefix = format!("{out}/pc-perf-sebtype-{which}-{run_id}");
-        let mut first =
-            SebTypeDaemon::start(Path::new(&format!("{log_prefix}-first.log")), true, DEFAULT_CAP)?;
+        let mut first = SebTypeDaemon::start(
+            Path::new(&format!("{log_prefix}-first.log")),
+            true,
+            DEFAULT_CAP,
+        )?;
         if !first.language("zh")? {
             first.stop();
             return Err("zh didn't take keys at the first start".to_string());

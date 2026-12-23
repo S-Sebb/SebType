@@ -83,27 +83,28 @@ fn bench_raw_workload(model: Arc<Model>, threads: usize, iters: usize) {
     let mut logits = Vec::new();
     sess.eval_batch(&p_batch, &mut logits);
 
-    let run_tree_batch = |sess: &mut Session, logits: &mut Vec<f32>, m: usize, need_logits: bool| {
-        let mut cells = Vec::with_capacity(m);
-        let mut items = Vec::with_capacity(m);
-        let branch_root = root;
-        for i in 0..m {
-            let parent = if m >= 12 && (i % 4) != 0 {
-                cells[i - 1]
-            } else {
-                branch_root
-            };
-            let t = (8 + (i * 37) % (v.saturating_sub(9)).max(1)) as i32;
-            let c = sess.alloc_cell(t, parent);
-            cells.push(c);
-            items.push(BatchItem {
-                cell: c,
-                need_logits,
-            });
-        }
-        sess.eval_batch(&items, logits);
-        sess.free_cells(&cells);
-    };
+    let run_tree_batch =
+        |sess: &mut Session, logits: &mut Vec<f32>, m: usize, need_logits: bool| {
+            let mut cells = Vec::with_capacity(m);
+            let mut items = Vec::with_capacity(m);
+            let branch_root = root;
+            for i in 0..m {
+                let parent = if m >= 12 && (i % 4) != 0 {
+                    cells[i - 1]
+                } else {
+                    branch_root
+                };
+                let t = (8 + (i * 37) % (v.saturating_sub(9)).max(1)) as i32;
+                let c = sess.alloc_cell(t, parent);
+                cells.push(c);
+                items.push(BatchItem {
+                    cell: c,
+                    need_logits,
+                });
+            }
+            sess.eval_batch(&items, logits);
+            sess.free_cells(&cells);
+        };
 
     // Warmup
     run_tree_batch(&mut sess, &mut logits, 24, true);
@@ -157,44 +158,201 @@ fn bench_zh_keys_workload(path: &str, threads: usize, rounds: usize) {
         commit: Option<&'a str>,
     }
     let steps = [
-        Step { letters: "n", cands: &["你", "那", "年", "能"], commit: None },
-        Step { letters: "ni", cands: &["你", "拟", "泥", "逆"], commit: None },
-        Step { letters: "nih", cands: &["你好", "你和", "你很", "你会"], commit: None },
-        Step { letters: "niha", cands: &["你好", "你哈", "你害", "你海"], commit: None },
-        Step { letters: "nihao", cands: &["你好", "尼豪", "拟好", "你号"], commit: Some("你好") },
-        Step { letters: "w", cands: &["我", "为", "无", "王"], commit: None },
-        Step { letters: "wo", cands: &["我", "握", "窝", "卧"], commit: None },
-        Step { letters: "wom", cands: &["我们", "我妈", "我买", "我没"], commit: None },
-        Step { letters: "wome", cands: &["我们", "我没", "我妹", "我美"], commit: None },
-        Step { letters: "women", cands: &["我们", "我门", "沃门", "卧门"], commit: Some("我们") },
-        Step { letters: "j", cands: &["就", "家", "进", "经"], commit: None },
-        Step { letters: "ji", cands: &["几", "机", "及", "记"], commit: None },
-        Step { letters: "jin", cands: &["今", "进", "金", "近"], commit: None },
-        Step { letters: "jint", cands: &["今天", "金条", "镜头", "进退"], commit: None },
-        Step { letters: "jinti", cands: &["今天", "金体", "晶体", "禁体"], commit: None },
-        Step { letters: "jintia", cands: &["今天", "金条", "紧贴", "进退"], commit: None },
-        Step { letters: "jintian", cands: &["今天", "金田", "津贴", "近天"], commit: None },
-        Step { letters: "jintiant", cands: &["今天天", "今天他", "今天太", "今天同"], commit: None },
-        Step { letters: "jintiantian", cands: &["今天天气", "今天天天", "今天甜点", "今天天坛"], commit: None },
-        Step { letters: "jintiantianq", cands: &["今天天气", "今天天晴", "今天天启", "今天天桥"], commit: None },
-        Step { letters: "jintiantianqi", cands: &["今天天气", "今天天晴", "今天天启", "今天天齐"], commit: None },
-        Step { letters: "jintiantianqih", cands: &["今天天气好", "今天天气很", "今天天气还", "今天天气和"], commit: None },
-        Step { letters: "jintiantianqihen", cands: &["今天天气很", "今天天气很好", "今天天气狠", "今天天气恨"], commit: None },
-        Step { letters: "jintiantianqihenhao", cands: &["今天天气很好", "今天天气真好", "今天天气狠好", "今天天气很豪"], commit: Some("今天天气很好") },
-        Step { letters: "r", cands: &["人", "日", "如", "然"], commit: None },
-        Step { letters: "ra", cands: &["然", "让", "热", "人"], commit: None },
-        Step { letters: "ran", cands: &["然", "染", "燃", "髯"], commit: None },
-        Step { letters: "ranh", cands: &["然后", "燃耗", "染黑", "染红"], commit: None },
-        Step { letters: "ranho", cands: &["然后", "燃耗", "染红", "染猴"], commit: None },
-        Step { letters: "ranhou", cands: &["然后", "燃后", "染后", "髯后"], commit: Some("然后") },
-        Step { letters: "z", cands: &["在", "中", "这", "做"], commit: None },
-        Step { letters: "zh", cands: &["这", "中", "知", "真"], commit: None },
-        Step { letters: "zho", cands: &["中", "周", "重", "种"], commit: None },
-        Step { letters: "zhon", cands: &["中", "重", "种", "终"], commit: None },
-        Step { letters: "zhong", cands: &["中", "重", "种", "终"], commit: None },
-        Step { letters: "zhongg", cands: &["中国", "中共", "中观", "中港"], commit: None },
-        Step { letters: "zhonggu", cands: &["中国", "中古", "中谷", "中固"], commit: None },
-        Step { letters: "zhongguo", cands: &["中国", "中果", "中过", "忠国"], commit: Some("中国") },
+        Step {
+            letters: "n",
+            cands: &["你", "那", "年", "能"],
+            commit: None,
+        },
+        Step {
+            letters: "ni",
+            cands: &["你", "拟", "泥", "逆"],
+            commit: None,
+        },
+        Step {
+            letters: "nih",
+            cands: &["你好", "你和", "你很", "你会"],
+            commit: None,
+        },
+        Step {
+            letters: "niha",
+            cands: &["你好", "你哈", "你害", "你海"],
+            commit: None,
+        },
+        Step {
+            letters: "nihao",
+            cands: &["你好", "尼豪", "拟好", "你号"],
+            commit: Some("你好"),
+        },
+        Step {
+            letters: "w",
+            cands: &["我", "为", "无", "王"],
+            commit: None,
+        },
+        Step {
+            letters: "wo",
+            cands: &["我", "握", "窝", "卧"],
+            commit: None,
+        },
+        Step {
+            letters: "wom",
+            cands: &["我们", "我妈", "我买", "我没"],
+            commit: None,
+        },
+        Step {
+            letters: "wome",
+            cands: &["我们", "我没", "我妹", "我美"],
+            commit: None,
+        },
+        Step {
+            letters: "women",
+            cands: &["我们", "我门", "沃门", "卧门"],
+            commit: Some("我们"),
+        },
+        Step {
+            letters: "j",
+            cands: &["就", "家", "进", "经"],
+            commit: None,
+        },
+        Step {
+            letters: "ji",
+            cands: &["几", "机", "及", "记"],
+            commit: None,
+        },
+        Step {
+            letters: "jin",
+            cands: &["今", "进", "金", "近"],
+            commit: None,
+        },
+        Step {
+            letters: "jint",
+            cands: &["今天", "金条", "镜头", "进退"],
+            commit: None,
+        },
+        Step {
+            letters: "jinti",
+            cands: &["今天", "金体", "晶体", "禁体"],
+            commit: None,
+        },
+        Step {
+            letters: "jintia",
+            cands: &["今天", "金条", "紧贴", "进退"],
+            commit: None,
+        },
+        Step {
+            letters: "jintian",
+            cands: &["今天", "金田", "津贴", "近天"],
+            commit: None,
+        },
+        Step {
+            letters: "jintiant",
+            cands: &["今天天", "今天他", "今天太", "今天同"],
+            commit: None,
+        },
+        Step {
+            letters: "jintiantian",
+            cands: &["今天天气", "今天天天", "今天甜点", "今天天坛"],
+            commit: None,
+        },
+        Step {
+            letters: "jintiantianq",
+            cands: &["今天天气", "今天天晴", "今天天启", "今天天桥"],
+            commit: None,
+        },
+        Step {
+            letters: "jintiantianqi",
+            cands: &["今天天气", "今天天晴", "今天天启", "今天天齐"],
+            commit: None,
+        },
+        Step {
+            letters: "jintiantianqih",
+            cands: &["今天天气好", "今天天气很", "今天天气还", "今天天气和"],
+            commit: None,
+        },
+        Step {
+            letters: "jintiantianqihen",
+            cands: &["今天天气很", "今天天气很好", "今天天气狠", "今天天气恨"],
+            commit: None,
+        },
+        Step {
+            letters: "jintiantianqihenhao",
+            cands: &[
+                "今天天气很好",
+                "今天天气真好",
+                "今天天气狠好",
+                "今天天气很豪",
+            ],
+            commit: Some("今天天气很好"),
+        },
+        Step {
+            letters: "r",
+            cands: &["人", "日", "如", "然"],
+            commit: None,
+        },
+        Step {
+            letters: "ra",
+            cands: &["然", "让", "热", "人"],
+            commit: None,
+        },
+        Step {
+            letters: "ran",
+            cands: &["然", "染", "燃", "髯"],
+            commit: None,
+        },
+        Step {
+            letters: "ranh",
+            cands: &["然后", "燃耗", "染黑", "染红"],
+            commit: None,
+        },
+        Step {
+            letters: "ranho",
+            cands: &["然后", "燃耗", "染红", "染猴"],
+            commit: None,
+        },
+        Step {
+            letters: "ranhou",
+            cands: &["然后", "燃后", "染后", "髯后"],
+            commit: Some("然后"),
+        },
+        Step {
+            letters: "z",
+            cands: &["在", "中", "这", "做"],
+            commit: None,
+        },
+        Step {
+            letters: "zh",
+            cands: &["这", "中", "知", "真"],
+            commit: None,
+        },
+        Step {
+            letters: "zho",
+            cands: &["中", "周", "重", "种"],
+            commit: None,
+        },
+        Step {
+            letters: "zhon",
+            cands: &["中", "重", "种", "终"],
+            commit: None,
+        },
+        Step {
+            letters: "zhong",
+            cands: &["中", "重", "种", "终"],
+            commit: None,
+        },
+        Step {
+            letters: "zhongg",
+            cands: &["中国", "中共", "中观", "中港"],
+            commit: None,
+        },
+        Step {
+            letters: "zhonggu",
+            cands: &["中国", "中古", "中谷", "中固"],
+            commit: None,
+        },
+        Step {
+            letters: "zhongguo",
+            cands: &["中国", "中果", "中过", "忠国"],
+            commit: Some("中国"),
+        },
     ];
 
     let mut rank_ms = Vec::new();
@@ -256,10 +414,7 @@ fn main() {
     }
     let path = &args[1];
     let threads_csv = args.get(2).map(String::as_str).unwrap_or("1,2,4");
-    let rounds: usize = args
-        .get(3)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(3);
+    let rounds: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(3);
 
     let mut thread_list: Vec<usize> = threads_csv
         .split(',')

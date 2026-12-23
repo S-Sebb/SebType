@@ -27,8 +27,7 @@ fn apply_t9_case(word: &str, steps: &[T9Step]) -> String {
     if !steps.iter().any(|s| s.upper) {
         return word.to_owned();
     }
-    let all_upper =
-        steps.len() > 1 && steps.iter().all(|s| s.upper || s.literal == b'\'' as u32);
+    let all_upper = steps.len() > 1 && steps.iter().all(|s| s.upper || s.literal == b'\'' as u32);
     let mut cps = utf8_decode(word);
     if all_upper {
         for c in &mut cps {

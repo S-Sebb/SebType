@@ -180,8 +180,11 @@ pub struct ITfInputProcessorProfileMgrVtbl {
     ) -> HRESULT,
     pub UnregisterProfile:
         unsafe extern "system" fn(*mut c_void, *const Guid, LANGID, *const Guid, DWORD) -> HRESULT,
-    pub GetActiveProfile:
-        unsafe extern "system" fn(*mut c_void, *const Guid, *mut TfInputProcessorProfile) -> HRESULT,
+    pub GetActiveProfile: unsafe extern "system" fn(
+        *mut c_void,
+        *const Guid,
+        *mut TfInputProcessorProfile,
+    ) -> HRESULT,
 }
 
 #[repr(C)]
@@ -561,8 +564,13 @@ impl ITfContext {
 pub struct ITfContextViewVtbl {
     pub base: IUnknownVtbl,
     pub GetRangeFromPoint: usize,
-    pub GetTextExt:
-        unsafe extern "system" fn(*mut c_void, DWORD, *mut ITfRange, *mut Rect, *mut BOOL) -> HRESULT,
+    pub GetTextExt: unsafe extern "system" fn(
+        *mut c_void,
+        DWORD,
+        *mut ITfRange,
+        *mut Rect,
+        *mut BOOL,
+    ) -> HRESULT,
     pub GetScreenExt: usize,
     pub GetWnd: unsafe extern "system" fn(*mut c_void, *mut HWND) -> HRESULT,
 }
@@ -591,10 +599,15 @@ impl ITfContextView {
 #[repr(C)]
 pub struct ITfRangeVtbl {
     pub base: IUnknownVtbl,
-    pub GetText:
-        unsafe extern "system" fn(*mut c_void, DWORD, DWORD, *mut u16, ULONG, *mut ULONG) -> HRESULT,
-    pub SetText:
-        unsafe extern "system" fn(*mut c_void, DWORD, DWORD, *const u16, LONG) -> HRESULT,
+    pub GetText: unsafe extern "system" fn(
+        *mut c_void,
+        DWORD,
+        DWORD,
+        *mut u16,
+        ULONG,
+        *mut ULONG,
+    ) -> HRESULT,
+    pub SetText: unsafe extern "system" fn(*mut c_void, DWORD, DWORD, *const u16, LONG) -> HRESULT,
     pub GetFormattedText: usize,
     pub GetEmbedded: usize,
     pub InsertEmbedded: usize,

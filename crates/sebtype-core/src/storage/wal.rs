@@ -6,6 +6,18 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
+/// Iterates over complete `'\n'`-terminated lines in `content`, stripping any trailing `'\r'` and
+/// ignoring any trailing unterminated fragment so torn WAL appends are safely skipped.
+pub fn complete_lines(content: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut rest = content;
+    std::iter::from_fn(move || {
+        let nl = rest.iter().position(|&b| b == b'\n')?;
+        let raw = &rest[..nl];
+        rest = &rest[nl + 1..];
+        Some(raw.strip_suffix(b"\r").unwrap_or(raw))
+    })
+}
+
 /// Appends a single record line to a newline-delimited WAL file (callers should hold a
 /// [`super::ProfileLock`]).
 ///
@@ -18,6 +30,7 @@ pub fn append_wal_line(path: &Path, line: &str) -> io::Result<()> {
             .read(true)
             .write(true)
             .create(true)
+            .truncate(false)
             .open(path)
     };
     let mut f = open_wal().or_else(|_| {

@@ -178,9 +178,8 @@ impl PinyinLattice {
             }
 
             // 3. Initial arcs (greedy zh/ch/sh digraph or single consonant/vowel).
-            let is_digraph = max_len >= 2
-                && bytes[pos + 1] == b'h'
-                && matches!(bytes[pos], b'z' | b'c' | b's');
+            let is_digraph =
+                max_len >= 2 && bytes[pos + 1] == b'h' && matches!(bytes[pos], b'z' | b'c' | b's');
             let init_len = if is_digraph { 2 } else { 1 };
             let iid = initial_id_of(&input[pos..pos + init_len]);
             if iid != 0 {
@@ -303,14 +302,14 @@ impl PinyinLattice {
                     reachable[sa.next_pos as usize] = true;
                 }
             }
-            if pos + 1 <= n && syl_dag[pos].is_empty() {
+            if pos < n && syl_dag[pos].is_empty() {
                 reachable[skip_quotes(bytes, pos + 1)] = true;
             }
         }
 
         let mut inside_exact_syl = vec![false; n + 1];
-        for pos in start0..n {
-            for sa in &syl_dag[pos] {
+        for (pos, arcs) in syl_dag[..n].iter().enumerate().skip(start0) {
+            for sa in arcs {
                 if sa.kind == ArcKind::Exact && (sa.end as usize) > pos + 1 {
                     for flag in inside_exact_syl
                         .iter_mut()
@@ -367,13 +366,7 @@ impl PinyinLattice {
                 is_common_single_syl,
                 &mut lattice,
             );
-            Self::add_fallback_and_passthrough_arcs(
-                dict,
-                input,
-                syl_dag,
-                start_pos,
-                &mut lattice,
-            );
+            Self::add_fallback_and_passthrough_arcs(dict, input, syl_dag, start_pos, &mut lattice);
         }
 
         if !corrections_only && !compact.is_empty() {

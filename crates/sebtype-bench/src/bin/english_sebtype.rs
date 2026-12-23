@@ -1,6 +1,5 @@
 //! Direct SebType English decoder + `EnglishLm` driver (`english-sebtype`, #231, #789, #870),
-//! supporting `SEBTYPE_LM_DUMP=FILE` for `tools/english-lm/{dev.sh,tune.py,parity.py}`.
-//! Port of `android/test/english/src/sebtype.cpp`. Apache-2.0, SebType.
+//! supporting `SEBTYPE_LM_DUMP=FILE` for `tools/english-lm/{dev.sh,tune.py,parity.py}`. Apache-2.0, SebType.
 //!
 //!   english-sebtype SET.tsv OUT.tsv LAYOUT DICT MODEL
 
@@ -12,8 +11,12 @@ use std::process;
 
 use sebtype_bench::english::{run_english_harness, EnglishStack, Item, Output};
 use sebtype_bench::read_layout;
-use sebtype_english::{normalized_score, suggest_en_dict, utf8_decode, EnDict, ProximityMap, MAX_RESULTS};
-use sebtype_lm::{decide, ranked_words, scored_limit, Candidate as LmCandidate, EnglishLm, PieceScores};
+use sebtype_english::{
+    normalized_score, suggest_en_dict, utf8_decode, EnDict, ProximityMap, MAX_RESULTS,
+};
+use sebtype_lm::{
+    decide, ranked_words, scored_limit, Candidate as LmCandidate, EnglishLm, PieceScores,
+};
 
 struct SebTypeStack {
     dict: EnDict,

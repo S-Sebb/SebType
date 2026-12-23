@@ -57,9 +57,7 @@ fn diff_has_both_kanji(sa: &[BunsetsuSegment], sb: &[BunsetsuSegment]) -> bool {
     {
         s += 1;
     }
-    while s > 0
-        && (!da.is_char_boundary(da.len() - s) || !db.is_char_boundary(db.len() - s))
-    {
+    while s > 0 && (!da.is_char_boundary(da.len() - s) || !db.is_char_boundary(db.len() - s)) {
         s -= 1;
     }
     let ta = &da[p..da.len() - s];
@@ -72,7 +70,7 @@ pub(super) fn rank_conversion(
     paths: &JapaneseModelPaths,
     rev_now: &AtomicU64,
     job: &Job,
-    mut dump: Option<&mut JapaneseRankDump>,
+    dump: Option<&mut JapaneseRankDump>,
 ) -> Result<ConversionOutcome, String> {
     let mut out = ConversionOutcome::default();
     if job.conversions.is_empty() {
@@ -94,11 +92,14 @@ pub(super) fn rank_conversion(
         let s0 = &job.conversions[0].segments;
         let mut rival_idx = 1usize;
         if job.conversions.len() >= 3 && !diff_has_both_kanji(s0, &job.conversions[1].segments) {
-            for ri in 2..job.conversions.len() {
-                if diff_has_both_kanji(s0, &job.conversions[ri].segments) {
-                    rival_idx = ri;
-                    break;
-                }
+            if let Some(ri) = job
+                .conversions
+                .iter()
+                .enumerate()
+                .skip(2)
+                .find_map(|(ri, conv)| diff_has_both_kanji(s0, &conv.segments).then_some(ri))
+            {
+                rival_idx = ri;
             }
         }
         let s1 = &job.conversions[rival_idx].segments;
@@ -247,14 +248,14 @@ pub(super) fn rank_conversion(
     if !used_diff_span {
         active_idx.clear();
         score_cands.clear();
-        if beam_width(paths, false) == 0 && job.conversions.len() >= 2 {
-            if (job.conversions[0].has_fallback && job.kana_len > 8)
-                || (job.kana_len > 16 && (job.conversions[1].total_cost - base_cost0) > 450)
-            {
-                out.win_index = Some(0);
-                out.segments = job.conversions[0].segments.clone();
-                return Ok(out);
-            }
+        if beam_width(paths, false) == 0
+            && job.conversions.len() >= 2
+            && ((job.conversions[0].has_fallback && job.kana_len > 8)
+                || (job.kana_len > 16 && (job.conversions[1].total_cost - base_cost0) > 450))
+        {
+            out.win_index = Some(0);
+            out.segments = job.conversions[0].segments.clone();
+            return Ok(out);
         }
         let short_single_seg = job.conversions[0].segments.len() == 1
             && (job.kana_len <= 5 || (!alone && job.kana_len <= 6));
@@ -314,9 +315,8 @@ pub(super) fn rank_conversion(
         model.plain(&score_ctx, &score_cands)?
     };
 
-    let session_weight_of = |text: &str| -> f32 {
-        job.session_weights.get(text).copied().unwrap_or(0.0)
-    };
+    let session_weight_of =
+        |text: &str| -> f32 { job.session_weights.get(text).copied().unwrap_or(0.0) };
 
     struct Scored {
         conv_idx: Option<usize>,
@@ -401,7 +401,7 @@ pub(super) fn rank_conversion(
         order[..n_pl].sort_by(|&a, &b| desc_f32(pool[a].score, pool[b].score));
     }
 
-    if let Some(d) = dump.as_deref_mut() {
+    if let Some(d) = dump {
         d.ranked = true;
         d.touch = false;
         d.conversion = true;
@@ -489,7 +489,7 @@ pub(super) fn rank_list(
     paths: &JapaneseModelPaths,
     rev_now: &AtomicU64,
     job: &Job,
-    mut dump: Option<&mut JapaneseRankDump>,
+    dump: Option<&mut JapaneseRankDump>,
 ) -> Result<Vec<Item>, String> {
     let mut score_ctx = job.context.clone();
     let mut score_typed = job.typed.clone();
@@ -645,9 +645,8 @@ pub(super) fn rank_list(
         Vec::new()
     };
 
-    let session_weight_of = |text: &str| -> f32 {
-        job.session_weights.get(text).copied().unwrap_or(0.0)
-    };
+    let session_weight_of =
+        |text: &str| -> f32 { job.session_weights.get(text).copied().unwrap_or(0.0) };
 
     struct Scored {
         item: Item,
@@ -774,7 +773,7 @@ pub(super) fn rank_list(
         order[..n_pl].sort_by(|&a, &b| desc_f32(pool[a].score, pool[b].score));
     }
 
-    if let Some(d) = dump.as_deref_mut() {
+    if let Some(d) = dump {
         d.ranked = true;
         d.touch = job.touch;
         d.conversion = false;

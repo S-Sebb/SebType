@@ -117,7 +117,10 @@ pub const PICNIC: &[[u8; 3]] = &[
 ];
 
 const NAV_OVERLAYS: &[(&str, &str)] = &[
-    ("3-button", "com.android.internal.systemui.navbar.threebutton"),
+    (
+        "3-button",
+        "com.android.internal.systemui.navbar.threebutton",
+    ),
     ("gesture", "com.android.internal.systemui.navbar.gestural"),
 ];
 
@@ -142,7 +145,11 @@ const SYNC_OFFLINE: &[&str] = &[
     "サーバーに接続できません",
 ];
 const SYNC_SYNCED: &[&str] = &["上次同步", "Last synced", "前回の同期"];
-const SYNC_OFF: &[&str] = &["通过你自己的服务器", "with your own server", "自分のサーバーと"];
+const SYNC_OFF: &[&str] = &[
+    "通过你自己的服务器",
+    "with your own server",
+    "自分のサーバーと",
+];
 const SYNC_CONNECTED: &[&str] = &["已连接", "Connected. The server", "接続しました"];
 const SYNC_WRONG: &[&str] = &[
     "用户名或密码错误",
@@ -457,7 +464,9 @@ where
             Err(e @ (Error::Fault(_) | Error::Skip(_))) => return Err(e),
         }
     }
-    Err(Error::fail(format!("no language offers {word} for {probe}")))
+    Err(Error::fail(format!(
+        "no language offers {word} for {probe}"
+    )))
 }
 
 // --- DataStore protobuf map helpers (#285) ---
@@ -810,13 +819,13 @@ pub fn zip_rewrite(src: &Path, dst: &Path, overrides: &[(&str, Option<&[u8]>)]) 
                           payload: &[u8],
                           uncomp_size: u32|
      -> Result<()> {
-        let local_offset = u32::try_from(out.len())
-            .map_err(|_| Error::fail("ZIP archive exceeds 4 GiB"))?;
-        let comp_size = u32::try_from(payload.len())
-            .map_err(|_| Error::fail("ZIP entry exceeds 4 GiB"))?;
+        let local_offset =
+            u32::try_from(out.len()).map_err(|_| Error::fail("ZIP archive exceeds 4 GiB"))?;
+        let comp_size =
+            u32::try_from(payload.len()).map_err(|_| Error::fail("ZIP entry exceeds 4 GiB"))?;
         let name_bytes = name.as_bytes();
-        let name_len = u16::try_from(name_bytes.len())
-            .map_err(|_| Error::fail("ZIP entry name too long"))?;
+        let name_len =
+            u16::try_from(name_bytes.len()).map_err(|_| Error::fail("ZIP entry name too long"))?;
         let clean_flags = flags & !0x0008; // exact sizes & crc32 written in local header
 
         // Local File Header
@@ -901,8 +910,8 @@ pub fn zip_rewrite(src: &Path, dst: &Path, overrides: &[(&str, Option<&[u8]>)]) 
 
     let cd_offset = u32::try_from(out.len())
         .map_err(|_| Error::fail("ZIP central directory offset exceeds 4 GiB"))?;
-    let count = u16::try_from(written_cd.len())
-        .map_err(|_| Error::fail("ZIP entry count exceeds u16"))?;
+    let count =
+        u16::try_from(written_cd.len()).map_err(|_| Error::fail("ZIP entry count exceeds u16"))?;
 
     for (entry, name_bytes) in &written_cd {
         out.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
@@ -951,6 +960,8 @@ pub struct AndroidString {
 /// strings resource file.
 pub fn parse_android_strings_xml(raw: &str) -> Result<HashMap<String, AndroidString>> {
     let mut out = HashMap::new();
+    let name_re = Regex::new(r#"name="([^"]+)""#).expect("valid attr regex");
+    let trans_re = Regex::new(r#"translatable="([^"]+)""#).expect("valid attr regex");
     let bytes = raw.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
@@ -982,12 +993,12 @@ pub fn parse_android_strings_xml(raw: &str) -> Result<HashMap<String, AndroidStr
                 .ok_or_else(|| Error::fail("unterminated <string> tag"))?;
             let open_tag = &raw[i..i + tag_end + 1];
             let self_closing = open_tag.ends_with("/>");
-            let name_re = Regex::new(r#"name="([^"]+)""#).expect("valid attr regex");
-            let trans_re = Regex::new(r#"translatable="([^"]+)""#).expect("valid attr regex");
             let name = name_re
                 .captures(open_tag)
                 .map(|c| c[1].to_string())
-                .ok_or_else(|| Error::fail(format!("<string> missing name attribute: {open_tag}")))?;
+                .ok_or_else(|| {
+                    Error::fail(format!("<string> missing name attribute: {open_tag}"))
+                })?;
             let translatable = trans_re
                 .captures(open_tag)
                 .map(|c| &c[1] != "false")
@@ -1046,8 +1057,9 @@ pub fn english_string_patterns(en_xml_path: &Path, ja_xml_path: &Path) -> Result
         let pat = regex::escape(&normalized)
             .replace("%d", r"\d+")
             .replace("%%", "%");
-        let re = Regex::new(&format!("^(?:{pat})$"))
-            .map_err(|e| Error::fail(format!("failed to compile English string regex {pat}: {e}")))?;
+        let re = Regex::new(&format!("^(?:{pat})$")).map_err(|e| {
+            Error::fail(format!("failed to compile English string regex {pat}: {e}"))
+        })?;
         patterns.push(re);
     }
     Ok(patterns)
@@ -1099,7 +1111,16 @@ const SCREENS: &[ScreenSpec] = &[
     ScreenSpec {
         name: "en-words",
         path: &[PathStep::First(HOME_LANGUAGES), PathStep::Nth(MY_WORDS, 0)],
-        marker: &["添加", "\"添加\"", "Add", "Words", "词语", "\"追加\"", "追加", "単語"],
+        marker: &[
+            "添加",
+            "\"添加\"",
+            "Add",
+            "Words",
+            "词语",
+            "\"追加\"",
+            "追加",
+            "単語",
+        ],
     },
     ScreenSpec {
         name: "zh-fuzzy",
@@ -1117,7 +1138,16 @@ const SCREENS: &[ScreenSpec] = &[
     ScreenSpec {
         name: "ja-words",
         path: &[PathStep::First(HOME_LANGUAGES), PathStep::Nth(MY_WORDS, 2)],
-        marker: &["添加", "\"添加\"", "Add", "Words", "词语", "\"追加\"", "追加", "単語"],
+        marker: &[
+            "添加",
+            "\"添加\"",
+            "Add",
+            "Words",
+            "词语",
+            "\"追加\"",
+            "追加",
+            "単語",
+        ],
     },
     ScreenSpec {
         name: "keyboard",
@@ -1169,7 +1199,11 @@ const SCREENS: &[ScreenSpec] = &[
         name: "credits",
         path: &[
             PathStep::First(HOME_ABOUT),
-            PathStep::First(&["许可与致谢", "Licence and credits", "ライセンスとクレジット"]),
+            PathStep::First(&[
+                "许可与致谢",
+                "Licence and credits",
+                "ライセンスとクレジット",
+            ]),
         ],
         marker: &["Credits", "致谢", "クレジット"],
     },
@@ -1177,7 +1211,11 @@ const SCREENS: &[ScreenSpec] = &[
         name: "licence",
         path: &[
             PathStep::First(HOME_ABOUT),
-            PathStep::First(&["许可与致谢", "Licence and credits", "ライセンスとクレジット"]),
+            PathStep::First(&[
+                "许可与致谢",
+                "Licence and credits",
+                "ライセンスとクレジット",
+            ]),
             PathStep::Nth(&["SebType's Japanese dictionary (ja.dict)"], 0),
         ],
         marker: &["Japanese-dict-LICENSE.txt"],
@@ -1534,10 +1572,7 @@ impl SettingsSuite {
         if let Some(c) = clip {
             extra.extend_from_slice(&["--es", "clip", c]);
         }
-        let date_out = self
-            .kb
-            .adb
-            .shell(&["date '+%Y-%m-%d %H:%M:%S.%N'"])?;
+        let date_out = self.kb.adb.shell(&["date '+%Y-%m-%d %H:%M:%S.%N'"])?;
         let since = logcat_time(&date_out)?;
         let mut shown = Instant::now();
 
@@ -1558,10 +1593,10 @@ impl SettingsSuite {
         wait_for(
             "the keyboard",
             || {
-                let cur = self
-                    .kb
-                    .adb
-                    .shell(&["settings", "get", "secure", "default_input_method"])?;
+                let cur =
+                    self.kb
+                        .adb
+                        .shell(&["settings", "get", "secure", "default_input_method"])?;
                 if cur.trim() != IME {
                     show(&self.kb.adb, &extra, &mut shown)?;
                     return Ok(None);
@@ -1655,7 +1690,7 @@ impl SettingsSuite {
         }
     }
 
-    fn to_language(&mut self, probe: &str, word: &str) -> Result<()> {
+    fn switch_to_language(&mut self, probe: &str, word: &str) -> Result<()> {
         let lang = probe_language(probe)?;
         let adb_clone = self.kb.adb.clone();
         to_language_with(&adb_clone, probe, word, || {
@@ -1674,8 +1709,7 @@ impl SettingsSuite {
         let xml = self.kb.adb.uiautomator_dump(true, false)?;
         let ns = parse_uiautomator_xml(&xml)?;
         Ok(ns.iter().any(|n| {
-            CHOOSER.contains(&n.text.as_str())
-                || (n.package == "android" && n.text == "SebType")
+            CHOOSER.contains(&n.text.as_str()) || (n.package == "android" && n.text == "SebType")
         }))
     }
 
@@ -2064,7 +2098,9 @@ impl SettingsSuite {
         self.kb.adb.root(&format!(
             "cp {SETUP_FILE} /data/local/tmp/sebtype-prefs.pb; chmod 644 /data/local/tmp/sebtype-prefs.pb"
         ))?;
-        self.kb.adb.pull("/data/local/tmp/sebtype-prefs.pb", &local)?;
+        self.kb
+            .adb
+            .pull("/data/local/tmp/sebtype-prefs.pb", &local)?;
         let data = fs::read(&local)?;
         let _ = fs::remove_file(&local);
         Ok(data)
@@ -2144,7 +2180,10 @@ impl SettingsSuite {
 
     fn focus(&self) -> Result<String> {
         let out = self.kb.adb.shell(&["dumpsys", "window"])?;
-        let rest = out.split_once("mCurrentFocus=").map(|(_, r)| r).unwrap_or(&out);
+        let rest = out
+            .split_once("mCurrentFocus=")
+            .map(|(_, r)| r)
+            .unwrap_or(&out);
         Ok(rest.split('\n').next().unwrap_or("").to_string())
     }
 
@@ -2259,13 +2298,19 @@ impl SettingsSuite {
                         break;
                     }
                     last = Some(xml);
-                    self.kb
-                        .adb
-                        .input_swipe(width / 2, height * 2 / 5, width / 2, height / 20, 300)?;
+                    self.kb.adb.input_swipe(
+                        width / 2,
+                        height * 2 / 5,
+                        width / 2,
+                        height / 20,
+                        300,
+                    )?;
                     thread::sleep(Duration::from_secs(1));
                 }
                 if !found_end {
-                    return Err(Error::fail(format!("{side}: the page didn't come to an end")));
+                    return Err(Error::fail(format!(
+                        "{side}: the page didn't come to an end"
+                    )));
                 }
                 self.screenshot(&format!("{name}-large-{side}-end"))?;
                 let Some(b) = cur_box else {
@@ -2462,7 +2507,13 @@ impl SettingsSuite {
         self.tap_text(CLOSE_BAR, 0)?;
         wait_for(
             &format!("incognito {}", if on { "on" } else { "off" }),
-            || Ok(if self.incognito_on()? == on { Some(()) } else { None }),
+            || {
+                Ok(if self.incognito_on()? == on {
+                    Some(())
+                } else {
+                    None
+                })
+            },
             10,
             Duration::from_secs(1),
         )
@@ -2527,9 +2578,7 @@ impl SettingsSuite {
         self.kb.adb.shell(&["am", "force-stop", PKG])?;
         let tmp = "/data/local/tmp/sebtype-clipboard.json";
         let payload = clip_json();
-        self.kb
-            .adb
-            .shell(&[&format!("echo '{payload}' > {tmp}")])?;
+        self.kb.adb.shell(&[&format!("echo '{payload}' > {tmp}")])?;
         let uid = self.kb.adb.root(&format!("stat -c %u {FILES}"))?;
         let uid = uid.trim();
         self.kb.adb.root(&format!(
@@ -2540,9 +2589,9 @@ impl SettingsSuite {
 
     fn clear_clipboard(&self) -> Result<()> {
         self.kb.adb.shell(&["am", "force-stop", PKG])?;
-        self.kb
-            .adb
-            .root(&format!("rm -rf {FILES}/clipboard.json* {FILES}/clipboardfiles"))?;
+        self.kb.adb.root(&format!(
+            "rm -rf {FILES}/clipboard.json* {FILES}/clipboardfiles"
+        ))?;
         Ok(())
     }
 
@@ -2577,7 +2626,13 @@ impl SettingsSuite {
         self.tap_text(EXPORT, 0)?;
         wait_for(
             "the save dialog",
-            || Ok(if self.screen_has(SAVE)? { Some(()) } else { None }),
+            || {
+                Ok(if self.screen_has(SAVE)? {
+                    Some(())
+                } else {
+                    None
+                })
+            },
             20,
             Duration::from_secs(1),
         )?;
@@ -2605,7 +2660,13 @@ impl SettingsSuite {
         )?;
         wait_for(
             "the export to finish",
-            || Ok(if self.screen_has(EXPORT)? { Some(()) } else { None }),
+            || {
+                Ok(if self.screen_has(EXPORT)? {
+                    Some(())
+                } else {
+                    None
+                })
+            },
             60,
             Duration::from_secs(1),
         )?;
@@ -2624,7 +2685,13 @@ impl SettingsSuite {
         self.tap_text(IMPORT, 0)?;
         let first_wait = wait_for(
             &format!("{name} in the file picker"),
-            || Ok(if self.screen_has(&[name])? { Some(()) } else { None }),
+            || {
+                Ok(if self.screen_has(&[name])? {
+                    Some(())
+                } else {
+                    None
+                })
+            },
             10,
             Duration::from_secs(1),
         );
@@ -2633,7 +2700,13 @@ impl SettingsSuite {
             self.tap_text(&["下载", "Downloads"], 0)?;
             wait_for(
                 &format!("{name} in Downloads"),
-                || Ok(if self.screen_has(&[name])? { Some(()) } else { None }),
+                || {
+                    Ok(if self.screen_has(&[name])? {
+                        Some(())
+                    } else {
+                        None
+                    })
+                },
                 20,
                 Duration::from_secs(1),
             )?;
@@ -2787,10 +2860,7 @@ impl SettingsSuite {
     }
 
     fn start_sync_server(&mut self) -> Result<()> {
-        if self.sync.server.is_some()
-            || self.sync.ca.is_some()
-            || self.sync.airplane.is_some()
-        {
+        if self.sync.server.is_some() || self.sync.ca.is_some() || self.sync.airplane.is_some() {
             self.stop_sync_server()?;
         }
         let d = self.logdir.join("sync-server");
@@ -3160,13 +3230,14 @@ impl SettingsSuite {
             self.screenshot("setup-tips")?;
             let night = self.night_mode()?;
             self.kb.adb.shell(&["cmd", "uimode", "night", "yes"])?;
-            let dark_body = (|| -> Result<()> {
-                thread::sleep(Duration::from_secs(2));
-                self.screenshot("setup-tips-dark")
-            })();
+            thread::sleep(Duration::from_secs(2));
+            let dark_body = self.screenshot("setup-tips-dark");
             finish_with_cleanup(
                 dark_body,
-                self.kb.adb.shell(&["cmd", "uimode", "night", &night]).map(|_| ()),
+                self.kb
+                    .adb
+                    .shell(&["cmd", "uimode", "night", &night])
+                    .map(|_| ()),
             )?;
 
             self.kb.adb.shell(&["am", "force-stop", PKG])?;
@@ -3395,7 +3466,8 @@ impl SettingsSuite {
             .into_iter()
             .find_map(|n| {
                 let l = n.label();
-                if (l.contains("EN") || l.contains('中') || l.contains('日')) && l.contains('→') {
+                if (l.contains("EN") || l.contains('中') || l.contains('日')) && l.contains('→')
+                {
                     Some(l.to_string())
                 } else {
                     None
@@ -3543,7 +3615,13 @@ impl SettingsSuite {
         self.hold_globe(Some(OTHER_KEYBOARDS), None)?;
         let chooser_wait = wait_for(
             "Android's keyboard chooser",
-            || Ok(if self.chooser_shown()? { Some(()) } else { None }),
+            || {
+                Ok(if self.chooser_shown()? {
+                    Some(())
+                } else {
+                    None
+                })
+            },
             10,
             Duration::from_secs(1),
         );
@@ -3634,7 +3712,13 @@ impl SettingsSuite {
             let hold_body = (|| -> Result<()> {
                 wait_for(
                     "Android's keyboard chooser",
-                    || Ok(if self.chooser_shown()? { Some(()) } else { None }),
+                    || {
+                        Ok(if self.chooser_shown()? {
+                            Some(())
+                        } else {
+                            None
+                        })
+                    },
                     10,
                     Duration::from_secs(1),
                 )?;
@@ -3686,13 +3770,13 @@ impl SettingsSuite {
     }
 
     fn full_width_punctuation(&mut self) -> Result<String> {
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         let on = self.punctuation_typed()?;
         self.toggle(&[PathStep::First(HOME_LANGUAGES)], FULL_WIDTH)?;
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         let off = self.punctuation_typed()?;
         self.toggle(&[PathStep::First(HOME_LANGUAGES)], FULL_WIDTH)?;
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         let again = self.punctuation_typed()?;
         if (on.as_str(), off.as_str(), again.as_str()) != ("。", ".", "。") {
             return Err(Error::fail(format!(
@@ -3703,14 +3787,14 @@ impl SettingsSuite {
     }
 
     fn emoji_candidates(&mut self) -> Result<String> {
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         let on: Vec<String> = self
             .candidates_for("xiao", true, None)?
             .into_iter()
             .filter(|c| is_emoji(c))
             .collect();
         self.toggle(&[PathStep::First(HOME_LANGUAGES)], EMOJI)?;
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         let off: Vec<String> = self
             .candidates_for("xiao", true, None)?
             .into_iter()
@@ -3727,7 +3811,7 @@ impl SettingsSuite {
     }
 
     fn my_words(&mut self) -> Result<String> {
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         self.add_my_word("sebword", "qqzz")?;
         let first_all = self.candidates_for("qqzz", false, None)?;
         let first = &first_all[..first_all.len().min(3)];
@@ -3750,9 +3834,9 @@ impl SettingsSuite {
     }
 
     fn forget_chinese(&mut self) -> Result<String> {
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         self.forget(&["中文"])?;
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         let fresh = self.candidates_for("lh", true, None)?;
         let pick = fresh
             .iter()
@@ -3767,7 +3851,8 @@ impl SettingsSuite {
         let after_all = self.candidates_for("lh", false, None)?;
         let after = &after_all[..after_all.len().min(3)];
         let fresh3 = &fresh[..fresh.len().min(3)];
-        if learned.first().map(String::as_str) != Some(pick.as_str()) || after.first() != fresh.first()
+        if learned.first().map(String::as_str) != Some(pick.as_str())
+            || after.first() != fresh.first()
         {
             return Err(Error::fail(format!(
                 "lh -> {fresh3:?}, {learned:?} after picking {pick}, {after:?} after forgetting"
@@ -3779,7 +3864,7 @@ impl SettingsSuite {
     }
 
     fn forget_japanese(&mut self) -> Result<String> {
-        self.to_language("nihongo", "日本語")?;
+        self.switch_to_language("nihongo", "日本語")?;
         let fresh = self.candidates_for("kaku", false, None)?;
         let pick = fresh
             .get(1)
@@ -3789,11 +3874,12 @@ impl SettingsSuite {
         let learned_all = self.candidates_for("kaku", false, None)?;
         let learned = &learned_all[..learned_all.len().min(3)];
         self.forget(&["日本語"])?;
-        self.to_language("nihongo", "日本語")?;
+        self.switch_to_language("nihongo", "日本語")?;
         let after_all = self.candidates_for("kaku", false, None)?;
         let after = &after_all[..after_all.len().min(3)];
         let fresh3 = &fresh[..fresh.len().min(3)];
-        if learned.first().map(String::as_str) != Some(pick.as_str()) || after.first() != fresh.first()
+        if learned.first().map(String::as_str) != Some(pick.as_str())
+            || after.first() != fresh.first()
         {
             return Err(Error::fail(format!(
                 "kaku -> {fresh3:?}, {learned:?} after picking {pick}, {after:?} after forgetting"
@@ -3806,7 +3892,7 @@ impl SettingsSuite {
 
     fn forget_english(&mut self) -> Result<String> {
         let word = "zorbleq";
-        self.to_language("hello", "hello")?;
+        self.switch_to_language("hello", "hello")?;
         self.open_field(None, None)?;
         self.commit_twice(word)?;
         let learned = self.suggested_after(word, None)?;
@@ -3862,7 +3948,7 @@ impl SettingsSuite {
             thread::sleep(Duration::from_secs(1));
             self.screenshot("dark-home")?;
             let home = self.picnic_share(None, PICNIC)?;
-            self.to_language("ni", "你")?;
+            self.switch_to_language("ni", "你")?;
             self.open_field(None, None)?;
             thread::sleep(Duration::from_secs(1));
             self.screenshot("dark-keyboard")?;
@@ -3917,7 +4003,7 @@ impl SettingsSuite {
     }
 
     fn picnic_look(&mut self) -> Result<String> {
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         let ns = self.nodes()?;
         let spots = self.candidate_spots(&ns);
         if spots.len() < 2 {
@@ -3939,7 +4025,7 @@ impl SettingsSuite {
             return Err(Error::fail(summary));
         }
         let english = match (|| -> Result<String> {
-            self.to_language("hello", "hello")?;
+            self.switch_to_language("hello", "hello")?;
             let ns_en = self.nodes()?;
             let mut en_shares = Vec::new();
             for (x, y, _) in self.en_spots(&ns_en) {
@@ -3958,7 +4044,7 @@ impl SettingsSuite {
     }
 
     fn gboard_size(&mut self) -> Result<String> {
-        self.to_language("hello", "hello")?;
+        self.switch_to_language("hello", "hello")?;
         let ns = self.nodes()?;
         let k = KeyboardDriver::keys(&ns);
         let q = k.get(&'q').ok_or_else(|| Error::fail("no 'q' key"))?;
@@ -3979,10 +4065,9 @@ impl SettingsSuite {
 
     fn nav_bar(&self) -> Result<Option<Bounds>> {
         let out = self.kb.adb.shell(&["dumpsys", "window"])?;
-        let re = Regex::new(
-            r"type=navigationBars frame=\[(\d+),(\d+)\]\[(\d+),(\d+)\] visible=true",
-        )
-        .expect("valid nav_bar regex");
+        let re =
+            Regex::new(r"type=navigationBars frame=\[(\d+),(\d+)\]\[(\d+),(\d+)\] visible=true")
+                .expect("valid nav_bar regex");
         let mut best: Option<(i64, Bounds)> = None;
         for cap in re.captures_iter(&out) {
             let b = Bounds {
@@ -4084,9 +4169,13 @@ impl SettingsSuite {
                                     "accelerometer_rotation",
                                     "0",
                                 ])?;
-                                self.kb
-                                    .adb
-                                    .shell(&["settings", "put", "system", "user_rotation", "1"])?;
+                                self.kb.adb.shell(&[
+                                    "settings",
+                                    "put",
+                                    "system",
+                                    "user_rotation",
+                                    "1",
+                                ])?;
                                 thread::sleep(Duration::from_secs(3));
                                 "landscape"
                             }
@@ -4098,9 +4187,13 @@ impl SettingsSuite {
                                     "accelerometer_rotation",
                                     "0",
                                 ])?;
-                                self.kb
-                                    .adb
-                                    .shell(&["settings", "put", "system", "user_rotation", "0"])?;
+                                self.kb.adb.shell(&[
+                                    "settings",
+                                    "put",
+                                    "system",
+                                    "user_rotation",
+                                    "0",
+                                ])?;
                                 thread::sleep(Duration::from_secs(3));
                                 "portrait again"
                             }
@@ -4125,9 +4218,7 @@ impl SettingsSuite {
                         }
                     }
                 }
-                self.kb
-                    .adb
-                    .am_start(FIELD, &["--ez", "nobars", "true"])?;
+                self.kb.adb.am_start(FIELD, &["--ez", "nobars", "true"])?;
                 looked += 1;
                 if let Some(p) = self.keys_clear_of_nav_bar(&format!("{mode} full-screen app"))? {
                     problems.push(p);
@@ -4198,8 +4289,7 @@ impl SettingsSuite {
         }
         let info = self.kb.adb.shell(&["dumpsys", "gfxinfo", PKG])?;
         let re_frames = Regex::new(r"Total frames rendered: (\d+)").expect("valid frames regex");
-        let re_janky =
-            Regex::new(r"Janky frames: \d+ \(([\d.]+)%\)").expect("valid janky regex");
+        let re_janky = Regex::new(r"Janky frames: \d+ \(([\d.]+)%\)").expect("valid janky regex");
         let re_p90 = Regex::new(r"90th percentile: (\d+)ms").expect("valid p90 regex");
         let frames: usize = re_frames
             .captures(&info)
@@ -4294,7 +4384,8 @@ impl SettingsSuite {
             .root(&format!("stat -c %u:%g /data/data/{PKG}/files"))?;
         let owner = owner.trim();
 
-        let body = (|| -> Result<Vec<(&'static str, usize, f64, u64, usize)>> {
+        type FlingStats = (&'static str, usize, f64, u64, usize);
+        let body = (|| -> Result<Vec<FlingStats>> {
             self.kb.adb.root(&format!(
                 "mkdir -p $(dirname {WORDS_FILE}) && cp /data/local/tmp/sebtype-words.txt {WORDS_FILE} && chown -R {owner} $(dirname {WORDS_FILE}) && restorecon -R $(dirname {WORDS_FILE})"
             ))?;
@@ -4401,8 +4492,7 @@ impl SettingsSuite {
                 self.kb.adb.input_swipe(540, 1900, 540, 900, 400)?;
                 thread::sleep(Duration::from_secs(1));
                 shown = self.nodes()?;
-                let after: BTreeSet<String> =
-                    shown.iter().map(|n| n.label().to_string()).collect();
+                let after: BTreeSet<String> = shown.iter().map(|n| n.label().to_string()).collect();
                 if after == before {
                     break;
                 }
@@ -4446,7 +4536,7 @@ impl SettingsSuite {
     }
 
     fn incognito_private_en(&mut self) -> Result<String> {
-        self.to_language("hello", "hello")?;
+        self.switch_to_language("hello", "hello")?;
         self.open_field(Some("private"), None)?;
         self.commit_twice("vemquat")?;
         let got = self.suggested_after("vemquat", None)?;
@@ -4462,7 +4552,7 @@ impl SettingsSuite {
     }
 
     fn incognito_private_ja(&mut self) -> Result<String> {
-        self.to_language("nihongo", "日本語")?;
+        self.switch_to_language("nihongo", "日本語")?;
         let before = self.candidates_for("kami", false, None)?;
         let word = before
             .get(2)
@@ -4490,7 +4580,7 @@ impl SettingsSuite {
     }
 
     fn incognito_toggle(&mut self) -> Result<String> {
-        self.to_language("hello", "hello")?;
+        self.switch_to_language("hello", "hello")?;
         self.set_incognito(true, Some("31-action-bar.png"))?;
         self.open_field(None, None)?;
         self.screenshot("698-incognito-on.png")?;
@@ -4545,7 +4635,7 @@ impl SettingsSuite {
     }
 
     fn incognito_zh(&mut self) -> Result<String> {
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         let before = self.candidates_for("sx", false, None)?;
         let word = before
             .get(2)
@@ -4566,11 +4656,12 @@ impl SettingsSuite {
     }
 
     fn incognito_ja(&mut self) -> Result<String> {
-        self.to_language("nihongo", "日本語")?;
+        self.switch_to_language("nihongo", "日本語")?;
         let before = self.candidates_for("hashi", false, None)?;
-        let word = before.get(2).cloned().ok_or_else(|| {
-            Error::fail(format!("fewer than 3 candidates for hashi: {before:?}"))
-        })?;
+        let word = before
+            .get(2)
+            .cloned()
+            .ok_or_else(|| Error::fail(format!("fewer than 3 candidates for hashi: {before:?}")))?;
         self.tap_candidate(&word)?;
         let after = self.candidates_for("hashi", false, None)?;
         let before4 = &before[..before.len().min(4)];
@@ -4621,15 +4712,7 @@ impl SettingsSuite {
         self.kb.adb.am_start(
             FIELD,
             &[
-                "--es",
-                "kind",
-                "private",
-                "--es",
-                "clip",
-                &hidden,
-                "--ez",
-                "hidden",
-                "true",
+                "--es", "kind", "private", "--es", "clip", &hidden, "--ez", "hidden", "true",
             ],
         )?;
         thread::sleep(Duration::from_secs(4));
@@ -4653,7 +4736,7 @@ impl SettingsSuite {
     }
 
     fn learns_again_en(&mut self) -> Result<String> {
-        self.to_language("hello", "hello")?;
+        self.switch_to_language("hello", "hello")?;
         self.open_field(None, None)?;
         self.commit_twice("zorbleq")?;
         let got = self.suggested_after("zorbleq", None)?;
@@ -4677,12 +4760,13 @@ impl SettingsSuite {
     }
 
     fn learns_again(&mut self, probe: &str, probe_word: &str, code: &str) -> Result<String> {
-        self.to_language(probe, probe_word)?;
+        self.switch_to_language(probe, probe_word)?;
         let first_list = self.candidates_for(code, false, None)?;
-        let word = first_list
-            .get(1)
-            .cloned()
-            .ok_or_else(|| Error::fail(format!("fewer than 2 candidates for {code}: {first_list:?}")))?;
+        let word = first_list.get(1).cloned().ok_or_else(|| {
+            Error::fail(format!(
+                "fewer than 2 candidates for {code}: {first_list:?}"
+            ))
+        })?;
         self.tap_candidate(&word)?;
         let after = self.candidates_for(code, false, None)?;
         let mut detail = format!(
@@ -4768,7 +4852,7 @@ impl SettingsSuite {
 
     fn sync_setup(&mut self) -> Result<String> {
         self.set_incognito(false, None)?;
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         self.start_sync_server()?;
         let port = self
             .sync
@@ -5153,7 +5237,11 @@ impl SettingsSuite {
             "the report queued on the phone",
             || {
                 let ls = self.kb.adb.root(&format!("ls {queue} 2>/dev/null; true"))?;
-                Ok(if ls.contains("crash-") { Some(()) } else { None })
+                Ok(if ls.contains("crash-") {
+                    Some(())
+                } else {
+                    None
+                })
             },
             60,
             Duration::from_secs(1),
@@ -5305,21 +5393,25 @@ impl SettingsSuite {
                 60,
                 Duration::from_secs(1),
             )?;
-            if !self.kb.adb.root(&format!("cat {WORDS_FILE}"))?.contains(OTHER_ZH.1) {
+            if !self
+                .kb
+                .adb
+                .root(&format!("cat {WORDS_FILE}"))?
+                .contains(OTHER_ZH.1)
+            {
                 return Err(Error::fail(format!(
                     "{} not in My words ({WORDS_FILE})",
                     OTHER_ZH.1
                 )));
             }
-            self.to_language("ni", "你")?;
+            self.switch_to_language("ni", "你")?;
             let zh_got = self.candidates_for(OTHER_ZH.0, false, None)?;
             wait_for(
                 "the other device's words in the phone's dictionary",
                 || {
-                    let q = self
-                        .kb
-                        .adb
-                        .root(&format!("content query --uri {WORDS_URI} --projection word"))?;
+                    let q = self.kb.adb.root(&format!(
+                        "content query --uri {WORDS_URI} --projection word"
+                    ))?;
                     Ok(if q.contains(OTHER_JA.1) && q.contains(OTHER_EN) {
                         Some(())
                     } else {
@@ -5329,7 +5421,7 @@ impl SettingsSuite {
                 30,
                 Duration::from_secs(1),
             )?;
-            self.to_language("nihongo", "日本語")?;
+            self.switch_to_language("nihongo", "日本語")?;
             let ja = self.candidates_for("purumoni", false, None)?;
             let detail = format!(
                 "purumoni -> {:?}, plonk -> no English suggestions yet, {} -> {:?}; the phone's files: {:?}, {:?}",
@@ -5339,9 +5431,7 @@ impl SettingsSuite {
                 mozc.trim(),
                 zh.trim()
             );
-            let zh_ok = zh_got
-                .iter()
-                .any(|c| c == OTHER_ZH.1 || c == OTHER_ZH_HANT);
+            let zh_ok = zh_got.iter().any(|c| c == OTHER_ZH.1 || c == OTHER_ZH_HANT);
             if !ja.iter().any(|c| c == OTHER_JA.1) || !zh_ok {
                 return Err(Error::fail(detail));
             }
@@ -5357,13 +5447,10 @@ impl SettingsSuite {
             .device
             .clone()
             .ok_or_else(|| Error::fail("sync device id not set"))?;
-        self.to_language("nihongo", "日本語")?;
+        self.switch_to_language("nihongo", "日本語")?;
         let kanji = self.candidates_for("kanji", true, None)?;
         let other = "幹事";
-        if kanji.is_empty()
-            || kanji[0] == other
-            || !kanji.iter().any(|c| c == other)
-        {
+        if kanji.is_empty() || kanji[0] == other || !kanji.iter().any(|c| c == other) {
             return Err(Error::fail(format!(
                 "kanji -> {:?}, want {other} below the first",
                 &kanji[..kanji.len().min(6)]
@@ -5413,7 +5500,13 @@ impl SettingsSuite {
         )?;
         wait_for(
             "the other device's record on the phone",
-            || Ok(if on_phone(self, other)? { Some(()) } else { None }),
+            || {
+                Ok(if on_phone(self, other)? {
+                    Some(())
+                } else {
+                    None
+                })
+            },
             30,
             Duration::from_secs(1),
         )?;
@@ -5437,17 +5530,26 @@ impl SettingsSuite {
         };
 
         let t0 = now_secs();
-        let before_picks = [("かんじ", other, t0.saturating_sub(60)), ("せいか", "聖火", t0)];
+        let before_picks = [
+            ("かんじ", other, t0.saturating_sub(60)),
+            ("せいか", "聖火", t0),
+        ];
         write_other_record(&before_picks)?;
         self.sync_by_hiding()?;
         wait_for(
             "the other device's second pick on the phone",
-            || Ok(if on_phone(self, "聖火")? { Some(()) } else { None }),
+            || {
+                Ok(if on_phone(self, "聖火")? {
+                    Some(())
+                } else {
+                    None
+                })
+            },
             90,
             Duration::from_secs(1),
         )?;
         self.forget(&["日本語"])?;
-        self.to_language("nihongo", "日本語")?;
+        self.switch_to_language("nihongo", "日本語")?;
         let base = self.candidates_for("kanji", false, None)?;
         let after = "漢字";
         if base.first().map(String::as_str) == Some(other)
@@ -5476,7 +5578,13 @@ impl SettingsSuite {
         )?;
         wait_for(
             "the other device's pick after the Forget on the phone",
-            || Ok(if on_phone(self, after)? { Some(()) } else { None }),
+            || {
+                Ok(if on_phone(self, after)? {
+                    Some(())
+                } else {
+                    None
+                })
+            },
             30,
             Duration::from_secs(1),
         )?;
@@ -5519,9 +5627,7 @@ impl SettingsSuite {
             found.push(format!("files of the app: {plain_files:?}"));
         }
         if !found.is_empty() {
-            return Err(Error::fail(format!(
-                "the login in plain text in {found:?}"
-            )));
+            return Err(Error::fail(format!("the login in plain text in {found:?}")));
         }
         Ok("the login is in no log and no file of the app in plain text (no_backup/sync/account is encrypted)".to_string())
     }
@@ -5613,10 +5719,7 @@ impl SettingsSuite {
     }
 
     fn import_done(&self) -> Result<bool> {
-        let dump = self
-            .kb
-            .adb
-            .shell(&["dumpsys", "activity", "activities"])?;
+        let dump = self.kb.adb.shell(&["dumpsys", "activity", "activities"])?;
         let resumed: Vec<&str> = dump
             .lines()
             .filter(|l| l.contains("ResumedActivity"))
@@ -5633,7 +5736,7 @@ impl SettingsSuite {
 
     fn import_personal_data(&mut self, spec: &PersonalDataSpec) -> Result<String> {
         let (probe, probe_word) = lang_probe(spec.language)?;
-        self.to_language(probe, probe_word)?;
+        self.switch_to_language(probe, probe_word)?;
         if spec.language == "en" {
             self.drop_personal_word(spec.word)?;
         }
@@ -5680,7 +5783,7 @@ impl SettingsSuite {
             .shell_unchecked(&[&format!("rm -f /sdcard/Download/{}", spec.file)]);
         import_body?;
 
-        self.to_language(probe, probe_word)?;
+        self.switch_to_language(probe, probe_word)?;
         let after = wait_for(
             &format!("{} for {}", spec.word, spec.code),
             || {
@@ -5745,11 +5848,14 @@ impl SettingsSuite {
             .shell(&["rm -f /sdcard/Download/sebtype-34-*.backup"])?;
         self.clear_clipboard()?;
         self.keep_clipboard_history(false)?;
-        Ok("box off by default leaves it out; ticked includes it and import restores it".to_string())
+        Ok(
+            "box off by default leaves it out; ticked includes it and import restores it"
+                .to_string(),
+        )
     }
 
     fn backup_installation_id(&mut self) -> Result<String> {
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         let own = wait_for(
             "Rime's installation_id",
             || self.installation_id(),
@@ -5793,7 +5899,7 @@ impl SettingsSuite {
     }
 
     fn backup_rime_fails(&mut self) -> Result<String> {
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         let user = format!("{FILES}/rime/user");
         let marker = "sebtype-282-test.txt";
         let broken_sst = "rime_ice.userdb/000005.ldb";
@@ -5841,10 +5947,10 @@ impl SettingsSuite {
                 wait_for(
                     "the import to end",
                     || {
-                        let out = self
-                            .kb
-                            .adb
-                            .adb_unchecked(&["logcat", "-d", "-s", "SebType:W"])?;
+                        let out =
+                            self.kb
+                                .adb
+                                .adb_unchecked(&["logcat", "-d", "-s", "SebType:W"])?;
                         Ok(if out.contains("settings backup") {
                             Some(out)
                         } else {
@@ -5894,7 +6000,7 @@ impl SettingsSuite {
                     )));
                 }
             }
-            self.to_language("ni", "你")?;
+            self.switch_to_language("ni", "你")?;
             let got = self.candidates_for("ranh", false, None)?;
             let got3 = &got[..got.len().min(3)];
             if !got3.iter().any(|c| c == "然后" || c == "然後") {
@@ -5939,8 +6045,7 @@ impl SettingsSuite {
             planted.extend_from_slice(&setup_record(2));
             self.write_prefs(&planted)?;
             self.export_backup(false, name)?;
-            let exported_pb =
-                zip_read_entry(&self.logdir.join(name), "datastore.preferences_pb")?;
+            let exported_pb = zip_read_entry(&self.logdir.join(name), "datastore.preferences_pb")?;
             let exported = prefs_entries(&exported_pb)?;
             if exported.get(b"subtypes".as_slice()) != Some(&langs)
                 || exported.contains_key(b"sebtype_setup".as_slice())
@@ -6008,8 +6113,7 @@ impl SettingsSuite {
                 Duration::from_secs(1),
             )?;
             self.export_backup(false, name)?;
-            let again_pb =
-                zip_read_entry(&self.logdir.join(name), "datastore.preferences_pb")?;
+            let again_pb = zip_read_entry(&self.logdir.join(name), "datastore.preferences_pb")?;
             let again = prefs_entries(&again_pb)?;
             if again.get(b"subtypes".as_slice()) != Some(&langs)
                 || again.contains_key(b"sebtype_setup".as_slice())
@@ -6032,14 +6136,9 @@ impl SettingsSuite {
     fn backup_screenshots(&mut self) -> Result<String> {
         let body = (|| -> Result<String> {
             for lang in ["en-US", "ja-JP"] {
-                self.kb.adb.shell(&[
-                    "cmd",
-                    "locale",
-                    "set-app-locales",
-                    PKG,
-                    "--locales",
-                    lang,
-                ])?;
+                self.kb
+                    .adb
+                    .shell(&["cmd", "locale", "set-app-locales", PKG, "--locales", lang])?;
                 self.kb.adb.shell(&["am", "force-stop", PKG])?;
                 self.go(&[PathStep::First(HOME_BACKUP)])?;
                 wait_for(
@@ -6169,7 +6268,8 @@ pub fn run(serial: &str, results_path: &Path, logdir: &Path) -> Result<()> {
         &["settings-setup-tips"],
         || suite.setup_existing_user()
     );
-    chk!("settings-tips-screenshots", &[], || suite.tips_screenshots());
+    chk!("settings-tips-screenshots", &[], || suite
+        .tips_screenshots());
 
     chk!("settings-screens", &[], || suite.every_screen());
     chk!("settings-globe-order", &[], || suite.globe_order());
@@ -6180,7 +6280,8 @@ pub fn run(serial: &str, results_path: &Path, logdir: &Path) -> Result<()> {
     chk!("settings-quick-switch-one-other", &[], || {
         suite.quick_switch_one_other()
     });
-    chk!("settings-quick-switch-off", &[], || suite.quick_switch_off());
+    chk!("settings-quick-switch-off", &[], || suite
+        .quick_switch_off());
     chk!("settings-quick-switch-screenshots", &[], || {
         suite.globe_list_screenshots()
     });
@@ -6193,11 +6294,13 @@ pub fn run(serial: &str, results_path: &Path, logdir: &Path) -> Result<()> {
     chk!("settings-ja-forget", &[], || suite.forget_japanese());
     chk!("settings-en-forget", &[], || suite.forget_english());
     chk!("settings-no-theme-choice", &[], || suite.no_theme_choice());
-    chk!("settings-dark-mode-picnic", &[], || suite.dark_mode_picnic());
+    chk!("settings-dark-mode-picnic", &[], || suite
+        .dark_mode_picnic());
     chk!("settings-picnic-look", &[], || suite.picnic_look());
     chk!("settings-picnic-size", &[], || suite.gboard_size());
     chk!("settings-nav-bar", &[], || suite.nav_bar_clear());
-    chk!("settings-smooth-scrolling", &[], || suite.smooth_scrolling());
+    chk!("settings-smooth-scrolling", &[], || suite
+        .smooth_scrolling());
 
     chk!("settings-japanese", &[], || suite.japanese_ui());
     chk!("settings-locale-back", &[], || {
@@ -6229,21 +6332,15 @@ pub fn run(serial: &str, results_path: &Path, logdir: &Path) -> Result<()> {
         suite.set_incognito(false, None)?;
         Ok("the action bar's Incognito button turns it off".to_string())
     });
-    chk!(
-        "incognito-off-learns-en",
-        &["incognito-toggle-off"],
-        || suite.learns_again_en()
-    );
-    chk!(
-        "incognito-off-learns-zh",
-        &["incognito-toggle-off"],
-        || suite.learns_again("ni", "你", "sx")
-    );
-    chk!(
-        "incognito-off-learns-ja",
-        &["incognito-toggle-off"],
-        || suite.learns_again("nihongo", "日本語", "hashi")
-    );
+    chk!("incognito-off-learns-en", &["incognito-toggle-off"], || {
+        suite.learns_again_en()
+    });
+    chk!("incognito-off-learns-zh", &["incognito-toggle-off"], || {
+        suite.learns_again("ni", "你", "sx")
+    });
+    chk!("incognito-off-learns-ja", &["incognito-toggle-off"], || {
+        suite.learns_again("nihongo", "日本語", "hashi")
+    });
 
     chk!("settings-action-bar-language", &[], || {
         suite.action_bar_language()
@@ -6288,7 +6385,8 @@ pub fn run(serial: &str, results_path: &Path, logdir: &Path) -> Result<()> {
         chk!(spec.check_name, &[], || suite.import_personal_data(spec));
     }
 
-    chk!("settings-backup-clipboard", &[], || suite.backup_clipboard());
+    chk!("settings-backup-clipboard", &[], || suite
+        .backup_clipboard());
     chk!("settings-backup-installation-id", &[], || {
         suite.backup_installation_id()
     });

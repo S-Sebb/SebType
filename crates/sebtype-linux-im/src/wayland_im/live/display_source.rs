@@ -54,6 +54,8 @@ impl WaylandDisplaySource {
         self.inner.borrow().read_prepared
     }
 
+    // `event` and `display` are null-checked C handle pointers owned by the Wayland event loop.
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     pub fn attach(
         &self,
         event: *mut sd_event,
@@ -421,11 +423,12 @@ impl WaylandDisplaySource {
                 }
             }
 
-            if (revents & libc_sys::EPOLLOUT) != 0 {
-                if wl::wl_display_flush(display) < 0 && libc_sys::last_errno() != libc_sys::EAGAIN {
-                    Self::detach_and_notify(cell);
-                    return 0;
-                }
+            if (revents & libc_sys::EPOLLOUT) != 0
+                && wl::wl_display_flush(display) < 0
+                && libc_sys::last_errno() != libc_sys::EAGAIN
+            {
+                Self::detach_and_notify(cell);
+                return 0;
             }
         }
         0

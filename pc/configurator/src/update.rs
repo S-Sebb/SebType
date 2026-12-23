@@ -359,8 +359,8 @@ impl Sha256 {
 
     fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
         let mut w = [0u32; 64];
-        for (i, chunk) in block.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for (slot, chunk) in w.iter_mut().zip(block.as_chunks::<4>().0) {
+            *slot = u32::from_be_bytes(*chunk);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -371,14 +371,14 @@ impl Sha256 {
                 .wrapping_add(s1);
         }
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
-        for i in 0..64 {
+        for (&ki, &wi) in Self::K.iter().zip(&w) {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ ((!e) & g);
             let t1 = h
                 .wrapping_add(s1)
                 .wrapping_add(ch)
-                .wrapping_add(Self::K[i])
-                .wrapping_add(w[i]);
+                .wrapping_add(ki)
+                .wrapping_add(wi);
             let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
             let maj = (a & b) ^ (a & c) ^ (b & c);
             let t2 = s0.wrapping_add(maj);
@@ -408,12 +408,10 @@ impl Sha256 {
                 self.buf_len = 0;
             }
         }
-        let mut chunks = data.chunks_exact(64);
-        for chunk in &mut chunks {
-            let block: &[u8; 64] = chunk.try_into().unwrap();
+        let (chunks, rem) = data.as_chunks::<64>();
+        for block in chunks {
             Self::compress(&mut self.state, block);
         }
-        let rem = chunks.remainder();
         if !rem.is_empty() {
             self.buf[..rem.len()].copy_from_slice(rem);
             self.buf_len = rem.len();
@@ -675,7 +673,11 @@ fn read_http_head<R: io::BufRead>(reader: &mut R) -> io::Result<HttpHead> {
     let mut line = Vec::new();
     loop {
         line.clear();
-        let n = read_line_bounded(reader, &mut line, MAX_HEADER_BYTES.saturating_sub(total_read))?;
+        let n = read_line_bounded(
+            reader,
+            &mut line,
+            MAX_HEADER_BYTES.saturating_sub(total_read),
+        )?;
         if n == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -694,8 +696,11 @@ fn read_http_head<R: io::BufRead>(reader: &mut R) -> io::Result<HttpHead> {
         let mut location = None;
         loop {
             line.clear();
-            let n =
-                read_line_bounded(reader, &mut line, MAX_HEADER_BYTES.saturating_sub(total_read))?;
+            let n = read_line_bounded(
+                reader,
+                &mut line,
+                MAX_HEADER_BYTES.saturating_sub(total_read),
+            )?;
             if n == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -763,11 +768,12 @@ fn resolve_redirect_url(
         .split_once("://")
         .ok_or_else(|| "invalid base URL".to_string())?;
     let auth_end = base_rest.find(['/', '?', '#']).unwrap_or(base_rest.len());
-    let origin = format!("{}://{}", base_scheme.to_ascii_lowercase(), &base_rest[..auth_end]);
-    let base_path = base_rest[auth_end..]
-        .split(['?', '#'])
-        .next()
-        .unwrap_or("");
+    let origin = format!(
+        "{}://{}",
+        base_scheme.to_ascii_lowercase(),
+        &base_rest[..auth_end]
+    );
+    let base_path = base_rest[auth_end..].split(['?', '#']).next().unwrap_or("");
 
     let candidate = if let Some((scheme, rest)) = has_valid_uri_scheme(loc) {
         format!("{}://{rest}", scheme.to_ascii_lowercase())
@@ -787,7 +793,8 @@ fn resolve_redirect_url(
 
     let allowed = match policy {
         RedirectPolicy::HttpsOnly => {
-            candidate.starts_with("https://") && crate::proxy::parse_url_target(&candidate).is_some()
+            candidate.starts_with("https://")
+                && crate::proxy::parse_url_target(&candidate).is_some()
         }
         #[cfg(any(test, feature = "update-test"))]
         RedirectPolicy::LocalLoopbackOnly => local(&candidate).is_some(),
@@ -1043,7 +1050,10 @@ pub fn format_download_progress(downloaded: u64, total: u64) -> (f32, String) {
     let frac = (clamped as f64 / total as f64).clamp(0.0, 1.0) as f32;
     let pct = (clamped.saturating_mul(100) / total).min(100);
     let mb = |b: u64| b as f64 / 1_048_576.0;
-    (frac, format!("{pct}% · {:.1} / {:.1} MB", mb(clamped), mb(total)))
+    (
+        frac,
+        format!("{pct}% · {:.1} / {:.1} MB", mb(clamped), mb(total)),
+    )
 }
 
 /// Downloads the assets into dir while reporting `(downloaded_bytes, total_bytes)` progress (#766).
@@ -1145,7 +1155,9 @@ pub fn now() -> i64 {
 /// Whether opening About should trigger a silent background check against GitHub (#765).
 pub fn should_auto_refresh(u: &Update, current_time: i64) -> bool {
     u.auto
-        && (u.checked <= 0 || current_time < u.checked || current_time - u.checked >= AUTO_REFRESH_SECS)
+        && (u.checked <= 0
+            || current_time < u.checked
+            || current_time - u.checked >= AUTO_REFRESH_SECS)
 }
 
 /// Applies a fresh GitHub check result to cached `Update` metadata in place (#765).
@@ -1255,35 +1267,33 @@ pub fn await_approval(
         }
     });
 
-    let reap = |child: &mut std::process::Child, kill_now: bool| -> Option<std::process::ExitStatus> {
-        if kill_now {
-            let _ = child.kill();
-            return child.wait().ok();
-        }
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => return Some(status),
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(25));
-                }
-                _ => {
-                    let _ = child.kill();
-                    return child.wait().ok();
+    let reap =
+        |child: &mut std::process::Child, kill_now: bool| -> Option<std::process::ExitStatus> {
+            if kill_now {
+                let _ = child.kill();
+                return child.wait().ok();
+            }
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => return Some(status),
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                    _ => {
+                        let _ = child.kill();
+                        return child.wait().ok();
+                    }
                 }
             }
-        }
-    };
+        };
 
     let collect_stderr = || -> String {
         if has_stderr {
             // Bounded wait so a grandchild inheriting the stderr handle can never hang error recovery.
             let _ = stderr_done_rx.recv_timeout(Duration::from_millis(250));
         }
-        stderr_buf
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+        stderr_buf.lock().map(|g| g.clone()).unwrap_or_default()
     };
 
     // Phase 1: pre-UAC steps are bounded by `pre_uac_timeout`.
@@ -1370,18 +1380,13 @@ pub fn await_approval(
 
 /// The schedule's daily check (`--check-updates`).
 pub fn scheduled() -> Result<(), String> {
-    notify_once(
-        load,
-        |u| save(u),
-        check_and_save,
-        |v, shown| {
-            let summary = crate::tr("SebType {} is available").replacen("{}", v, 1);
-            let body = crate::tr("You have {}. Installing it needs an administrator's approval")
-                .replacen("{}", &platform::installed_version(), 1);
-            platform::notify_update(&summary, &body, &crate::tr("Update…"), shown)
-                .map_err(|e| e.to_string())
-        },
-    )
+    notify_once(load, save, check_and_save, |v, shown| {
+        let summary = crate::tr("SebType {} is available").replacen("{}", v, 1);
+        let body = crate::tr("You have {}. Installing it needs an administrator's approval")
+            .replacen("{}", &platform::installed_version(), 1);
+        platform::notify_update(&summary, &body, &crate::tr("Update…"), shown)
+            .map_err(|e| e.to_string())
+    })
 }
 
 /// Nothing while the switch is off, also when it was turned off during the check; a newer release is
@@ -1889,10 +1894,15 @@ mod tests {
             Some(&(payload.len() as u64, payload.len() as u64))
         );
         assert!(
-            events.windows(2).all(|w| w[0].0 <= w[1].0 && w[0].1 == w[1].1),
+            events
+                .windows(2)
+                .all(|w| w[0].0 <= w[1].0 && w[0].1 == w[1].1),
             "progress must be monotonic: {events:?}"
         );
-        assert!(events.len() >= 3, "expected intermediate progress updates: {events:?}");
+        assert!(
+            events.len() >= 3,
+            "expected intermediate progress updates: {events:?}"
+        );
 
         let (frac, text) = format_download_progress(32 * 1024 * 1024, 64 * 1024 * 1024);
         assert!((frac - 0.5).abs() < 1e-6);
@@ -1915,7 +1925,13 @@ mod tests {
         assert!(should_auto_refresh(&u, 1060));
         assert!(should_auto_refresh(&u, 500)); // clock moved backwards
         assert!(should_auto_refresh(&Update::default(), 1000));
-        assert!(!should_auto_refresh(&Update { auto: false, ..u.clone() }, 2000));
+        assert!(!should_auto_refresh(
+            &Update {
+                auto: false,
+                ..u.clone()
+            },
+            2000
+        ));
 
         let fresh = Available {
             version: "0.4.1".into(),
@@ -1969,8 +1985,8 @@ mod tests {
         // Cancelled after elevating fires on_elevating and reports the standard message.
         let mut cancel_child = spawn("printf 'elevating\\ncancelled\\n'; exit 2");
         let mut elevated = 0;
-        let e =
-            await_approval(&mut cancel_child, Duration::from_secs(3), || elevated += 1).unwrap_err();
+        let e = await_approval(&mut cancel_child, Duration::from_secs(3), || elevated += 1)
+            .unwrap_err();
         assert_eq!(elevated, 1);
         assert!(e.to_string().contains("cancelled"), "{e}");
 

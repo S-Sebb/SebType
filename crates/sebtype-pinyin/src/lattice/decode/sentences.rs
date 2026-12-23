@@ -433,13 +433,13 @@ impl PinyinLattice {
         out: &mut Vec<DecodedCandidate>,
         seen: &mut HashSet<String>,
     ) {
-        let has_full_single_word =
-            summary.has_exact_single_word || summary.has_slip_single_word;
+        let has_full_single_word = summary.has_exact_single_word || summary.has_slip_single_word;
         if let Some(a) = summary.best_exact_single_word_arc {
             if self.fuzzy_mask == 0
                 && full.first().is_some_and(|f| {
                     f.sentence
-                        && f.score < summary.best_exact_single_word_score + WORD_OVER_SYNTHETIC_MARGIN
+                        && f.score
+                            < summary.best_exact_single_word_score + WORD_OVER_SYNTHETIC_MARGIN
                 })
             {
                 push_unique(
@@ -546,5 +546,4 @@ impl PinyinLattice {
             }
         }
     }
-
 }

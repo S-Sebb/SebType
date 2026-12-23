@@ -1,6 +1,4 @@
 //! SebType next to its reference input methods on Windows (#659, #674, #685).
-//!
-//! Port of `pc/windows/setup/compare-table.py` to Rust.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -154,7 +152,11 @@ fn list_compare_files(logs: &Path, prefix: &str) -> io::Result<Vec<(String, std:
     Ok(entries)
 }
 
-fn runs(logs: &Path, ime: &str, base_kb: i64) -> io::Result<BTreeMap<i64, BTreeMap<String, String>>> {
+fn runs(
+    logs: &Path,
+    ime: &str,
+    base_kb: i64,
+) -> io::Result<BTreeMap<i64, BTreeMap<String, String>>> {
     let results_text = read_utf8_sig(&logs.join("driver-results.txt"))?;
     let results: Vec<&str> = results_text.lines().collect();
     let prefix = format!("compare-{ime}-r");
@@ -177,7 +179,10 @@ fn runs(logs: &Path, ime: &str, base_kb: i64) -> io::Result<BTreeMap<i64, BTreeM
             let changed_v = values.get(changed).map(|s| s.as_str()).unwrap_or("");
             if !sent_v.is_empty() && sent_v != "0" && !changed_v.is_empty() {
                 let s: f64 = sent_v.parse().map_err(|e| {
-                    io::Error::new(io::ErrorKind::InvalidData, format!("invalid int '{sent_v}': {e}"))
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("invalid int '{sent_v}': {e}"),
+                    )
                 })?;
                 let c: f64 = changed_v.parse().map_err(|e| {
                     io::Error::new(
@@ -188,7 +193,10 @@ fn runs(logs: &Path, ime: &str, base_kb: i64) -> io::Result<BTreeMap<i64, BTreeM
                 values.insert(key.to_string(), format!("{}", 100.0 * (1.0 - c / s)));
             }
         }
-        if let Some(typed_v) = values.get("typed_host_private_kb").filter(|s| !s.is_empty()) {
+        if let Some(typed_v) = values
+            .get("typed_host_private_kb")
+            .filter(|s| !s.is_empty())
+        {
             let typed_kb: i64 = typed_v.parse().map_err(|e| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -274,9 +282,11 @@ fn measure(logs: &Path, side: usize, base_kb: i64) -> io::Result<Vec<MeasuredRow
     let mut rows = Vec::new();
     for (pair, r) in PAIRS.iter().zip(rs.iter()) {
         let lid = &pair.ours[8..]; // "zh" or "ja"
-        let specs = KEY_ROWS
-            .iter()
-            .chain(if pair.lang == "日本語" { JA_ROWS.iter() } else { [].iter() });
+        let specs = KEY_ROWS.iter().chain(if pair.lang == "日本語" {
+            JA_ROWS.iter()
+        } else {
+            [].iter()
+        });
         for spec in specs {
             rows.push(MeasuredRow {
                 name: format!("{lid}-{}", spec.rid),
@@ -335,7 +345,9 @@ fn measure(logs: &Path, side: usize, base_kb: i64) -> io::Result<Vec<MeasuredRow
         };
         if z.contains_key("in_app_private_kb") && j.contains_key("in_app_private_kb") && procs_ok {
             own.push(mine as f64 / 1024.0);
-            total.push((mine + kb(z, "in_app_private_kb") + kb(j, "in_app_private_kb")) as f64 / 1024.0);
+            total.push(
+                (mine + kb(z, "in_app_private_kb") + kb(j, "in_app_private_kb")) as f64 / 1024.0,
+            );
         }
     }
 
@@ -343,7 +355,8 @@ fn measure(logs: &Path, side: usize, base_kb: i64) -> io::Result<Vec<MeasuredRow
     rows.push(MeasuredRow {
         name: "own-process-memory".to_string(),
         version: MEMORY_VERSION,
-        label: "own processes (private): SebType's sebtype-server, Weixin IME's wetype_*".to_string(),
+        label: "own processes (private): SebType's sebtype-server, Weixin IME's wetype_*"
+            .to_string(),
         unit: "MB",
         values: own,
         whose,
@@ -363,9 +376,11 @@ pub fn versions() -> Vec<(String, &'static str)> {
     let mut out = Vec::new();
     for pair in PAIRS {
         let lid = &pair.ours[8..];
-        let specs = KEY_ROWS
-            .iter()
-            .chain(if pair.lang == "日本語" { JA_ROWS.iter() } else { [].iter() });
+        let specs = KEY_ROWS.iter().chain(if pair.lang == "日本語" {
+            JA_ROWS.iter()
+        } else {
+            [].iter()
+        });
         for spec in specs {
             out.push((format!("{lid}-{}", spec.rid), spec.version));
         }
@@ -398,10 +413,7 @@ pub fn stale(reference: &Path, depends_vals: &[&str]) -> Result<Vec<String>, Str
         .zip(depends_vals.iter().copied())
         .collect();
     let vers_owned = versions();
-    let vers: Vec<(&str, &str)> = vers_owned
-        .iter()
-        .map(|(k, v)| (k.as_str(), *v))
-        .collect();
+    let vers: Vec<(&str, &str)> = vers_owned.iter().map(|(k, v)| (k.as_str(), *v)).collect();
     perf_reference::stale(reference, &depends, &vers).map_err(|e| e.to_string())
 }
 
@@ -412,7 +424,9 @@ pub fn compare_to_writer(
     measured: &[&str],
     out: &mut impl Write,
 ) -> Result<i32, String> {
-    let (base_kb, source, stored): (i64, String, BTreeMap<String, Vec<f64>>) = if !measured.is_empty() {
+    let (base_kb, source, stored): (i64, String, BTreeMap<String, Vec<f64>>) = if !measured
+        .is_empty()
+    {
         if measured.len() != 1 + DEPENDS.len() + 2 {
             return Err(format!(
                 "measured mode expects 7 arguments (measured <device> <windows> <weixin> <msime> <harness> <runs>), got {}",
@@ -485,7 +499,11 @@ pub fn compare_to_writer(
             .parse()
             .map_err(|e| format!("invalid app-start-kb: {e}"))?;
         let date = meta.measured.get("date").map(|s| s.as_str()).unwrap_or("");
-        let harness = meta.measured.get("harness").map(|s| s.as_str()).unwrap_or("");
+        let harness = meta
+            .measured
+            .get("harness")
+            .map(|s| s.as_str())
+            .unwrap_or("");
         let nruns = meta.measured.get("runs").map(|s| s.as_str()).unwrap_or("");
         let fname = reference
             .file_name()
@@ -706,7 +724,12 @@ mod tests {
         assert_eq!(
             stale(
                 &ref_path,
-                &[TEST_DEPENDS[0], TEST_DEPENDS[1], "wetype 3.1", TEST_DEPENDS[3]]
+                &[
+                    TEST_DEPENDS[0],
+                    TEST_DEPENDS[1],
+                    "wetype 3.1",
+                    TEST_DEPENDS[3]
+                ]
             )
             .unwrap(),
             vec!["weixin: stored wetype 3.0.3.11, now wetype 3.1"]

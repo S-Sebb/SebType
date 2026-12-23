@@ -1,5 +1,4 @@
-//! Shared English evaluation harness driver (`english-core`, `english-sebtype`).
-//! Port of `android/test/english/src/{harness.h,main.cpp}`. Apache-2.0, SebType.
+//! Shared English evaluation harness driver (`english-core`, `english-sebtype`). Apache-2.0, SebType.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
@@ -141,7 +140,11 @@ pub fn run_english_harness(
             target: f[2].clone(),
             xs: Vec::new(),
             ys: Vec::new(),
-            note: if f.len() > 5 { f[5].clone() } else { String::new() },
+            note: if f.len() > 5 {
+                f[5].clone()
+            } else {
+                String::new()
+            },
         };
         if !item.typed.is_empty() && f.len() > 4 && !f[3].is_empty() && !f[4].is_empty() {
             item.xs = match parse_numbers(&f[3]) {
@@ -174,7 +177,11 @@ pub fn run_english_harness(
                     "verify_turn" | "verify_entity" | "forget" | "turn_commit" | "probe_cold"
                 )
             {
-                let _ = writeln!(out, "{}\t{}\t__SETUP_FAIL__\t\t0\t0", item.typed, item.target);
+                let _ = writeln!(
+                    out,
+                    "{}\t{}\t__SETUP_FAIL__\t\t0\t0",
+                    item.typed, item.target
+                );
                 continue;
             }
             if sn.action == "forget" {
@@ -315,8 +322,10 @@ mod tests {
     use std::fs;
     use std::sync::{Arc, Mutex};
 
+    type RecordedRun = (String, Vec<i32>, Vec<i32>);
+
     struct RecordingStack {
-        seen: Arc<Mutex<Vec<(String, Vec<i32>, Vec<i32>)>>>,
+        seen: Arc<Mutex<Vec<RecordedRun>>>,
     }
 
     impl EnglishStack for RecordingStack {
@@ -339,10 +348,7 @@ mod tests {
 
     #[test]
     fn run_english_harness_handles_multibyte_utf8() {
-        let dir = std::env::temp_dir().join(format!(
-            "sebtype-bench-utf8-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("sebtype-bench-utf8-{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
         let in_path = dir.join("in.tsv");
         let out_path = dir.join("out.tsv");
@@ -356,9 +362,7 @@ mod tests {
             out_path.to_string_lossy().into_owned(),
             "stub".to_owned(),
         ];
-        let rc = run_english_harness(&args, |_| {
-            Ok(Box::new(RecordingStack { seen: seen_clone }))
-        });
+        let rc = run_english_harness(&args, |_| Ok(Box::new(RecordingStack { seen: seen_clone })));
         assert_eq!(rc, 0);
 
         let recorded = seen.lock().unwrap();

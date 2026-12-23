@@ -1,5 +1,4 @@
 //! Builds SebType's openly licensed Japanese binary lexicon (`ja.dict`, SBJA v1) — zero GPL.
-//! Ported from `data/japanese/build.py`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -252,7 +251,10 @@ pub fn load_id_def(path: &Path) -> Result<Vec<String>, String> {
     Ok(features)
 }
 
-pub fn compile_boundary_def(path: &Path, features: &[String]) -> Result<(Vec<u16>, Vec<u16>), String> {
+pub fn compile_boundary_def(
+    path: &Path,
+    features: &[String],
+) -> Result<(Vec<u16>, Vec<u16>), String> {
     let text = fs::read_to_string(path).map_err(|e| format!("read({}): {e}", path.display()))?;
     let pat_to_re = |p: &str| -> Result<Regex, String> {
         let mut r = format!("^{}", p.replace('*', "[^,]+"));
@@ -306,14 +308,21 @@ pub fn compile_boundary_def(path: &Path, features: &[String]) -> Result<(Vec<u16
     Ok((prefix_pen, suffix_pen))
 }
 
-pub fn compile_segmenter_def(
-    path: &Path,
-    features: &[String],
-) -> Result<(Vec<u16>, Vec<u16>, usize, usize, Vec<u8>), String> {
+type SegmenterTable = (Vec<u16>, Vec<u16>, usize, usize, Vec<u8>);
+type SegmenterRule = (Option<HashSet<usize>>, Option<HashSet<usize>>, bool);
+type JmdictEntries = (
+    HashSet<(String, String)>,
+    HashSet<(String, String)>,
+    Vec<(String, String, bool)>,
+);
+type SudachiCandidate = (String, u16, u16, i32, String);
+type SourceInfoTuple = (String, String, String, Option<String>, Option<String>);
+
+pub fn compile_segmenter_def(path: &Path, features: &[String]) -> Result<SegmenterTable, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("read({}): {e}", path.display()))?;
     let pos_count = features.len();
 
-    let mut rules: Vec<(Option<HashSet<usize>>, Option<HashSet<usize>>, bool)> = Vec::new();
+    let mut rules: Vec<SegmenterRule> = Vec::new();
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -361,7 +370,7 @@ pub fn compile_segmenter_def(
     let mut rid_sig_map: HashMap<Vec<i32>, usize> = HashMap::new();
     let mut rid_map = vec![0u16; pos_count];
     let mut rid_repr: Vec<usize> = Vec::new();
-    for rid in 0..pos_count {
+    for (rid, slot) in rid_map.iter_mut().enumerate() {
         let sig: Vec<i32> = if rid == 0 {
             vec![-1]
         } else {
@@ -369,7 +378,8 @@ pub fn compile_segmenter_def(
                 .iter()
                 .enumerate()
                 .filter_map(|(idx, (ls, _, _))| {
-                    ls.as_ref().and_then(|s| s.contains(&rid).then_some(idx as i32))
+                    ls.as_ref()
+                        .and_then(|s| s.contains(&rid).then_some(idx as i32))
                 })
                 .collect()
         };
@@ -378,13 +388,13 @@ pub fn compile_segmenter_def(
             rid_repr.push(rid);
             c
         });
-        rid_map[rid] = cls as u16;
+        *slot = cls as u16;
     }
 
     let mut lid_sig_map: HashMap<Vec<i32>, usize> = HashMap::new();
     let mut lid_map = vec![0u16; pos_count];
     let mut lid_repr: Vec<usize> = Vec::new();
-    for lid in 0..pos_count {
+    for (lid, slot) in lid_map.iter_mut().enumerate() {
         let sig: Vec<i32> = if lid == 0 {
             vec![-1]
         } else {
@@ -392,7 +402,8 @@ pub fn compile_segmenter_def(
                 .iter()
                 .enumerate()
                 .filter_map(|(idx, (_, rs, _))| {
-                    rs.as_ref().and_then(|s| s.contains(&lid).then_some(idx as i32))
+                    rs.as_ref()
+                        .and_then(|s| s.contains(&lid).then_some(idx as i32))
                 })
                 .collect()
         };
@@ -401,7 +412,7 @@ pub fn compile_segmenter_def(
             lid_repr.push(lid);
             c
         });
-        lid_map[lid] = cls as u16;
+        *slot = cls as u16;
     }
 
     let r_classes = rid_repr.len();
@@ -441,7 +452,9 @@ pub fn compile_connection_matrix(path: &Path, pos_count: usize) -> Result<Vec<u8
         .parse()
         .map_err(|e| format!("invalid connection matrix size: {e}"))?;
     if n != pos_count {
-        return Err(format!("Connection matrix size {n} != id.def size {pos_count}"));
+        return Err(format!(
+            "Connection matrix size {n} != id.def size {pos_count}"
+        ));
     }
     let mut vals = Vec::with_capacity(n * n);
     for line in lines {
@@ -480,10 +493,7 @@ pub fn compile_connection_matrix(path: &Path, pos_count: usize) -> Result<Vec<u8
         let mut counts: HashMap<i32, (usize, usize)> = HashMap::new(); // val -> (count, first_idx)
         for (idx, &v) in row.iter().enumerate() {
             if v < 29000 {
-                counts
-                    .entry(v)
-                    .and_modify(|e| e.0 += 1)
-                    .or_insert((1, idx));
+                counts.entry(v).and_modify(|e| e.0 += 1).or_insert((1, idx));
             }
         }
         let mode_val = counts
@@ -491,7 +501,8 @@ pub fn compile_connection_matrix(path: &Path, pos_count: usize) -> Result<Vec<u8
             .max_by(|a, b| a.1 .0.cmp(&b.1 .0).then_with(|| b.1 .1.cmp(&a.1 .1)))
             .map(|(v, _)| v)
             .unwrap_or(0);
-        let mode_q = ((mode_val + CONN_RESOLUTION / 2).div_euclid(CONN_RESOLUTION)).clamp(0, 254) as u8;
+        let mode_q =
+            ((mode_val + CONN_RESOLUTION / 2).div_euclid(CONN_RESOLUTION)).clamp(0, 254) as u8;
         row_modes.push(mode_val as i16);
         row_val_starts.push(non_mode_vals.len() as u32);
 
@@ -504,16 +515,16 @@ pub fn compile_connection_matrix(path: &Path, pos_count: usize) -> Result<Vec<u8
                 let mut word = 0u64;
                 let c_start = w * 64;
                 let c_end = (c_start + 64).min(n);
-                for c in c_start..c_end {
-                    let v = row[c];
+                for (offset, &v) in row[c_start..c_end].iter().enumerate() {
                     if v >= 29000 {
-                        word |= 1u64 << (c - c_start);
+                        word |= 1u64 << offset;
                         non_mode_vals.push(CONN_INVALID_BYTE);
                         row_non_mode += 1;
                     } else if v != mode_val {
-                        let q = ((v + CONN_RESOLUTION / 2).div_euclid(CONN_RESOLUTION)).clamp(0, 254) as u8;
+                        let q = ((v + CONN_RESOLUTION / 2).div_euclid(CONN_RESOLUTION))
+                            .clamp(0, 254) as u8;
                         if q != mode_q {
-                            word |= 1u64 << (c - c_start);
+                            word |= 1u64 << offset;
                             non_mode_vals.push(q);
                             row_non_mode += 1;
                         }
@@ -728,9 +739,7 @@ fn map_sudachi_pos(pos6: &[&str], c: &CanonPos) -> Option<u16> {
     }
 }
 
-fn load_jmdict(
-    zip_path: &Path,
-) -> Result<(HashSet<(String, String)>, HashSet<(String, String)>, Vec<(String, String, bool)>), String> {
+fn load_jmdict(zip_path: &Path) -> Result<JmdictEntries, String> {
     let (_name, raw) = zip_read_file(zip_path, None)?;
     let data: Value =
         serde_json::from_slice(&raw).map_err(|e| format!("JMdict JSON parse error: {e}"))?;
@@ -772,10 +781,11 @@ fn load_jmdict(
                     continue;
                 }
                 let r_common = k.get("common").and_then(|v| v.as_bool()).unwrap_or(false);
-                let applies: HashSet<&str> = match k.get("appliesToKanji").and_then(|v| v.as_array()) {
-                    Some(arr) => arr.iter().filter_map(|x| x.as_str()).collect(),
-                    None => HashSet::from(["*"]),
-                };
+                let applies: HashSet<&str> =
+                    match k.get("appliesToKanji").and_then(|v| v.as_array()) {
+                        Some(arr) => arr.iter().filter_map(|x| x.as_str()).collect(),
+                        None => HashSet::from(["*"]),
+                    };
                 if r_common {
                     common_pairs.insert((r_hira.clone(), r_raw.to_string()));
                     if r_raw != r_hira {
@@ -876,7 +886,7 @@ fn load_sudachi_entries(
     existing_pairs: &HashSet<(String, String)>,
     corpus_pair: &HashMap<(String, String), i64>,
     max_additions: usize,
-) -> Result<Vec<(String, u16, u16, i32, String)>, String> {
+) -> Result<Vec<SudachiCandidate>, String> {
     let mut candidates: HashMap<(String, String, u16), i32> = HashMap::new();
     for zp in zip_paths {
         let (_name, raw) = zip_read_file(zp, None)?;
@@ -927,7 +937,7 @@ fn load_sudachi_entries(
                 let boost = (260.0 * (1.0 + ccnt as f64 / 15.0).ln()).min(1800.0) as i32;
                 mozc_cost = (mozc_cost - boost).max(3400);
             } else if pos6.get(1).copied() == Some("固有名詞") && ccnt < 15 {
-                mozc_cost = (mozc_cost + 900).max(7400).min(9500);
+                mozc_cost = (mozc_cost + 900).clamp(7400, 9500);
             }
             if is_pure_ascii_alpha(surface) {
                 mozc_cost = (mozc_cost + 1800).min(12000);
@@ -1038,8 +1048,8 @@ pub fn build_roma_section(mozc_data: &Path) -> Result<Vec<u8>, String> {
     let mobile_path = mozc_data.join("preedit/qwerty_mobile-hiragana.tsv");
 
     let mut mobile_inputs = HashSet::new();
-    let mobile_text =
-        fs::read_to_string(&mobile_path).map_err(|e| format!("read({}): {e}", mobile_path.display()))?;
+    let mobile_text = fs::read_to_string(&mobile_path)
+        .map_err(|e| format!("read({}): {e}", mobile_path.display()))?;
     for line in mobile_text.lines() {
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -1052,8 +1062,8 @@ pub fn build_roma_section(mozc_data: &Path) -> Result<Vec<u8>, String> {
     }
 
     let mut rules: Vec<(String, String, String, u8)> = Vec::new();
-    let desktop_text =
-        fs::read_to_string(&desktop_path).map_err(|e| format!("read({}): {e}", desktop_path.display()))?;
+    let desktop_text = fs::read_to_string(&desktop_path)
+        .map_err(|e| format!("read({}): {e}", desktop_path.display()))?;
     for line in desktop_text.lines() {
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -1065,7 +1075,11 @@ pub fn build_roma_section(mozc_data: &Path) -> Result<Vec<u8>, String> {
         }
         let out = parts.get(1).copied().unwrap_or("");
         let nxt = parts.get(2).copied().unwrap_or("");
-        let flags = if mobile_inputs.contains(inp) { 0u8 } else { 1u8 };
+        let flags = if mobile_inputs.contains(inp) {
+            0u8
+        } else {
+            1u8
+        };
         rules.push((inp.to_string(), out.to_string(), nxt.to_string(), flags));
     }
     rules.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1358,7 +1372,11 @@ pub fn build_symb_section(mozc_data: &Path, cldr_emoji_path: &Path) -> Result<Ve
                     kws.extend(kw_col.split('|'));
                 }
             }
-            let desc = if ja_name.is_empty() { "絵文字" } else { ja_name };
+            let desc = if ja_name.is_empty() {
+                "絵文字"
+            } else {
+                ja_name
+            };
             for kw in kws {
                 let kw = kw.trim();
                 if kw.is_empty() {
@@ -1372,7 +1390,11 @@ pub fn build_symb_section(mozc_data: &Path, cldr_emoji_path: &Path) -> Result<Ve
         }
     }
 
-    entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+    entries.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
 
     let mut pool = StringPool::new();
     let mut recs = Vec::with_capacity(entries.len() * 20);
@@ -1479,14 +1501,20 @@ pub fn build_trie_and_postings(
     for p in &postings_arr {
         post_buf.extend_from_slice(&p.to_le_bytes());
     }
-    (trie_buf, post_buf, node_count, edge_count, postings_arr.len())
+    (
+        trie_buf,
+        post_buf,
+        node_count,
+        edge_count,
+        postings_arr.len(),
+    )
 }
 
 pub fn pack_ja_dict(sections: &[(&str, Vec<u8>, u32)]) -> Vec<u8> {
     let header_size = 24usize;
     let table_size = 16 * sections.len();
     let mut cur = header_size + table_size;
-    if cur % 8 != 0 {
+    if !cur.is_multiple_of(8) {
         cur += 8 - (cur % 8);
     }
 
@@ -1494,7 +1522,7 @@ pub fn pack_ja_dict(sections: &[(&str, Vec<u8>, u32)]) -> Vec<u8> {
     let mut payload = Vec::new();
     for (tag, data, count) in sections {
         assert_eq!(tag.len(), 4);
-        if cur % 8 != 0 {
+        if !cur.is_multiple_of(8) {
             let pad = 8 - (cur % 8);
             payload.resize(payload.len() + pad, 0);
             cur += pad;
@@ -1513,7 +1541,13 @@ pub fn pack_ja_dict(sections: &[(&str, Vec<u8>, u32)]) -> Vec<u8> {
 
     let mut buf = Vec::with_capacity(total_size);
     buf.extend_from_slice(MAGIC);
-    for v in [VERSION, 0u32, total_size as u32, 0u32, sections.len() as u32] {
+    for v in [
+        VERSION,
+        0u32,
+        total_size as u32,
+        0u32,
+        sections.len() as u32,
+    ] {
         buf.extend_from_slice(&v.to_le_bytes());
     }
     buf.extend_from_slice(&descs);
@@ -1557,7 +1591,7 @@ fn write_manifests(
     stats: &JaBuildStats,
 ) -> Result<(), String> {
     let root = repo_root();
-    let mut sources_info: Vec<(String, String, String, Option<String>, Option<String>)> = Vec::new();
+    let mut sources_info: Vec<SourceInfoTuple> = Vec::new();
     let mut sorted_specs: Vec<&SourceSpec> = SOURCES.iter().collect();
     sorted_specs.sort_by_key(|s| s.key);
     for meta in sorted_specs {
@@ -1583,14 +1617,18 @@ fn write_manifests(
     ));
     sources_info.push((
         "unicode_cldr_emoji".into(),
-        "Unicode CLDR Japanese emoji annotations (android/app/src/main/assets/emoji/emoji.txt)".into(),
+        "Unicode CLDR Japanese emoji annotations (android/app/src/main/assets/emoji/emoji.txt)"
+            .into(),
         "Unicode-3.0".into(),
         Some("https://github.com/unicode-org/cldr-json".into()),
         None,
     ));
     if let Some(cc) = corpus_counts {
         let cc_sha = sha256_file(cc).map_err(|e| format!("sha256({}): {e}", cc.display()))?;
-        let name = cc.file_name().and_then(|s| s.to_str()).unwrap_or("corpus-counts.tsv");
+        let name = cc
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("corpus-counts.tsv");
         sources_info.push((
             "corpus_counts".into(),
             format!("SebType open Japanese train-split counts ({name})"),
@@ -1752,7 +1790,9 @@ pub fn build_japanese(opts: &JaBuildOptions) -> Result<(), String> {
     let (seg_rid_map, seg_lid_map, seg_rc, seg_lc, seg_bits) =
         compile_segmenter_def(&opts.mozc_data.join("rules/segmenter.def"), &features)?;
     let conn_bytes = compile_connection_matrix(
-        &opts.mozc_data.join("dictionary_oss/connection_single_column.txt"),
+        &opts
+            .mozc_data
+            .join("dictionary_oss/connection_single_column.txt"),
         pos_count,
     )?;
     let user_pos_entries =
@@ -1818,7 +1858,9 @@ pub fn build_japanese(opts: &JaBuildOptions) -> Result<(), String> {
     let mut existing_pairs: HashSet<(String, String)> = HashSet::new();
 
     for i in 0..10 {
-        let dpath = opts.mozc_data.join(format!("dictionary_oss/dictionary0{i}.txt"));
+        let dpath = opts
+            .mozc_data
+            .join(format!("dictionary_oss/dictionary0{i}.txt"));
         let text =
             fs::read_to_string(&dpath).map_err(|e| format!("read({}): {e}", dpath.display()))?;
         for line in text.lines() {
@@ -1894,9 +1936,11 @@ pub fn build_japanese(opts: &JaBuildOptions) -> Result<(), String> {
                         && !(has_kanji(surf) && hira_share >= 0.25)
                     {
                         let scale = (share / 0.6).min(1.0);
-                        let boost = (65.0 * (1.0 + cnt as f64 / 15.0).ln() * scale).min(480.0) as i32;
+                        let boost =
+                            (65.0 * (1.0 + cnt as f64 / 15.0).ln() * scale).min(480.0) as i32;
                         cost = (cost - boost).max(500);
-                    } else if feat_lid.starts_with("名詞,固有名詞,") && rtot >= 100 && cnt == 0 {
+                    } else if feat_lid.starts_with("名詞,固有名詞,") && rtot >= 100 && cnt == 0
+                    {
                         cost = (cost + 350).min(15000);
                     } else if has_kanji(surf) && hira_share >= 0.65 && share < 0.12 && rtot >= 30 {
                         cost = (cost + 650).min(15000);
@@ -1947,8 +1991,8 @@ pub fn build_japanese(opts: &JaBuildOptions) -> Result<(), String> {
                 })
                 .or_insert((*lid, *rid, c, false));
         }
-        let aux_text =
-            fs::read_to_string(&aux_path).map_err(|e| format!("read({}): {e}", aux_path.display()))?;
+        let aux_text = fs::read_to_string(&aux_path)
+            .map_err(|e| format!("read({}): {e}", aux_path.display()))?;
         for line in aux_text.lines() {
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -2139,7 +2183,8 @@ pub fn build_japanese(opts: &JaBuildOptions) -> Result<(), String> {
 
     // 10. Pack BIGR
     let mut bigr_map: BTreeMap<u32, Vec<(u32, i16)>> = BTreeMap::new();
-    const KATA_PARTICLE_NOISE: &[&str] = &["ノ", "ハ", "ガ", "ヲ", "ニ", "ト", "デ", "ヘ", "モ", "ヤ"];
+    const KATA_PARTICLE_NOISE: &[&str] =
+        &["ノ", "ハ", "ガ", "ヲ", "ニ", "ト", "デ", "ヘ", "モ", "ヤ"];
     if !corpus.bi_surf.is_empty() {
         let mut prev_tot: HashMap<u32, i64> = HashMap::new();
         let mut filtered_bi: Vec<(i64, u32, u32)> = Vec::new();
@@ -2152,9 +2197,7 @@ pub fn build_japanese(opts: &JaBuildOptions) -> Result<(), String> {
             {
                 continue;
             }
-            if let (Some(&id1), Some(&id2)) =
-                (surf_to_best_eid.get(w1), surf_to_best_eid.get(w2))
-            {
+            if let (Some(&id1), Some(&id2)) = (surf_to_best_eid.get(w1), surf_to_best_eid.get(w2)) {
                 *prev_tot.entry(id1).or_insert(0) += cnt;
                 filtered_bi.push((cnt, id1, id2));
             }
@@ -2334,7 +2377,9 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
             }
             "--mozc-data" => {
                 i += 1;
-                mozc_data = Some(expand_tilde(args.get(i).ok_or("--mozc-data requires a path")?));
+                mozc_data = Some(expand_tilde(
+                    args.get(i).ok_or("--mozc-data requires a path")?,
+                ));
             }
             "--corpus-counts" => {
                 i += 1;

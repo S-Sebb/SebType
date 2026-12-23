@@ -126,7 +126,10 @@ fn resolve_install_exe_path_root_x86_and_safety() {
         "/opt/sebtype/sebtype-configurator.exe"
     );
     assert!(resolve_install_exe_path("", "sebtype-configurator.exe", none_exist).is_empty());
-    assert!(resolve_install_exe_path(r"C:\Program Files\SebType\sebtype.dll", "", none_exist).is_empty());
+    assert!(
+        resolve_install_exe_path(r"C:\Program Files\SebType\sebtype.dll", "", none_exist)
+            .is_empty()
+    );
     assert_eq!(
         parent_dir_of(r"C:\Program Files\SebType\sebtype-configurator.exe"),
         r"C:\Program Files\SebType"

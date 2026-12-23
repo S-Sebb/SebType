@@ -4,11 +4,11 @@ use sebtype_core::{Core, Engine, Key, Lang, Preedit, Settings};
 use sebtype_linux_im::tray_service::{ScrollAccumulator, TrayMenuEntryKind, TrayMenuModel};
 
 #[cfg(has_system_libs)]
+use sebtype_linux_im::tray_service::{load_png_as_argb32, load_tray_pixmaps_for_icon};
+#[cfg(has_system_libs)]
 use std::fs;
 #[cfg(has_system_libs)]
 use std::path::Path;
-#[cfg(has_system_libs)]
-use sebtype_linux_im::tray_service::{load_png_as_argb32, load_tray_pixmaps_for_icon};
 
 struct StubEngine {
     latin: bool,
@@ -222,7 +222,10 @@ fn load_png_as_argb32_preserves_straight_network_byte_order() {
     let pm = pm.expect("load_png_as_argb32 returned None");
     assert_eq!(pm.width, 2);
     assert_eq!(pm.height, 1);
-    assert_eq!(pm.argb, vec![0x80, 0x11, 0x22, 0x33, 0xff, 0xaa, 0xbb, 0xcc]);
+    assert_eq!(
+        pm.argb,
+        vec![0x80, 0x11, 0x22, 0x33, 0xff, 0xaa, 0xbb, 0xcc]
+    );
 }
 
 #[cfg(has_system_libs)]
@@ -242,7 +245,10 @@ fn load_multi_dpi_tray_pixmaps_from_icons_dir() {
         for pm in &pixmaps {
             assert!(pm.width > prev_width);
             assert_eq!(pm.width, pm.height);
-            assert_eq!(pm.argb.len(), (pm.width as usize) * (pm.height as usize) * 4);
+            assert_eq!(
+                pm.argb.len(),
+                (pm.width as usize) * (pm.height as usize) * 4
+            );
             prev_width = pm.width;
         }
     }

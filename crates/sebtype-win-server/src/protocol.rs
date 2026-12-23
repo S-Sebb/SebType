@@ -2,7 +2,9 @@
 //! `sebtype-server.exe` over the per-session named pipe, plus [`Composer`] ownership tracking,
 //! `left_in_field`, and [`DrawQueue`].
 
-use sebtype_core::{modifier, Candidate, Key, Lang, MenuItem, MenuItemKind, Page, Preedit, Segment};
+use sebtype_core::{
+    modifier, Candidate, Key, Lang, MenuItem, MenuItemKind, Page, Preedit, Segment,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Op {
@@ -228,13 +230,7 @@ impl Composer {
     pub const fn takes_over(&self, q: &Request) -> bool {
         matches!(
             q.op,
-            Op::Key
-                | Op::Select
-                | Op::Page
-                | Op::Latin
-                | Op::Menu
-                | Op::SelectAt
-                | Op::HighlightAt
+            Op::Key | Op::Select | Op::Page | Op::Latin | Op::Menu | Op::SelectAt | Op::HighlightAt
         ) && !self.mine(q)
     }
 
@@ -249,13 +245,7 @@ impl Composer {
     pub fn resets(&mut self, q: &Request) -> bool {
         if matches!(
             q.op,
-            Op::Key
-                | Op::Select
-                | Op::Page
-                | Op::Latin
-                | Op::Menu
-                | Op::SelectAt
-                | Op::HighlightAt
+            Op::Key | Op::Select | Op::Page | Op::Latin | Op::Menu | Op::SelectAt | Op::HighlightAt
         ) {
             self.client = q.client;
             self.thread = q.thread;
@@ -364,10 +354,7 @@ impl<Extra> DrawQueue<Extra> {
         !k.release
             && (k.mods & (modifier::CTRL | modifier::ALT)) == 0
             && (s == b' ' as u32
-                || (s > 0x20
-                    && s < 0x7f
-                    && !(s as u8).is_ascii_alphabetic()
-                    && s != b'\'' as u32)
+                || (s > 0x20 && s < 0x7f && !(s as u8).is_ascii_alphabetic() && s != b'\'' as u32)
                 || (0xffb0..=0xffb9).contains(&s)
                 || matches!(s, 0xff52 | 0xff54 | 0xff55 | 0xff56))
     }
@@ -511,25 +498,45 @@ pub fn encode_request(r: &Request) -> Vec<u8> {
 
 pub fn decode_request(input: &[u8]) -> Option<Request> {
     let mut rd = Reader::new(input);
-    let mut r = Request::default();
-    r.op = Op::from_u32(rd.u32());
-    r.key.sym = rd.u32();
-    r.key.mods = rd.u32();
-    r.key.release = rd.b();
-    r.index = rd.i32();
-    r.next = rd.b();
+    let op = Op::from_u32(rd.u32());
+    let sym = rd.u32();
+    let mods = rd.u32();
+    let release = rd.b();
+    let index = rd.i32();
+    let next = rd.b();
     let lang_raw = rd.u32();
-    match lang_from_u32(lang_raw) {
-        Some(lang) => r.lang = lang,
-        None => rd.ok = false,
-    }
+    let lang = match lang_from_u32(lang_raw) {
+        Some(lang) => lang,
+        None => {
+            rd.ok = false;
+            Lang::English
+        }
+    };
     // Older text services send shorter requests without trailing fields (#270, #275, #376, #674, #815, #849).
-    r.learning = rd.at_end() || rd.b();
-    r.client = if rd.at_end() { 0 } else { rd.u32() };
-    r.before = if rd.at_end() { String::new() } else { rd.s() };
-    r.thread = if rd.at_end() { 0 } else { rd.u32() };
-    r.has_before = !rd.at_end() && rd.b();
-    r.count = if rd.at_end() { 0 } else { rd.i32() };
+    let learning = rd.at_end() || rd.b();
+    let client = if rd.at_end() { 0 } else { rd.u32() };
+    let before = if rd.at_end() { String::new() } else { rd.s() };
+    let thread = if rd.at_end() { 0 } else { rd.u32() };
+    let has_before = !rd.at_end() && rd.b();
+    let count = if rd.at_end() { 0 } else { rd.i32() };
+    let r = Request {
+        op,
+        key: Key {
+            sym,
+            mods,
+            release,
+            ..Key::default()
+        },
+        index,
+        next,
+        lang,
+        learning,
+        client,
+        before,
+        thread,
+        has_before,
+        count,
+    };
     rd.ok().then_some(r)
 }
 
@@ -587,30 +594,29 @@ pub fn encode_reply(r: &Reply) -> Vec<u8> {
 
 pub fn decode_reply(input: &[u8]) -> Option<Reply> {
     let mut rd = Reader::new(input);
-    let mut r = Reply::default();
-    r.taken = rd.b();
-    r.commit = rd.s();
+    let taken = rd.b();
+    let commit = rd.s();
 
     let seg_count = rd.u32().min(1024) as usize;
-    r.preedit.segments = Vec::with_capacity(seg_count);
+    let mut segments = Vec::with_capacity(seg_count);
     for _ in 0..seg_count {
         let text = rd.s();
         let underline = rd.b();
         let highlight = rd.b();
-        r.preedit.segments.push(Segment {
+        segments.push(Segment {
             text,
             underline,
             highlight,
         });
     }
-    r.preedit.cursor = rd.i32();
+    let preedit_cursor = rd.i32();
 
     let item_count = rd.u32().min(1024) as usize;
-    r.page.items = Vec::with_capacity(item_count);
+    let mut items = Vec::with_capacity(item_count);
     for _ in 0..item_count {
         let text = rd.s();
         let comment = rd.s();
-        r.page.items.push(Candidate {
+        items.push(Candidate {
             text,
             comment,
             ..Candidate::default()
@@ -618,23 +624,26 @@ pub fn decode_reply(input: &[u8]) -> Option<Reply> {
     }
 
     let label_count = rd.u32().min(1024) as usize;
-    r.page.labels = Vec::with_capacity(label_count);
+    let mut labels = Vec::with_capacity(label_count);
     for _ in 0..label_count {
-        r.page.labels.push(rd.s());
+        labels.push(rd.s());
     }
-    r.page.cursor = rd.i32();
-    r.page.has_prev = rd.b();
-    r.page.has_next = rd.b();
+    let page_cursor = rd.i32();
+    let has_prev = rd.b();
+    let has_next = rd.b();
 
-    r.aux = rd.s();
-    match lang_from_u32(rd.u32()) {
-        Some(lang) => r.lang = lang,
-        None => rd.ok = false,
-    }
-    r.icon = rd.s();
+    let aux = rd.s();
+    let lang = match lang_from_u32(rd.u32()) {
+        Some(lang) => lang,
+        None => {
+            rd.ok = false;
+            Lang::English
+        }
+    };
+    let icon = rd.s();
 
     let menu_count = rd.u32().min(64) as usize;
-    r.menu = Vec::with_capacity(menu_count);
+    let mut menu = Vec::with_capacity(menu_count);
     for _ in 0..menu_count {
         let kind = match menu_kind_from_u32(rd.u32()) {
             Some(k) => k,
@@ -653,7 +662,7 @@ pub fn decode_reply(input: &[u8]) -> Option<Reply> {
                 Lang::English
             }
         };
-        r.menu.push(MenuItem {
+        menu.push(MenuItem {
             kind,
             label,
             icon,
@@ -662,26 +671,59 @@ pub fn decode_reply(input: &[u8]) -> Option<Reply> {
         });
     }
 
-    r.notice = rd.s();
-    r.busy = rd.b();
-    if !rd.at_end() {
-        r.forgets = rd.b();
-        r.lang_busy = rd.b();
-        r.forget_error = rd.s();
-    }
-    r.delete_before = if rd.at_end() { 0 } else { rd.i32() };
-    if !rd.at_end() {
-        r.settings = rd.b();
-    }
-    if !rd.at_end() {
-        r.updating = rd.b();
-        r.refreshed = rd.b();
-    }
-    r.keeps = !rd.at_end() && rd.b();
-    r.pending = !rd.at_end() && rd.b();
-    r.list_coming = !rd.at_end() && rd.b();
-    r.has_more = !rd.at_end() && rd.b();
-    r.highlighted = if rd.at_end() { -1 } else { rd.i32() };
-    r.page_size = if rd.at_end() { 0 } else { rd.i32() };
+    let notice = rd.s();
+    let busy = rd.b();
+    let (forgets, lang_busy, forget_error) = if !rd.at_end() {
+        (rd.b(), rd.b(), rd.s())
+    } else {
+        (false, false, String::new())
+    };
+    let delete_before = if rd.at_end() { 0 } else { rd.i32() };
+    let settings = !rd.at_end() && rd.b();
+    let (updating, refreshed) = if !rd.at_end() {
+        (rd.b(), rd.b())
+    } else {
+        (false, false)
+    };
+    let keeps = !rd.at_end() && rd.b();
+    let pending = !rd.at_end() && rd.b();
+    let list_coming = !rd.at_end() && rd.b();
+    let has_more = !rd.at_end() && rd.b();
+    let highlighted = if rd.at_end() { -1 } else { rd.i32() };
+    let page_size = if rd.at_end() { 0 } else { rd.i32() };
+    let r = Reply {
+        taken,
+        commit,
+        preedit: Preedit {
+            segments,
+            cursor: preedit_cursor,
+        },
+        page: Page {
+            items,
+            labels,
+            cursor: page_cursor,
+            has_prev,
+            has_next,
+        },
+        aux,
+        lang,
+        icon,
+        menu,
+        notice,
+        busy,
+        forgets,
+        lang_busy,
+        forget_error,
+        delete_before,
+        settings,
+        updating,
+        refreshed,
+        keeps,
+        pending,
+        list_coming,
+        has_more,
+        highlighted,
+        page_size,
+    };
     rd.ok().then_some(r)
 }

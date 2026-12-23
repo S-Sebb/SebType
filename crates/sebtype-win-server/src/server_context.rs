@@ -190,9 +190,7 @@ pub fn is_taskbar_window_class(class_name: &str) -> bool {
         "Shell_InputSwitchDismissOverlayWindow",
         "Xaml_WindowedPopupClass",
     ];
-    CLASSES
-        .iter()
-        .any(|c| class_name.eq_ignore_ascii_case(c))
+    CLASSES.iter().any(|c| class_name.eq_ignore_ascii_case(c))
 }
 
 /// Shell host executables (Win11 TextInputHost / ctfmon) whose transient foreground popups must

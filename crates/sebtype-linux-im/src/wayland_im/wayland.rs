@@ -156,12 +156,7 @@ pub fn normalize_app_id(app_id: &str, resource_name: &str) -> String {
     }
 }
 
-pub fn output_logical_width(
-    mode_width: i32,
-    mode_height: i32,
-    transform: i32,
-    scale: i32,
-) -> f32 {
+pub fn output_logical_width(mode_width: i32, mode_height: i32, transform: i32, scale: i32) -> f32 {
     let rotated = matches!(
         transform,
         OUTPUT_TRANSFORM_90
@@ -269,10 +264,8 @@ impl WindowFocusTracker {
 
         if now_active && !was_active {
             self.active_id = id;
-            let next = normalize_app_id(
-                &self.windows[idx].app_id,
-                &self.windows[idx].resource_name,
-            );
+            let next =
+                normalize_app_id(&self.windows[idx].app_id, &self.windows[idx].resource_name);
             if next != self.active_app_id {
                 self.active_app_id = next;
                 return true;
@@ -285,10 +278,8 @@ impl WindowFocusTracker {
         }
         if now_active && self.active_id == 0 {
             self.active_id = id;
-            let next = normalize_app_id(
-                &self.windows[idx].app_id,
-                &self.windows[idx].resource_name,
-            );
+            let next =
+                normalize_app_id(&self.windows[idx].app_id, &self.windows[idx].resource_name);
             if next != self.active_app_id {
                 self.active_app_id = next;
                 return true;

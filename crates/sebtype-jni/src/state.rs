@@ -102,16 +102,22 @@ pub(crate) fn make_engine(paths: &Arc<Mutex<EnginePaths>>, lang: Lang) -> Option
             if snap.chinese_model.model.is_empty() {
                 Some(base)
             } else {
-                let mut cfg = ChineseModelPaths::default();
-                cfg.model = snap.chinese_model.model;
-                cfg.model_offset = snap.chinese_model.offset;
-                cfg.model_length = snap.chinese_model.length;
-                cfg.threads = snap.chinese_model.threads.max(1);
-                cfg.readings.clear();
-                cfg.next_words = true;
-                cfg.field_text = true;
-                cfg.polling = true;
-                Some(with_chinese_model(base, cfg, Some(Box::new(on_chinese_ready))))
+                let cfg = ChineseModelPaths {
+                    model: snap.chinese_model.model,
+                    model_offset: snap.chinese_model.offset,
+                    model_length: snap.chinese_model.length,
+                    threads: snap.chinese_model.threads.max(1),
+                    readings: String::new(),
+                    next_words: true,
+                    field_text: true,
+                    polling: true,
+                    ..ChineseModelPaths::default()
+                };
+                Some(with_chinese_model(
+                    base,
+                    cfg,
+                    Some(Box::new(on_chinese_ready)),
+                ))
             }
         }
         Lang::Japanese => {

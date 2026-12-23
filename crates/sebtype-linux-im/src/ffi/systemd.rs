@@ -80,7 +80,8 @@ pub type sd_event_time_handler_t =
 pub type sd_event_signal_handler_t = Option<
     unsafe extern "C" fn(*mut sd_event_source, *const signalfd_siginfo, *mut c_void) -> c_int,
 >;
-pub type sd_event_handler_t = Option<unsafe extern "C" fn(*mut sd_event_source, *mut c_void) -> c_int>;
+pub type sd_event_handler_t =
+    Option<unsafe extern "C" fn(*mut sd_event_source, *mut c_void) -> c_int>;
 
 pub type sd_bus_message_handler_t =
     Option<unsafe extern "C" fn(*mut sd_bus_message, *mut c_void, *mut sd_bus_error) -> c_int>;
@@ -223,7 +224,7 @@ pub const fn vtable_method(
                 result: result.as_ptr() as *const c_char,
                 handler: Some(handler),
                 offset: 0,
-                names: b"\0".as_ptr() as *const c_char,
+                names: c"".as_ptr(),
             },
         },
     }
@@ -238,7 +239,7 @@ pub const fn vtable_signal(
     u.signal = sd_bus_vtable_signal {
         member: member.as_ptr() as *const c_char,
         signature: signature.as_ptr() as *const c_char,
-        names: b"\0".as_ptr() as *const c_char,
+        names: c"".as_ptr(),
     };
     sd_bus_vtable {
         type_and_flags: pack_type_flags(_SD_BUS_VTABLE_SIGNAL, flags),
@@ -438,19 +439,12 @@ extern "C" {
         destination: *const c_char,
     ) -> c_int;
     pub fn sd_bus_message_get_sender(m: *mut sd_bus_message) -> *const c_char;
-    pub fn sd_bus_message_is_method_error(
-        m: *mut sd_bus_message,
-        name: *const c_char,
-    ) -> c_int;
+    pub fn sd_bus_message_is_method_error(m: *mut sd_bus_message, name: *const c_char) -> c_int;
     pub fn sd_bus_message_get_error(m: *mut sd_bus_message) -> *const sd_bus_error;
     pub fn sd_bus_message_unref(m: *mut sd_bus_message) -> *mut sd_bus_message;
 
     pub fn sd_bus_message_read(m: *mut sd_bus_message, types: *const c_char, ...) -> c_int;
-    pub fn sd_bus_message_read_basic(
-        m: *mut sd_bus_message,
-        ty: c_char,
-        p: *mut c_void,
-    ) -> c_int;
+    pub fn sd_bus_message_read_basic(m: *mut sd_bus_message, ty: c_char, p: *mut c_void) -> c_int;
     pub fn sd_bus_message_append(m: *mut sd_bus_message, types: *const c_char, ...) -> c_int;
     pub fn sd_bus_message_append_basic(
         m: *mut sd_bus_message,
@@ -505,6 +499,10 @@ extern "C" {
     ) -> c_int;
 }
 
+/// Unrefs and clears a non-null `sd_event_source*` slot.
+///
+/// # Safety
+/// `*slot` must be null or a valid, uniquely owned `sd_event_source` reference.
 pub unsafe fn unref_event_source(slot: &mut *mut sd_event_source) {
     if !slot.is_null() {
         sd_event_source_unref(*slot);
@@ -512,6 +510,10 @@ pub unsafe fn unref_event_source(slot: &mut *mut sd_event_source) {
     }
 }
 
+/// Unrefs and clears a non-null `sd_bus_slot*` slot.
+///
+/// # Safety
+/// `*slot` must be null or a valid, uniquely owned `sd_bus_slot` reference.
 pub unsafe fn unref_bus_slot(slot: &mut *mut sd_bus_slot) {
     if !slot.is_null() {
         sd_bus_slot_unref(*slot);

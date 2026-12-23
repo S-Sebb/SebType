@@ -24,7 +24,10 @@ impl JaStore {
 
     /// Parses raw TSV/WAL bytes line-by-line so invalid UTF-8 rows or (when `require_newline` is
     /// true) truncated trailing WAL lines are skipped without erasing valid learned words.
-    pub fn parse_learned_tsv_bytes(mut content: &[u8], require_newline: bool) -> Vec<JaLearnedEntry> {
+    pub fn parse_learned_tsv_bytes(
+        mut content: &[u8],
+        require_newline: bool,
+    ) -> Vec<JaLearnedEntry> {
         let mut out = Vec::new();
         if let Some(rest) = content.strip_prefix(b"\xEF\xBB\xBF") {
             content = rest;
@@ -359,7 +362,10 @@ impl JaStore {
         // Persist watermarks BEFORE deleting local learned files (fail closed).
         if !self.user_dir.is_empty() {
             let forg_path = Path::new(&self.user_dir).join("ja_learned.forgotten");
-            if !atomic_write_bytes(&forg_path, Self::format_forgotten(&next_forgotten).as_bytes()) {
+            if !atomic_write_bytes(
+                &forg_path,
+                Self::format_forgotten(&next_forgotten).as_bytes(),
+            ) {
                 self.forget_error = "failed to write ja_learned.forgotten".to_owned();
                 return;
             }
@@ -522,7 +528,11 @@ impl JaStore {
             }
         }
 
-        vec.retain(|m| !self.suppressed.contains(&(reading.to_owned(), m.surface.clone())));
+        vec.retain(|m| {
+            !self
+                .suppressed
+                .contains(&(reading.to_owned(), m.surface.clone()))
+        });
         if vec.is_empty() {
             self.by_reading.remove(reading);
             self.ordered_by_reading.remove(reading);

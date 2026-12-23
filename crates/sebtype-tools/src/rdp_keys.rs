@@ -1,6 +1,6 @@
 //! Types keys into the Remote Desktop client on this X display, as a keyboard would (#65).
 //!
-//! Port of `pc/windows/setup/rdp-keys.py` to Rust (dynamically loads `libX11.so.6` and `libXtst.so.6`).
+//! Dynamically loads `libX11.so.6` and `libXtst.so.6`.
 
 #[cfg(unix)]
 mod imp {

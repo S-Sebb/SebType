@@ -127,9 +127,7 @@ impl JaLattice {
                     continue;
                 }
                 if inc.len() > BEAM_PER_POS {
-                    inc.select_nth_unstable_by(BEAM_PER_POS, |a, b| {
-                        a.best_cost.cmp(&b.best_cost)
-                    });
+                    inc.select_nth_unstable_by(BEAM_PER_POS, |a, b| a.best_cost.cmp(&b.best_cost));
                     inc.truncate(BEAM_PER_POS);
                 }
             }
@@ -465,8 +463,7 @@ impl JaLattice {
             Some(&next_bonus),
             true,
         );
-        if (2..=18).contains(&sl.m)
-            && (res.is_empty() || res[0].cost > (sl.m as i32) * 1750 + 1500)
+        if (2..=18).contains(&sl.m) && (res.is_empty() || res[0].cost > (sl.m as i32) * 1750 + 1500)
         {
             let typo_lat = self.build_lattice(reading, &sl, store, use_history, true);
             let alt = self.run_a_star_n_best(

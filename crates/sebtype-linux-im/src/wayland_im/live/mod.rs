@@ -78,7 +78,10 @@ pub(super) struct WaylandImState {
     pub(super) repeat_timer: *mut sd_event_source,
     pub(super) next_window_id: u64,
     pub(super) focus_tracker: wayland::WindowFocusTracker,
+    // Stable heap addresses required for Wayland proxy listener userdata pointers.
+    #[allow(clippy::vec_box)]
     pub(super) windows: Vec<Box<TrackedWindow>>,
+    #[allow(clippy::vec_box)]
     pub(super) outputs: Vec<Box<TrackedOutput>>,
     pub(super) popup: Option<Rc<WaylandPopup>>,
 }
@@ -698,11 +701,7 @@ impl WaylandIm {
     pub(super) fn remove_plasma_window(&self, tw_ptr: *const TrackedWindow) {
         let removed = {
             let mut st = self.state.borrow_mut();
-            if let Some(pos) = st
-                .windows
-                .iter()
-                .position(|w| (&**w as *const TrackedWindow) == tw_ptr)
-            {
+            if let Some(pos) = st.windows.iter().position(|w| std::ptr::eq(&**w, tw_ptr)) {
                 let w = st.windows.remove(pos);
                 if !w.proxy.is_null() {
                     // SAFETY: `w.proxy` is owned by `w` and destroyed before `w` drops.

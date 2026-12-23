@@ -3,7 +3,9 @@
 
 use std::path::Path;
 
-use sebtype_core::storage::{parse_i32_strict, parse_i64_strict, read_file_bytes, sanitize_tsv_field};
+use sebtype_core::storage::{
+    parse_i32_strict, parse_i64_strict, read_file_bytes, sanitize_tsv_field,
+};
 
 use super::persist::atomic_write_bytes;
 use super::{JaNextMatch, JaStore, TransitionUndoRecord};
@@ -43,16 +45,13 @@ impl JaStore {
             else {
                 continue;
             };
-            self.bigrams
-                .entry(cols[0].to_owned())
-                .or_default()
-                .insert(
-                    cols[1].to_owned(),
-                    BigramVal {
-                        commits,
-                        last_time: t,
-                    },
-                );
+            self.bigrams.entry(cols[0].to_owned()).or_default().insert(
+                cols[1].to_owned(),
+                BigramVal {
+                    commits,
+                    last_time: t,
+                },
+            );
         }
     }
 

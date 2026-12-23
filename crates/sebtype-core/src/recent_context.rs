@@ -151,7 +151,10 @@ fn entry_matches_query(
         }
         if reading.contains(' ') || reading.contains('\'') {
             let initials = token_initials(reading);
-            if !query_compact.is_empty() && !initials.is_empty() && initials.starts_with(query_compact) {
+            if !query_compact.is_empty()
+                && !initials.is_empty()
+                && initials.starts_with(query_compact)
+            {
                 return true;
             }
         }
@@ -478,7 +481,13 @@ impl RecentContext {
             if w <= 0.0 {
                 continue;
             }
-            if entry_matches_query(&e.text, &e.reading, prefix_or_reading, &query_lower, &query_compact) {
+            if entry_matches_query(
+                &e.text,
+                &e.reading,
+                prefix_or_reading,
+                &query_lower,
+                &query_compact,
+            ) {
                 out.push(SessionMatch {
                     text: e.text.clone(),
                     reading: e.reading.clone(),
@@ -504,7 +513,13 @@ impl RecentContext {
         max_results: usize,
         lang_filter: Option<Lang>,
     ) -> Vec<SessionMatch> {
-        self.matching_entries_at(scope, prefix_or_reading, (self.clock)(), max_results, lang_filter)
+        self.matching_entries_at(
+            scope,
+            prefix_or_reading,
+            (self.clock)(),
+            max_results,
+            lang_filter,
+        )
     }
 
     /// Snapshots all non-expired session entries in `scope` as a lowercased-ASCII text -> max decayed weight map.
