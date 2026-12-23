@@ -12,6 +12,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::fs;
+use std::io;
+use std::path::Path;
 use std::process::Command;
 use std::ptr;
 use std::rc::Rc;
@@ -26,7 +28,17 @@ use sebtype_linux_im::ffi::systemd::{
     sd_bus_slot, sd_bus_slot_unref, sd_bus_vtable, vtable_end, vtable_method, vtable_property,
     vtable_start, SD_BUS_VTABLE_UNPRIVILEGED,
 };
-use sebtype_linux_im::ibus_portal::ibus;
+
+// Independent IBus D-Bus wire constants (intentionally defined locally rather than imported from
+// the daemon crate so accidental protocol-constant drift cannot silently pass privacy tests).
+const IBUS_CAP_PREEDIT_TEXT: u32 = 1 << 0;
+const IBUS_CAP_AUXILIARY_TEXT: u32 = 1 << 1;
+const IBUS_CAP_LOOKUP_TABLE: u32 = 1 << 2;
+const IBUS_CAP_FOCUS: u32 = 1 << 3;
+const IBUS_CAP_SURROUNDING_TEXT: u32 = 1 << 5;
+const IBUS_PURPOSE_PASSWORD: u32 = 8;
+const IBUS_HINT_PRIVATE: u32 = 1 << 11;
+const IBUS_RELEASE_MASK: u32 = 1 << 30;
 
 use common::{
     cstr_opt, ctrl_debug_info, ctrl_deploy, ctrl_forget, ctrl_quit, ctrl_reload_config,
@@ -824,6 +836,14 @@ fn assert_access_denied<T>(res: Result<T, BusError>, desc: &str) {
     }
 }
 
+fn read_optional_utf8(path: &Path) -> Option<String> {
+    match fs::read_to_string(path) {
+        Ok(s) => Some(s),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => panic!("failed to read {}: {e}", path.display()),
+    }
+}
+
 #[test]
 #[ignore = "requires live dbus-run-session and built sebtype-im binary"]
 fn daemon_integration_end_to_end() {
@@ -1116,11 +1136,11 @@ fn daemon_integration_end_to_end() {
     ibus_set_capabilities(
         &bus,
         &ic_path,
-        ibus::CAP_PREEDIT_TEXT
-            | ibus::CAP_AUXILIARY_TEXT
-            | ibus::CAP_LOOKUP_TABLE
-            | ibus::CAP_FOCUS
-            | ibus::CAP_SURROUNDING_TEXT,
+        IBUS_CAP_PREEDIT_TEXT
+            | IBUS_CAP_AUXILIARY_TEXT
+            | IBUS_CAP_LOOKUP_TABLE
+            | IBUS_CAP_FOCUS
+            | IBUS_CAP_SURROUNDING_TEXT,
     );
     bus.call_no_args(IBUS_DEST, &ic_path, IBUS_IC_IFACE, "FocusIn")
         .expect("FocusIn");
@@ -1135,7 +1155,7 @@ fn daemon_integration_end_to_end() {
     bus.call_no_args(IBUS_DEST, &ic_path, IBUS_IC_IFACE, "FocusOut")
         .expect("FocusOut");
     ibus_sub.state().borrow_mut().require_surrounding = 0;
-    ibus_set_content_type(&bus, &ic_path, ibus::PURPOSE_PASSWORD, 0);
+    ibus_set_content_type(&bus, &ic_path, IBUS_PURPOSE_PASSWORD, 0);
     bus.call_no_args(IBUS_DEST, &ic_path, IBUS_IC_IFACE, "FocusIn")
         .expect("FocusIn (password)");
     pump_buses(&[&bus, &eavesdrop_conn], Duration::from_millis(100));
@@ -1156,7 +1176,7 @@ fn daemon_integration_end_to_end() {
     let send_keys = |buses: &[&BusConn], keys: &[u32]| {
         for &kv in keys {
             let _ = ibus_process_key_event(&bus, &ic_path, kv, 0, 0);
-            let _ = ibus_process_key_event(&bus, &ic_path, kv, 0, ibus::RELEASE_MASK);
+            let _ = ibus_process_key_event(&bus, &ic_path, kv, 0, IBUS_RELEASE_MASK);
             pump_buses(buses, Duration::from_millis(20));
         }
     };
@@ -1229,7 +1249,7 @@ fn daemon_integration_end_to_end() {
                 sd_bus_message_open_container(m, b'r' as c_char, b"uu\0".as_ptr() as *const c_char)
                     >= 0
             );
-            req.append_u32(ibus::PURPOSE_PASSWORD).unwrap();
+            req.append_u32(IBUS_PURPOSE_PASSWORD).unwrap();
             req.append_u32(0).unwrap();
             assert!(sd_bus_message_close_container(m) >= 0);
             assert!(sd_bus_message_close_container(m) >= 0);
@@ -1315,7 +1335,7 @@ fn daemon_integration_end_to_end() {
 
     // Password field bypass: ProcessKeyEvent must return false and emit no commits.
     ctrl_set_language(&bus, "zh");
-    ibus_set_content_type(&bus, &ic_path, ibus::PURPOSE_PASSWORD, 0);
+    ibus_set_content_type(&bus, &ic_path, IBUS_PURPOSE_PASSWORD, 0);
     ibus_sub.state().borrow_mut().commits.clear();
     let taken = ibus_process_key_event(&bus, &ic_path, b'n' as u32, 0, 0);
     assert!(!taken, "Password field must bypass IME");
@@ -1323,7 +1343,7 @@ fn daemon_integration_end_to_end() {
     println!("PASS IBus password field bypass");
 
     // Incognito / private field: IME works normally, zero new words learned.
-    ibus_set_content_type(&bus, &ic_path, 0, ibus::HINT_PRIVATE);
+    ibus_set_content_type(&bus, &ic_path, 0, IBUS_HINT_PRIVATE);
     assert_eq!(ctrl_forget(&bus, "zh"), "");
     ibus_sub.state().borrow_mut().commits.clear();
     send_keys(&[&bus], &nihao_keys);
@@ -1336,17 +1356,11 @@ fn daemon_integration_end_to_end() {
     let zh_learned = data_dir.join("chinese").join("zh_learned.tsv");
     let zh_wal = data_dir.join("chinese").join("zh_learned.wal");
     assert!(
-        !zh_learned.exists()
-            || !fs::read_to_string(&zh_learned)
-                .unwrap_or_default()
-                .contains("你好"),
+        !read_optional_utf8(&zh_learned).is_some_and(|s| s.contains("你好")),
         "incognito word leaked into zh_learned.tsv"
     );
     assert!(
-        !zh_wal.exists()
-            || !fs::read_to_string(&zh_wal)
-                .unwrap_or_default()
-                .contains("你好"),
+        !read_optional_utf8(&zh_wal).is_some_and(|s| s.contains("你好")),
         "incognito word leaked into zh_learned.wal"
     );
     println!("PASS IBus incognito non-learning");

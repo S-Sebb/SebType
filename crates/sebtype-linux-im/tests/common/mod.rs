@@ -4,15 +4,15 @@
 
 use std::env;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
-use std::fs;
-use std::io::Read;
-use std::os::unix::fs::symlink;
+use std::fs::{self, DirBuilder};
+use std::io::{self, Read};
+use std::os::unix::fs::{symlink, DirBuilderExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sebtype_linux_im::ffi::libc_sys;
 use sebtype_linux_im::ffi::systemd::{
@@ -134,14 +134,22 @@ pub struct ScopedTempDir {
 
 impl ScopedTempDir {
     pub fn new(prefix: &str) -> Self {
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = env::temp_dir().join(format!(
-            "sebtype-{prefix}-{}-{seq}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("create scoped temp dir");
-        Self { path }
+        let base = env::temp_dir();
+        let pid = std::process::id();
+        for _ in 0..64 {
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let path = base.join(format!("sebtype-{prefix}-{pid}-{nanos:x}-{seq}"));
+            match DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => return Self { path },
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("create scoped temp dir {} failed: {e}", path.display()),
+            }
+        }
+        panic!("failed to allocate unique temp dir for prefix {prefix:?} after 64 attempts");
     }
 
     pub fn path(&self) -> &Path {

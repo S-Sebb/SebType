@@ -359,7 +359,6 @@ struct XimClientState {
     commit_buf: String,
     fwd_presses: i32,
     fwd_releases: i32,
-    last_fwd_sym: KeySym,
 }
 
 impl XimClientState {
@@ -368,7 +367,6 @@ impl XimClientState {
             commit_buf: String::new(),
             fwd_presses: 0,
             fwd_releases: 0,
-            last_fwd_sym: NO_SYMBOL,
         }
     }
 
@@ -438,7 +436,6 @@ unsafe fn pump_x11_events(
                     &mut ks,
                     &mut status,
                 );
-                st.last_fwd_sym = ks;
             }
         } else if ev.r#type == KEY_RELEASE {
             st.fwd_releases += 1;
@@ -478,7 +475,6 @@ unsafe fn send_x11_key(
     if (x11.XFilterEvent)(&mut ev, win) == 0 {
         if !release {
             st.fwd_presses += 1;
-            st.last_fwd_sym = sym;
         } else {
             st.fwd_releases += 1;
         }
@@ -519,7 +515,9 @@ unsafe fn run_x11_client(mode: &str) {
     if mode == "check-servers" {
         let has = check_root_has_sebtype(&x11, dpy);
         (x11.XCloseDisplay)(dpy);
-        println!("XIM_SERVERS_RESULT={}", if has { 1 } else { 0 });
+        // Leading newline isolates our marker from single-threaded libtest's
+        // `test xim_x11_client_helper ... ` prefix (which has no trailing newline).
+        println!("\nXIM_SERVERS_RESULT={}", if has { 1 } else { 0 });
         let _ = io::stdout().flush();
         return;
     }
@@ -614,7 +612,7 @@ unsafe fn run_x11_client(mode: &str) {
         );
         (x11.XSetICFocus)(chat_ic);
         (x11.XSync)(dpy, 0);
-        println!("READY");
+        println!("\nREADY");
         let _ = io::stdout().flush();
         thread::sleep(Duration::from_millis(300));
         // Deliberately exit without XDestroyIC / XCloseIM to trigger DestroyNotify cleanup.
@@ -682,7 +680,7 @@ unsafe fn run_x11_client(mode: &str) {
         "Chinese Pinyin commit mismatch: expected 你好, got {:?}",
         st.commit_buf
     );
-    println!("PASS_PINYIN");
+    println!("\nPASS_PINYIN");
     let _ = io::stdout().flush();
 
     // 4. Button1Mask + Shift_L must NOT toggle Latin mode (mod::NoTap).
@@ -1067,23 +1065,29 @@ fn xim_xvfb_end_to_end() {
             .spawn()
             .expect("spawn abrupt-exit libX11 client");
         let stdout = abrupt.stdout.take().expect("abrupt stdout");
+        let mut abrupt_guard = ChildGuard::new("xim_x11_client(abrupt-exit)", abrupt);
         let mut reader = BufReader::new(stdout);
         let mut saw_ready = false;
+        let mut seen_lines = Vec::new();
         let mut buf = String::new();
         while reader.read_line(&mut buf).expect("read abrupt stdout") > 0 {
-            if buf.trim() == "READY" {
+            let trimmed = buf.trim().to_string();
+            seen_lines.push(trimmed.clone());
+            if trimmed == "READY" {
                 saw_ready = true;
                 break;
             }
             buf.clear();
         }
-        assert!(saw_ready, "abrupt client did not print READY");
+        if !saw_ready {
+            abrupt_guard.terminate_and_dump_stderr();
+            panic!("abrupt client did not print READY; stdout={seen_lines:?}");
+        }
         let dbg_mid = ctrl_debug_info(&bus);
         assert!(
             dbg_mid.contains("xim_clients=1") && dbg_mid.contains("xim_ics=1"),
             "expected xim_clients=1 and xim_ics=1 while abrupt client is alive, got {dbg_mid}"
         );
-        let mut abrupt_guard = ChildGuard::new("xim_x11_client(abrupt-exit)", abrupt);
         let status = abrupt_guard
             .wait_timeout(Duration::from_secs(5))
             .expect("wait for abrupt client exit");
