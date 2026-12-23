@@ -2167,7 +2167,9 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
             } else {
                 p_raw
             };
-            let p_bi = p_mix.clamp(1e-12, 0.99);
+            // Preserve NaN -> 1e-12 mapping (`f64::clamp` preserves NaN).
+            #[allow(clippy::manual_clamp)]
+            let p_bi = p_mix.max(1e-12).min(0.99);
             let p_u2 = word_probs[id2 as usize];
             let lift = p_bi / p_u2.max(1e-12);
             if lift < 0.30 && cnt < 20 {

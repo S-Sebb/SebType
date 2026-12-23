@@ -13,8 +13,6 @@ use crate::checks::{
     finish_with_cleanup, parse_prefixes, resolve_wanted, CheckRunner, CheckSpec, CleanupErrors,
 };
 use crate::image::encode_solid_rgb_png;
-
-type OptionDump = (String, Vec<(Vec<String>, Option<bool>)>);
 use crate::keyboard::{
     KeyboardDriver, ALL_ACTIONS, APPLY, CLIPBOARD_ACTION, CLIPBOARD_SEARCH, CLOSE_BAR,
     CLOSE_SEARCH, EMOJI_ACTION, FACES, FAILURE_NOTICES, IMAGE_CLIP, IME, KEEP_CLIPBOARD,
@@ -25,6 +23,8 @@ use crate::keyboard::{
 use crate::ui::{
     edit_text, find_settings_row, is_row_checked, parse_uiautomator_xml, Bounds, UiNode,
 };
+
+type OptionDump = (String, Vec<(Vec<String>, Option<bool>)>);
 
 const RIME_USER: &str = "/data/user/0/dev.sebb.sebtype/files/rime/user";
 const RIME_SHARED: &str = "/data/user/0/dev.sebb.sebtype/no_backup/rime/shared";

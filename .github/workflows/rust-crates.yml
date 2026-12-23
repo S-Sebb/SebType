@@ -62,6 +62,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          cargo clippy --profile ci-test --locked --all-targets -p sebtype-win-server -p sebtype-win-tip -p sebtype-dll -p sebtype-en-dll -- -D warnings
+          if ($LASTEXITCODE) { throw "Windows crate clippy failed ($LASTEXITCODE)" }
           $env:RUSTFLAGS = '-D warnings'
           cargo test --profile ci-test --locked -p sebtype-android-test -p sebtype-core -p sebtype-data -p sebtype-wubi -p sebtype-jni -p sebtype-bench -p sebtype-tools
           if ($LASTEXITCODE) { throw "crate tests failed ($LASTEXITCODE)" }
