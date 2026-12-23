@@ -35,10 +35,8 @@
 	xiangcongsudabing	香葱苏打饼	s=16;action=verify_recall
 	xiangcongjiandan	香葱煎蛋	s=16;action=verify_antipoison;no_hijack=香葱苏打饼
 	xiabanla	下班啦	s=17;action=commit_top1
-	xiaban	下班	s=17;action=verify_typo_learn
 	xiaban	下班	s=17;action=verify_antipoison;no_hijack=下班来
 	shijiam	时间	s=18;action=commit_top1
-	shijian	时间	s=18;action=verify_typo_learn
 	shijian	时间	s=18;action=verify_antipoison;no_hijack=是假冒
 	chendazhuang	陈大壮	s=19;action=commit
 	chendazhuang	陈大壮	s=19;action=verify_recall
@@ -46,3 +44,11 @@
 	zhangxiaobei	张小北	s=20;action=commit
 	zhangxiaobei	张小北	s=20;action=verify_recall
 	zhangxiaobei	张小北	s=20;action=forget
+		陈大壮	s=21;action=learn:chendazhuang
+	chendazhaung	陈大壮	s=21;action=verify_typo_learn
+		张小北	s=22;action=learn:zhangxiaobei
+	zhangxiaobie	张小北	s=22;action=verify_typo_learn
+		老李面馆	s=23;action=learn:laolimianguan
+	laolimainguan	老李面馆	s=23;action=verify_typo_learn
+		焦糖布丁塔	s=24;action=learn:jiaotangbudingta
+	jiaotangbudignta	焦糖布丁塔	s=24;action=verify_typo_learn

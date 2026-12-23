@@ -7,8 +7,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::py_compat::{find_repo_root, py_repr, PyRandom};
-use crate::zh_dict_meta::{can_spell_exact, load_zh_dict_meta};
-use crate::zh_score::load_manifest;
+use crate::zh_dict_meta::{
+    can_spell_exact, can_spell_fuzzy, can_spell_mixed_abbr, load_zh_dict_meta,
+    word_matches_dict_reading, ZhDictMeta,
+};
+use crate::zh_score::{load_manifest, ManifestEntry};
 
 // ---------------------------------------------------------------------------
 // check_sets (android/test/chinese-lm/check_sets.py)
@@ -33,6 +36,12 @@ pub fn run_check_sets(dev_dir_arg: Option<&Path>) -> Result<(String, i32), Strin
     let char_reads = dict_meta.as_ref().map(|d| &d.char_reads);
 
     let mut errors: Vec<String> = Vec::new();
+    if manifest.is_empty() {
+        errors.push(format!(
+            "manifest is missing or empty: {}",
+            manifest_path.display()
+        ));
+    }
     let mut seen_files: HashSet<String> = HashSet::new();
 
     for entry in &manifest {
@@ -216,6 +225,498 @@ pub fn run_check_sets(dev_dir_arg: Option<&Path>) -> Result<(String, i32), Strin
 }
 
 // ---------------------------------------------------------------------------
+// audit_sets (sebtype-score zh-audit-sets)
+// ---------------------------------------------------------------------------
+
+const BANNED_STUTTERS_AND_FRAGS: &[&str] = &[
+    "其其实",
+    "也也是",
+    "都都是",
+    "那辘那啥",
+    "往好的一好的",
+    "帐户",
+];
+
+fn validate_taps_note(keys: &str, note: &str) -> Result<(), String> {
+    let Some((_, raw_taps)) = note.split_once("taps=") else {
+        return Err("missing taps= coordinate field".to_owned());
+    };
+    let pts: Vec<&str> = raw_taps.split(';').filter(|s| !s.is_empty()).collect();
+    if pts.len() != keys.len() {
+        return Err(format!(
+            "taps count {} != keys len {}",
+            pts.len(),
+            keys.len()
+        ));
+    }
+    for pt in pts {
+        let Some((xs, ys)) = pt.split_once(',') else {
+            return Err(format!("malformed tap coord {}", py_repr(pt)));
+        };
+        let x: i32 = xs
+            .parse()
+            .map_err(|_| format!("invalid tap x {}", py_repr(xs)))?;
+        let y: i32 = ys
+            .parse()
+            .map_err(|_| format!("invalid tap y {}", py_repr(ys)))?;
+        if !(0..=1080).contains(&x) || !(0..=720).contains(&y) {
+            return Err(format!("tap ({x},{y}) out of 1080x720 bounds"));
+        }
+    }
+    Ok(())
+}
+
+pub fn audit_manifest_entries(manifest: &[ManifestEntry]) -> Vec<String> {
+    let mut errors = Vec::new();
+    if manifest.is_empty() {
+        errors.push("manifest has 0 entries".to_owned());
+        return errors;
+    }
+    for e in manifest {
+        let opts: Vec<&str> = e.extra_opts.split_whitespace().collect();
+        match e.role.as_str() {
+            "touch_exact" | "touch_slips" if !opts.contains(&"phoneTouch=1") => {
+                errors.push(format!(
+                    "manifest entry {} (role={}) missing required extraOpts phoneTouch=1",
+                    e.name, e.role
+                ));
+            }
+            "rare_recall"
+                if !opts.iter().any(|o| {
+                    o.strip_prefix("candLimit=")
+                        .and_then(|v| v.parse::<i32>().ok())
+                        .is_some_and(|n| n >= 128)
+                }) =>
+            {
+                errors.push(format!(
+                    "manifest entry {} (role=rare_recall) missing required candLimit>=128",
+                    e.name
+                ));
+            }
+            "interactive" if !opts.contains(&"interactive=1") => {
+                errors.push(format!(
+                    "manifest entry {} (role=interactive) missing required extraOpts interactive=1",
+                    e.name
+                ));
+            }
+            "slips" if e.touch != 0 => {
+                errors.push(format!(
+                    "manifest entry {} (role=slips) must set touch=0",
+                    e.name
+                ));
+            }
+            _ => {}
+        }
+    }
+    errors
+}
+
+pub fn audit_set_rows(
+    file_label: &str,
+    role: &str,
+    rows: &[Vec<&str>],
+    dict: &ZhDictMeta,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    let cr = &dict.char_reads;
+    let all_words = &dict.all_words;
+
+    let is_clean_exact = matches!(
+        role,
+        "chat"
+            | "spoken"
+            | "sent"
+            | "long"
+            | "compounds"
+            | "exact_protect"
+            | "three_syl"
+            | "fuzzy_on_exact"
+            | "ctx_long"
+            | "multiturn"
+            | "touch_exact"
+            | "rare_recall"
+    );
+
+    if is_clean_exact {
+        let check_empty_dup = matches!(role, "touch_exact");
+        let mut seen_empty: HashMap<&str, (usize, &str)> = HashMap::new();
+        for (idx, r) in rows.iter().enumerate() {
+            if r.len() < 3 {
+                errors.push(format!("{}:{} fewer than 3 columns", file_label, idx + 1));
+                continue;
+            }
+            let (ctx, keys, tgt) = (r[0], r[1], r[2]);
+            if !keys.is_empty() {
+                if !can_spell_exact(tgt, keys, cr) {
+                    errors.push(format!(
+                        "{}:{} non-exact/typo reading {} for {}",
+                        file_label,
+                        idx + 1,
+                        py_repr(keys),
+                        py_repr(tgt)
+                    ));
+                } else if !word_matches_dict_reading(tgt, keys, dict) {
+                    errors.push(format!(
+                        "{}:{} wrong word-level polyphone reading {} for {} (not in zh.dict word readings)",
+                        file_label,
+                        idx + 1,
+                        py_repr(keys),
+                        py_repr(tgt)
+                    ));
+                }
+            }
+            if check_empty_dup && ctx.is_empty() && !keys.is_empty() {
+                if let Some(&(prev_ln, prev_tgt)) = seen_empty.get(keys) {
+                    if prev_tgt != tgt {
+                        errors.push(format!(
+                            "{}:{} duplicate empty-context key {} ({} vs line {} {})",
+                            file_label,
+                            idx + 1,
+                            py_repr(keys),
+                            py_repr(tgt),
+                            prev_ln,
+                            py_repr(prev_tgt)
+                        ));
+                    }
+                } else {
+                    seen_empty.insert(keys, (idx + 1, tgt));
+                }
+            }
+            for &pat in BANNED_STUTTERS_AND_FRAGS {
+                if tgt.contains(pat) || ctx.contains(pat) {
+                    errors.push(format!(
+                        "{}:{} corrupt stutter/variant {} in target/context",
+                        file_label,
+                        idx + 1,
+                        py_repr(pat)
+                    ));
+                }
+            }
+        }
+    }
+
+    if role == "exact_protect" {
+        let mut seen_empty: HashMap<&str, (usize, &str)> = HashMap::new();
+        for (idx, r) in rows.iter().enumerate() {
+            if r.len() < 4 {
+                errors.push(format!(
+                    "{}:{} exact_protect missing no_hijack column",
+                    file_label,
+                    idx + 1
+                ));
+                continue;
+            }
+            let (ctx, keys, tgt, note) = (r[0], r[1], r[2], r[3]);
+            if ctx.is_empty() {
+                if let Some(&(prev_ln, prev_tgt)) = seen_empty.get(keys) {
+                    if prev_tgt != tgt {
+                        errors.push(format!(
+                            "{}:{} duplicate empty-context key {} ({} vs line {} {})",
+                            file_label,
+                            idx + 1,
+                            py_repr(keys),
+                            py_repr(tgt),
+                            prev_ln,
+                            py_repr(prev_tgt)
+                        ));
+                    }
+                } else {
+                    seen_empty.insert(keys, (idx + 1, tgt));
+                }
+            }
+            let Some(rest) = note.strip_prefix("no_hijack=") else {
+                errors.push(format!(
+                    "{}:{} missing no_hijack= prefix in {}",
+                    file_label,
+                    idx + 1,
+                    py_repr(note)
+                ));
+                continue;
+            };
+            let decoys: Vec<&str> = rest.split(',').filter(|s| !s.is_empty()).collect();
+            if decoys.is_empty() {
+                errors.push(format!("{}:{} empty no_hijack list", file_label, idx + 1));
+            }
+            for decoy in decoys {
+                if !all_words.contains(decoy) {
+                    errors.push(format!(
+                        "{}:{} non-dict decoy {} for {}->{}",
+                        file_label,
+                        idx + 1,
+                        py_repr(decoy),
+                        py_repr(keys),
+                        py_repr(tgt)
+                    ));
+                }
+                if can_spell_exact(decoy, keys, cr) {
+                    errors.push(format!(
+                        "{}:{} exact-homophone decoy {} for {}->{}",
+                        file_label,
+                        idx + 1,
+                        py_repr(decoy),
+                        py_repr(keys),
+                        py_repr(tgt)
+                    ));
+                }
+            }
+        }
+    }
+
+    if matches!(
+        role,
+        "typo" | "touch_slips" | "multi_slip" | "slips" | "slip_archetypes"
+    ) {
+        for (idx, r) in rows.iter().enumerate() {
+            if r.len() < 3 {
+                errors.push(format!("{}:{} fewer than 3 columns", file_label, idx + 1));
+                continue;
+            }
+            let (keys, tgt) = (r[1], r[2]);
+            let note = r.get(3).copied().unwrap_or("");
+            if can_spell_exact(tgt, keys, cr) {
+                errors.push(format!(
+                    "{}:{} self-exact leak in typo set: {} -> {}",
+                    file_label,
+                    idx + 1,
+                    py_repr(keys),
+                    py_repr(tgt)
+                ));
+            } else {
+                let check_fuzzy_leak = matches!(role, "typo" | "touch_slips" | "multi_slip")
+                    || (role == "slip_archetypes" && note != "nasal_g");
+                if check_fuzzy_leak && can_spell_fuzzy(tgt, keys, cr) {
+                    errors.push(format!(
+                        "{}:{} disabled-fuzzy leak in typo set: {} -> {}",
+                        file_label,
+                        idx + 1,
+                        py_repr(keys),
+                        py_repr(tgt)
+                    ));
+                }
+            }
+            if role == "touch_slips" {
+                if let Err(e) = validate_taps_note(keys, note) {
+                    errors.push(format!("{}:{} {}", file_label, idx + 1, e));
+                }
+            }
+        }
+    }
+
+    if role == "partial" {
+        for (idx, r) in rows.iter().enumerate() {
+            if r.len() < 3 {
+                continue;
+            }
+            let tgt = r[2];
+            if matches!(tgt, "地夫" | "得盖") {
+                errors.push(format!(
+                    "{}:{} broken jieba fragment {}",
+                    file_label,
+                    idx + 1,
+                    py_repr(tgt)
+                ));
+            }
+        }
+    }
+
+    if role == "mixed_abbr" {
+        let mut seen_empty: HashMap<&str, (usize, &str)> = HashMap::new();
+        for (idx, r) in rows.iter().enumerate() {
+            if r.len() < 4 {
+                errors.push(format!("{}:{} missing kind note", file_label, idx + 1));
+                continue;
+            }
+            let (ctx, keys, tgt, note) = (r[0], r[1], r[2], r[3]);
+            if ctx.is_empty() && !keys.is_empty() {
+                if let Some(&(prev_ln, prev_tgt)) = seen_empty.get(keys) {
+                    if prev_tgt != tgt {
+                        errors.push(format!(
+                            "{}:{} duplicate empty-context key {} ({} vs line {} {})",
+                            file_label,
+                            idx + 1,
+                            py_repr(keys),
+                            py_repr(tgt),
+                            prev_ln,
+                            py_repr(prev_tgt)
+                        ));
+                    }
+                } else {
+                    seen_empty.insert(keys, (idx + 1, tgt));
+                }
+            }
+            if note.contains("kind=apostrophe") {
+                if !keys.contains('\'') {
+                    errors.push(format!(
+                        "{}:{} apostrophe row missing quote: {}",
+                        file_label,
+                        idx + 1,
+                        py_repr(keys)
+                    ));
+                }
+                let stripped = keys.replace('\'', "");
+                if !can_spell_exact(tgt, &stripped, cr) {
+                    errors.push(format!(
+                        "{}:{} invalid apostrophe spelling {} for {}",
+                        file_label,
+                        idx + 1,
+                        py_repr(keys),
+                        py_repr(tgt)
+                    ));
+                } else if !word_matches_dict_reading(tgt, &stripped, dict) {
+                    errors.push(format!(
+                        "{}:{} wrong word-level polyphone reading {} for {} (not in zh.dict word readings)",
+                        file_label,
+                        idx + 1,
+                        py_repr(keys),
+                        py_repr(tgt)
+                    ));
+                }
+            } else if note.contains("kind=mixed_abbr") && !can_spell_mixed_abbr(tgt, keys, cr) {
+                errors.push(format!(
+                    "{}:{} invalid mixed_abbr {} for {}",
+                    file_label,
+                    idx + 1,
+                    py_repr(keys),
+                    py_repr(tgt)
+                ));
+            }
+        }
+    }
+
+    if role == "interactive" {
+        for (idx, r) in rows.iter().enumerate() {
+            if r.len() < 4 {
+                errors.push(format!(
+                    "{}:{} interactive row missing note",
+                    file_label,
+                    idx + 1
+                ));
+                continue;
+            }
+            let script = r[1];
+            let cmds: Vec<&str> = script.split(';').filter(|s| !s.is_empty()).collect();
+            if cmds.is_empty() {
+                errors.push(format!(
+                    "{}:{} empty interactive script",
+                    file_label,
+                    idx + 1
+                ));
+            }
+            for cmd in cmds {
+                let valid = cmd == "space"
+                    || cmd == "forget"
+                    || cmd.starts_with("type:")
+                    || cmd.starts_with("pick:")
+                    || cmd.starts_with("pick_text:")
+                    || cmd.starts_with("bs:")
+                    || cmd.starts_with("learn:")
+                    || cmd == "trad:1"
+                    || cmd == "trad:0";
+                if !valid {
+                    errors.push(format!(
+                        "{}:{} unknown interactive cmd {}",
+                        file_label,
+                        idx + 1,
+                        py_repr(cmd)
+                    ));
+                }
+            }
+        }
+    }
+
+    errors
+}
+
+pub fn run_audit_sets(dev_dir_arg: Option<&Path>) -> Result<(String, i32), String> {
+    let (check_out, check_code) = run_check_sets(dev_dir_arg)?;
+    let repo = find_repo_root();
+    let here = repo.join("android/test/chinese-lm");
+    let sets = here.join("sets");
+    let zh_dict = repo.join("data/chinese/zh.dict");
+    let manifest_path = sets.join("manifest.tsv");
+    let dev_default = here.join("dev");
+    let dev_dir = dev_dir_arg.unwrap_or(&dev_default);
+
+    let dict = load_zh_dict_meta(&zh_dict)
+        .ok_or_else(|| format!("zh-audit-sets requires valid {}", zh_dict.display()))?;
+    let (manifest, _) = load_manifest(&manifest_path);
+
+    let mut errors: Vec<String> = Vec::new();
+    errors.extend(audit_manifest_entries(&manifest));
+    if check_code != 0 {
+        for line in check_out.lines() {
+            if let Some(rest) = line.strip_prefix("FAIL ") {
+                errors.push(rest.to_owned());
+            }
+        }
+    }
+
+    let mut seen_files: HashSet<String> = HashSet::new();
+    let mut total_items = 0usize;
+    for entry in &manifest {
+        if !seen_files.insert(entry.file.clone()) {
+            continue;
+        }
+        let f = sets.join(&entry.file);
+        if !f.is_file() {
+            continue;
+        }
+        let text = fs::read_to_string(&f).map_err(|e| format!("{}: {}", f.display(), e))?;
+        let rows: Vec<Vec<&str>> = text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| l.split('\t').collect())
+            .collect();
+        total_items += rows.len();
+        if entry.role == "exact_protect" && rows.len() < 100 {
+            errors.push(format!(
+                "{} has only {} items (expected >= 100)",
+                entry.file,
+                rows.len()
+            ));
+        }
+        errors.extend(audit_set_rows(&entry.file, &entry.role, &rows, &dict));
+
+        // Also audit dev mirror for exact-protect to ensure zero bad decoys there too.
+        if entry.role == "exact_protect" {
+            let df = dev_dir.join(format!("dev-{}", entry.file));
+            if df.is_file() {
+                let dtext =
+                    fs::read_to_string(&df).map_err(|e| format!("{}: {}", df.display(), e))?;
+                let drows: Vec<Vec<&str>> = dtext
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(|l| l.split('\t').collect())
+                    .collect();
+                errors.extend(audit_set_rows(
+                    &format!("dev-{}", entry.file),
+                    &entry.role,
+                    &drows,
+                    &dict,
+                ));
+            }
+        }
+    }
+
+    let mut out = String::new();
+    if !errors.is_empty() {
+        for e in errors.iter().take(50) {
+            let _ = writeln!(out, "FAIL {}", e);
+        }
+        let _ = writeln!(out, "Total audit errors: {}", errors.len());
+        return Ok((out, 1));
+    }
+    let _ = writeln!(
+        out,
+        "PASS zh-audit-sets: {} manifest entries ({} files, {} items) audited cleanly with 0 errors",
+        manifest.len(),
+        seen_files.len(),
+        total_items
+    );
+    Ok((out, 0))
+}
+
+// ---------------------------------------------------------------------------
 // make_slips (android/test/chinese-lm/make_slips.py)
 // ---------------------------------------------------------------------------
 
@@ -317,8 +818,12 @@ const DEV_PHRASES: &str = "
 
 const REPORTED: &[(&str, &str, &str)] = &[("yuelaiyuxiao", "越来越小", "reported")];
 
-const EXACT_WORD_COLLISIONS: &[(&str, &str)] =
-    &[("yijin", "已经"), ("xihua", "喜欢"), ("sijian", "时间")];
+const EXACT_WORD_COLLISIONS: &[(&str, &str)] = &[
+    ("yijin", "已经"),
+    ("xihua", "喜欢"),
+    ("sijian", "时间"),
+    ("meguanxi", "没关系"),
+];
 
 fn ansi_keys() -> Vec<(char, f64, f64)> {
     const ROWS: [&str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
@@ -695,6 +1200,147 @@ mod tests {
         let (out, code) = run_check_sets(None).unwrap();
         assert_eq!(code, 0, "check_sets failed:\n{}", out);
         assert!(out.starts_with("PASS check_sets:"));
+    }
+
+    #[test]
+    fn audit_sets_validates_all_committed_sets() {
+        let (out, code) = run_audit_sets(None).unwrap();
+        assert_eq!(code, 0, "zh-audit-sets failed:\n{}", out);
+        assert!(out.starts_with("PASS zh-audit-sets:"));
+    }
+
+    #[test]
+    fn audit_set_rows_catches_corrupt_items() {
+        let zh_dict = find_repo_root().join("data/chinese/zh.dict");
+        let Some(dict) = load_zh_dict_meta(&zh_dict) else {
+            return;
+        };
+        // 1. Typo in clean exact set
+        let clean_errs = audit_set_rows(
+            "sent-chat.tsv",
+            "sent",
+            &[vec!["", "saunxiang", "蒜香", "蒜 香"]],
+            &dict,
+        );
+        assert!(
+            clean_errs.iter().any(|e| e.contains("non-exact/typo")),
+            "expected clean-set typo error, got {:?}",
+            clean_errs
+        );
+        // 2. Self-exact and disabled-fuzzy leaks in typo set
+        let typo_errs = audit_set_rows(
+            "typo.tsv",
+            "typo",
+            &[
+                vec!["", "laibimianganmo", "来避免感冒", "omit"],
+                vec!["", "yanjiuyinyu", "研究英语", "omit"],
+            ],
+            &dict,
+        );
+        assert!(
+            typo_errs.iter().any(|e| e.contains("self-exact leak")),
+            "expected self-exact leak, got {:?}",
+            typo_errs
+        );
+        assert!(
+            typo_errs.iter().any(|e| e.contains("disabled-fuzzy leak")),
+            "expected disabled-fuzzy leak, got {:?}",
+            typo_errs
+        );
+        // 3. Exact-homophone decoy, non-dict decoy, and duplicate empty-context conflict in exact-protect
+        let ep_errs = audit_set_rows(
+            "exact-protect.tsv",
+            "exact_protect",
+            &[
+                vec!["", "changan", "长安", "no_hijack=长安南"],
+                vec!["", "changan", "长按", "no_hijack=长暗"],
+                vec!["", "gongshi", "公式", "no_hijack=攻势"],
+            ],
+            &dict,
+        );
+        assert!(
+            ep_errs
+                .iter()
+                .any(|e| e.contains("duplicate empty-context")),
+            "expected duplicate empty-context conflict, got {:?}",
+            ep_errs
+        );
+        assert!(
+            ep_errs.iter().any(|e| e.contains("non-dict decoy")),
+            "expected non-dict decoy error, got {:?}",
+            ep_errs
+        );
+        assert!(
+            ep_errs.iter().any(|e| e.contains("exact-homophone decoy")),
+            "expected exact-homophone decoy error, got {:?}",
+            ep_errs
+        );
+        // 4. Word-level polyphone mismatch (per-char valid in zh.dict, but wrong for the word!)
+        let poly_ep = audit_set_rows(
+            "exact-protect.tsv",
+            "exact_protect",
+            &[vec!["", "kaifei", "岂非", "no_hijack=咖啡"]],
+            &dict,
+        );
+        assert!(
+            poly_ep
+                .iter()
+                .any(|e| e.contains("wrong word-level polyphone reading")),
+            "expected word-level polyphone mismatch for kaifei->岂非, got {:?}",
+            poly_ep
+        );
+        let poly_apos = audit_set_rows(
+            "mixed-abbr-apostrophe.tsv",
+            "mixed_abbr",
+            &[
+                vec!["", "ke'e", "可恶", "kind=apostrophe"],
+                vec!["", "yan'an", "延安", "kind=apostrophe"],
+                vec!["", "yan'an", "沿岸", "kind=apostrophe"],
+            ],
+            &dict,
+        );
+        assert!(
+            poly_apos
+                .iter()
+                .any(|e| e.contains("wrong word-level polyphone reading")),
+            "expected word-level polyphone mismatch for ke'e->可恶, got {:?}",
+            poly_apos
+        );
+        assert!(
+            poly_apos
+                .iter()
+                .any(|e| e.contains("duplicate empty-context")),
+            "expected duplicate empty-context conflict for yan'an, got {:?}",
+            poly_apos
+        );
+    }
+
+    #[test]
+    fn audit_manifest_rejects_empty_and_missing_role_opts() {
+        let empty_errs = audit_manifest_entries(&[]);
+        assert!(
+            empty_errs.iter().any(|e| e.contains("0 entries")),
+            "expected empty manifest error, got {:?}",
+            empty_errs
+        );
+        let bad_entry = ManifestEntry {
+            name: "touch-spatial-slips".to_owned(),
+            file: "touch-spatial-slips.tsv".to_owned(),
+            tier: 4,
+            role: "touch_slips".to_owned(),
+            fuzzy_mask: 0,
+            touch: 1,
+            nine_key: 0,
+            session: 0,
+            bar_tol: 2.0,
+            extra_opts: String::new(),
+        };
+        let opt_errs = audit_manifest_entries(&[bad_entry]);
+        assert!(
+            opt_errs.iter().any(|e| e.contains("phoneTouch=1")),
+            "expected missing phoneTouch=1 error, got {:?}",
+            opt_errs
+        );
     }
 
     #[test]

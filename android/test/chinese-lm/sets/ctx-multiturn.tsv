@@ -101,7 +101,7 @@
 	nimendangshizuixihuanchangnashou	你们当时最喜欢唱哪首	s=034;action=turn_commit
 	liangjingrujiaolehenduonian	梁静茹叫了很多年	s=034;action=verify_turn;src=kdconv
 	nizhidaoyueduishinanianchenglidema	你知道乐队是哪年成立的吗	s=035;action=turn_commit
-	natadangnianyedeilejiangba	那它当年也得了奖吧	s=035;action=turn_commit
+	natadangnianyedelejiangba	那它当年也得了奖吧	s=035;action=turn_commit
 那这	shougeshidouweixiedema	首歌是窦唯写的吗	s=035;action=verify_turn;src=kdconv
 	birutuanduijucanhuozhehuodongri	比如团队聚餐或者活动日	s=036;action=turn_commit
 	yudaotuanduichongtuzenmechuli	遇到团队冲突怎么处理	s=036;action=turn_commit
@@ -135,12 +135,12 @@
 我还记得在	changchengshangdenacihuodong	长城上的那次活动	s=045;action=verify_turn;src=hundredcv
 	zidonghuaceshihebushuzhendehengaoxiao	自动化测试和部署真的很高效	s=046;action=turn_commit
 	wozaixiangmuzhongyongtaguanlirongqi	我在项目中用它管理容器	s=046;action=turn_commit
-现在很多公司	zaizuozhefangmiandibuju	在做这方面的布局	s=046;action=verify_turn;src=hundredcv
+现在很多公司	zaizuozhefangmiandebuju	在做这方面的布局	s=046;action=verify_turn;src=hundredcv
 	xianshuixianshuoyixiaanquanzhekuaier	先谁先说一下安全这块儿	s=047;action=turn_commit
 	jingchangchuxianzhezhonganquanshigu	经常出现这种安全事故	s=047;action=turn_commit
 所以要	yanchayixiaeranquanmao	严查一下儿安全帽	s=047;action=verify_turn;src=meetings
 	duiwomendexiangmuguanliyehuiyouhenduoqifa	对我们的项目管理也会有很多启发	s=048;action=turn_commit
-	xiwangnimenxiangmudiyouhuagongzuoshunli	希望你们项目的优化工作顺利	s=048;action=turn_commit
+	xiwangnimenxiangmudeyouhuagongzuoshunli	希望你们项目的优化工作顺利	s=048;action=turn_commit
 我们一定努力	tishengxiaolvhezhiliang	提升效率和质量	s=048;action=verify_turn;src=hundredcv
 	woxiangquchangpingqubowuguankankan	我想去昌平区博物馆看看	s=049;action=turn_commit
 	lishiquyuanma	离市区远吗	s=049;action=turn_commit
@@ -176,7 +176,7 @@
 	xiejingxingtiqiandinghaolekaochuangdeweizi	谢景行提前订好了靠窗的位子	s=059;action=turn_commit
 我们去找	xiejingxing	谢景行	s=059;action=verify_entity
 	yexinghe	叶星河	s=060;action=turn_commit;send=0
-	yexinghexiedexinjiaobenpaodeitebiekuai	叶星河写的新脚本跑得特别快	s=060;action=turn_commit
+	yexinghexiedexinjiaobenpaodetebiekuai	叶星河写的新脚本跑得特别快	s=060;action=turn_commit
 多亏了	yexinghe	叶星河	s=060;action=verify_entity
 	zhoumuxue	周暮雪	s=061;action=turn_commit;send=0
 	zhoumuxuedaihuilaideguihuagaozhenhaochi	周暮雪带回来的桂花糕真好吃	s=061;action=turn_commit

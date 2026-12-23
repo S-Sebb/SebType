@@ -1,32 +1,39 @@
-name	file	tier	role	fuzzyMask	touch	nineKey	session	bar_tol
-chat-daily	chat-daily.tsv	1	chat	0	1	0	0	1.0
-chat-spoken	chat-spoken.tsv	1	spoken	0	1	0	0	2.0
-sent-chat	sent-chat.tsv	1	sent	0	1	0	0	1.0
-sent-news	sent-news.tsv	1	sent	0	1	0	0	1.0
-long-chat	long-chat.tsv	1	long	0	1	0	0	2.0
-long-news	long-news.tsv	1	long	0	1	0	0	2.0
-compounds-in-phrase	compounds-in-phrase.tsv	2	compounds	0	1	0	0	2.0
-compounds-in-phrase-fz	compounds-in-phrase.tsv	2	compounds_fz	4095	1	0	0	2.0
-exact-protect	exact-protect.tsv	2	exact_protect	0	1	0	0	2.0
-three-syl	three-syl.tsv	2	three_syl	0	1	0	0	2.0
-fuzzy-on-chat	fuzzy-on-chat.tsv	3	fuzzy_on	903	1	0	0	1.5
-fuzzy-on-news	fuzzy-on-news.tsv	3	fuzzy_on	903	1	0	0	2.0
-fuzzy-on-exact	fuzzy-on-exact.tsv	3	fuzzy_on_exact	903	1	0	0	2.0
-fuzzy-on-exact-all	fuzzy-on-exact.tsv	3	fuzzy_on_exact	4095	1	0	0	2.0
-fuzzy-exact	fuzzy-exact.tsv	3	fuzzy_exact	4095	1	0	0	2.0
-typo	typo.tsv	4	typo	0	1	0	0	1.0
-slips-pc	slips-pc.tsv	4	slips	0	0	0	0	2.0
-long-typo-chat	long-typo-chat.tsv	4	long_typo	0	1	0	0	2.0
-long-typo-news	long-typo-news.tsv	4	long_typo	0	1	0	0	2.0
-abbr-chat	abbr-chat.tsv	4	abbr	0	1	0	0	1.5
-abbr-news	abbr-news.tsv	4	abbr	0	1	0	0	2.0
-partial-chat	partial-chat.tsv	4	partial	0	1	0	0	1.5
-partial-news	partial-news.tsv	4	partial	0	1	0	0	2.0
-next-chat	next-chat.tsv	4	next	0	1	0	0	2.0
-next-news	next-news.tsv	4	next	0	1	0	0	2.0
-ninekey-chat	ninekey-chat.tsv	4	ninekey	0	1	1	0	1.5
-user-learn	user-learn.tsv	4	session	0	1	0	1	2.0
-ctx-long	ctx-long.tsv	4	ctx_long	0	1	0	0	2.0
-ctx-multiturn	ctx-multiturn.tsv	4	multiturn	0	1	0	1	2.0
-ctx-disambig	ctx-disambig.tsv	4	ctx_disambig	0	1	0	0	2.0
-ctx-next-multiturn	ctx-next-multiturn.tsv	4	next	0	1	0	0	2.0
+name	file	tier	role	fuzzyMask	touch	nineKey	session	bar_tol	extraOpts
+chat-daily	chat-daily.tsv	1	chat	0	1	0	0	1.0	
+chat-spoken	chat-spoken.tsv	1	spoken	0	1	0	0	2.0	
+sent-chat	sent-chat.tsv	1	sent	0	1	0	0	1.0	
+sent-news	sent-news.tsv	1	sent	0	1	0	0	1.0	
+long-chat	long-chat.tsv	1	long	0	1	0	0	2.0	
+long-news	long-news.tsv	1	long	0	1	0	0	2.0	
+touch-spatial-exact	touch-spatial-exact.tsv	1	touch_exact	0	1	0	0	1.0	phoneTouch=1
+compounds-in-phrase	compounds-in-phrase.tsv	2	compounds	0	1	0	0	2.0	
+compounds-in-phrase-fz	compounds-in-phrase.tsv	2	compounds_fz	4095	1	0	0	2.0	
+exact-protect	exact-protect.tsv	2	exact_protect	0	1	0	0	2.0	
+three-syl	three-syl.tsv	2	three_syl	0	1	0	0	2.0	
+rare-exact-recall	rare-exact-recall.tsv	2	rare_recall	0	1	0	0	2.0	candLimit=128
+fuzzy-on-chat	fuzzy-on-chat.tsv	3	fuzzy_on	903	1	0	0	1.5	
+fuzzy-on-news	fuzzy-on-news.tsv	3	fuzzy_on	903	1	0	0	2.0	
+fuzzy-on-exact	fuzzy-on-exact.tsv	3	fuzzy_on_exact	903	1	0	0	2.0	
+fuzzy-on-exact-all	fuzzy-on-exact.tsv	3	fuzzy_on_exact	4095	1	0	0	2.0	
+fuzzy-exact	fuzzy-exact.tsv	3	fuzzy_exact	4095	1	0	0	2.0	
+typo	typo.tsv	4	typo	0	1	0	0	1.0	
+touch-spatial-slips	touch-spatial-slips.tsv	4	touch_slips	0	1	0	0	2.0	phoneTouch=1
+multi-slip-phrase	multi-slip-phrase.tsv	4	multi_slip	0	1	0	0	2.0	
+slip-archetypes	slip-archetypes.tsv	4	slip_archetypes	0	1	0	0	2.0	
+slips-pc	slips-pc.tsv	4	slips	0	0	0	0	2.0	pcMode=1
+long-typo-chat	long-typo-chat.tsv	4	long_typo	0	1	0	0	2.0	
+long-typo-news	long-typo-news.tsv	4	long_typo	0	1	0	0	2.0	
+abbr-chat	abbr-chat.tsv	4	abbr	0	1	0	0	1.5	
+abbr-news	abbr-news.tsv	4	abbr	0	1	0	0	2.0	
+mixed-abbr-apostrophe	mixed-abbr-apostrophe.tsv	4	mixed_abbr	0	1	0	0	2.0	
+partial-chat	partial-chat.tsv	4	partial	0	1	0	0	1.5	
+partial-news	partial-news.tsv	4	partial	0	1	0	0	2.0	
+next-chat	next-chat.tsv	4	next	0	1	0	0	2.0	
+next-news	next-news.tsv	4	next	0	1	0	0	2.0	
+ninekey-chat	ninekey-chat.tsv	4	ninekey	0	1	1	0	1.5	
+user-learn	user-learn.tsv	4	session	0	1	0	1	2.0	
+progressive-ux	progressive-ux.tsv	4	interactive	0	1	0	1	2.0	interactive=1
+ctx-long	ctx-long.tsv	4	ctx_long	0	1	0	0	2.0	
+ctx-multiturn	ctx-multiturn.tsv	4	multiturn	0	1	0	1	2.0	
+ctx-disambig	ctx-disambig.tsv	4	ctx_disambig	0	1	0	0	2.0	
+ctx-next-multiturn	ctx-next-multiturn.tsv	4	next	0	1	0	0	2.0	

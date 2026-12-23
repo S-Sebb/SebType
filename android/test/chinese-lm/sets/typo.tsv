@@ -1,5 +1,5 @@
 先确定需求分析，然后设计系统架构。	nduizhxeieshuxima	你对这些熟悉吗	swap+omit
-	zhidaoyansezhesougema	知道眼色这首歌吗	omit
+	saunxiang	蒜香	swap
 	duiqishidangranl	对其实当然了	omit
 佛堂前面的一个牌子上写着：“	zhuyijiaoixazhongsheng	注意脚下众生	swap
 对像一些经常不见的人儿，	jiudeirangtamendenhji	就得让他们登记	slip
@@ -27,7 +27,7 @@
 认识啊，	tsshitaiwannangeshou	他是台湾男歌手	slip
 这夸张了，	duibdui	对不对	omit
 	wingzailaiyici	请再来一次	slip
-然后。	jiuaho	就是	slip+slip
+然后。	jiuhsi	就是	swap
 	eicuo	没错	omit
 哦，没过亿啊，真遗憾，这个电影看着很过瘾的，	pianchangshijianyehenxchang	片长时间也很长	double
 	keyibaoxialdeduiba	可以报销的对吧	slip
@@ -38,7 +38,7 @@
 必须是微信，说为什么，那个现金为什么不能收，为什么对孩子一个这个态度，你这样也影响特别恶劣，你知道吗，对于一个小孩儿伤害有多大，	hidaoma	知道吗	omit
 "	nirenweitahulaima	你认为他会来吗	omit
 行，我先说吧。	oshouxiane	哦首先呢	omit
-	quesiih	确实	swap+double
+	queshii	确实	double
 	ahiya	是呀	slip
 反正送不送呢，是我们的事，	jiryshuozanmenbusong	假如说咱们不送	slip+omit
 	bshangnidezui	闭上你的嘴	omit
@@ -131,11 +131,11 @@ Paul	gangcsilaiguodianhua	刚才来过电话	slip
 	duidee	对的	double
 你好，	zhidaokelinyte	知道克林特	double
 	uongdui	用对	slip
-吃大量的维他命C	laibimianganmo	来避免感冒	omit
+吃大量的维他命C	laibimianganmwo	来避免感冒	slip
 	goutinghaizidexuexia	沟通孩子的学习啊	slip
 	geeei	各位	slip
 哈哈，	nikezhennengianxiang	你可真能联想	omit
-对我感觉咱应该。负到这个责任。	zansuojushihua	咱说句实话	omit
+对我感觉咱应该负到这个责任。	zanshuojushihau	咱说句实话	swap
 	shuqoanrensiyujie	数千人死于饥饿	slip
 那不是我们体谅的事啊，关键我们业主跟业主间都吵起来，	douchadianerdawilaile	都差点儿打起来了	slip
 	haizaichuqijeduanne	还在初期阶段呢	omit
@@ -179,7 +179,7 @@ Paul	gangcsilaiguodianhua	刚才来过电话	slip
 	loshikanlaihenshiwang	老师看来很失望	omit
 选择其他的礼物，	bifangshu	比方说	omit
 	zhegezhuyivucuo	这个主意不错	slip
-	wofeichangxihuanchenlong	我非常喜欢成龙	omit
+	wofeichangxihuanchenglnog	我非常喜欢成龙	swap
 	najui	那就	swap
 	xianzairenaodedfang	现在热闹的地方	omit
 找到对的那个人，	xieshouyishengdw	携手一生的	slip
@@ -311,7 +311,7 @@ Paul	gangcsilaiguodianhua	刚才来过电话	slip
 除奥巴马夫妇外，视频还将多名民主党政治人物描绘为动物，包括美国众议员亚历山大·	aoksaxiao	奥卡西奥	double
 频中，刘姓遇难者手里拿着某IP周边，能听到五声“没绑紧”的呼喊。坠落后，被放下至地面，一旁的两名工作人员没有明显表情和肢体反应，	jinyienbeizhesjou	仅一人背着手	omit+slip
 菇类菜品以及米饭。在晚宴进行期间，穿插着表演，表演之间会有间歇。其中一些表演包含滑稽剧元素。节目单上列出的表演者有、、阿洛克、、	aleowa	阿雷瓦	slip
-我的艺术实践和所有作品都源于旅程和旅行纪事，它不固定于某一地域，我无法将其置于一个地理中心。	rarn	然而	omit+swap
+	rnaer	然而	swap
 几内亚总统今宣布迁都至大陆地区的，部分出于“安全防御”的考虑，已签署相关法律和声明。此前赤道几内亚是为数不多定都岛屿的大陆国家。	judangdimeitibaoddao	据当地媒体报道	double
 始多个过程的冲动，它们正在等待，我知道它们在那里，我一点也不着急。我会说，不急不躁地创作是最吸引我的召唤，让意义层次有时间沉淀，	taolikishixing	逃离即时性	slip
 罗马-腓尼基建筑的独特典范”的310幅摄影作品（真把它们都印出来是不现实的）。第二场是规模较小的展览，位于辛菲罗波尔历史博物馆，	zhancjuletiwei	展出了题为	slip
@@ -342,7 +342,7 @@ Paul	gangcsilaiguodianhua	刚才来过电话	slip
 、阅读，我的道路就这样展开了：2012年导演了第一部作品，2013年写了第一本书，并于2017年出版。而且我学习了，我仍在学习，	zaishijianzhihouzuexi	在实践之后学习	slip
 自己勇敢，只记得自己只是一个尽力求生的人。回顾往事，我明白了那不是认命，而是适应。我后来做出的许多决定（从事体育运动、与马为伴、	buxiezhuiqiuzyou	不懈追求自由	omit
 有人认为他的指导帮助很多学生有了更好的前途，也有人认为他让很多人没能选择热爱的领域耕耘，并出现过很多对职业未来（如土木工程专业）	dezhongdaqupan	的重大误判	slip
-维基新闻采访了记者、教师兼作家，来自的卡罗琳娜·德利萨。她是得主，	bingyujizhehezule	并与记者合著了	omit
+维基新闻采访了记者兼作家。	bingyujizhehezuhle	并与记者合著了	double
 1日，哔哩哔哩的推荐页面果然变绿了，也不再总“猜你喜欢”，点击探出头的“站娘”22和33图案就可以体验不同用户群体的首页，例如“	tujinazhengdedaagongren	突击拿证的打工人	double
 讲师维克多认为，	zheyngdeyicihuodong	这样的一次活动	omit
 此前关于维基新闻的公众咨询页面吸引了大量用户参与，截至发稿日期，页面长度已达一百一十万字节。	genjuyemiantoalunjilu	根据页面讨论记录	swap
@@ -380,7 +380,7 @@ Paul	gangcsilaiguodianhua	刚才来过电话	slip
 在流传最广的视频中，刘姓遇难者手里拿着某IP周边，能听到五声“没绑紧”的呼喊。坠落后，	beifangxuazhidimian	被放下至地面	slip
 通过协助导演、阅读，我的道路就这样展开了：2012年导演了第一部作品，2013年写了第一本书，并于2017年出版。而且我学习了，	worengzaixurxi	我仍在学习	slip
 他表示，澳洲并非侵略者，也未进入伊朗，但这并不妨碍其卷入战争。这位记者援引了《	lianehguoxianzhang	联合国宪章	swap
-大多数不丹人（主要是都市人）	douhendongyinyu	都很懂英语	omit
+大多数不丹人	douhendongyignyu	都很懂英语	swap
 德利萨：我越来越热爱我的职业。	tafeixhangjinxin	它非常艰辛	omit+slip
 介绍结束后，演出开始，持续了大约四十分钟，	suihouguanzhongaoyizhangsheng	随后观众报以掌声	omit
 维基新闻采访了乌拉圭知名女骑手和演讲家阿尔丰西娜·马尔多纳多。她于2016年出版了《生活的挑战》	yishi	一书	slip
@@ -391,7 +391,7 @@ UTC	sbijian	时间	slip
 	genjuwgerendeguancha	根据我个人的观察	omit
 乃至人文学院的文学学士学位）的关系一直存在。我相信那种实验室般的、为做而做的初始状态，在一个当我开始时对未来没有任何展望的地方，	shifeichangjiefangd	是非常解放的	omit
 是俄罗斯人。因此，对任何“乌克兰主义”的倾向普遍持负面态度。我不清楚乌东和靠近前线的文化活动情况，不过我们这里没有经历军事行动，	yiqiedouhenpinjjing	一切都很平静	double+omit
-但我们之间有一种“有毒”的联系：我们抱怨，却又无法离开。当你成功揭露那些不为人知、甚至有人企图隐藏的事情时，那种满足感是无价的。	souti	所以	slip+swap
+	suiyoi	所以	slip
 	ciwian	此前	slip
 之间有一种“有毒”的联系：我们抱怨，却又无法离开。当你成功揭露那些不为人知、甚至有人企图隐藏的事情时，那种满足感是无价的。所以，	woduiweilaikenengchxian	我对未来可能出现	omit
 2026年4月20日，在现代语言学院（大学范围内的一座独立建筑，研究英语、汉语、	eyuhwqitayuyan	俄语和其他语言	slip
@@ -402,7 +402,7 @@ UTC	sbijian	时间	slip
 2026年4月20日，在现代语言学院（大学范围内的一座独立建筑，研究英语、	habyu	汉语	slip
 4月1日，哔哩哔哩的推荐页面果然变绿了，	yenuzaizong	也不再总	slip
 爱自己不是否认伤口，而是承认它是自我版图的一部分。因为在这个布满印记的身体里，	yejuzjuzhemeili	也居住着美丽	slip
-2026年4月20日，在现代语言学院（大学范围内的一座独立建筑，	yanjiuyinyu	研究英语	omit
+在现代语言学院	yanjiuyignyu	研究英语	swap
 	paaierbuchongdao	派尔补充道	double
 目前，我非常专注于一个持续多年的过程，它完全占据了我。	bujuqianyourenwenwo	不久前有人问我	omit
 中国大陆教育区网红，常年指导学生“	eushi	务实	slip
@@ -468,7 +468,7 @@ UTC	sbijian	时间	slip
 维基新闻：	zaizhebenshuchubanxhihou	在这本书出版之后	slip
 在流传最广的视频中，刘姓遇难者手里拿着某IP周边，能听到五声“没绑紧”的呼喊。	zhiiluohou	坠落后	slip
 ，戏剧性——无论是作为主题、形式还是实质——就会出现。因此，几年来，当人们问我从事什么工作时，我通常会说：“表演艺术家和作家”，	wobujindaoynguoxiezuo	我不仅导演或写作	omit+slip
-3月30日，有关公众咨询的主导者、	lishihuichenyuan	理事会成员	omit
+有关公众咨询的主导者	lishihuichengyaun	理事会成员	swap
 具体目标是营造一个包容支持的空间，推广相关活动，致力于帮助这些孩子重建自尊和身份认同——我称他们为"	xiaowshi	小武士	omit
 马尔多纳多：我想告诉他们，痛苦会留下印记，但也会带来转变。在这样的境遇中，	naizhizaizhenggeahengmingli	乃至在整个生命里	slip
 	diyichamgyouzhannifu	第一场由詹妮弗	slip
@@ -484,7 +484,7 @@ UTC	sbijian	时间	slip
 落，随后引出了对德拉尼的介绍。德拉尼是第一位被致敬的嘉宾，并发表了简短的演讲。大约15分钟后，麦卡锡接受致敬，也发表了简短演讲。	zuihouxuanglamizhijing	最后向拉米致敬	slip
 在流传最广的视频中，刘姓遇难者手里拿着某IP	zhoubisn	周边	slip
 	feiyimeigupren	非裔美国人	slip
-面对一种令人安心且同质化的趋势，我选择与我不理解或不熟悉的事物对话。了解遥远的文化能学到很多东西，	nengpeiyanchuyizhongshijiao	能培养出一种视角	omit
+了解遥远的文化能学到很多东西，	nengpeiyangchuyizhognshijiao	能培养出一种视角	swap
 互滋养的。当我进行导演工作时，文学世界总是存在；而当我进行叙事写作时，戏剧性——无论是作为主题、形式还是实质——就会出现。因此，	jiniannlai	几年来	double
 2026年3月13日，纽约市的Performance Space举办了年度庆典。活动包括下午6点的开幕鸡尾酒会、晚上8	diandewanya	点的晚宴	omit
 集会在午休结束时通过广播突然宣布，	gongzhhanyongle	共占用了	double
@@ -492,7 +492,7 @@ UTC	sbijian	时间	slip
 2026年3月13日，纽约市的Performance Space	jubanlenianduqingdisn	举办了年度庆典	slip
 完全占据了我。不久前有人问我，是否将这段持续时间视为一种痛苦还是一种陪伴，这让我豁然开朗。我决定将其视为一种陪伴，我陪伴着事物，	shiwiyepeibanzhewo	事物也陪伴着我	slip
 待，我知道它们在那里，我一点也不着急。我会说，不急不躁地创作是最吸引我的召唤，让意义层次有时间沉淀，逃离即时性，休息并感到无聊，	yibianbnenggouxiangshoulequ	以便能够享受乐趣	double
-据一线编者和记者持续记录，中文维基新闻现用网站的关闭流程已于昨日逐步展开，并在当天经历密集的技术操作与权限收紧，	dangwanjinrutingengzhuangtai	当晚进入停更状态	omit
+中文维基新闻现用网站的关闭流程已展开，	dangwanjinrutinggengzhuagntai	当晚进入停更状态	swap
 张雪峰切实影响了中国大陆很多人的高等教育选择，	tayechuangbnjiaoyuqiye	他也创办教育企业	omit
 演，表演之间会有间歇。其中一些表演包含滑稽剧元素。节目单上列出的表演者有、、阿洛克、、阿雷瓦·巴西特、亚历克斯·塔卡斯基、乔纳·	aomosotehelubi	奥莫斯特和鲁比	slip
 formance Space举办了年度庆典。活动包括下午6点的开幕鸡尾酒会、晚上8点的晚宴（其间有表演和致敬环节），以及晚上10	duandeqinggongpaidui	点的庆功派对	slip

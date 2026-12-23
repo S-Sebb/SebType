@@ -13,16 +13,166 @@ use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::process;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering as AtomicOrd};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use sebtype_bench::{
     json_escape, json_float, peak_rss_kb, pop_utf8_chars, split_fields, unescape_newlines,
 };
-use sebtype_core::{keysym, Candidate, Core, Engine, Field, Key, Keys, Lang, Settings};
+use sebtype_core::{
+    keysym, Candidate, Core, Engine, Field, Key, KeyRect, Keys, Lang, Layout, Settings,
+};
 use sebtype_lm::zh_lm::{Profile, Text, ZhLm, PROFILE_NAMES};
 use sebtype_pinyin::{
     make_pinyin, with_chinese_model, ChineseModelPaths, ChineseRankDump, PinyinPaths,
 };
+
+/// Standard Android portrait 1080×720 QWERTY layout matching `android/app/src/main/assets/layouts/letters.json`.
+fn standard_portrait_layout() -> Layout {
+    let mut keys = Vec::with_capacity(29);
+    for (i, ch) in "qwertyuiop".bytes().enumerate() {
+        keys.push(KeyRect {
+            code: ch as u32,
+            x: (i as i32) * 108,
+            y: 0,
+            width: 108,
+            height: 180,
+        });
+    }
+    for (i, ch) in "asdfghjkl".bytes().enumerate() {
+        keys.push(KeyRect {
+            code: ch as u32,
+            x: 54 + (i as i32) * 108,
+            y: 180,
+            width: 108,
+            height: 180,
+        });
+    }
+    for (i, ch) in "zxcvbnm".bytes().enumerate() {
+        keys.push(KeyRect {
+            code: ch as u32,
+            x: 162 + (i as i32) * 108,
+            y: 360,
+            width: 108,
+            height: 180,
+        });
+    }
+    keys.push(KeyRect {
+        code: b',' as u32,
+        x: 162,
+        y: 540,
+        width: 108,
+        height: 180,
+    });
+    keys.push(KeyRect {
+        code: b' ' as u32,
+        x: 378,
+        y: 540,
+        width: 432,
+        height: 180,
+    });
+    keys.push(KeyRect {
+        code: b'.' as u32,
+        x: 810,
+        y: 540,
+        width: 108,
+        height: 180,
+    });
+    Layout {
+        width: 1080,
+        height: 720,
+        keys,
+    }
+}
+
+fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+fn uniform_01(state: &mut u64) -> f64 {
+    let bits = splitmix64(state) >> 11;
+    ((bits as f64) + 0.5) / ((1u64 << 53) as f64)
+}
+
+/// Deterministic seeded Gaussian tap `(x, y)` centered on `sym` with `sigma = 0.15` key widths.
+fn synth_gaussian_tap(layout: &Layout, sym: u32, item: i32, key_idx: usize) -> (i32, i32) {
+    let Some(rect) = layout.keys.iter().find(|k| k.code == sym) else {
+        return (-1, -1);
+    };
+    let mut seed = ((item as u64).wrapping_mul(0x517c_c1b7_2722_0a95))
+        ^ ((key_idx as u64).wrapping_mul(0x94d0_49bb_1331_11eb))
+        ^ (sym as u64);
+    let u1 = uniform_01(&mut seed).clamp(1e-12, 1.0 - 1e-12);
+    let u2 = uniform_01(&mut seed);
+    let mag = (-2.0 * u1.ln()).sqrt();
+    let z0 = mag * (std::f64::consts::TAU * u2).cos();
+    let z1 = mag * (std::f64::consts::TAU * u2).sin();
+    let cx = rect.x as f64 + rect.width as f64 * 0.5;
+    let cy = rect.y as f64 + rect.height as f64 * 0.5;
+    let px = (cx + z0 * 0.15 * rect.width as f64)
+        .clamp(rect.x as f64 + 4.0, (rect.x + rect.width) as f64 - 4.0);
+    let py = (cy + z1 * 0.15 * rect.height as f64)
+        .clamp(rect.y as f64 + 4.0, (rect.y + rect.height) as f64 - 4.0);
+    (px.round() as i32, py.round() as i32)
+}
+
+fn parse_explicit_taps(note: &str) -> Option<Vec<(i32, i32)>> {
+    let (_, rest) = note.split_once("taps=")?;
+    let mut out = Vec::new();
+    for tok in rest.split(';') {
+        if tok.is_empty() {
+            continue;
+        }
+        let Some((xs, ys)) = tok.split_once(',') else {
+            break;
+        };
+        let (Ok(x), Ok(y)) = (xs.parse::<i32>(), ys.parse::<i32>()) else {
+            break;
+        };
+        out.push((x, y));
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn preedit_syllables(s: &str) -> Vec<String> {
+    s.split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|tok| !tok.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+/// Teaches `(code, target)` into `Core`'s Chinese engine: calls `Engine::learn` AND performs a
+/// real user commit of `code` -> `target` so UserStore learns the phrase even when the LM wrapper
+/// does not forward `Engine::learn` directly.
+fn teach_phrase_core(cs: &mut Core, code: &str, target: &str) {
+    if cs.engine(Lang::Chinese).is_some_and(|e| e.composing()) {
+        cs.clear();
+    }
+    let _ = cs.take_commit();
+    if let Some(e) = cs.engine(Lang::Chinese) {
+        e.learn(code, target);
+    }
+    if code.is_empty() || target.is_empty() {
+        return;
+    }
+    cs.set_context("", "", false);
+    for &b in code.as_bytes() {
+        cs.key(&Key::press(b as u32, 0));
+    }
+    let _ = commit_target_core(cs, target);
+    let _ = cs.take_commit();
+    if cs.engine(Lang::Chinese).is_some_and(|e| e.composing()) {
+        cs.clear();
+    }
+}
 
 fn to_nine_key_digits(s: &str) -> String {
     const MAP: &[u8; 26] = b"22233344455566677778889999";
@@ -62,9 +212,15 @@ struct Options {
     dict: String,
     touch: i32,
     engine_page_size: i32,
+    cand_limit: i32,
     fuzzy_mask: i32,
     nine_key: i32,
     session: i32,
+    pc_mode: i32,
+    phone_touch: i32,
+    interactive: i32,
+    traditional: i32,
+    async_burst_ms: u64,
     generate_set: bool,
 }
 
@@ -92,10 +248,16 @@ impl Default for Options {
             engine: "pinyin".to_owned(),
             dict: String::new(),
             touch: 1,
-            engine_page_size: 5,
+            engine_page_size: 6,
+            cand_limit: 33,
             fuzzy_mask: 0,
             nine_key: 0,
             session: 0,
+            pc_mode: 0,
+            phone_touch: 0,
+            interactive: 0,
+            traditional: 0,
+            async_burst_ms: 0,
             generate_set: false,
         }
     }
@@ -427,16 +589,6 @@ impl Runner {
             }
         }
     }
-    fn learn(&mut self, code: &str, text: &str) {
-        match self {
-            Runner::Direct(e) => e.learn(code, text),
-            Runner::Session(c) => {
-                if let Some(e) = c.engine(Lang::Chinese) {
-                    e.learn(code, text);
-                }
-            }
-        }
-    }
     fn set_context(&mut self, before: &str) {
         match self {
             Runner::Direct(e) => e.set_context(before, "", false),
@@ -465,6 +617,36 @@ impl Runner {
             Runner::Session(c) => c
                 .engine(Lang::Chinese)
                 .map_or_else(Vec::new, |e| e.corrections(letters, max)),
+        }
+    }
+    fn take_commit(&mut self) -> String {
+        match self {
+            Runner::Direct(e) => e.take_commit(),
+            Runner::Session(c) => c.take_commit(),
+        }
+    }
+    fn list_coming(&mut self) -> bool {
+        match self {
+            Runner::Direct(e) => e.list_coming(),
+            Runner::Session(c) => c.engine(Lang::Chinese).is_some_and(|e| e.list_coming()),
+        }
+    }
+    fn list_held(&mut self) -> Duration {
+        match self {
+            Runner::Direct(e) => e.list_held(),
+            Runner::Session(c) => c
+                .engine(Lang::Chinese)
+                .map_or(Duration::ZERO, |e| e.list_held()),
+        }
+    }
+    fn update(&mut self) {
+        match self {
+            Runner::Direct(e) => e.update(),
+            Runner::Session(c) => {
+                if let Some(e) = c.engine(Lang::Chinese) {
+                    e.update();
+                }
+            }
         }
     }
 }
@@ -533,14 +715,25 @@ fn main() {
             "dumpRerank" => opt.dump_rerank = parse_i32(val),
             "touch" => opt.touch = parse_i32(val),
             "enginePageSize" => opt.engine_page_size = parse_i32(val),
+            "candLimit" => opt.cand_limit = parse_i32(val).max(6),
             "fuzzyMask" => opt.fuzzy_mask = parse_i32(val),
             "nineKey" => opt.nine_key = parse_i32(val),
             "session" => opt.session = parse_i32(val),
+            "pcMode" => opt.pc_mode = parse_i32(val),
+            "phoneTouch" => opt.phone_touch = parse_i32(val),
+            "interactive" => opt.interactive = parse_i32(val),
+            "traditional" => opt.traditional = parse_i32(val),
+            "asyncBurstMs" => opt.async_burst_ms = parse_i32(val).max(0) as u64,
             _ => {
                 eprintln!("unknown option {key}");
                 process::exit(2);
             }
         }
+    }
+    if opt.pc_mode != 0 {
+        opt.touch = 0;
+        opt.engine_page_size = 6;
+        opt.page_size = 6;
     }
     if opt.engine != "pinyin" {
         eprintln!("unknown engine {} (only pinyin is supported)", opt.engine);
@@ -619,15 +812,27 @@ fn main() {
     let s = Settings {
         page_size: opt.engine_page_size,
         fuzzy_pinyin: opt.fuzzy_mask as u16,
+        traditional: if opt.traditional != 0 {
+            Some(true)
+        } else {
+            None
+        },
         ..Settings::default()
     };
     engine.apply_settings(&s, true);
+
+    let portrait_layout = standard_portrait_layout();
+    if opt.phone_touch != 0 {
+        engine.set_layout(&portrait_layout);
+    }
 
     if core {
         let mut zh = ChineseModelPaths {
             model: model_path.clone(),
             threads: opt.threads.max(1) as usize,
-            synchronous: true,
+            synchronous: opt.async_burst_ms == 0,
+            next_words: opt.pc_mode == 0,
+            field_text: opt.pc_mode == 0,
             polling: opt.polling != 0,
             ..ChineseModelPaths::default()
         };
@@ -663,10 +868,11 @@ fn main() {
         engine.set_keys(Keys::NineKey, false);
     }
 
-    let mut runner = if opt.session != 0 {
+    let use_core_runner = opt.session != 0 || opt.phone_touch != 0 || opt.interactive != 0;
+    let mut runner = if use_core_runner {
         let mut cs = s.clone();
         cs.languages = vec![Lang::Chinese];
-        cs.learning = true;
+        cs.learning = opt.session != 0 || opt.interactive != 0;
         let mut eng_slot = Some(engine);
         let mut core_session = Core::with_default_clock(
             Box::new(move |lang| {
@@ -678,8 +884,11 @@ fn main() {
             }),
             cs,
         );
-        core_session.set_field(Field::Text, true);
+        core_session.set_field(Field::Text, opt.session != 0 || opt.interactive != 0);
         core_session.set_scope("", false);
+        if opt.phone_touch != 0 || opt.interactive != 0 {
+            core_session.set_layout(portrait_layout.clone());
+        }
         if opt.nine_key != 0 {
             core_session.set_keys(Keys::NineKey, false);
         }
@@ -729,10 +938,20 @@ fn main() {
         None
     };
 
+    let async_sidecar_path = format!("{}.async.json", args[4]);
+    if opt.async_burst_ms == 0 {
+        let _ = std::fs::remove_file(&async_sidecar_path);
+    }
+
     let mut item: i32 = -1;
     let mut prev_session = String::new();
     let mut session_failed = false;
     let mut setup_failures = 0usize;
+    let mut async_keys_total = 0usize;
+    let mut async_keys_held = 0usize;
+    let mut async_catchup_ms: Vec<f64> = Vec::new();
+    let mut async_items_total = 0usize;
+    let mut async_top1_ok = 0usize;
 
     for line_res in BufReader::new(in_file).lines() {
         let line = line_res.unwrap_or_else(|e| {
@@ -749,46 +968,185 @@ fn main() {
         let note = if f.len() > 3 { f[3].as_str() } else { "" };
         item += 1;
 
+        if opt.interactive != 0 {
+            if let Runner::Session(ref mut cs) = runner {
+                let sn = parse_session_note(note);
+                if !sn.session_id.is_empty() && sn.session_id != prev_session {
+                    cs.forget();
+                    cs.set_alternate(false);
+                    prev_session = sn.session_id.clone();
+                }
+                if cs.engine(Lang::Chinese).is_some_and(|e| e.composing()) {
+                    cs.clear();
+                }
+                let _ = cs.take_commit();
+                cs.set_context(&context, "", false);
+                current_item.store(item, AtomicOrd::Relaxed);
+
+                let mut committed = String::new();
+                // Measure real progressive typing instability:
+                // - `top1_churn`: leading top-1 candidate chars `[..k-1]` change as letters are appended
+                // - `seg_churn`: completed preedit pinyin syllables `[..m-1]` re-segment on the next key
+                let mut top1_churn = 0usize;
+                let mut seg_churn = 0usize;
+                let mut prev_top1: Vec<char> = Vec::new();
+                let mut prev_syls: Vec<String> = Vec::new();
+                let mut had_commit_cmd = false;
+                let mut pick_miss: Option<String> = None;
+
+                for cmd in keys.split(';').filter(|s| !s.is_empty()) {
+                    if let Some(word) = cmd.strip_prefix("type:") {
+                        for &b in word.as_bytes() {
+                            let k0 = Instant::now();
+                            let k = Key::press(b as u32, 0);
+                            cs.key(&k);
+                            let cands = cs.candidates(opt.page_size);
+                            let cur_top1: Vec<char> = cands
+                                .first()
+                                .map(|c| c.text.chars().collect())
+                                .unwrap_or_default();
+                            if prev_top1.len() >= 2 {
+                                let stable = prev_top1.len() - 1;
+                                if cur_top1.len() < stable
+                                    || cur_top1[..stable] != prev_top1[..stable]
+                                {
+                                    top1_churn += 1;
+                                }
+                            }
+                            prev_top1 = cur_top1;
+                            let cur_syls = preedit_syllables(&cs.preedit().text());
+                            if prev_syls.len() >= 2 {
+                                let stable = prev_syls.len() - 1;
+                                if cur_syls.len() < stable
+                                    || cur_syls[..stable] != prev_syls[..stable]
+                                {
+                                    seg_churn += 1;
+                                }
+                            }
+                            prev_syls = cur_syls;
+                            let _ = writeln!(keys_out, "{}", k0.elapsed().as_secs_f64() * 1e6);
+                        }
+                    } else if let Some(idx_s) = cmd.strip_prefix("pick:") {
+                        if let Ok(idx) = idx_s.parse::<i32>() {
+                            cs.select_candidate(idx);
+                            committed.push_str(&cs.take_commit());
+                            prev_top1.clear();
+                            prev_syls.clear();
+                            had_commit_cmd = true;
+                        }
+                    } else if let Some(ptxt) = cmd.strip_prefix("pick_text:") {
+                        let cands = cs.candidates(opt.cand_limit);
+                        if let Some(pos) = cands.iter().position(|c| c.text == ptxt) {
+                            cs.select_candidate(pos as i32);
+                            committed.push_str(&cs.take_commit());
+                            prev_top1.clear();
+                            prev_syls.clear();
+                            had_commit_cmd = true;
+                        } else {
+                            pick_miss = Some(ptxt.to_owned());
+                            break;
+                        }
+                    } else if let Some(bs_s) = cmd.strip_prefix("bs:") {
+                        let n_bs = bs_s.parse::<usize>().unwrap_or(1);
+                        for _ in 0..n_bs {
+                            cs.key(&Key::press(keysym::BACK_SPACE, 0));
+                            let _ = cs.candidates(opt.page_size);
+                        }
+                        prev_top1.clear();
+                        prev_syls.clear();
+                    } else if cmd == "space" {
+                        cs.key(&Key::press(keysym::SPACE, 0));
+                        committed.push_str(&cs.take_commit());
+                        prev_top1.clear();
+                        prev_syls.clear();
+                        had_commit_cmd = true;
+                    } else if let Some(pair) = cmd.strip_prefix("learn:") {
+                        if let Some((code, text)) = pair.split_once('=') {
+                            teach_phrase_core(cs, code, text);
+                            cs.set_context(&context, "", false);
+                        }
+                    } else if cmd == "trad:1" {
+                        cs.set_alternate(true);
+                    } else if cmd == "trad:0" {
+                        cs.set_alternate(false);
+                    } else if cmd == "forget" {
+                        cs.forget();
+                    }
+                }
+
+                let churn = top1_churn + seg_churn;
+                let (out_rank, top) = if let Some(missed) = pick_miss {
+                    (-2, format!("PICK_TEXT_MISS:{missed}"))
+                } else if had_commit_cmd {
+                    let r = if committed == *target { 0 } else { -1 };
+                    (r, committed.clone())
+                } else {
+                    let cands = cs.candidates(opt.cand_limit);
+                    let r = cands
+                        .iter()
+                        .position(|c| c.text == *target)
+                        .map(|i| i as i32)
+                        .unwrap_or(-1);
+                    let top_s = cands
+                        .iter()
+                        .take(6)
+                        .map(|c| c.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("|");
+                    (r, top_s)
+                };
+                if cs.engine(Lang::Chinese).is_some_and(|e| e.composing()) {
+                    cs.clear();
+                }
+                let _ = writeln!(
+                    out,
+                    "{out_rank}\t{keys}\t{target}\t{top}\tchurn={churn};top1_churn={top1_churn};seg_churn={seg_churn}"
+                );
+            }
+            continue;
+        }
+
         let mut sn = SessionNote::default();
-        if let Runner::Session(ref mut cs) = runner {
-            sn = parse_session_note(note);
-            let is_multi_turn = matches!(
-                sn.action.as_str(),
-                "turn_commit" | "verify_turn" | "verify_entity"
-            );
-            if is_multi_turn && cs.active_scope().is_empty() {
-                cs.set_scope("test.app", true);
-            }
-            if !sn.session_id.is_empty() && sn.session_id != prev_session {
-                cs.forget();
-                prev_session = sn.session_id.clone();
-                session_failed = false;
-            }
-            if session_failed
-                && matches!(
+        if opt.session != 0 {
+            if let Runner::Session(ref mut cs) = runner {
+                sn = parse_session_note(note);
+                let is_multi_turn = matches!(
                     sn.action.as_str(),
-                    "verify_turn" | "verify_entity" | "forget" | "turn_commit"
-                )
-            {
-                let _ = writeln!(out, "-2\t{keys}\t{target}\t\t");
-                continue;
-            }
-            if sn.action == "forget" {
-                cs.forget();
-                if keys.is_empty() {
-                    let _ = writeln!(out, "-1\t{keys}\t{target}\t\t");
+                    "turn_commit" | "verify_turn" | "verify_entity"
+                );
+                if is_multi_turn && cs.active_scope().is_empty() {
+                    cs.set_scope("test.app", true);
+                }
+                if !sn.session_id.is_empty() && sn.session_id != prev_session {
+                    cs.forget();
+                    prev_session = sn.session_id.clone();
+                    session_failed = false;
+                }
+                if session_failed
+                    && matches!(
+                        sn.action.as_str(),
+                        "verify_turn" | "verify_entity" | "forget" | "turn_commit"
+                    )
+                {
+                    let _ = writeln!(out, "-2\t{keys}\t{target}\t\t");
                     continue;
                 }
-            } else if sn.action == "learn" {
-                if runner.composing() {
-                    runner.clear();
-                }
-                if !sn.learn_code.is_empty() {
-                    runner.learn(&sn.learn_code, target);
-                }
-                if keys.is_empty() {
-                    let _ = writeln!(out, "-1\t{keys}\t{target}\t\t");
-                    continue;
+                if sn.action == "forget" {
+                    cs.forget();
+                    if keys.is_empty() {
+                        let _ = writeln!(out, "-1\t{keys}\t{target}\t\t");
+                        continue;
+                    }
+                } else if sn.action == "learn" {
+                    if !sn.learn_code.is_empty() {
+                        teach_phrase_core(cs, &sn.learn_code, target);
+                    } else if cs.engine(Lang::Chinese).is_some_and(|e| e.composing()) {
+                        cs.clear();
+                    }
+                    if keys.is_empty() {
+                        let _ = writeln!(out, "-1\t{keys}\t{target}\t\t");
+                        continue;
+                    }
                 }
             }
         }
@@ -797,6 +1155,11 @@ fn main() {
             to_nine_key_digits(keys)
         } else {
             keys.clone()
+        };
+        let explicit_taps = if opt.phone_touch != 0 {
+            parse_explicit_taps(note)
+        } else {
+            None
         };
         if opt.session != 0 {
             if runner.composing() {
@@ -808,6 +1171,7 @@ fn main() {
 
         let mut list: Vec<String> = Vec::new();
         let mut tag_list: Vec<String> = Vec::new();
+        let mut async_override_rank: Option<i32> = None;
 
         if core {
             let before = if typed_keys.is_empty() {
@@ -822,9 +1186,27 @@ fn main() {
             }
             current_item.store(item, AtomicOrd::Relaxed);
             let bytes = typed_keys.as_bytes();
+            let burst_start = Instant::now();
             for (i, &b) in bytes.iter().enumerate() {
+                if opt.async_burst_ms > 0 && i > 0 {
+                    let target_at =
+                        burst_start + Duration::from_millis((i as u64) * opt.async_burst_ms);
+                    while Instant::now() < target_at {
+                        runner.update();
+                        let rem = target_at.saturating_duration_since(Instant::now());
+                        thread::sleep(rem.min(Duration::from_millis(2)));
+                    }
+                }
                 let k0 = Instant::now();
-                let k = Key::press(b as u32, 0);
+                let mut k = Key::press(b as u32, 0);
+                if opt.phone_touch != 0 {
+                    let (tx, ty) = explicit_taps
+                        .as_ref()
+                        .and_then(|v| v.get(i).copied())
+                        .unwrap_or_else(|| synth_gaussian_tap(&portrait_layout, b as u32, item, i));
+                    k.x = tx;
+                    k.y = ty;
+                }
                 dump_now.store(
                     opt.core_dump != 0 && i + 1 == bytes.len(),
                     AtomicOrd::Relaxed,
@@ -832,11 +1214,50 @@ fn main() {
                 runner.key(&k);
                 dump_now.store(false, AtomicOrd::Relaxed);
                 let _ = runner.candidates(opt.page_size);
+                // Log pure key-processing latency (separate from artificial async cadence sleep).
                 let _ = writeln!(keys_out, "{}", k0.elapsed().as_secs_f64() * 1e6);
+                if opt.async_burst_ms > 0 {
+                    async_keys_total += 1;
+                    let next_deadline =
+                        burst_start + Duration::from_millis(((i + 1) as u64) * opt.async_burst_ms);
+                    let visible_hold_at = Instant::now() + Duration::from_millis(16);
+                    let mut visibly_held = false;
+                    while Instant::now() < next_deadline {
+                        runner.update();
+                        if Instant::now() >= visible_hold_at
+                            && (runner.list_held() > Duration::ZERO || runner.list_coming())
+                        {
+                            visibly_held = true;
+                        }
+                        let rem = next_deadline.saturating_duration_since(Instant::now());
+                        thread::sleep(rem.min(Duration::from_millis(2)));
+                    }
+                    runner.update();
+                    if visibly_held || runner.list_coming() {
+                        async_keys_held += 1;
+                    }
+                }
             }
-            let cand_objs = runner.candidates(13);
-            list = cand_objs.iter().map(|c| c.text.clone()).collect();
-            tag_list = cand_objs.iter().map(cand_tag).collect();
+            if opt.async_burst_ms > 0 && !typed_keys.is_empty() {
+                let sp0 = Instant::now();
+                runner.key(&Key::press(keysym::SPACE, 0));
+                let cu_ms = sp0.elapsed().as_secs_f64() * 1e3;
+                async_catchup_ms.push(cu_ms);
+                let committed = runner.take_commit();
+                async_items_total += 1;
+                if committed == *target {
+                    async_top1_ok += 1;
+                    async_override_rank = Some(0);
+                } else {
+                    async_override_rank = Some(-1);
+                }
+                list.push(committed);
+                tag_list.push("A".to_owned());
+            } else {
+                let cand_objs = runner.candidates(opt.cand_limit);
+                list = cand_objs.iter().map(|c| c.text.clone()).collect();
+                tag_list = cand_objs.iter().map(cand_tag).collect();
+            }
             if typed_keys.is_empty() {
                 let _ = writeln!(keys_out, "{}", t0.elapsed().as_secs_f64() * 1e6);
             }
@@ -854,7 +1275,7 @@ fn main() {
             }
             if typed_keys.is_empty() {
                 let t0 = Instant::now();
-                let cand_objs = runner.candidates(10);
+                let cand_objs = runner.candidates(opt.cand_limit.min(10));
                 list = cand_objs.iter().map(|c| c.text.clone()).collect();
                 tag_list = cand_objs.iter().map(cand_tag).collect();
                 if let Some(ref mut m) = model {
@@ -879,11 +1300,21 @@ fn main() {
                 let bytes = typed_keys.as_bytes();
                 for (i, &b) in bytes.iter().enumerate() {
                     let t0 = Instant::now();
-                    let k = Key::press(b as u32, 0);
+                    let mut k = Key::press(b as u32, 0);
+                    if opt.phone_touch != 0 {
+                        let (tx, ty) = explicit_taps
+                            .as_ref()
+                            .and_then(|v| v.get(i).copied())
+                            .unwrap_or_else(|| {
+                                synth_gaussian_tap(&portrait_layout, b as u32, item, i)
+                            });
+                        k.x = tx;
+                        k.y = ty;
+                    }
                     runner.key(&k);
                     let last = i + 1 == bytes.len();
                     let want = if last {
-                        10
+                        opt.cand_limit
                     } else {
                         opt.page_size.max(if model.is_some() {
                             opt.rerank as i32
@@ -989,16 +1420,22 @@ fn main() {
             }
         }
 
-        let mut rank: i32 = -1;
-        for (i, cand) in list.iter().take(10).enumerate() {
-            if cand == target {
-                rank = i as i32;
-                break;
+        let rank: i32 = if let Some(ar) = async_override_rank {
+            ar
+        } else {
+            let mut found = -1;
+            for (i, cand) in list.iter().take(opt.cand_limit as usize).enumerate() {
+                if cand == target {
+                    found = i as i32;
+                    break;
+                }
             }
-        }
+            found
+        };
+        let emit_top = opt.engine_page_size.max(6) as usize;
         let mut top = String::new();
         let mut top_tags = String::new();
-        for (i, cand) in list.iter().take(5).enumerate() {
+        for (i, cand) in list.iter().take(emit_top).enumerate() {
             if i > 0 {
                 top.push('|');
                 top_tags.push('|');
@@ -1008,42 +1445,87 @@ fn main() {
         }
 
         let mut out_rank = rank;
-        if let Runner::Session(ref mut cs) = runner {
-            if sn.action == "turn_commit" {
-                let committed = commit_target_core(cs, target);
-                if committed != *target {
-                    eprintln!(
-                        "zhbench: turn_commit mismatch in s={} wanted=\"{}\" got=\"{}\"",
-                        sn.session_id, target, committed
-                    );
-                    session_failed = true;
-                    setup_failures += 1;
-                    cs.forget();
-                    out_rank = -2;
-                } else if sn.send {
-                    cs.key(&Key::press(keysym::RETURN, 0));
-                    let _ = cs.take_commit();
-                    cs.set_context("", "", false);
-                }
-            } else if sn.action == "commit" {
-                let _ = commit_target_core(cs, target);
-            } else if sn.action == "commit_top1" {
-                if !list.is_empty() {
-                    cs.select_candidate(0);
-                    let _ = cs.take_commit();
-                }
-                if let Some(e) = cs.engine(Lang::Chinese) {
+        if opt.session != 0 {
+            if let Runner::Session(ref mut cs) = runner {
+                if sn.action == "turn_commit" {
+                    let committed = commit_target_core(cs, target);
+                    if committed != *target {
+                        eprintln!(
+                            "zhbench: turn_commit mismatch in s={} wanted=\"{}\" got=\"{}\"",
+                            sn.session_id, target, committed
+                        );
+                        session_failed = true;
+                        setup_failures += 1;
+                        cs.forget();
+                        out_rank = -2;
+                    } else if sn.send {
+                        cs.key(&Key::press(keysym::RETURN, 0));
+                        let _ = cs.take_commit();
+                        cs.set_context("", "", false);
+                    }
+                } else if sn.action == "commit" {
+                    let _ = commit_target_core(cs, target);
+                } else if sn.action == "commit_top1" {
+                    if !list.is_empty() {
+                        cs.select_candidate(0);
+                        let _ = cs.take_commit();
+                    }
+                    if let Some(e) = cs.engine(Lang::Chinese) {
+                        if e.composing() {
+                            e.clear();
+                        }
+                    }
+                } else if let Some(e) = cs.engine(Lang::Chinese) {
                     if e.composing() {
                         e.clear();
                     }
                 }
-            } else if let Some(e) = cs.engine(Lang::Chinese) {
-                if e.composing() {
-                    e.clear();
-                }
             }
         }
         let _ = writeln!(out, "{out_rank}\t{keys}\t{target}\t{top}\t{top_tags}");
+    }
+
+    if opt.async_burst_ms > 0 && core {
+        let mut cu = async_catchup_ms;
+        cu.sort_by(|a, b| a.total_cmp(b));
+        let p50 = if cu.is_empty() {
+            0.0
+        } else {
+            cu[(cu.len() - 1).min((cu.len() as f64 * 0.5) as usize)]
+        };
+        let p95 = if cu.is_empty() {
+            0.0
+        } else {
+            cu[(cu.len() - 1).min((cu.len() as f64 * 0.95) as usize)]
+        };
+        let hold_rate = if async_keys_total == 0 {
+            0.0
+        } else {
+            100.0 * async_keys_held as f64 / async_keys_total as f64
+        };
+        let async_top1 = if async_items_total == 0 {
+            0.0
+        } else {
+            100.0 * async_top1_ok as f64 / async_items_total as f64
+        };
+        let mut af = File::create(&async_sidecar_path).unwrap_or_else(|e| {
+            eprintln!("failed to create async sidecar {async_sidecar_path}: {e}");
+            process::exit(1);
+        });
+        if let Err(e) = writeln!(
+            af,
+            "{{\"burst_ms\":{},\"keys_total\":{},\"keys_held\":{},\"hold_rate\":{:.2},\"catch_up_p50_ms\":{:.2},\"catch_up_p95_ms\":{:.2},\"async_top1\":{:.2}}}",
+            opt.async_burst_ms,
+            async_keys_total,
+            async_keys_held,
+            hold_rate,
+            p50,
+            p95,
+            async_top1
+        ) {
+            eprintln!("failed to write async sidecar {async_sidecar_path}: {e}");
+            process::exit(1);
+        }
     }
 
     if setup_failures > 0 {
