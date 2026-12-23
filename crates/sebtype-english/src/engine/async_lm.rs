@@ -182,8 +182,10 @@ pub(super) fn worker_loop(
             ) -> std::ffi::c_int;
         }
         const PRIO_PROCESS: std::ffi::c_int = 0;
-        // SAFETY: `setpriority(PRIO_PROCESS, 0, 0)` pins the calling worker thread to normal
-        // niceness on Android without accessing memory (below UI -10 / engine -4, above nice > 0).
+        // SAFETY: `setpriority(PRIO_PROCESS, 0, 0)` requests normal `nice = 0` scheduling
+        // priority for the calling worker thread on Android without accessing memory, so LM
+        // threads share CPU fairly rather than yielding behind background apps while remaining
+        // below UI (-10) and SebTypeEngine (-4).
         unsafe {
             let _ = setpriority(PRIO_PROCESS, 0, 0);
         }

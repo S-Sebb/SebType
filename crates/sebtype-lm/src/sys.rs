@@ -1,8 +1,9 @@
 //! Thin OS abstractions for `sebtype-lm` (zero third-party crates):
 //! - Demand-paged anonymous `mmap` + `madvise(MADV_DONTNEED)` for `LazyArena<T>` on Unix (with
 //!   `Vec` fallback on Windows / non-Unix).
-//! - Android `setpriority(PRIO_PROCESS, 0, 0)` for LM worker threads (normal priority: below UI
-//!   `-10` and `SebTypeEngine` `-4`, never preempted by `nice = 0..+10` background apps).
+//! - Android `setpriority(PRIO_PROCESS, 0, 0)` for LM worker threads (normal `nice = 0`
+//!   priority so LM threads share CPU fairly rather than yielding behind background apps, while
+//!   remaining below UI `-10` and `SebTypeEngine` `-4`).
 //!
 //! Read-only file mapping lives in `sebtype_core::mmap::MappedFile`.
 //!
@@ -76,9 +77,10 @@ mod unix {
     #[cfg(target_os = "android")]
     pub(super) fn set_worker_nice() {
         const PRIO_PROCESS: c_int = 0;
-        // SAFETY: `setpriority(PRIO_PROCESS, 0, 0)` pins the calling worker thread to normal
-        // niceness (0) on Android without touching memory, keeping it below UI (-10) and
-        // SebTypeEngine (-4) while preventing preemption by background apps on little cores.
+        // SAFETY: `setpriority(PRIO_PROCESS, 0, 0)` requests normal `nice = 0` scheduling
+        // priority for the calling worker thread on Android without touching memory, so LM
+        // threads share CPU fairly rather than yielding behind background apps while remaining
+        // below UI (-10) and SebTypeEngine (-4).
         unsafe {
             setpriority(PRIO_PROCESS, 0, 0);
         }

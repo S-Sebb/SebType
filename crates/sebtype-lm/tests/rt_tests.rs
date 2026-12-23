@@ -2450,16 +2450,71 @@ fn test_mid_batch_cancellation_preserves_kv_cache_bit_exact() {
         let ref_nwf = fresh.next_words_fast("東京", &cands, 3).unwrap();
 
         for trigger in 1usize..=5 {
-            let count = Arc::new(AtomicUsize::new(0));
-            let c = Arc::clone(&count);
-            ja.set_stale_check(move || c.fetch_add(1, Ordering::Relaxed) + 1 >= trigger);
-            let _ = ja.score("東京あい", "あい", &cands).unwrap();
-            let _ = ja.score_fast("東京", "あい", &cands).unwrap();
-            let _ = ja.plain("東京", &cands).unwrap();
-            let _ = ja.generate("東京", "あい", 2, 3).unwrap();
-            let _ = ja.next_words("東京", 3).unwrap();
-            let _ = ja.next_words_fast("東京", &cands, 3).unwrap();
-            ja.clear_stale_check();
+            // Reset the stale counter independently before each operation so every method
+            // exercises mid-batch cancellation rather than exiting at entry after an earlier cancel.
+            {
+                let count = Arc::new(AtomicUsize::new(0));
+                let c = Arc::clone(&count);
+                ja.set_stale_check(move || c.fetch_add(1, Ordering::Relaxed) + 1 >= trigger);
+                let sc = ja.score("東京あい", "あい", &cands).unwrap();
+                assert_eq!(sc.len(), cands.len());
+                if count.load(Ordering::Relaxed) >= trigger {
+                    assert!(sc.iter().all(|v| *v == f32::NEG_INFINITY));
+                }
+                ja.clear_stale_check();
+            }
+            {
+                let count = Arc::new(AtomicUsize::new(0));
+                let c = Arc::clone(&count);
+                ja.set_stale_check(move || c.fetch_add(1, Ordering::Relaxed) + 1 >= trigger);
+                let sf = ja.score_fast("東京", "あい", &cands).unwrap();
+                assert_eq!(sf.len(), cands.len());
+                if count.load(Ordering::Relaxed) >= trigger {
+                    assert!(sf.iter().all(|v| *v == f32::NEG_INFINITY));
+                }
+                ja.clear_stale_check();
+            }
+            {
+                let count = Arc::new(AtomicUsize::new(0));
+                let c = Arc::clone(&count);
+                ja.set_stale_check(move || c.fetch_add(1, Ordering::Relaxed) + 1 >= trigger);
+                let pl = ja.plain("東京", &cands).unwrap();
+                assert_eq!(pl.len(), cands.len());
+                if count.load(Ordering::Relaxed) >= trigger {
+                    assert!(pl.iter().all(|v| *v == f32::NEG_INFINITY));
+                }
+                ja.clear_stale_check();
+            }
+            {
+                let count = Arc::new(AtomicUsize::new(0));
+                let c = Arc::clone(&count);
+                ja.set_stale_check(move || c.fetch_add(1, Ordering::Relaxed) + 1 >= trigger);
+                let gen = ja.generate("東京", "あい", 2, 3).unwrap();
+                if count.load(Ordering::Relaxed) >= trigger {
+                    assert!(gen.is_empty());
+                }
+                ja.clear_stale_check();
+            }
+            {
+                let count = Arc::new(AtomicUsize::new(0));
+                let c = Arc::clone(&count);
+                ja.set_stale_check(move || c.fetch_add(1, Ordering::Relaxed) + 1 >= trigger);
+                let nw = ja.next_words("東京", 3).unwrap();
+                if count.load(Ordering::Relaxed) >= trigger {
+                    assert!(nw.is_empty());
+                }
+                ja.clear_stale_check();
+            }
+            {
+                let count = Arc::new(AtomicUsize::new(0));
+                let c = Arc::clone(&count);
+                ja.set_stale_check(move || c.fetch_add(1, Ordering::Relaxed) + 1 >= trigger);
+                let nwf = ja.next_words_fast("東京", &cands, 3).unwrap();
+                if count.load(Ordering::Relaxed) >= trigger {
+                    assert!(nwf.is_empty());
+                }
+                ja.clear_stale_check();
+            }
         }
 
         let got_sc = ja.score("東京", "あい", &cands).unwrap();

@@ -549,6 +549,10 @@ unsafe fn matvec_f32_neon(w: *const f32, x: *const f32, y: *mut f32, rows: usize
 // Fast accurate NEON transcendental kernels (`swiglu`, `softmax`, `log_norm`)
 // ============================================================================
 
+/// Fast 4-wide NEON `expf` approximation (`<= 1 ULP` max error on `[-87, 88]`).
+///
+/// Assumes finite inputs (clamped to `[-87, 88]` via `vminq_f32`/`vmaxq_f32`; `NaN` inputs are
+/// not preserved as `NaN` and are outside the valid domain of normalized LM activations/logits).
 #[inline(always)]
 unsafe fn fast_exp_neon(x: float32x4_t) -> float32x4_t {
     let x = vmaxq_f32(vminq_f32(x, vdupq_n_f32(88.0)), vdupq_n_f32(-87.0));
@@ -607,6 +611,7 @@ unsafe fn swiglu_f32_neon(gate: *const f32, up: *const f32, out: *mut f32, n: us
     }
 }
 
+/// In-place attention softmax assuming finite `scores` and `max_score`.
 unsafe fn softmax_inplace_neon(scores: *mut f32, n: usize, max_score: f32) {
     let vmax = vdupq_n_f32(max_score);
     let mut vsum = vdupq_n_f32(0.0);
@@ -639,20 +644,22 @@ unsafe fn softmax_inplace_neon(scores: *mut f32, n: usize, max_score: f32) {
 
 #[inline(always)]
 unsafe fn max_slice_neon(ptr: *const f32, len: usize, init: f32) -> f32 {
+    // Use IEEE-754 `vmaxnm*` so any unexpected `NaN` lane does not poison the max reduction
+    // (matching the scalar `if v > top` comparison semantics at zero extra cost on ARMv8.0-A).
     let mut m0 = vdupq_n_f32(init);
     let mut m1 = vdupq_n_f32(init);
     let mut i = 0usize;
     while i + 7 < len {
-        m0 = vmaxq_f32(m0, vld1q_f32(ptr.add(i)));
-        m1 = vmaxq_f32(m1, vld1q_f32(ptr.add(i + 4)));
+        m0 = vmaxnmq_f32(m0, vld1q_f32(ptr.add(i)));
+        m1 = vmaxnmq_f32(m1, vld1q_f32(ptr.add(i + 4)));
         i += 8;
     }
-    m0 = vmaxq_f32(m0, m1);
+    m0 = vmaxnmq_f32(m0, m1);
     while i + 3 < len {
-        m0 = vmaxq_f32(m0, vld1q_f32(ptr.add(i)));
+        m0 = vmaxnmq_f32(m0, vld1q_f32(ptr.add(i)));
         i += 4;
     }
-    let mut top = vmaxvq_f32(m0);
+    let mut top = vmaxnmvq_f32(m0);
     while i < len {
         let v = *ptr.add(i);
         if v > top {
@@ -673,7 +680,7 @@ unsafe fn sum_exp_cutoff_neon(ptr: *const f32, len: usize, top: f32, cutoff: f32
         let v = vld1q_f32(ptr.add(i));
         let mask = vcgtq_f32(v, vcut);
         if vmaxvq_u32(mask) != 0 {
-            let e = fast_exp_neon(vsubq_f32(vmaxq_f32(v, vcut), vtop));
+            let e = fast_exp_neon(vsubq_f32(vmaxnmq_f32(v, vcut), vtop));
             let masked = vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(e), mask));
             vsum = vaddq_f32(vsum, masked);
         }
@@ -690,6 +697,8 @@ unsafe fn sum_exp_cutoff_neon(ptr: *const f32, len: usize, top: f32, cutoff: f32
     sum
 }
 
+/// Computes `log(sum_{i != skip_idx, logits[i] > top - cutoff_delta} exp(logits[i]))` assuming
+/// finite LM logits (any `NaN` lane is ignored by `vmaxnm*` and `vcgtq_f32`).
 unsafe fn log_norm_f32_neon(
     logits: *const f32,
     n: usize,
