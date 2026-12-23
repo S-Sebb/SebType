@@ -13,6 +13,51 @@ use crate::lattice::types::{
 use crate::lattice::PinyinLattice;
 
 impl PinyinLattice {
+    /// Returns `true` when `out[0]` covers the full active span with 2+ syllables and every
+    /// non-final preedit token matches a valid exact or enabled-fuzzy full syllable in `dag1`.
+    pub(super) fn has_full_leading_syllables(
+        active_input: &str,
+        dag1: &[Vec<SylArc>],
+        out: &[DecodedCandidate],
+        start0: usize,
+        n: usize,
+    ) -> bool {
+        let Some(top) = out.first() else {
+            return false;
+        };
+        if top.raw_end != n || top.has_passthrough {
+            return false;
+        }
+        let toks: Vec<&str> = top
+            .preedit
+            .split([' ', '\''])
+            .filter(|t| !t.is_empty())
+            .collect();
+        if toks.len() < 2 {
+            return false;
+        }
+        let bytes = active_input.as_bytes();
+        let mut pos = start0;
+        for &tok in &toks[..toks.len() - 1] {
+            let end = pos + tok.len();
+            if end > n {
+                return false;
+            }
+            let valid_full = dag1.get(pos).is_some_and(|arcs| {
+                arcs.iter().any(|sa| {
+                    (sa.kind == ArcKind::Exact || sa.kind == ArcKind::Fuzzy)
+                        && sa.end as usize == end
+                })
+            });
+            if !valid_full {
+                return false;
+            }
+            pos = skip_quotes(bytes, end);
+        }
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn partition_prefix_arcs<'a>(
         active_input: &str,
         lattice1: &'a [Vec<WordArc>],
@@ -21,6 +66,8 @@ impl PinyinLattice {
         start0: usize,
         n: usize,
         pass2_won: bool,
+        has_full_leading_syls: bool,
+        is_common_single_syl: bool,
     ) -> PrefixPartition<'a> {
         let bytes = active_input.as_bytes();
         let mut aligned: Vec<&'a WordArc> = Vec::new();
@@ -99,12 +146,32 @@ impl PinyinLattice {
         let has_exact_multi_syl_parse = out
             .first()
             .is_some_and(|c| c.exact_full && c.raw_end == n && c.preedit.contains(' '));
+        let suppress_abbr_prefixes = has_exact_multi_syl_parse
+            || has_full_leading_syls
+            || is_common_single_syl
+            || (pass2_won && has_canon_slip_prefix);
+        let top_fluent_cut_2 = out.first().and_then(|top| {
+            let top_syls = pre_end_pairs.len();
+            if top.exact_full
+                && top.sentence
+                && top.raw_end == n
+                && top_syls >= 4
+                && top.first_word_syls == 1
+                && top.second_word_syls >= 2
+            {
+                top.text.chars().next()
+            } else {
+                None
+            }
+        });
 
         for a in &lattice1[start0] {
             if a.next_pos as usize >= n || a.has_passthrough {
                 continue;
             }
-            if has_exact_multi_syl_parse && !a.exact_full && has_abbrev_token(&a.canonical_code) {
+            if suppress_abbr_prefixes
+                && (a.is_abbr || (!a.exact_full && has_abbrev_token(&a.canonical_code)))
+            {
                 continue;
             }
             if has_exact_multi_syl_parse
@@ -114,6 +181,14 @@ impl PinyinLattice {
             {
                 continue;
             }
+            if let Some(top_first_ch) = top_fluent_cut_2 {
+                if a.syl_count == 2
+                    && !a.learned
+                    && (!a.text.starts_with(top_first_ch) || a.effective_score() <= -8.5)
+                {
+                    continue;
+                }
+            }
             if align_all_prefixes
                 || top_ends.contains(&(a.end as usize))
                 || top_ends.contains(&(a.next_pos as usize))
@@ -122,7 +197,10 @@ impl PinyinLattice {
                     unaligned.push(a);
                     continue;
                 }
-                if !align_all_prefixes && has_exact_multi_syl_parse && a.syl_count > 1 {
+                if !align_all_prefixes
+                    && (has_exact_multi_syl_parse || has_full_leading_syls)
+                    && a.syl_count > 1
+                {
                     let exp_syls = expected_syl_count_for(a);
                     if exp_syls > 0 && a.syl_count != exp_syls {
                         unaligned.push(a);
@@ -306,6 +384,7 @@ impl PinyinLattice {
         top_syls: usize,
         pass2_won: bool,
         has_exact_multi_syl_parse_t3: bool,
+        is_common_single_syl: bool,
         pure_sentence_t3: bool,
         prev_wid: Option<u32>,
         max_cands: usize,
@@ -358,11 +437,56 @@ impl PinyinLattice {
                 }
             }
         }
+        if is_common_single_syl {
+            // Keep all common exact/fuzzy 1-char homophones and exact 2-syllable splits grouped
+            // ahead of non-exact 2-char `Abbr`/`PartialLast` parses (`监管`, `建国`, `侠女`,
+            // `夏娜`, `第二`, `点儿`), while preserving `ne`->`那儿` / `ye`->`一二` right after
+            // common 1-char homophones.
+            let deep_full = self.collect_deep_full(
+                dict,
+                active_input,
+                dag1,
+                dag2,
+                start0,
+                n,
+                pass2_won,
+                prev_wid,
+            );
+            let mut rare_deep: Vec<DecodedCandidate> = Vec::new();
+            for c in deep_full {
+                if out.len() >= max_cands {
+                    break;
+                }
+                if c.score >= COMMON_SINGLE_CHAR_FLOOR {
+                    push_unique(out, seen, max_cands, c);
+                } else {
+                    rare_deep.push(c);
+                }
+            }
+            for a in full_arcs {
+                if out.len() >= max_cands {
+                    break;
+                }
+                if !a.exact_full && a.syl_count >= 2 && a.is_abbr && n > 2 {
+                    continue;
+                }
+                push_unique(out, seen, max_cands, a.to_candidate(n, a.effective_score()));
+            }
+            for c in rare_deep {
+                if out.len() >= max_cands {
+                    break;
+                }
+                push_unique(out, seen, max_cands, c);
+            }
+            return;
+        }
+
         for a in full_arcs {
             if out.len() >= max_cands {
                 break;
             }
-            if has_exact_multi_syl_parse_t3 && !a.exact_full && has_abbrev_token(&a.canonical_code)
+            if has_exact_multi_syl_parse_t3
+                && (a.is_abbr || (!a.exact_full && has_abbrev_token(&a.canonical_code)))
             {
                 continue;
             }
@@ -402,7 +526,7 @@ impl PinyinLattice {
             push_unique(out, seen, max_cands, c);
         }
 
-        if !has_exact_multi_syl_parse_t3 && out.len() < max_cands {
+        if !has_exact_multi_syl_parse_t3 && !is_common_single_syl && out.len() < max_cands {
             struct AbbrWalk {
                 pos: usize,
                 len: u8,
@@ -497,19 +621,26 @@ impl PinyinLattice {
         n: usize,
         pass2_won: bool,
         has_exact_multi_syl_parse_t3: bool,
+        has_full_leading_syls: bool,
         is_common_single_syl: bool,
         max_cands: usize,
         out: &mut Vec<DecodedCandidate>,
         seen: &mut HashSet<String>,
     ) {
-        let skip_unaligned_multi =
-            has_exact_multi_syl_parse_t3 || (pass2_won && prefixes.has_canon_slip_prefix);
+        let skip_unaligned_multi = has_exact_multi_syl_parse_t3
+            || has_full_leading_syls
+            || is_common_single_syl
+            || (pass2_won && prefixes.has_canon_slip_prefix);
         let max_allowed_prefix_len = if !out.is_empty() && !is_common_single_syl {
             utf8_cp_count(&out[0].text)
         } else {
             usize::MAX
         };
 
+        let top_first_end = out
+            .first()
+            .and_then(|top| top.preedit.split([' ', '\'']).find(|t| !t.is_empty()))
+            .map_or(start0, |tok| (start0 + tok.len()).min(n));
         let mut deep_first_syl: Vec<DecodedCandidate> = Vec::new();
         let mut deep_first_floor = COMMON_SINGLE_CHAR_FLOOR;
         if !out.is_empty() && !is_common_single_syl && out.len() < max_cands {
@@ -713,7 +844,8 @@ impl PinyinLattice {
             }
         }
 
-        // 1-char prefixes: aligned, common first-syllable deep chars, unaligned, then remaining common deep chars.
+        // 1-char prefixes: aligned, ALL aligned first-syllable deep chars (never split behind
+        // unaligned shorter-syllable fallbacks), then valid unaligned 1-char fallbacks.
         for a in prefixes
             .aligned
             .iter()
@@ -729,23 +861,21 @@ impl PinyinLattice {
                 a.to_candidate(a.next_pos as usize, a.effective_score()),
             );
         }
-        let mut deep_first_idx = 0usize;
-        let mut deep_first_added = 0usize;
-        let common_first_cap = if self.touch { 32 } else { 16 };
-        while deep_first_idx < deep_first_syl.len()
-            && deep_first_added < common_first_cap
-            && deep_first_syl[deep_first_idx].score >= deep_first_floor
-        {
+        for c in deep_first_syl {
             if out.len() >= max_cands {
                 break;
             }
-            let before = out.len();
-            push_unique(out, seen, max_cands, deep_first_syl[deep_first_idx].clone());
-            if out.len() > before {
-                deep_first_added += 1;
+            if (has_exact_multi_syl_parse_t3 || has_full_leading_syls)
+                && c.score < deep_first_floor
+            {
+                break;
             }
-            deep_first_idx += 1;
+            push_unique(out, seen, max_cands, c);
         }
+        let has_exact_at_start0 = dag1
+            .get(start0)
+            .is_some_and(|arcs| arcs.iter().any(|sa| sa.kind == ArcKind::Exact));
+        let bytes = active_input.as_bytes();
         for a in prefixes
             .unaligned
             .iter()
@@ -754,21 +884,36 @@ impl PinyinLattice {
             if out.len() >= max_cands {
                 break;
             }
+            if has_exact_at_start0 {
+                let nxt = a.next_pos as usize;
+                let rem_starts_exact = dag1.get(nxt).is_some_and(|arcs| {
+                    arcs.iter().any(|sa| {
+                        (sa.kind == ArcKind::Exact
+                            && !matches!(
+                                dict.syllable_text(sa.syl_id),
+                                "m" | "n" | "ng" | "hm" | "hng"
+                            ))
+                            || (is_common_single_syl && sa.kind == ArcKind::PartialLast)
+                    })
+                });
+                if !rem_starts_exact {
+                    continue;
+                }
+                // Do not split an un-apostrophed leading exact syllable (`jiang`, `jiao`, `qiao`,
+                // `hao`, `ruan`) at an internal vowel (`ang`, `ao`, `o`, `an`).
+                if a.end == a.next_pos
+                    && nxt < top_first_end
+                    && matches!(bytes.get(nxt).copied(), Some(b'a' | b'e' | b'o'))
+                {
+                    continue;
+                }
+            }
             let mut cand = a.to_candidate(a.next_pos as usize, a.effective_score());
             cand.has_slip = false;
             push_unique(out, seen, max_cands, cand);
         }
-        for c in deep_first_syl.into_iter().skip(deep_first_idx) {
-            if out.len() >= max_cands {
-                break;
-            }
-            if has_exact_multi_syl_parse_t3 && c.score < deep_first_floor {
-                break;
-            }
-            push_unique(out, seen, max_cands, c);
-        }
         if is_common_single_syl {
-            for c in full {
+            for c in full.iter().filter(|c| c.exact_full) {
                 if out.len() >= max_cands {
                     break;
                 }

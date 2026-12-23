@@ -408,6 +408,54 @@ impl PinyinDict {
             .collect()
     }
 
+    /// Returns `(syllable, reading_penalty)` for every reading of `cp` in `CHAR`, using the
+    /// 1-char posting penalty stored in `TRIE`/`POST`. Readings pruned from single-char postings
+    /// for being ultra-rare (`ratio < 0.002`) receive a `6.0`-nat penalty when `cp` itself is
+    /// present as a 1-char word in the dictionary.
+    pub fn char_readings_with_penalty(&self, cp: char) -> Vec<(String, f32)> {
+        let Some(char_idx) = self.find_char_index(cp as u32) else {
+            return Vec::new();
+        };
+        let char_id = char_idx as u16;
+        let data = self.data();
+        let mut has_any_single_posting = false;
+        let results: Vec<(String, Option<f32>)> = self
+            .char_reading_ids(cp)
+            .into_iter()
+            .filter(|&sid| sid > 0 && (sid as u32) < self.layout.syl_count)
+            .map(|sid| {
+                let mut found_pen: Option<f32> = None;
+                if let Some(tgt) = self.trie_step(0, sid) {
+                    let (pstart, pcount) = self.postings_range(tgt);
+                    for i in 0..pcount {
+                        let packed = self.posting_at(pstart + i);
+                        let wid = posting_word_id(packed);
+                        if wid < self.layout.word_count {
+                            let (char_off, char_len, _) = self.word_meta(wid);
+                            if char_len == 1
+                                && (char_off as usize) < self.layout.word_total_chars as usize
+                                && read_u16_le(
+                                    data,
+                                    self.layout.word_chars_off + (char_off as usize) * 2,
+                                ) == char_id
+                            {
+                                found_pen = Some(posting_reading_penalty(packed));
+                                has_any_single_posting = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                (self.syllable_text(sid).to_owned(), found_pen)
+            })
+            .collect();
+        let missing_pen = if has_any_single_posting { 6.0 } else { 0.0 };
+        results
+            .into_iter()
+            .map(|(syl, pen)| (syl, pen.unwrap_or(missing_pen)))
+            .collect()
+    }
+
     pub fn char_codepoint(&self, char_id: u16) -> u32 {
         if !self.valid() || (char_id as u32) >= self.layout.char_count {
             return 0;

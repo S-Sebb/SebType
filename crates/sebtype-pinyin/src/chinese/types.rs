@@ -45,7 +45,9 @@ pub(super) const PLAIN_TOP: usize = 5;
 pub(super) const EXTRA_TAIL_MAX_RANK: usize = 3;
 pub(super) const PLAIN_WEIGHT: f32 = 0.78;
 pub(super) const OWN_PLAIN_WEIGHT: f32 = 0.83;
-pub(super) const NEXT_WORDS_COUNT: usize = 5;
+pub(super) const NEXT_WORDS_COUNT: usize = 6;
+pub(super) const RARE_READING_PENALTY_THRESHOLD: f32 = 3.6;
+pub(super) const RARE_READING_PENALTY_WEIGHT: f32 = 0.8;
 pub(super) const TYPOS: i32 = 2;
 pub(super) const MAX_FIXES: usize = 4;
 pub(super) const CONTEXT_BYTES: usize = 1200;
@@ -196,6 +198,7 @@ pub(super) struct MatchResult {
     pub double_fuzzy: i32,
     pub disabled_fuzzy: i32,
     pub disabled_double_fuzzy: i32,
+    pub rare_reading_penalty: f32,
 }
 
 impl MatchResult {
@@ -220,6 +223,7 @@ pub(super) struct Variant {
     pub double_fuzzy: i32,
     pub disabled_fuzzy: i32,
     pub disabled_double_fuzzy: i32,
+    pub rare_reading_q4: u64,
 }
 
 #[derive(Clone)]

@@ -49,10 +49,14 @@ impl PinyinLattice {
         out: &mut Vec<DecodedCandidate>,
         seen: &mut HashSet<String>,
     ) {
+        // Group top common exact 1-char homophones first, then genuine exact multi-syllable
+        // splits (e.g. `xi'an` -> `西安`), then remaining exact/fuzzy 1-char homophones.
+        // Non-exact 2-char `Abbr`/`PartialLast` parses (`监管`, `建国`, `侠女`, `夏娜`, `第二`,
+        // `点儿`) are left for Tier 3 after all common exact 1-char homophones.
         let mut exact_emitted = 0usize;
-        for a in full_arcs.iter().filter(|a| a.exact_full) {
+        for a in full_arcs.iter().filter(|a| a.exact_full && a.syl_count == 1) {
             let eff = self.start_arc_eff(a, prev_wid);
-            if exact_emitted >= 4 || eff < COMMON_SINGLE_CHAR_FLOOR {
+            if exact_emitted >= 6 || eff < COMMON_SINGLE_CHAR_FLOOR {
                 break;
             }
             let before = out.len();
@@ -61,7 +65,7 @@ impl PinyinLattice {
                 exact_emitted += 1;
             }
         }
-        for a in full_arcs {
+        for a in full_arcs.iter().filter(|a| a.exact_full && a.syl_count >= 2) {
             push_unique(
                 out,
                 seen,
@@ -69,7 +73,15 @@ impl PinyinLattice {
                 a.to_candidate(n, self.start_arc_eff(a, prev_wid)),
             );
         }
-        for c in full.iter().filter(|c| !c.sentence) {
+        for a in full_arcs.iter().filter(|a| a.syl_count == 1) {
+            push_unique(
+                out,
+                seen,
+                max_cands,
+                a.to_candidate(n, self.start_arc_eff(a, prev_wid)),
+            );
+        }
+        for c in full.iter().filter(|c| !c.sentence && c.exact_full) {
             push_unique(out, seen, max_cands, c.clone());
         }
     }

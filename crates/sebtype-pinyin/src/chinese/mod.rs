@@ -89,6 +89,8 @@ impl Chinese {
         paths: ChineseModelPaths,
         ready: Option<Box<dyn Fn() + Send>>,
     ) -> Self {
+        let engine_ptr = (&*rime as *const dyn Engine as *const ()) as usize;
+        let dict = crate::engine::lookup_engine_dict(engine_ptr);
         let rime = Arc::new(Mutex::new(rime));
         let shared = Arc::new(Shared {
             mutex: Mutex::new(SharedState {
@@ -128,7 +130,7 @@ impl Chinese {
         let w_shared = Arc::clone(&shared);
         let worker = match thread::Builder::new()
             .name("sebtype-zh-lm".into())
-            .spawn(move || worker_loop(w_rime, w_shared, wcfg, ready))
+            .spawn(move || worker_loop(w_rime, dict, w_shared, wcfg, ready))
         {
             Ok(handle) => Some(handle),
             Err(e) => {
@@ -543,7 +545,11 @@ impl Engine for Chinese {
 
     fn candidates(&mut self, max: i32) -> Vec<Candidate> {
         self.list(max, true);
-        self.shown.iter().map(|it| it.candidate.clone()).collect()
+        self.shown
+            .iter()
+            .take(max.max(0) as usize)
+            .map(|it| it.candidate.clone())
+            .collect()
     }
 
     fn set_field(&mut self, field: Field) {

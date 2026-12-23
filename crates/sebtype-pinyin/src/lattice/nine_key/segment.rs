@@ -22,7 +22,7 @@ use crate::store::UserStore;
 /// naturally accept `个` after their leading verb (`洗个澡`, `睡个觉`, `吃个饭`, `看个电影`, ...).
 /// Kept strictly sorted in UTF-8 lexicographical order for `binary_search`.
 #[rustfmt::skip]
-const SEPARABLE_VO_COMPOUNDS: &[&str] = &[
+pub(crate) const SEPARABLE_VO_COMPOUNDS: &[&str] = &[
     "上课", "下棋", "下课", "举手", "举报", "买东西", "买单", "买房", "买礼物", "买菜",
     "休假", "低头", "住院", "作伴", "值班", "做伴", "做手术", "做梦", "做检查", "做饭",
     "健身", "偷懒", "充电", "关机", "写字", "凑热闹", "出主意", "出差", "出院", "分手",
@@ -60,7 +60,7 @@ const MAX_NINE_KEY_GE_SPLITS: usize = 2;
 const NINE_KEY_GE_SPLIT_EXTRA_COST: f32 = 0.85;
 
 #[inline]
-fn is_separable_vo(base: &str) -> bool {
+pub(crate) fn is_separable_vo(base: &str) -> bool {
     SEPARABLE_VO_COMPOUNDS.binary_search(&base).is_ok()
 }
 
