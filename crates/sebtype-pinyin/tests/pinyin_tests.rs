@@ -3321,7 +3321,15 @@ fn no_multichar_after_single_char_in_expanded_list_touch_and_pc() {
         "luguhu",
     ];
     let jiangdaoli_spam = [
-        "降到里", "降到例", "降到离", "降到力", "降到理", "桨道理", "将倒立", "讲到里", "江道里",
+        "降到里",
+        "降到例",
+        "降到离",
+        "降到力",
+        "降到理",
+        "桨道理",
+        "将倒立",
+        "讲到里",
+        "江道里",
     ];
     let rare_dict_targets = [
         ("jiwuchuzu", "吉屋出租"),

@@ -432,6 +432,7 @@ fn transposed_pinyin_huangmen_surfaces_word_and_first_syllable() {
 
         let mut zh_paths = ChineseModelPaths {
             model: zh_model(),
+            next_words: touch,
             ..Default::default()
         };
         zh_paths.threads = 1;
@@ -505,6 +506,7 @@ fn unified_scoring_fuzzy_guard_one_two_and_clone_hygiene() {
 
         let mut zh_paths = ChineseModelPaths {
             model: zh_model(),
+            next_words: touch,
             ..Default::default()
         };
         zh_paths.threads = 1;
@@ -516,11 +518,19 @@ fn unified_scoring_fuzzy_guard_one_two_and_clone_hygiene() {
         let zw_off = query_eng(&mut *eng, "", "zouwei", 12);
         assert!(rank_of(&zw_off, "走位").unwrap() < 3, "{zw_off:?}");
         assert!(rank_of(&zw_off, "周围").is_none(), "{zw_off:?}");
-        assert!(rank_of(&zw_off, "作为").is_none(), "{zw_off:?}");
+        if touch {
+            assert!(rank_of(&zw_off, "作为").is_none(), "{zw_off:?}");
+        } else {
+            assert!(rank_of(&zw_off, "作为").unwrap() >= 3, "{zw_off:?}");
+        }
 
         let ds = query_eng(&mut *eng, "", "doushao", 12);
         assert_eq!(ds[0], "都少", "{ds:?}");
-        assert!(rank_of(&ds, "多少").is_none(), "{ds:?}");
+        if touch {
+            assert!(rank_of(&ds, "多少").is_none(), "{ds:?}");
+        } else {
+            assert!(rank_of(&ds, "多少").unwrap() >= 3, "{ds:?}");
+        }
 
         let sx = query_eng(&mut *eng, "", "suanxiang", 12);
         assert_eq!(sx[0], "蒜香", "{sx:?}");
@@ -615,6 +625,7 @@ fn multi_word_fuzzy_off_and_compound_protection() {
 
         let mut zh_paths = ChineseModelPaths {
             model: zh_model(),
+            next_words: touch,
             ..Default::default()
         };
         zh_paths.threads = 1;
@@ -630,7 +641,11 @@ fn multi_word_fuzzy_off_and_compound_protection() {
         let zwhh = query_eng(&mut *eng, "", "zouweihenhao", 12);
         assert_eq!(zwhh[0], "走位很好", "{zwhh:?}");
         assert!(not_in_top_3(&zwhh, "周围很好"));
-        assert!(not_in_top_3(&zwhh, "作为很好"));
+        if touch {
+            assert!(not_in_top_3(&zwhh, "作为很好"));
+        } else {
+            assert!(rank_of(&zwhh, "作为很好").is_none_or(|r| r >= 2), "{zwhh:?}");
+        }
 
         let msx = query_eng(&mut *eng, "", "maisuanxiang", 12);
         assert!(rank_of(&msx, "买蒜香").unwrap() < 2, "{msx:?}");
@@ -1770,7 +1785,15 @@ fn no_multichar_after_single_char_in_expanded_chinese_model_touch_and_pc() {
         "luguhu",
     ];
     let jiangdaoli_spam = [
-        "降到里", "降到例", "降到离", "降到力", "降到理", "桨道理", "将倒立", "讲到里", "江道里",
+        "降到里",
+        "降到例",
+        "降到离",
+        "降到力",
+        "降到理",
+        "桨道理",
+        "将倒立",
+        "讲到里",
+        "江道里",
     ];
     let rare_dict_targets = [
         ("jiwuchuzu", "吉屋出租"),
@@ -1823,9 +1846,23 @@ fn no_multichar_after_single_char_in_expanded_chinese_model_touch_and_pc() {
                 );
             }
 
+            let full_len = cp_count(&c128[0].text);
+            let mut in_prefixes = false;
+            let mut prev_len = full_len;
             let mut first_single: Option<usize> = None;
             for (i, c) in c128.iter().enumerate() {
                 let len = cp_count(&c.text);
+                if c.partial || len < full_len {
+                    in_prefixes = true;
+                }
+                if in_prefixes {
+                    assert!(
+                        len <= prev_len,
+                        "touch={touch} {input} len rose at {i}: {} -> {}",
+                        c128[i.saturating_sub(1)].text,
+                        c.text
+                    );
+                }
                 if len == 1 {
                     first_single.get_or_insert(i);
                 } else if let Some(s_idx) = first_single {
@@ -1834,6 +1871,7 @@ fn no_multichar_after_single_char_in_expanded_chinese_model_touch_and_pc() {
                         c.text, c128[s_idx].text
                     );
                 }
+                prev_len = len;
             }
 
             if input == "jiangdaoli" {

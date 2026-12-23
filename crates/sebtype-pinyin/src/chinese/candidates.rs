@@ -413,11 +413,19 @@ impl Chinese {
                 items.append(deferred);
             } else {
                 // Touch mode enforces the same monotonic length ordering once prefixes begin:
-                // keep Page 1 clean by dropping queued full-span `misread` / `after_page` /
-                // `deferred` items instead of leaving them to flush after shorter/1-char prefixes.
-                misread.clear();
+                // drop queued synthetic `deferred` clones and `after_page` items rather than
+                // flushing them after shorter/1-char prefixes. Only keep at most 1 top `misread`
+                // before prefixes when `rime` has no full-span exact match (`after.is_none()`),
+                // keeping clean exact words/sentences free of Page-1 hijacks and clutter.
                 after_page.clear();
                 deferred.clear();
+                if after.is_none() {
+                    if let Some(top_misread) = misread.drain(..).next() {
+                        push_item(items, page_end, after_page, deferred, top_misread);
+                    }
+                } else {
+                    misread.clear();
+                }
             }
         };
 
