@@ -10,20 +10,21 @@ use crate::checks::{
     finish_with_cleanup, format_result_line, parse_prefixes, resolve_wanted, write_result,
     CheckRunner, CheckSpec, CleanupErrors, SequentialRunner,
 };
-use crate::{run_cli, USAGE};
 use crate::chinese::check_specs;
 use crate::compare_screens;
 use crate::compare_settings;
 use crate::image::{
-    crop_from_top_and_scale, decode_png, encode_png, encode_solid_rgb_png, scaled_dimensions,
-    RgbaImage,
+    crop_from_top_and_scale, decode_png, encode_png, encode_solid_rgb_png,
+    raw_screencap_colour_share, scaled_dimensions, RgbaImage,
 };
 use crate::keyboard::KeyboardDriver;
+use crate::settings;
 use crate::ui::{
-    edit_text, find_by_label, find_by_label_or_rid, find_settings_row, is_row_checked,
-    parse_uiautomator_xml, unescape_xml, Bounds,
+    clickable_ancestor_bounds, edit_text, find_by_label, find_by_label_or_rid, find_settings_row,
+    is_checked_in_subtree, is_row_checked, parse_uiautomator_xml, unescape_xml, Bounds,
 };
 use crate::update::ReleaseServer;
+use crate::{run_cli, USAGE};
 
 fn temp_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -434,6 +435,7 @@ fn sh_quote_escapes_safely() {
 #[test]
 fn cli_arg_parsing_and_help() {
     assert!(USAGE.contains("sebtype-android-test chinese"));
+    assert!(USAGE.contains("sebtype-android-test settings"));
     assert!(USAGE.contains("sebtype-android-test update"));
     assert!(USAGE.contains("sebtype-android-test compare-screens"));
     assert!(USAGE.contains("sebtype-android-test compare-settings"));
@@ -444,6 +446,7 @@ fn cli_arg_parsing_and_help() {
     assert_eq!(run_cli(&s(&["--help"])), 0);
     assert_eq!(run_cli(&s(&["unknown-sub"])), 2);
     assert_eq!(run_cli(&s(&["chinese", "only-one"])), 2);
+    assert_eq!(run_cli(&s(&["settings", "only-one"])), 2);
     assert_eq!(run_cli(&s(&["update", "only-one"])), 2);
     assert_eq!(run_cli(&s(&["compare-screens", "a", "b"])), 2);
     assert_eq!(run_cli(&s(&["compare-settings", "/tmp/out"])), 2);
@@ -687,4 +690,680 @@ exit 0
     assert_eq!(fs::read_to_string(&counter).unwrap().trim(), "3");
 
     let _ = fs::remove_dir_all(dir);
+}
+
+// --- 7. Settings UI hierarchy, Picnic pixel share, DataStore prefs, ZIP & strings XML tests ---
+
+#[test]
+fn ui_subtree_checked_selected_and_clickable_ancestor() {
+    let xml = r#"<hierarchy>
+      <node text="" clickable="true" checkable="false" checked="false" bounds="[40,1200][1040,1360]">
+        <node text="Continue" clickable="false" checkable="false" checked="false" bounds="[400,1240][680,1320]" />
+      </node>
+      <node text="" clickable="true" checkable="true" checked="true" bounds="[40,400][1040,560]">
+        <node text="Include clipboard history" clickable="false" checkable="false" checked="false" bounds="[80,440][700,520]" />
+      </node>
+      <node text="" content-desc="日本語" class="android.widget.Button" selected="true" clickable="true" bounds="[100,1000][400,1100]" />
+    </hierarchy>"#;
+
+    let nodes = parse_uiautomator_xml(xml).unwrap();
+    assert_eq!(
+        clickable_ancestor_bounds(&nodes, &["Continue"]),
+        Some(Bounds {
+            left: 40,
+            top: 1200,
+            right: 1040,
+            bottom: 1360,
+        })
+    );
+    assert_eq!(
+        is_checked_in_subtree(&nodes, &["Include clipboard history"]),
+        Some(true)
+    );
+    assert_eq!(is_checked_in_subtree(&nodes, &["Missing"]), None);
+    let ja = nodes.iter().find(|n| n.content_desc == "日本語").unwrap();
+    assert!(ja.selected);
+}
+
+#[test]
+fn raw_screencap_picnic_colour_share_and_bounds() {
+    // 48x48 raw screencap: top half Picnic cloth, bottom half dark grey.
+    let (w, h) = (48u32, 48u32);
+    let mut raw = Vec::with_capacity(12 + (w * h * 4) as usize);
+    raw.extend_from_slice(&w.to_le_bytes());
+    raw.extend_from_slice(&h.to_le_bytes());
+    raw.extend_from_slice(&1u32.to_le_bytes()); // format header
+    for y in 0..h {
+        for _ in 0..w {
+            if y < 24 {
+                raw.extend_from_slice(&[0xFB, 0xE9, 0xD6, 0xFF]); // Picnic cloth
+            } else {
+                raw.extend_from_slice(&[0x10, 0x10, 0x10, 0xFF]); // Dark
+            }
+        }
+    }
+
+    let full = raw_screencap_colour_share(&raw, None, settings::PICNIC).unwrap();
+    assert!((full - 0.5).abs() < 1e-6, "got {full}");
+
+    let top_half = raw_screencap_colour_share(
+        &raw,
+        Some(Bounds {
+            left: 0,
+            top: 0,
+            right: 48,
+            bottom: 24,
+        }),
+        settings::PICNIC,
+    )
+    .unwrap();
+    assert!((top_half - 1.0).abs() < 1e-6, "got {top_half}");
+
+    let bottom_half = raw_screencap_colour_share(
+        &raw,
+        Some(Bounds {
+            left: 0,
+            top: 24,
+            right: 48,
+            bottom: 48,
+        }),
+        settings::PICNIC,
+    )
+    .unwrap();
+    assert!((bottom_half - 0.0).abs() < 1e-6, "got {bottom_half}");
+
+    // Truncated buffer returns Err instead of panicking.
+    assert!(raw_screencap_colour_share(&[0, 1, 2], None, settings::PICNIC).is_err());
+}
+
+#[test]
+fn datastore_prefs_protobuf_roundtrip_and_malformed_rejection() {
+    let mut data = Vec::new();
+    let langs = settings::test_languages_pref();
+    let setup = settings::setup_record(2);
+    data.extend_from_slice(&langs);
+    data.extend_from_slice(&setup);
+
+    let entries = settings::prefs_entries(&data).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.get(b"subtypes".as_slice()), Some(&langs));
+    assert_eq!(entries.get(b"sebtype_setup".as_slice()), Some(&setup));
+
+    let stripped = settings::without_setup(&data).unwrap();
+    assert_eq!(stripped, langs);
+
+    // Truncated protobuf fails cleanly instead of panicking.
+    assert!(settings::prefs_entries(&[0x0a, 0x20, 0x0a, 0x03]).is_err());
+}
+
+#[test]
+fn pure_rust_zip_rewrite_list_and_read() {
+    let dir = temp_dir("zip-rw");
+    let src = dir.join("base.backup");
+    let dst = dir.join("modified.backup");
+
+    // Create a minimal valid empty ZIP (just EOCD) then add entries via zip_rewrite.
+    let mut empty_zip = Vec::new();
+    empty_zip.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+    empty_zip.extend_from_slice(&[0u8; 18]);
+    fs::write(&src, &empty_zip).unwrap();
+
+    let pb = settings::test_languages_pref();
+    settings::zip_rewrite(
+        &src,
+        &dst,
+        &[
+            ("datastore.preferences_pb", Some(pb.as_slice())),
+            ("clipboard.json", Some(b"[]")),
+        ],
+    )
+    .unwrap();
+
+    let names = settings::zip_list_entries(&dst).unwrap();
+    assert_eq!(names, vec!["datastore.preferences_pb", "clipboard.json"]);
+    assert_eq!(
+        settings::zip_read_entry(&dst, "datastore.preferences_pb").unwrap(),
+        pb
+    );
+
+    // Replace one entry, remove one, and append a new one.
+    let dst2 = dir.join("modified2.backup");
+    settings::zip_rewrite(
+        &dst,
+        &dst2,
+        &[
+            ("clipboard.json", None),
+            (
+                "rime/user/installation.yaml",
+                Some(b"installation_id: \"other\"\n"),
+            ),
+        ],
+    )
+    .unwrap();
+    let names2 = settings::zip_list_entries(&dst2).unwrap();
+    assert_eq!(
+        names2,
+        vec!["datastore.preferences_pb", "rime/user/installation.yaml"]
+    );
+    assert_eq!(
+        settings::zip_read_entry(&dst2, "rime/user/installation.yaml").unwrap(),
+        b"installation_id: \"other\"\n"
+    );
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn zip_rewrite_preserves_deflated_and_data_descriptor_entries() {
+    use std::process::Command;
+
+    let dir = temp_dir("zip-deflate");
+    let payload_dir = dir.join("in");
+    fs::create_dir_all(payload_dir.join("rime/user")).unwrap();
+    let original_text = "hello deflated backup ".repeat(200);
+    fs::write(payload_dir.join("datastore.preferences_pb"), &original_text).unwrap();
+    fs::write(payload_dir.join("rime/user/keep.txt"), "keep-me-compressed ".repeat(100)).unwrap();
+
+    // Streaming `zip -q -r - .` writes DEFLATED entries with bit-3 data descriptors (like Android ZipOutputStream).
+    let src = dir.join("streamed.backup");
+    let out = Command::new("zip")
+        .args(["-q", "-r", "-", "."])
+        .current_dir(&payload_dir)
+        .output()
+        .expect("run zip");
+    assert!(out.status.success(), "zip failed");
+    fs::write(&src, &out.stdout).unwrap();
+
+    // Reading a DEFLATED entry works.
+    let read_pb = settings::zip_read_entry(&src, "datastore.preferences_pb").unwrap();
+    assert_eq!(read_pb, original_text.as_bytes());
+
+    // Rewriting replaces one entry, adds another, and copies untouched DEFLATED entry cleanly.
+    let dst = dir.join("rewritten.backup");
+    settings::zip_rewrite(
+        &src,
+        &dst,
+        &[
+            ("datastore.preferences_pb", Some(b"replaced-pb")),
+            ("rime/user/installation.yaml", Some(b"installation_id: \"x\"\n")),
+        ],
+    )
+    .unwrap();
+
+    let verify = Command::new("unzip")
+        .args(["-t", dst.to_str().unwrap()])
+        .output()
+        .expect("run unzip -t");
+    assert!(
+        verify.status.success(),
+        "unzip -t failed: {}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+    assert_eq!(
+        settings::zip_read_entry(&dst, "datastore.preferences_pb").unwrap(),
+        b"replaced-pb"
+    );
+    assert_eq!(
+        settings::zip_read_entry(&dst, "rime/user/keep.txt").unwrap(),
+        "keep-me-compressed ".repeat(100).as_bytes()
+    );
+    assert_eq!(
+        settings::zip_read_entry(&dst, "rime/user/installation.yaml").unwrap(),
+        b"installation_id: \"x\"\n"
+    );
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn settings_english_strings_and_check_specs() {
+    // Verify strings-settings.xml parser against the real Android resources.
+    let res_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../android/app/src/main/res");
+    let patterns = settings::english_string_patterns(
+        &res_dir.join("values/strings-settings.xml"),
+        &res_dir.join("values-ja/strings-settings.xml"),
+    )
+    .unwrap();
+    assert!(patterns.len() > 50, "expected >50 English settings strings");
+
+    let xml = r#"<hierarchy>
+      <node text="Sync &amp; backup · Fuzzy Pinyin" bounds="[0,0][100,100]" />
+      <node text="日本語" bounds="[0,100][100,200]" />
+      <node text="中文 · 日本語 · English" bounds="[0,200][100,300]" />
+    </hierarchy>"#;
+    let nodes = parse_uiautomator_xml(xml).unwrap();
+    let found = settings::english_on_screen(&patterns, &nodes);
+    assert!(found.contains("Sync & backup"));
+    assert!(found.contains("Fuzzy Pinyin"));
+    assert!(!found.contains("日本語"));
+    // translatable="false" subtitle must not be flagged
+    assert!(!found.contains("中文 · 日本語 · English"));
+
+    // Verify check_specs dependencies and timing-check skip behavior.
+    let specs = settings::check_specs();
+    assert_eq!(specs.len(), 60);
+    let wanted = resolve_wanted(&specs, &parse_prefixes("sync-other-device"), "settings-run")
+        .unwrap();
+    assert!(wanted.contains("sync-other-device"));
+    assert!(wanted.contains("sync-online-uploads"));
+    assert!(wanted.contains("sync-offline-learns"));
+    assert!(wanted.contains("sync-setup"));
+    assert!(!wanted.contains("settings-screens"));
+
+    // Timing check skipped when PERF_RUN is false and explicitly named.
+    let dir = temp_dir("timing-skip");
+    let results = dir.join("results.txt");
+    let times = dir.join("settings-check-times.txt");
+    let prefixes = parse_prefixes("settings-smooth-scrolling");
+    let wanted_timing = resolve_wanted(&specs, &prefixes, "settings-run");
+    let mut runner = CheckRunner::new(
+        results.clone(),
+        times,
+        dir.clone(),
+        prefixes,
+        1,
+        wanted_timing,
+    )
+    .unwrap();
+    let mut timing = std::collections::HashSet::new();
+    timing.insert("settings-smooth-scrolling".to_string());
+    runner.set_timing_checks(timing, false);
+    runner
+        .run_check("settings-smooth-scrolling", &[], None, |_| {
+            Ok("should not run".into())
+        })
+        .unwrap();
+    let res_text = fs::read_to_string(&results).unwrap();
+    assert_eq!(
+        res_text.trim(),
+        "SKIP settings-smooth-scrolling: timing check, runs only with PERF_RUN=1 (#54)"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+// --- 8. Offline tests of settings keyboard-restart recovery (#352), ported from android/test/test_settings.py ---
+
+mod settings_helpers {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::fs;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use regex::Regex;
+
+    use super::temp_dir;
+    use crate::adb::{AdbRunner, Error, Result};
+    use crate::checks::CheckRunner;
+    use crate::keyboard::{IME, PKG};
+    use crate::settings::{logcat_time, run_settings_check, to_language_with, RecoveryState};
+
+    const OTHER: &str = "com.android.inputmethod.latin/.LatinIME";
+
+    struct FakeDevice {
+        log: String,
+        others: Vec<String>,
+        away: Option<Error>,
+        back: RefCell<VecDeque<bool>>,
+        restores: bool,
+        ime: RefCell<String>,
+        calls: RefCell<Vec<Vec<String>>>,
+    }
+
+    impl FakeDevice {
+        fn new() -> Self {
+            Self {
+                log: String::new(),
+                others: vec![OTHER.to_string()],
+                away: None,
+                back: RefCell::new(VecDeque::new()),
+                restores: true,
+                ime: RefCell::new(IME.to_string()),
+                calls: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn with_log(mut self, log: &str) -> Self {
+            self.log = log.to_string();
+            self
+        }
+
+        fn with_others(mut self, others: &[&str]) -> Self {
+            self.others = others.iter().map(|s| (*s).to_string()).collect();
+            self
+        }
+
+        fn with_away(mut self, err: Error) -> Self {
+            self.away = Some(err);
+            self
+        }
+
+        fn with_back(mut self, back: &[bool]) -> Self {
+            self.back = RefCell::new(back.iter().copied().collect());
+            self
+        }
+
+        fn with_restores(mut self, restores: bool) -> Self {
+            self.restores = restores;
+            self
+        }
+
+        fn ime(&self) -> String {
+            self.ime.borrow().clone()
+        }
+
+        fn has_call(&self, expected: &[&str]) -> bool {
+            let exp: Vec<String> = expected.iter().map(|s| (*s).to_string()).collect();
+            self.calls.borrow().iter().any(|c| c == &exp)
+        }
+
+        fn count_call(&self, expected: &[&str]) -> usize {
+            let exp: Vec<String> = expected.iter().map(|s| (*s).to_string()).collect();
+            self.calls.borrow().iter().filter(|c| *c == &exp).count()
+        }
+    }
+
+    impl AdbRunner for FakeDevice {
+        fn run(&self, args: &[&str], _timeout: Duration, _check: bool) -> Result<String> {
+            self.calls
+                .borrow_mut()
+                .push(args.iter().map(|s| (*s).to_string()).collect());
+            if args.first() == Some(&"logcat") {
+                return Ok(self.log.clone());
+            }
+            if args.len() >= 3 && args[0] == "shell" && args[1] == "ime" && args[2] == "list" {
+                let mut all = vec![IME.to_string()];
+                all.extend(self.others.iter().cloned());
+                return Ok(all.join("\n"));
+            }
+            if args.len() >= 4 && args[0] == "shell" && args[1] == "ime" && args[2] == "set" {
+                let target = args[3];
+                if target != IME {
+                    *self.ime.borrow_mut() = target.to_string();
+                    if let Some(ref err) = self.away {
+                        return Err(err.clone());
+                    }
+                } else if self.back.borrow_mut().pop_front() == Some(true) {
+                    return Err(Error::fail("adb shell ime set failed"));
+                } else if self.restores {
+                    *self.ime.borrow_mut() = IME.to_string();
+                }
+                return Ok(String::new());
+            }
+            if args.len() >= 3 && args[0] == "shell" && args[1] == "settings" && args[2] == "get" {
+                return Ok(format!("{}\n", self.ime()));
+            }
+            if args.len() >= 3 && args[0] == "shell" && args[1] == "am" && args[2] == "force-stop" {
+                return Ok(String::new());
+            }
+            panic!("unexpected adb {args:?}");
+        }
+    }
+
+    // --- LogcatTime (2 tests) ---
+
+    #[test]
+    fn test_device_date_to_a_time_logcat_reads() {
+        assert_eq!(
+            logcat_time("2026-11-18 14:46:50.059123456\r\n").unwrap(),
+            "2026-11-18 14:46:50.059"
+        );
+    }
+
+    #[test]
+    fn test_anything_else_fails_loudly() {
+        for out in [
+            "1795013228",
+            "2026-11-18 14:46:50.N",
+            "12-31 23:59:55.123456789",
+            "",
+        ] {
+            assert!(
+                logcat_time(out).is_err(),
+                "expected error for invalid logcat time {out:?}"
+            );
+        }
+    }
+
+    // --- RestartUnstarted (8 tests) ---
+
+    #[test]
+    fn test_android_never_started_it() {
+        let dir = temp_dir("rec-never-started");
+        let device =
+            FakeDevice::new().with_log("11-18 I ActivityManager: Force stopping dev.sebb.sebtype");
+        let mut rec = RecoveryState::new(dir.clone());
+        rec.begin_check("chk");
+        rec.restart_unstarted(&device, "2026-11-18 14:46:50.059")
+            .unwrap();
+
+        let names: Vec<String> = rec
+            .recoveries
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["chk-recovery-1.logcat"]);
+        assert_eq!(fs::read_to_string(&rec.recoveries[0]).unwrap(), device.log);
+        assert!(device.has_call(&["shell", "ime", "set", OTHER]));
+        assert_eq!(device.ime(), IME);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_sebtype_started_crashed_or_hung() {
+        let dir = temp_dir("rec-fault");
+        for line in [
+            "E AndroidRuntime: Process: dev.sebb.sebtype, PID: 123",
+            "F DEBUG: pid: 1, tid: 1, name: x  >>> dev.sebb.sebtype <<<",
+            "E ActivityManager: ANR in dev.sebb.sebtype",
+            "I ActivityManager: Start proc 9:dev.sebb.sebtype/u0a228 for service {x}",
+        ] {
+            let device = FakeDevice::new().with_log(&format!("11-18 14:46:51.000 {line}"));
+            let mut rec = RecoveryState::new(dir.clone());
+            rec.begin_check("chk");
+            let err = rec
+                .restart_unstarted(&device, "2026-11-18 14:46:50.059")
+                .unwrap_err();
+            match err {
+                Error::Fault(msg) => assert!(msg.contains(line), "msg={msg}, line={line}"),
+                other => panic!("expected Error::Fault, got {other:?}"),
+            }
+            assert!(rec.recoveries.is_empty());
+            assert!(!device.has_call(&["shell", "ime", "set", OTHER]));
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_the_field_apps_anr_isnt_sebtypes() {
+        let dir = temp_dir("rec-field-anr");
+        let device =
+            FakeDevice::new().with_log("E ActivityManager: ANR in dev.sebb.sebtype.perffield");
+        let mut rec = RecoveryState::new(dir.clone());
+        rec.begin_check("chk");
+        rec.restart_unstarted(&device, "2026-11-18 14:46:50.059")
+            .unwrap();
+        assert_eq!(rec.recoveries.len(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_no_other_keyboard() {
+        let dir = temp_dir("rec-no-other");
+        let device = FakeDevice::new().with_others(&[]);
+        let mut rec = RecoveryState::new(dir.clone());
+        rec.begin_check("chk");
+        let err = rec
+            .restart_unstarted(&device, "2026-11-18 14:46:50.059")
+            .unwrap_err();
+        let re = Regex::new(r"no other keyboard.*chk-recovery-1\.logcat").unwrap();
+        match err {
+            Error::Fail(msg) => assert!(re.is_match(&msg), "msg={msg}"),
+            other => panic!("expected Error::Fail, got {other:?}"),
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_switch_away_times_out() {
+        let dir = temp_dir("rec-away-timeout");
+        let device = FakeDevice::new().with_away(Error::fail("adb timed out after 120s"));
+        let mut rec = RecoveryState::new(dir.clone());
+        rec.begin_check("chk");
+        let err = rec
+            .restart_unstarted(&device, "2026-11-18 14:46:50.059")
+            .unwrap_err();
+        assert!(err.to_string().contains("timed out"), "err={err}");
+        assert_eq!(device.ime(), IME);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_switch_back_fails_once() {
+        let dir = temp_dir("rec-back-once");
+        let device = FakeDevice::new().with_back(&[true]);
+        let mut rec = RecoveryState::new(dir.clone());
+        rec.begin_check("chk");
+        rec.restart_unstarted(&device, "2026-11-18 14:46:50.059")
+            .unwrap();
+        assert_eq!(device.ime(), IME);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_switch_back_never_applies() {
+        let dir = temp_dir("rec-back-never");
+        let device = FakeDevice::new().with_restores(false);
+        let mut rec = RecoveryState::new(dir.clone());
+        rec.begin_check("chk");
+        let err = rec
+            .restart_unstarted(&device, "2026-11-18 14:46:50.059")
+            .unwrap_err();
+        match err {
+            Error::Fail(msg) => assert!(msg.contains("isn't the keyboard again"), "msg={msg}"),
+            other => panic!("expected Error::Fail, got {other:?}"),
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_failed_restore_keeps_the_first_error() {
+        let dir = temp_dir("rec-restore-first");
+        let device = FakeDevice::new()
+            .with_away(Error::fail("Command 'adb' timed out after 120 seconds"))
+            .with_back(&[true, true]);
+        let mut rec = RecoveryState::new(dir.clone());
+        rec.begin_check("chk");
+        let err = rec
+            .restart_unstarted(&device, "2026-11-18 14:46:50.059")
+            .unwrap_err();
+        let pat = format!(
+            r"switching to {}: .*timed out.*; then SebType isn't the keyboard",
+            regex::escape(OTHER)
+        );
+        let re = Regex::new(&pat).unwrap();
+        match err {
+            Error::Fail(msg) => assert!(re.is_match(&msg), "msg={msg}"),
+            other => panic!("expected Error::Fail, got {other:?}"),
+        }
+        assert_eq!(device.count_call(&["shell", "ime", "set", IME]), 2);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    // --- Check (2 tests) ---
+
+    #[test]
+    fn test_a_recovery_is_a_warn_on_any_check() {
+        let dir = temp_dir("rec-check-warn");
+        let results = dir.join("results.txt");
+        let times = dir.join("settings-check-times.txt");
+        let device = FakeDevice::new();
+        let recovery = Rc::new(RefCell::new(RecoveryState::new(dir.clone())));
+        let mut runner =
+            CheckRunner::new(results.clone(), times.clone(), dir.clone(), vec![], 1, None)
+                .unwrap();
+
+        run_settings_check(&mut runner, &device, &recovery, "plain", &[], || {
+            Ok("fine".into())
+        })
+        .unwrap();
+        run_settings_check(&mut runner, &device, &recovery, "passing", &[], || {
+            recovery
+                .borrow_mut()
+                .restart_unstarted(&device, "2026-11-18 14:46:50.059")?;
+            Ok("fine".into())
+        })
+        .unwrap();
+        run_settings_check(&mut runner, &device, &recovery, "failing", &[], || {
+            recovery
+                .borrow_mut()
+                .restart_unstarted(&device, "2026-11-18 14:46:50.059")?;
+            Err(Error::fail("badge never came"))
+        })
+        .unwrap();
+
+        let lines: Vec<String> = fs::read_to_string(&results)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            lines,
+            vec![
+                "PASS plain: fine",
+                "PASS passing: fine WARN: Android started SebType only after another keyboard and back, 1x (#352; passing-recovery-1.logcat)",
+                "FAIL failing: badge never came WARN: Android started SebType only after another keyboard and back, 1x (#352; failing-recovery-2.logcat)",
+            ]
+        );
+        assert_eq!(
+            fs::read_to_string(&times).unwrap(),
+            "plain: 0 s\npassing: 0 s\nfailing: 0 s\n"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_a_crash_isnt_retried_away_by_to_language() {
+        let dir = temp_dir("rec-crash-no-retry");
+        let results = dir.join("results.txt");
+        let times = dir.join("settings-check-times.txt");
+        let device = FakeDevice::new()
+            .with_log("11-18 14:46:51.000 E AndroidRuntime: Process: dev.sebb.sebtype, PID: 7");
+        let recovery = Rc::new(RefCell::new(RecoveryState::new(dir.clone())));
+        let mut runner =
+            CheckRunner::new(results.clone(), times, dir.clone(), vec![], 1, None).unwrap();
+
+        run_settings_check(
+            &mut runner,
+            &device,
+            &recovery,
+            "settings-en-forget",
+            &[],
+            || {
+                to_language_with(&device, "hello", "hello", || {
+                    recovery
+                        .borrow_mut()
+                        .restart_unstarted(&device, "2026-11-18 14:46:50.059")?;
+                    Ok(true)
+                })?;
+                Ok(String::new())
+            },
+        )
+        .unwrap();
+
+        let lines: Vec<String> = fs::read_to_string(&results)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(lines.len(), 1);
+        let re = Regex::new(r"^FAIL settings-en-forget: SebType .*Process: dev\.sebb\.sebtype")
+            .unwrap();
+        assert!(re.is_match(&lines[0]), "line={}", lines[0]);
+        assert!(!device.has_call(&["shell", "am", "force-stop", PKG]));
+
+        let _ = fs::remove_dir_all(dir);
+    }
 }

@@ -5,6 +5,7 @@ pub mod compare_screens;
 pub mod compare_settings;
 pub mod image;
 pub mod keyboard;
+pub mod settings;
 pub mod ui;
 pub mod update;
 
@@ -16,6 +17,7 @@ use std::path::Path;
 pub const USAGE: &str = "\
 Usage:
   sebtype-android-test chinese <SERIAL> <APK> <BUMPED_APK> <FIELD_APK> <RESULTS> <LOGDIR> [MAIN_APK]
+  sebtype-android-test settings <SERIAL> <RESULTS> <LOGDIR>
   sebtype-android-test update <DEBUG_APK> <RESULTS> <LOGDIR>
   sebtype-android-test compare-screens <TODAY_APK> <NEW_APK> <FIELD_APK> <OUTDIR>
   sebtype-android-test compare-settings <OUTDIR> <new=...> [today=...]";
@@ -52,6 +54,19 @@ pub fn run_cli(args: &[String]) -> u8 {
                 Ok(()) => 0,
                 Err(e) => {
                     eprintln!("sebtype-android-test chinese: {e}");
+                    1
+                }
+            }
+        }
+        "settings" => {
+            if rest.len() != 3 {
+                eprintln!("{USAGE}");
+                return 2;
+            }
+            match settings::run(&rest[0], Path::new(&rest[1]), Path::new(&rest[2])) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("sebtype-android-test settings: {e}");
                     1
                 }
             }

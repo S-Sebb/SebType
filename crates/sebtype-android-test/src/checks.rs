@@ -6,7 +6,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::adb::{Adb, Error, Result};
+use crate::adb::{Adb, AdbRunner, Error, Result};
 
 /// Preserves Python's `try ... finally` error semantics:
 /// if the check body failed, returns the body error; otherwise returns the cleanup error if any.
@@ -137,6 +137,8 @@ pub struct CheckRunner {
     repeat: usize,
     wanted: Option<HashSet<String>>,
     passed: HashSet<String>,
+    timing_checks: HashSet<String>,
+    perf_run: bool,
 }
 
 impl CheckRunner {
@@ -158,7 +160,15 @@ impl CheckRunner {
             repeat: repeat.max(1),
             wanted,
             passed: HashSet::new(),
+            timing_checks: HashSet::new(),
+            perf_run: false,
         })
+    }
+
+    /// Configures checks that only run when `PERF_RUN` is enabled (such as `settings-smooth-scrolling`).
+    pub fn set_timing_checks(&mut self, checks: HashSet<String>, perf_run: bool) {
+        self.timing_checks = checks;
+        self.perf_run = perf_run;
     }
 
     pub fn is_empty_selection(&self) -> bool {
@@ -200,10 +210,28 @@ impl CheckRunner {
         name: &str,
         needs: &[&str],
         adb: Option<&Adb>,
-        mut f: F,
+        f: F,
     ) -> Result<()>
     where
         F: FnMut(&HashSet<String>) -> Result<String>,
+    {
+        let adb_runner: Option<&dyn AdbRunner> = adb.map(|a| a as &dyn AdbRunner);
+        self.run_check_with_hooks(name, needs, adb_runner, f, |_, _| String::new())
+    }
+
+    /// Generalized check runner accepting any `AdbRunner` and a `warn_fn(name, run_idx)` hook
+    /// invoked right after each run to append optional `WARN: ...` details (e.g. #352 recoveries).
+    pub fn run_check_with_hooks<F, W>(
+        &mut self,
+        name: &str,
+        needs: &[&str],
+        adb: Option<&dyn AdbRunner>,
+        mut f: F,
+        mut warn_fn: W,
+    ) -> Result<()>
+    where
+        F: FnMut(&HashSet<String>) -> Result<String>,
+        W: FnMut(&str, usize) -> String,
     {
         if !self.is_wanted(name) {
             return Ok(());
@@ -215,6 +243,12 @@ impl CheckRunner {
             .collect();
         if !missing.is_empty() {
             self.record_result("SKIP", name, &format!("needs {}", missing.join(", ")))?;
+            return Ok(());
+        }
+        if self.timing_checks.contains(name) && !self.perf_run {
+            if !self.prefixes.is_empty() {
+                self.record_result("SKIP", name, "timing check, runs only with PERF_RUN=1 (#54)")?;
+            }
             return Ok(());
         }
 
@@ -244,17 +278,18 @@ impl CheckRunner {
                 ))),
             };
             self.append_time(&format!("{:.0} s\n", start.elapsed().as_secs_f64()))?;
+            let warn = warn_fn(name, run);
 
             match outcome {
                 Ok(detail) => {
                     self.passed.insert(name.to_string());
-                    self.record_result("PASS", name, &format!("{detail}{of}"))?;
+                    self.record_result("PASS", name, &format!("{detail}{of}{warn}"))?;
                 }
                 Err(Error::Skip(detail)) => {
-                    self.record_result("SKIP", name, &format!("{detail}{of}"))?;
+                    self.record_result("SKIP", name, &format!("{detail}{of}{warn}"))?;
                 }
-                Err(Error::Fail(msg)) => {
-                    self.record_result("FAIL", name, &format!("{msg}{of}"))?;
+                Err(Error::Fail(msg) | Error::Fault(msg)) => {
+                    self.record_result("FAIL", name, &format!("{msg}{of}{warn}"))?;
                     if let Some(adb) = adb {
                         let suffix = if runs > 1 {
                             format!("-{run}")
@@ -262,7 +297,9 @@ impl CheckRunner {
                             String::new()
                         };
                         let logcat_path = self.logdir.join(format!("{name}{suffix}.logcat"));
-                        if let Ok(dump) = adb.logcat_dump() {
+                        if let Ok(dump) =
+                            adb.run(&["logcat", "-d"], std::time::Duration::from_secs(120), false)
+                        {
                             let _ = std::fs::write(logcat_path, dump);
                         }
                     }
@@ -323,7 +360,7 @@ impl SequentialRunner {
             Err(Error::Skip(detail)) => {
                 write_result(&self.results_path, "SKIP", &full_name, &detail)?;
             }
-            Err(Error::Fail(msg)) => {
+            Err(Error::Fail(msg) | Error::Fault(msg)) => {
                 self.first_failed = Some(name.to_string());
                 write_result(&self.results_path, "FAIL", &full_name, &msg)?;
                 if let Some(adb) = adb {

@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 pub enum Error {
     Fail(String),
     Skip(String),
+    /// SebType started, crashed, or hung where it should have come up: not a Fail, so no retry hides it.
+    Fault(String),
 }
 
 impl Error {
@@ -20,12 +22,16 @@ impl Error {
     pub fn skip(msg: impl Into<String>) -> Self {
         Self::Skip(msg.into())
     }
+
+    pub fn fault(msg: impl Into<String>) -> Self {
+        Self::Fault(msg.into())
+    }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Fail(msg) | Self::Skip(msg) => f.write_str(msg),
+            Self::Fail(msg) | Self::Skip(msg) | Self::Fault(msg) => f.write_str(msg),
         }
     }
 }
@@ -75,6 +81,17 @@ where
             )));
         }
         thread::sleep(interval);
+    }
+}
+
+/// Minimal ADB execution interface allowing unit tests to inject a fake device cleanly.
+pub trait AdbRunner {
+    fn run(&self, args: &[&str], timeout: Duration, check: bool) -> Result<String>;
+}
+
+impl AdbRunner for Adb {
+    fn run(&self, args: &[&str], timeout: Duration, check: bool) -> Result<String> {
+        Adb::run(self, args, timeout, check)
     }
 }
 
@@ -298,6 +315,11 @@ impl Adb {
 
     pub fn screencap_exec_out(&self) -> Result<Vec<u8>> {
         self.run_bytes(&["exec-out", "screencap", "-p"], Duration::from_secs(60), false)
+    }
+
+    /// Captures the raw uncompressed framebuffer via `adb exec-out screencap`.
+    pub fn screencap_raw(&self) -> Result<Vec<u8>> {
+        self.run_bytes(&["exec-out", "screencap"], Duration::from_secs(60), true)
     }
 
     pub fn screencap_pull(&self, local: &Path) -> Result<()> {
