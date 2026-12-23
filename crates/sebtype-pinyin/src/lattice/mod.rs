@@ -99,6 +99,22 @@ impl PinyinLattice {
         self.touch_layout.set_layout(layout)
     }
 
+    pub fn observe_clean_commit_taps(&mut self, raw: &str, taps: &[Option<(i32, i32)>]) {
+        self.touch_layout.observe_clean_taps(raw, taps);
+    }
+
+    pub fn reset_touch_bias(&mut self) {
+        self.touch_layout.reset_bias();
+    }
+
+    pub fn touch_bias(&self) -> (f32, f32, u32) {
+        (
+            self.touch_layout.dx_bias,
+            self.touch_layout.dy_bias,
+            self.touch_layout.bias_samples,
+        )
+    }
+
     pub fn set_fuzzy_mask(&mut self, mask: u16) {
         if self.fuzzy_mask == mask && self.fuzzy_built {
             return;

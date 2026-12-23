@@ -55,13 +55,19 @@ pub(super) const TOUCH_BASE_SLIP_PRIOR: f32 = 1.50;
 pub(super) const TOUCH_DIST_SCALE: f32 = 3.50;
 pub(super) const TOUCH_AMBIG_TYPED_D2: f32 = 0.14;
 pub(super) const TOUCH_AMBIG_NEIGHBOR_D2: f32 = 0.75;
-pub(super) const TOUCH_SPATIAL_NEIGHBOR_D2: f32 = 0.56;
+pub(super) const TOUCH_SPATIAL_NEIGHBOR_D2: f32 = 0.68;
 pub(super) const TOUCH_NEIGHBOR_MAX_D2: f32 = 1.25;
 pub(super) const TOUCH_OPPOSITE_MAX_D2: f32 = 1.65;
 /// Extra cost above `max(c_swap, c_insert)` for accidental adjacent-key brush insertions
 /// (`nihsao` -> `nihao`), so brush deletion recovers fat-finger extra keys without undercutting
 /// valid adjacent transpositions (`saunxiang` -> `蒜香`).
 pub(super) const BRUSH_INSERT_EXTRA: f32 = 1.50;
+
+/// Per-session adaptive thumb-offset EWMA parameters (in-memory only, never persisted).
+pub(super) const TOUCH_BIAS_ALPHA: f32 = 0.08;
+pub(super) const TOUCH_BIAS_MAX: f32 = 0.22;
+pub(super) const TOUCH_BIAS_OUTLIER: f32 = 0.45;
+pub(super) const TOUCH_BIAS_MIN_SAMPLES: u32 = 8;
 
 /// Normalized key rectangle `(cx, cy, 1/w, 1/h)` for one ASCII letter `'a'..='z'`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -73,11 +79,15 @@ pub(super) struct TouchKey {
     pub valid: bool,
 }
 
-/// Precomputed per-letter touch geometry derived from [`sebtype_core::Layout`].
+/// Precomputed per-letter touch geometry derived from [`sebtype_core::Layout`], plus a bounded
+/// in-memory per-session thumb-offset EWMA `(dx_bias, dy_bias)` in normalized key units.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct TouchLayout {
     pub keys: [TouchKey; 26],
     pub valid: bool,
+    pub dx_bias: f32,
+    pub dy_bias: f32,
+    pub bias_samples: u32,
 }
 
 pub(super) const NON_VERB_START: &[char] = &[

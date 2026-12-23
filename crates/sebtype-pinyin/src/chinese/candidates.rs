@@ -264,14 +264,42 @@ impl Chinese {
         let push_item = |items: &mut Vec<Item>,
                          page_end: &mut Vec<Item>,
                          after_page: &mut Vec<Item>,
+                         deferred: &mut Vec<Item>,
                          it: Item| {
             items.push(it);
             if !page_end.is_empty() && items.len() >= page_end_at {
                 items.append(page_end);
             }
-            if !after_page.is_empty() && items.len() >= page_size as usize {
-                items.append(after_page);
+            if items.len() >= page_size as usize {
+                if !after_page.is_empty() {
+                    items.append(after_page);
+                }
+                if !deferred.is_empty() {
+                    items.append(deferred);
+                }
             }
+        };
+
+        let same_stem_on_page1 = |items: &[Item], text: &str| -> bool {
+            let mut count = 0usize;
+            let mut last_byte = 0usize;
+            for (b, _) in text.char_indices() {
+                last_byte = b;
+                count += 1;
+            }
+            if count < 3 {
+                return false;
+            }
+            let stem = &text[..last_byte];
+            items.iter().take(page_size as usize).any(|ex| {
+                let mut ex_cnt = 0usize;
+                let mut ex_last = 0usize;
+                for (b, _) in ex.candidate.text.char_indices() {
+                    ex_last = b;
+                    ex_cnt += 1;
+                }
+                ex_cnt == count && &ex.candidate.text[..ex_last] == stem
+            })
         };
 
         let model_present = model.is_some();
@@ -288,7 +316,11 @@ impl Chinese {
                     if let Some(ri) = it.rime {
                         deferred_rime.push(ri);
                     }
-                    deferred.push(it);
+                    if items.len() >= page_size as usize {
+                        items.push(it);
+                    } else {
+                        deferred.push(it);
+                    }
                 } else if it.page_end {
                     if items.len() >= page_end_at {
                         items.push(it);
@@ -304,7 +336,7 @@ impl Chinese {
                 } else if it.misread && !in_rime_head(&it.candidate.text) {
                     misread.push(it);
                 } else {
-                    push_item(&mut items, &mut page_end, &mut after_page, it);
+                    push_item(&mut items, &mut page_end, &mut after_page, &mut deferred, it);
                 }
             }
         }
@@ -320,13 +352,16 @@ impl Chinese {
                 }
             }
         }
-        let misread_min_items = 3usize.min(rime.len());
+        // Keep `misread` items strictly off Page 1 (slots #1..#page_size) so speculative/non-exact
+        // guesses never hijack clean exact words, while still surfacing them at the start of Page 2.
+        let misread_min_items = (page_size as usize).min(rime.len());
         let add_misread = |items: &mut Vec<Item>,
                            page_end: &mut Vec<Item>,
                            after_page: &mut Vec<Item>,
+                           deferred: &mut Vec<Item>,
                            misread: &mut Vec<Item>| {
             for m in misread.drain(..) {
-                push_item(items, page_end, after_page, m);
+                push_item(items, page_end, after_page, deferred, m);
             }
         };
         let finish_full_span_tier = |items: &mut Vec<Item>,
@@ -334,26 +369,43 @@ impl Chinese {
                                      after_page: &mut Vec<Item>,
                                      misread: &mut Vec<Item>,
                                      deferred: &mut Vec<Item>,
-                                     drop_deferred: bool,
                                      end_of_list: bool| {
             items.append(page_end);
-            add_misread(items, page_end, after_page, misread);
-            if items.len() >= page_size as usize {
+            if pc_mode {
+                // PC mode enforces strictly non-increasing candidate character length across pages:
+                // once shorter prefix candidates begin, drop any remaining deferred/misread
+                // full-span items so length never jumps back up on later pages.
+                if items.len() >= page_size as usize {
+                    add_misread(items, page_end, after_page, deferred, misread);
+                    items.append(after_page);
+                } else {
+                    misread.clear();
+                    after_page.clear();
+                }
+                if end_of_list {
+                    items.append(deferred);
+                } else {
+                    deferred.clear();
+                }
+            } else if items.len() >= page_size as usize {
+                add_misread(items, page_end, after_page, deferred, misread);
                 items.append(after_page);
-            } else if pc_mode {
-                after_page.clear();
+                items.append(deferred);
             } else if end_of_list {
+                add_misread(items, page_end, after_page, deferred, misread);
                 items.append(after_page);
-            }
-            if drop_deferred {
-                deferred.clear();
-            } else {
                 items.append(deferred);
             }
         };
 
-        if after.is_none() {
-            add_misread(&mut items, &mut page_end, &mut after_page, &mut misread);
+        if after.is_none() && items.len() >= page_size as usize {
+            add_misread(
+                &mut items,
+                &mut page_end,
+                &mut after_page,
+                &mut deferred,
+                &mut misread,
+            );
         }
         let mut entered_prefixes = false;
         for (i, rc) in rime.iter().enumerate() {
@@ -365,7 +417,6 @@ impl Chinese {
                     &mut after_page,
                     &mut misread,
                     &mut deferred,
-                    true,
                     false,
                 );
             }
@@ -375,7 +426,13 @@ impl Chinese {
                     && after.is_none_or(|a| i >= a)
                     && items.len() >= misread_min_items
                 {
-                    add_misread(&mut items, &mut page_end, &mut after_page, &mut misread);
+                    add_misread(
+                        &mut items,
+                        &mut page_end,
+                        &mut after_page,
+                        &mut deferred,
+                        &mut misread,
+                    );
                 }
                 continue;
             }
@@ -391,11 +448,30 @@ impl Chinese {
                     same.rime = Some(rime_idx);
                     same.candidate.comment = rc.comment.clone();
                     same.candidate.learned = rc.learned;
+                } else if model_present
+                    && items.len() < page_size as usize
+                    && !rc.partial
+                    && rc.sentence
+                    && same_stem_on_page1(&items, &rc.text)
+                {
+                    // Defer unscored base-engine synthetic tail-char clones (differing only in the
+                    // final character from an already-shown Page-1 candidate) to Page 2+.
+                    deferred.push(Item {
+                        candidate: rc.clone(),
+                        rime: Some(rime_idx),
+                        simplified: String::new(),
+                        misread: false,
+                        after_page1: false,
+                        deferred: true,
+                        page_end: false,
+                        code: String::new(),
+                    });
                 } else {
                     push_item(
                         &mut items,
                         &mut page_end,
                         &mut after_page,
+                        &mut deferred,
                         Item {
                             candidate: rc.clone(),
                             rime: Some(rime_idx),
@@ -413,7 +489,13 @@ impl Chinese {
                 && after.is_none_or(|a| i >= a)
                 && items.len() >= misread_min_items
             {
-                add_misread(&mut items, &mut page_end, &mut after_page, &mut misread);
+                add_misread(
+                    &mut items,
+                    &mut page_end,
+                    &mut after_page,
+                    &mut deferred,
+                    &mut misread,
+                );
             }
         }
         finish_full_span_tier(
@@ -422,7 +504,6 @@ impl Chinese {
             &mut after_page,
             &mut misread,
             &mut deferred,
-            entered_prefixes,
             true,
         );
 

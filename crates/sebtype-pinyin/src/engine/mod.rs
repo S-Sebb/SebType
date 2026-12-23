@@ -72,6 +72,7 @@ pub struct PinyinEngine {
     emoji: bool,
     learning: bool,
     keys: Keys,
+    landscape: bool,
     page_size: i32,
 
     punct: PunctuationState,
@@ -117,6 +118,7 @@ impl PinyinEngine {
             emoji: true,
             learning: true,
             keys: Keys::Letters,
+            landscape: false,
             page_size: 6,
             punct: PunctuationState::default(),
             raw_input: String::new(),
@@ -981,6 +983,17 @@ impl Engine for PinyinEngine {
             }
         }
 
+        if cand.exact_full
+            && !cand.has_slip
+            && !cand.has_passthrough
+            && !self.is_nine_key_session()
+        {
+            let active_raw = &self.raw_input[active_st..];
+            let active_taps = &self.raw_taps[active_st..];
+            self.lattice
+                .observe_clean_commit_taps(active_raw, active_taps);
+        }
+
         let committed = if self.traditional {
             self.dict.to_traditional(&full_simp)
         } else {
@@ -1119,9 +1132,13 @@ impl Engine for PinyinEngine {
         }
     }
 
-    fn set_keys(&mut self, keys: Keys, _landscape: bool) {
+    fn set_keys(&mut self, keys: Keys, landscape: bool) {
         let was_nine = self.keys == Keys::NineKey;
         let now_nine = keys == Keys::NineKey;
+        if self.landscape != landscape {
+            self.landscape = landscape;
+            self.lattice.reset_touch_bias();
+        }
         self.keys = keys;
         if was_nine != now_nine && self.composing() {
             self.clear();
@@ -1217,6 +1234,7 @@ impl Engine for PinyinEngine {
     fn forget(&mut self) {
         self.store.forget();
         self.context_before.clear();
+        self.lattice.reset_touch_bias();
         self.invalidate();
     }
 
@@ -1227,6 +1245,7 @@ impl Engine for PinyinEngine {
     fn reload(&mut self) {
         self.clear();
         self.context_before.clear();
+        self.lattice.reset_touch_bias();
         self.store.reload();
     }
 

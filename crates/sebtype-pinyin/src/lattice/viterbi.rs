@@ -98,6 +98,62 @@ impl PinyinLattice {
         require_edit: bool,
         prev_word_id: Option<u32>,
     ) -> (Vec<DecodedCandidate>, Option<f32>) {
+        let beam_cap = if max_edits.is_none() {
+            8
+        } else if require_edit && max_edits.is_some_and(|m| m >= 3) {
+            16
+        } else {
+            BEAM_WIDTH
+        };
+        let max_expansions = (input.len() * 16).clamp(256, 1024);
+        self.run_viterbi_n_best_inner(
+            input,
+            arcs,
+            k_best,
+            max_edits,
+            require_edit,
+            prev_word_id,
+            beam_cap,
+            max_expansions,
+            false,
+        )
+    }
+
+    /// Deep-recall Viterbi + bounded A* search with wider beam & expansion budget (Tier 5 only).
+    pub(super) fn run_viterbi_n_best_wide(
+        &self,
+        input: &str,
+        arcs: &[Vec<WordArc>],
+        k_best: usize,
+        prev_word_id: Option<u32>,
+    ) -> Vec<DecodedCandidate> {
+        self.run_viterbi_n_best_inner(
+            input,
+            arcs,
+            k_best,
+            Some(0),
+            false,
+            prev_word_id,
+            36,
+            6144,
+            true,
+        )
+        .0
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_viterbi_n_best_inner(
+        &self,
+        input: &str,
+        arcs: &[Vec<WordArc>],
+        k_best: usize,
+        max_edits: Option<u8>,
+        require_edit: bool,
+        prev_word_id: Option<u32>,
+        beam_cap: usize,
+        max_expansions: usize,
+        deep_recall: bool,
+    ) -> (Vec<DecodedCandidate>, Option<f32>) {
         let bytes = input.as_bytes();
         let n = bytes.len();
         let start0 = skip_quotes(bytes, 0);
@@ -114,6 +170,13 @@ impl PinyinLattice {
             prev_syl_count: 0,
         });
 
+        let word_pen = if deep_recall { 0.45 } else { WORD_PENALTY };
+        let backoff_pen = if deep_recall { 0.7 } else { BACKOFF_PENALTY };
+        let single_backoff_pen = if deep_recall {
+            0.35
+        } else {
+            SINGLE_CHAR_BACKOFF_PENALTY
+        };
         let arc_transition_score = |st: &State, arc: &WordArc| -> f32 {
             let mut lm = arc.unigram;
             let mut backed_off = false;
@@ -122,23 +185,22 @@ impl PinyinLattice {
                     if let Some(bg) = dict.bigram_log_prob(pwid, awid) {
                         lm = bg;
                     } else {
-                        lm = arc.unigram - BACKOFF_PENALTY;
+                        lm = arc.unigram - backoff_pen;
                         backed_off = true;
                     }
                 } else {
-                    lm = arc.unigram - BACKOFF_PENALTY;
+                    lm = arc.unigram - backoff_pen;
                     backed_off = true;
                 }
             } else if let (Some(pwid), Some(awid)) = (st.prev_word_id, arc.word_id) {
                 lm += self.context_bigram_bonus(Some(pwid), Some(awid), arc.unigram);
             }
             if backed_off && st.prev_syl_count == 1 && arc.syl_count == 1 {
-                lm -= SINGLE_CHAR_BACKOFF_PENALTY;
+                lm -= single_backoff_pen;
             }
-            lm - WORD_PENALTY - arc.extra_cost + arc.user_bonus
+            lm - word_pen - arc.extra_cost + arc.user_bonus
         };
 
-        let beam_cap = if max_edits.is_none() { 8 } else { BEAM_WIDTH };
         for pos in start0..n {
             if dp[pos].is_empty() {
                 continue;
@@ -368,7 +430,6 @@ impl PinyinLattice {
             }
 
             let mut expansions = 0usize;
-            let max_expansions = (n * 16).clamp(256, 1024);
 
             while let Some(cur) = pq.pop() {
                 if results.len() >= k_best || expansions >= max_expansions {
