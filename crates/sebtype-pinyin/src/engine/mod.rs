@@ -8,7 +8,7 @@ use std::mem;
 use std::sync::Arc;
 
 use sebtype_core::{
-    keysym, modifier, Candidate, Engine, Field, Key, Keys, Preedit, RecentContext, Segment,
+    keysym, modifier, Candidate, Engine, Field, Key, Keys, Layout, Preedit, RecentContext, Segment,
     Settings,
 };
 
@@ -77,6 +77,7 @@ pub struct PinyinEngine {
     punct: PunctuationState,
 
     raw_input: String,
+    raw_taps: Vec<Option<(i32, i32)>>,
     locked: Vec<LockedSpan>,
     locked_syls: Vec<LockedSyllable>,
     cursor_pos: usize,
@@ -119,6 +120,7 @@ impl PinyinEngine {
             page_size: 6,
             punct: PunctuationState::default(),
             raw_input: String::new(),
+            raw_taps: Vec::new(),
             locked: Vec::new(),
             locked_syls: Vec::new(),
             cursor_pos: 0,
@@ -148,6 +150,11 @@ impl PinyinEngine {
         self.raw_input.get(self.active_start()..).unwrap_or("")
     }
 
+    fn active_taps_view(&self) -> &[Option<(i32, i32)>] {
+        debug_assert_eq!(self.raw_taps.len(), self.raw_input.len());
+        self.raw_taps.get(self.active_start()..).unwrap_or(&[])
+    }
+
     fn trim_locked_syls_after(&mut self, pos: usize) {
         while self.locked_syls.last().is_some_and(|ls| ls.next_pos > pos) {
             self.locked_syls.pop();
@@ -162,6 +169,7 @@ impl PinyinEngine {
             return;
         }
         self.raw_input.insert(self.cursor_pos, '\'');
+        self.raw_taps.insert(self.cursor_pos, None);
         if let Some(last) = self.locked_syls.last_mut() {
             if last.next_pos == self.cursor_pos {
                 last.next_pos = self.cursor_pos + 1;
@@ -252,9 +260,15 @@ impl PinyinEngine {
         }
         self.sidebar.clear();
         let active = self.active_input_view().to_owned();
-        self.cands =
-            self.lattice
-                .decode(&active, Some(&self.store), target, self.emoji, prev_word_id);
+        let active_taps = self.active_taps_view().to_vec();
+        self.cands = self.lattice.decode_with_taps(
+            &active,
+            &active_taps,
+            Some(&self.store),
+            target,
+            self.emoji,
+            prev_word_id,
+        );
         let exhausted = (self.cands.len() as i32) < target;
 
         if self.locked.is_empty() {
@@ -539,6 +553,7 @@ impl Engine for PinyinEngine {
                     self.punct.reset_digit_separator();
                     self.trim_locked_syls_after(self.cursor_pos);
                     self.raw_input.insert(self.cursor_pos, (b'0' + d) as char);
+                    self.raw_taps.insert(self.cursor_pos, None);
                     self.cursor_pos += 1;
                     self.highlighted = 0;
                     self.invalidate();
@@ -562,7 +577,9 @@ impl Engine for PinyinEngine {
                 }
             }
             self.punct.reset_digit_separator();
+            let tap = (k.x >= 0 && k.y >= 0).then_some((k.x, k.y));
             self.raw_input.insert(self.cursor_pos, k.sym as u8 as char);
+            self.raw_taps.insert(self.cursor_pos, tap);
             self.cursor_pos += 1;
             self.highlighted = 0;
             self.invalidate();
@@ -577,6 +594,7 @@ impl Engine for PinyinEngine {
                 && self.raw_input.as_bytes()[self.cursor_pos - 1] != b'\''
             {
                 self.raw_input.insert(self.cursor_pos, '\'');
+                self.raw_taps.insert(self.cursor_pos, None);
                 self.cursor_pos += 1;
                 self.highlighted = 0;
                 self.invalidate();
@@ -657,11 +675,13 @@ impl Engine for PinyinEngine {
                 if let Some(last) = self.locked_syls.last() {
                     if self.cursor_pos > last.next_pos {
                         self.raw_input.remove(self.cursor_pos - 1);
+                        self.raw_taps.remove(self.cursor_pos - 1);
                         self.cursor_pos -= 1;
                     } else if self.cursor_pos > last.raw_end
                         && self.raw_input.as_bytes()[self.cursor_pos - 1] == b'\''
                     {
                         self.raw_input.remove(self.cursor_pos - 1);
+                        self.raw_taps.remove(self.cursor_pos - 1);
                         self.cursor_pos -= 1;
                         self.locked_syls.last_mut().unwrap().next_pos = self.cursor_pos;
                     } else {
@@ -676,6 +696,7 @@ impl Engine for PinyinEngine {
                     self.invalidate();
                 } else if self.cursor_pos > 0 {
                     self.raw_input.remove(self.cursor_pos - 1);
+                    self.raw_taps.remove(self.cursor_pos - 1);
                     self.cursor_pos -= 1;
                     self.highlighted = 0;
                     self.invalidate();
@@ -686,6 +707,7 @@ impl Engine for PinyinEngine {
                 if self.cursor_pos < self.raw_input.len() {
                     self.trim_locked_syls_after(self.cursor_pos);
                     self.raw_input.remove(self.cursor_pos);
+                    self.raw_taps.remove(self.cursor_pos);
                     self.highlighted = 0;
                     self.invalidate();
                 }
@@ -838,6 +860,7 @@ impl Engine for PinyinEngine {
 
     fn clear(&mut self) {
         self.raw_input.clear();
+        self.raw_taps.clear();
         self.locked.clear();
         self.locked_syls.clear();
         self.cursor_pos = 0;
@@ -1028,13 +1051,19 @@ impl Engine for PinyinEngine {
         if !self.dict.valid() || letters.is_empty() || max <= 0 {
             return Vec::new();
         }
+        let taps = if letters == self.active_input_view() {
+            self.active_taps_view()
+        } else {
+            &[]
+        };
+        let prev_word_id = self.resolve_prev_word_id();
         self.lattice
-            .decode_corrections(letters, max)
+            .decode_corrections_with_context(letters, taps, Some(&self.store), prev_word_id, max)
             .into_iter()
             .map(|c| Candidate {
                 text: c.text,
                 comment: c.comment,
-                learned: false,
+                learned: c.learned,
                 sentence: c.sentence,
                 partial: false,
             })
@@ -1096,6 +1125,15 @@ impl Engine for PinyinEngine {
         self.keys = keys;
         if was_nine != now_nine && self.composing() {
             self.clear();
+        }
+    }
+
+    fn set_layout(&mut self, layout: &Layout) {
+        if self.lattice.set_layout(layout) {
+            self.raw_taps.fill(None);
+            if self.composing() {
+                self.invalidate();
+            }
         }
     }
 

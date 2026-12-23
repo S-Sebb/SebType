@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use sebtype_core::{fuzzy, keysym, modifier, Engine, Field, Key, Keys, Settings};
+use sebtype_core::{fuzzy, keysym, modifier, Engine, Field, Key, KeyRect, Keys, Layout, Settings};
 use sebtype_pinyin::{
     crc32, initial_id_of, make_pinyin, pack_abbr_key, to_nine_key_digits, DecodedCandidate,
     LearnedEntry, PinyinDict, PinyinLattice, PinyinPaths, SylEntry, UserStore,
@@ -2793,5 +2793,360 @@ fn wubi_pinyin_fallback_integration_with_real_dicts() {
         fb_cands.iter().any(|c| c.text == "中国"),
         "expected Pinyin fallback 中国 in Wubi 混输, got {:?}",
         fb_cands.iter().map(|c| &c.text).collect::<Vec<_>>()
+    );
+}
+
+fn make_qwerty_layout() -> Layout {
+    const ROWS: [&[u8]; 3] = [b"qwertyuiop", b"asdfghjkl", b"zxcvbnm"];
+    const INDENT: [i32; 3] = [0, 54, 162];
+    const W: i32 = 108;
+    const H: i32 = 160;
+    let mut keys = Vec::new();
+    for (r, row) in ROWS.iter().enumerate() {
+        for (i, &b) in row.iter().enumerate() {
+            keys.push(KeyRect {
+                code: b as u32,
+                x: INDENT[r] + (i as i32) * W,
+                y: (r as i32) * H,
+                width: W,
+                height: H,
+            });
+        }
+    }
+    Layout {
+        width: 1080,
+        height: 480,
+        keys,
+    }
+}
+
+fn key_center(layout: &Layout, ch: u8) -> (i32, i32) {
+    let kr = layout
+        .keys
+        .iter()
+        .find(|k| k.code == ch as u32)
+        .expect("missing key in layout");
+    (kr.x + kr.width / 2, kr.y + kr.height / 2)
+}
+
+fn press_at(eng: &mut dyn Engine, ch: u8, x: i32, y: i32) {
+    let mut k = Key::press(ch as u32, 0);
+    k.x = x;
+    k.y = y;
+    eng.key(&k);
+}
+
+#[test]
+fn spatial_touch_layout_disambiguation_and_tap_sync() {
+    let real_path = real_zh_dict_path();
+    assert!(real_path.exists());
+    let mut eng = make_pinyin(&PinyinPaths {
+        dict_file: real_path.to_string_lossy().into_owned(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: String::new(),
+        touch: true,
+    });
+    assert!(eng.available());
+
+    // Degenerate layouts (w <= 0 || h <= 0) must be rejected safely without panics.
+    eng.set_layout(&Layout {
+        width: 0,
+        height: 0,
+        keys: vec![
+            KeyRect {
+                code: b'a' as u32,
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 160,
+            },
+            KeyRect {
+                code: b's' as u32,
+                x: 100,
+                y: 0,
+                width: 108,
+                height: -10,
+            },
+        ],
+    });
+    type_str(&mut *eng, "nihao");
+    assert_eq!(eng.candidates(6)[0].text, "你好");
+    eng.clear();
+
+    let layout = make_qwerty_layout();
+    eng.set_layout(&layout);
+
+    // 1. Ambiguous edge tap near t|y border on `mingyian` promotes `明天` to rank #1 immediately.
+    let (yx, yy) = key_center(&layout, b'y');
+    for (i, &b) in b"mingyian".iter().enumerate() {
+        let (cx, cy) = key_center(&layout, b);
+        if i == 4 {
+            // Land near left edge of `y`, close to `t` (dx = -0.40 key widths).
+            press_at(&mut *eng, b, yx - 43, yy);
+        } else {
+            press_at(&mut *eng, b, cx, cy);
+        }
+    }
+    let ming_edge = eng.candidates(6);
+    assert_eq!(
+        ming_edge[0].text,
+        "明天",
+        "expected 明天 at #1 on t|y border tap, got {:?}",
+        ming_edge.iter().map(|c| &c.text).collect::<Vec<_>>()
+    );
+    eng.clear();
+
+    // 2. Spatial disambiguation on `fongzuo` (`f` sits between `d` and `g`):
+    //    tapping near `d|f` border chooses `动作`, tapping near `f|g` border chooses `工作`.
+    let (fx, fy) = key_center(&layout, b'f');
+    for (i, &b) in b"fongzuo".iter().enumerate() {
+        let (cx, cy) = key_center(&layout, b);
+        if i == 0 {
+            press_at(&mut *eng, b, fx - 45, fy);
+        } else {
+            press_at(&mut *eng, b, cx, cy);
+        }
+    }
+    let fong_d = eng.candidates(6);
+    assert_eq!(
+        fong_d[0].text,
+        "动作",
+        "expected 动作 at #1 on d|f border tap, got {:?}",
+        fong_d.iter().map(|c| &c.text).collect::<Vec<_>>()
+    );
+    eng.clear();
+
+    for (i, &b) in b"fongzuo".iter().enumerate() {
+        let (cx, cy) = key_center(&layout, b);
+        if i == 0 {
+            press_at(&mut *eng, b, fx + 45, fy);
+        } else {
+            press_at(&mut *eng, b, cx, cy);
+        }
+    }
+    let fong_g = eng.candidates(6);
+    assert_eq!(
+        fong_g[0].text,
+        "工作",
+        "expected 工作 at #1 on f|g border tap, got {:?}",
+        fong_g.iter().map(|c| &c.text).collect::<Vec<_>>()
+    );
+    eng.clear();
+
+    // 3. Dead-center taps on exact-protect words keep exact words at rank #1 with zero clutter.
+    for (py, want, forbidden) in [
+        ("zouwei", &["走位"][..], "周围"),
+        ("doushao", &["都少"][..], "多少"),
+        ("suanxiang", &["蒜香"][..], "双向"),
+        ("gongshi", &["共识", "公式"][..], "公司"),
+        ("zishi", &["姿势"][..], "只是"),
+        ("zidao", &["自导"][..], "知道"),
+        ("changan", &["长安", "长按"][..], "长安南"),
+    ] {
+        for &b in py.as_bytes() {
+            let (cx, cy) = key_center(&layout, b);
+            press_at(&mut *eng, b, cx, cy);
+        }
+        let cands = eng.candidates(6);
+        assert!(
+            want.contains(&cands[0].text.as_str()),
+            "dead-center tap on {py} failed: {:?}",
+            cands.iter().map(|c| &c.text).collect::<Vec<_>>()
+        );
+        assert!(
+            !cands.iter().any(|c| c.text == forbidden),
+            "dead-center tap on {py} leaked {forbidden}: {:?}",
+            cands.iter().map(|c| &c.text).collect::<Vec<_>>()
+        );
+        eng.clear();
+    }
+
+    // 4. Tap vector synchronization across cursor movement, mid-insert, apostrophe,
+    //    backspace, forward delete, and partial prefix lock.
+    for &b in b"mingxan".iter() {
+        let (cx, cy) = key_center(&layout, b);
+        press_at(&mut *eng, b, cx, cy);
+    }
+    eng.key(&Key::press(keysym::LEFT, 0));
+    eng.key(&Key::press(keysym::LEFT, 0));
+    eng.key(&Key::press(keysym::BACK_SPACE, 0)); // deletes 'x' -> "mingan"
+    press_at(&mut *eng, b'y', yx - 43, yy); // insert 'y' near t|y border
+    let (ix, iy) = key_center(&layout, b'i');
+    press_at(&mut *eng, b'i', ix, iy); // -> "mingyian"
+    eng.key(&Key::press(b'\'' as u32, 0));
+    eng.key(&Key::press(keysym::BACK_SPACE, 0));
+    eng.key(&Key::press(keysym::RIGHT, 0));
+    eng.key(&Key::press(keysym::DELETE, 0)); // deletes trailing 'n'
+    let (nx, ny) = key_center(&layout, b'n');
+    press_at(&mut *eng, b'n', nx, ny); // restores "mingyian"
+    assert_eq!(eng.candidates(6)[0].text, "明天");
+    eng.clear();
+}
+
+#[test]
+fn adjacent_key_brush_insertion_and_user_store_typo_recovery() {
+    let real_path = real_zh_dict_path();
+    assert!(real_path.exists());
+    let tmp = TempDir::new("brush_user_typo");
+    let mut eng = make_pinyin(&PinyinPaths {
+        dict_file: real_path.to_string_lossy().into_owned(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: tmp.str(),
+        touch: true,
+    });
+    assert!(eng.available());
+
+    // 1. Accidental adjacent-key brush insertions recover cleanly.
+    for (typed, want) in [("nihsao", "你好"), ("mingtyian", "明天")] {
+        type_str(&mut *eng, typed);
+        let cands = eng.candidates(6);
+        assert_eq!(
+            cands[0].text,
+            want,
+            "brush insertion {typed} failed: {:?}",
+            cands.iter().map(|c| &c.text).collect::<Vec<_>>()
+        );
+        eng.clear();
+    }
+
+    // 2. Disabled fuzzy guard: valid zh/ch/sh syllables must NOT leak z/c/s via brush deletion.
+    for (typed, forbidden) in [("shui", "岁"), ("zhu", "足"), ("chu", "粗")] {
+        let corrs = eng.corrections(typed, 4);
+        assert!(
+            !corrs.iter().any(|c| c.text == forbidden),
+            "brush insertion leaked disabled fuzzy on {typed}: {:?}",
+            corrs.iter().map(|c| &c.text).collect::<Vec<_>>()
+        );
+    }
+
+    // 3. Learned multi-character phrase typo recovery via UserStore in decode & corrections.
+    eng.learn("sai bo da zi", "赛博打字");
+    let corrs = eng.corrections("saibodazo", 4);
+    assert!(
+        corrs.iter().any(|c| c.text == "赛博打字"),
+        "expected learned phrase 赛博打字 in corrections for saibodazo, got {:?}",
+        corrs.iter().map(|c| &c.text).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn off_center_clean_taps_do_not_flood_or_evict_and_set_layout_clears_stale_taps() {
+    let real_path = real_zh_dict_path();
+    assert!(real_path.exists());
+    let tmp = TempDir::new("off_center_and_layout");
+    let mut eng = make_pinyin(&PinyinPaths {
+        dict_file: real_path.to_string_lossy().into_owned(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: tmp.str(),
+        touch: true,
+    });
+    assert!(eng.available());
+
+    let portrait = make_qwerty_layout();
+    eng.set_layout(&portrait);
+
+    // 1. Clean `xuhetong` with `x` offset 0.36w (and even 0.40w) must preserve `续合同`
+    //    on page 1 identically to dead-center typing, and never flood page 1 with dead-center
+    //    edits like `血统`, `学童`, `须贺町`, or `系合同`.
+    eng.clear();
+    for &b in b"xuhetong" {
+        let (cx, cy) = key_center(&portrait, b);
+        press_at(&mut *eng, b, cx, cy);
+    }
+    let dead_center_xu: Vec<String> = eng.candidates(12).into_iter().map(|c| c.text).collect();
+    assert!(
+        dead_center_xu.iter().take(6).any(|c| c == "续合同"),
+        "dead-center xuhetong missing 续合同: {dead_center_xu:?}"
+    );
+
+    let (xx, xy) = key_center(&portrait, b'x');
+    for dx in [39, -39, 43, -43] {
+        eng.clear();
+        for (i, &b) in b"xuhetong".iter().enumerate() {
+            let (cx, cy) = key_center(&portrait, b);
+            press_at(
+                &mut *eng,
+                b,
+                if i == 0 { xx + dx } else { cx },
+                if i == 0 { xy } else { cy },
+            );
+        }
+        let cands: Vec<String> = eng.candidates(60).into_iter().map(|c| c.text).collect();
+        assert_eq!(
+            &cands[..4],
+            &dead_center_xu[..4],
+            "off-center xuhetong (dx={dx}) diverged from dead-center top-4: {:?}",
+            &cands[..cands.len().min(8)]
+        );
+        assert!(
+            cands.iter().take(6).any(|c| c == "续合同"),
+            "off-center xuhetong (dx={dx}) evicted 续合同 from page 1: {:?}",
+            &cands[..cands.len().min(8)]
+        );
+        for spam in ["血统", "学童", "须贺町", "系合同"] {
+            assert!(
+                !cands.iter().take(6).any(|c| c == spam),
+                "off-center xuhetong (dx={dx}) flooded page 1 with {spam}: {:?}",
+                &cands[..cands.len().min(8)]
+            );
+        }
+    }
+
+    // 2. Clean `zouweihenhao` with off-center clean taps keeps `走位很好` at #1.
+    eng.clear();
+    for (i, &b) in b"zouweihenhao".iter().enumerate() {
+        let (cx, cy) = key_center(&portrait, b);
+        let dx = if i == 0 {
+            39
+        } else if i == 1 {
+            -39
+        } else {
+            0
+        };
+        press_at(&mut *eng, b, cx + dx, cy);
+    }
+    let zou: Vec<String> = eng.candidates(6).into_iter().map(|c| c.text).collect();
+    assert_eq!(zou[0], "走位很好", "off-center zouweihenhao: {zou:?}");
+
+    // 3. Mid-word `set_layout` geometry change clears historical pixel coordinates so old
+    //    portrait pixels are not reinterpreted against a new landscape/shifted key layout.
+    eng.clear();
+    let (yx, yy) = key_center(&portrait, b'y');
+    for (i, &b) in b"mingyian".iter().enumerate() {
+        let (cx, cy) = key_center(&portrait, b);
+        press_at(
+            &mut *eng,
+            b,
+            if i == 4 { yx - 43 } else { cx },
+            if i == 4 { yy } else { cy },
+        );
+    }
+    assert_eq!(eng.candidates(6)[0].text, "明天");
+
+    // Shift layout to landscape-scale coordinates mid-word.
+    let landscape = Layout {
+        width: 2400,
+        height: 600,
+        keys: portrait
+            .keys
+            .iter()
+            .map(|k| KeyRect {
+                code: k.code,
+                x: k.x * 2,
+                y: k.y,
+                width: k.width * 2,
+                height: k.height,
+            })
+            .collect(),
+    };
+    eng.set_layout(&landscape);
+    let after_resize: Vec<String> = eng.candidates(6).into_iter().map(|c| c.text).collect();
+    // Stale portrait border tap was cleared, so base Pass-1 parse is restored cleanly.
+    assert_ne!(
+        after_resize[0], "明天",
+        "stale portrait tap survived set_layout geometry change: {after_resize:?}"
     );
 }

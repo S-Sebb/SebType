@@ -47,10 +47,37 @@ pub(super) const PLAIN_WEIGHT: f32 = 0.78;
 pub(super) const OWN_PLAIN_WEIGHT: f32 = 0.83;
 pub(super) const NEXT_WORDS_COUNT: usize = 5;
 pub(super) const TYPOS: i32 = 2;
+pub(super) const MAX_FIXES: usize = 4;
 pub(super) const CONTEXT_BYTES: usize = 1200;
 pub(super) const SESSION_BOOST: f32 = 2.0;
+pub(super) const LEARNED_FIX_BOOST: f32 = 8.0;
 pub(super) const TEACH_CANDIDATES: i32 = 60;
 pub(super) const FIX_FLOOR: f32 = 4.0;
+
+pub(super) const OBSCURE_EXACT_PLAIN_PER_CHAR: f32 = -6.8;
+pub(super) const OBSCURE_EXACT_COND: f32 = -4.0;
+pub(super) const BLOWOUT_SAME_LEN_PLAIN_GAIN: f32 = 2.2;
+pub(super) const BLOWOUT_SAME_LEN_COND_GAIN: f32 = 1.0;
+pub(super) const BLOWOUT_SAME_LEN_COND_FLOOR: f32 = -1.8;
+pub(super) const BLOWOUT_DIFF_LEN_PLAIN_GAIN: f32 = 8.0;
+pub(super) const BLOWOUT_DIFF_LEN_STRONG_PLAIN_GAIN: f32 = 6.0;
+pub(super) const BLOWOUT_DIFF_LEN_STRONG_COND_GAIN: f32 = 3.0;
+pub(super) const BLOWOUT_DIFF_LEN_PARTIAL_PLAIN_GAIN: f32 = 5.0;
+pub(super) const BLOWOUT_DIFF_LEN_PARTIAL_COND_GAIN: f32 = 1.5;
+pub(super) const BLOWOUT_DIFF_LEN_COND_SLACK: f32 = -2.0;
+pub(super) const BLOWOUT_FIX_PLAIN_PER_CHAR: f32 = -5.1;
+pub(super) const EDIT_BLOWOUT_PLAIN_GAIN: f32 = 6.0;
+pub(super) const EDIT_BLOWOUT_TWO_EDIT_PLAIN_GAIN: f32 = 8.0;
+pub(super) const EDIT_BLOWOUT_PLAIN_PER_CHAR: f32 = -5.5;
+
+#[inline]
+pub(super) fn max_typos_for_len(raw_len: usize) -> i32 {
+    if raw_len >= 14 {
+        3
+    } else {
+        TYPOS
+    }
+}
 
 pub(super) const SENTENCE_CLONE_COND_MARGIN: f32 = 2.0;
 pub(super) const SENTENCE_CLONE_PLAIN_MARGIN: f32 = 1.2;
@@ -163,6 +190,7 @@ impl Default for ChineseModelPaths {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct MatchResult {
     pub edits: i32,
+    pub swaps: i32,
     pub cut_short: i32,
     pub enabled_fuzzy: i32,
     pub double_fuzzy: i32,
@@ -217,8 +245,7 @@ pub(super) struct Job {
     pub rime_sentence: Vec<bool>,
     pub traditional: bool,
     pub rime_extra: Vec<bool>,
-    pub fix: String,
-    pub fix_sentence: bool,
+    pub fixes: Vec<(String, bool, bool, bool)>,
     pub page_size: i32,
     pub fuzzy_mask: u16,
     pub syllables: Vec<String>,

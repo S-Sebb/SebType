@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sebtype_core::{fuzzy, keysym, Engine, Field, Key, Keys, Settings};
+use sebtype_core::{fuzzy, keysym, Engine, Field, Key, KeyRect, Keys, Layout, Settings};
 use sebtype_pinyin::{
     make_pinyin, with_chinese_model, ChineseModelPaths, ChineseRankDump, PinyinPaths,
 };
@@ -1340,4 +1340,347 @@ fn real_model_keystroke_latency_spot_check() {
         "[sebtype-pinyin] real-model sync LM spot-check: {total_keys} keystrokes in {elapsed_ms:.1} ms ({per_key_ms:.2} ms/key)"
     );
     assert!(total_keys > 0);
+}
+
+fn make_qwerty_layout() -> Layout {
+    const ROWS: [&[u8]; 3] = [b"qwertyuiop", b"asdfghjkl", b"zxcvbnm"];
+    const INDENT: [i32; 3] = [0, 54, 162];
+    const W: i32 = 108;
+    const H: i32 = 160;
+    let mut keys = Vec::new();
+    for (r, row) in ROWS.iter().enumerate() {
+        for (i, &b) in row.iter().enumerate() {
+            keys.push(KeyRect {
+                code: b as u32,
+                x: INDENT[r] + (i as i32) * W,
+                y: (r as i32) * H,
+                width: W,
+                height: H,
+            });
+        }
+    }
+    Layout {
+        width: 1080,
+        height: 480,
+        keys,
+    }
+}
+
+fn key_center(layout: &Layout, ch: u8) -> (i32, i32) {
+    let kr = layout
+        .keys
+        .iter()
+        .find(|k| k.code == ch as u32)
+        .expect("missing key in layout");
+    (kr.x + kr.width / 2, kr.y + kr.height / 2)
+}
+
+fn press_at(eng: &mut dyn Engine, ch: u8, x: i32, y: i32) {
+    let mut k = Key::press(ch as u32, 0);
+    k.x = x;
+    k.y = y;
+    eng.key(&k);
+}
+
+#[test]
+fn spatial_touch_and_blowout_multichar_autocorrect_preserves_exact_rare() {
+    let tmp = TempDir::new("spatial_blowout");
+    let mut base = make_pinyin(&PinyinPaths {
+        dict_file: zh_dict(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: tmp.str(),
+        touch: true,
+    });
+    assert!(base.available());
+    let s = Settings {
+        page_size: 6,
+        fuzzy_pinyin: 0,
+        emoji: Some(false),
+        ..Settings::default()
+    };
+    base.apply_settings(&s, true);
+
+    let mut zh_paths = ChineseModelPaths {
+        model: zh_model(),
+        ..Default::default()
+    };
+    zh_paths.threads = 2;
+    zh_paths.synchronous = true;
+    let mut eng = with_chinese_model(base, zh_paths, None);
+    eng.apply_settings(&s, true);
+
+    // 1. Forward Layout through Chinese::set_layout -> PinyinEngine -> PinyinLattice.
+    let layout = make_qwerty_layout();
+    eng.set_layout(&layout);
+
+    // 1a. `fongzuo`: tapping `f` near `d|f` border selects `动作`, near `f|g` border selects `工作`.
+    let (fx, fy) = key_center(&layout, b'f');
+    eng.clear();
+    for (i, &b) in b"fongzuo".iter().enumerate() {
+        let (cx, cy) = key_center(&layout, b);
+        press_at(
+            &mut *eng,
+            b,
+            if i == 0 { fx - 45 } else { cx },
+            if i == 0 { fy } else { cy },
+        );
+    }
+    let fong_d: Vec<String> = eng.candidates(6).into_iter().map(|c| c.text).collect();
+    assert_eq!(fong_d[0], "动作", "{fong_d:?}");
+
+    eng.clear();
+    for (i, &b) in b"fongzuo".iter().enumerate() {
+        let (cx, cy) = key_center(&layout, b);
+        press_at(
+            &mut *eng,
+            b,
+            if i == 0 { fx + 45 } else { cx },
+            if i == 0 { fy } else { cy },
+        );
+    }
+    let fong_g: Vec<String> = eng.candidates(6).into_iter().map(|c| c.text).collect();
+    assert_eq!(fong_g[0], "工作", "{fong_g:?}");
+
+    // 1b. `mingyian` with `y` tapped near `t|y` border -> `明天` at #1.
+    let (yx, yy) = key_center(&layout, b'y');
+    eng.clear();
+    for (i, &b) in b"mingyian".iter().enumerate() {
+        let (cx, cy) = key_center(&layout, b);
+        press_at(
+            &mut *eng,
+            b,
+            if i == 4 { yx - 43 } else { cx },
+            if i == 4 { yy } else { cy },
+        );
+    }
+    let ming: Vec<String> = eng.candidates(6).into_iter().map(|c| c.text).collect();
+    assert_eq!(ming[0], "明天", "{ming:?}");
+
+    // 1c. Dead-center taps on exact-protect words keep exact words at #1 with zero typo clutter.
+    for (py, want, forbidden) in [
+        ("zouwei", &["走位"][..], "周围"),
+        ("doushao", &["都少"][..], "多少"),
+        ("suanxiang", &["蒜香"][..], "双向"),
+        ("gongshi", &["公式", "共识"][..], "公司"),
+        ("zishi", &["姿势"][..], "只是"),
+        ("zidao", &["自导"][..], "知道"),
+        ("changan", &["长安", "长按"][..], "长安南"),
+    ] {
+        eng.clear();
+        for &b in py.as_bytes() {
+            let (cx, cy) = key_center(&layout, b);
+            press_at(&mut *eng, b, cx, cy);
+        }
+        let cands: Vec<String> = eng.candidates(6).into_iter().map(|c| c.text).collect();
+        assert!(
+            want.contains(&cands[0].as_str()),
+            "dead-center {py} failed: {cands:?}"
+        );
+        assert!(
+            !cands.iter().take(3).any(|c| c == forbidden),
+            "dead-center {py} hijacked by {forbidden}: {cands:?}"
+        );
+    }
+
+    // 2. Blowout multi-char fixes rank #1 AND preserve the exact rare dictionary match
+    //    immediately behind (rank 1, never evicted!).
+    for (typed, fix_want, exact_preserve) in [
+        ("jinyian", "今天", "金意庵"),
+        ("xiezie", "谢谢", "写字儿"),
+        ("xihuaj", "喜欢", "硒化镓"),
+        ("jiansan", "简单", "建三"),
+        ("sajia", "大家", "萨迦"),
+        ("penghou", "朋友", "彭侯"),
+        ("mana", "妈妈", "马纳"),
+    ] {
+        let cands = query_eng(&mut *eng, "", typed, 12);
+        assert_eq!(
+            cands[0], fix_want,
+            "blowout fix failed for {typed}: {cands:?}"
+        );
+        assert_eq!(
+            cands.get(1).map(String::as_str),
+            Some(exact_preserve),
+            "rare exact match {exact_preserve} must sit immediately behind {fix_want} on {typed}: {cands:?}"
+        );
+    }
+
+    // 2b. Clean rare/protected exact words must NOT be hijacked by letter-omission fixes.
+    for (typed, want) in [("xianzi", "仙子"), ("hunjing", "魂晶")] {
+        let cands = query_eng(&mut *eng, "", typed, 6);
+        assert_eq!(cands[0], want, "exact word {typed} hijacked: {cands:?}");
+    }
+
+    // 2c. Disabled-fuzzy extra-letter guard end-to-end: `shui` with fuzzy OFF must NOT surface `随`.
+    let shui_cands = query_eng(&mut *eng, "", "shui", 6);
+    assert!(
+        !shui_cands.iter().any(|c| c == "随"),
+        "shui with fuzzy OFF leaked disabled-fuzzy 随 onto page 1: {shui_cands:?}"
+    );
+
+    // 2d. Off-center clean taps (`xuhetong` with `x` at 0.36w, `zouweihenhao` off-center)
+    //     preserve exact parses at #1 with zero page-1 flooding.
+    let (xx, xy) = key_center(&layout, b'x');
+    eng.clear();
+    for (i, &b) in b"xuhetong".iter().enumerate() {
+        let (cx, cy) = key_center(&layout, b);
+        press_at(
+            &mut *eng,
+            b,
+            if i == 0 { xx + 39 } else { cx },
+            if i == 0 { xy } else { cy },
+        );
+    }
+    let xu_cands: Vec<String> = eng.candidates(12).into_iter().map(|c| c.text).collect();
+    assert!(
+        xu_cands.iter().take(2).any(|c| c == "续合同"),
+        "off-center xuhetong must preserve 续合同 in top 2: {xu_cands:?}"
+    );
+    assert!(
+        matches!(xu_cands[0].as_str(), "需合同" | "续合同"),
+        "off-center xuhetong top-1 must remain exact xu he tong: {xu_cands:?}"
+    );
+    for spam in ["血统", "学童", "须贺町"] {
+        assert!(
+            !xu_cands.iter().take(6).any(|c| c == spam),
+            "off-center xuhetong flooded page 1 with {spam}: {xu_cands:?}"
+        );
+    }
+
+    eng.clear();
+    for (i, &b) in b"zouweihenhao".iter().enumerate() {
+        let (cx, cy) = key_center(&layout, b);
+        let dx = if i == 0 {
+            39
+        } else if i == 1 {
+            -39
+        } else {
+            0
+        };
+        press_at(&mut *eng, b, cx + dx, cy);
+    }
+    let zou_cands: Vec<String> = eng.candidates(6).into_iter().map(|c| c.text).collect();
+    assert_eq!(
+        zou_cands[0], "走位很好",
+        "off-center zouweihenhao: {zou_cands:?}"
+    );
+
+    // 2e. Mid-word `set_layout` geometry change before `pick()` refreshes revision & commits
+    //     the exact candidate displayed at the picked index.
+    eng.clear();
+    for (i, &b) in b"mingyian".iter().enumerate() {
+        let (cx, cy) = key_center(&layout, b);
+        press_at(
+            &mut *eng,
+            b,
+            if i == 4 { yx - 43 } else { cx },
+            if i == 4 { yy } else { cy },
+        );
+    }
+    let before_layout: Vec<String> = eng.candidates(6).into_iter().map(|c| c.text).collect();
+    assert_eq!(before_layout[0], "明天", "{before_layout:?}");
+
+    let landscape = Layout {
+        width: 2400,
+        height: 600,
+        keys: layout
+            .keys
+            .iter()
+            .map(|k| KeyRect {
+                code: k.code,
+                x: k.x * 2,
+                y: k.y,
+                width: k.width * 2,
+                height: k.height,
+            })
+            .collect(),
+    };
+    eng.set_layout(&landscape);
+    let after_layout: Vec<String> = eng.candidates(6).into_iter().map(|c| c.text).collect();
+    assert!(!after_layout.is_empty());
+    let expected_pick = after_layout[0].clone();
+    eng.select_at(0);
+    let committed = eng.take_commit();
+    assert_eq!(
+        committed, expected_pick,
+        "mid-word set_layout desynced pick(0): shown={after_layout:?}, committed={committed:?}"
+    );
+    eng.set_layout(&layout);
+
+    for (typed, want) in [
+        ("nabuzhudao", "那不知道"),
+        ("yuezaoyuegao", "越早越好"),
+        ("nihsao", "你好"),
+        ("mingtyian", "明天"),
+    ] {
+        let cands = query_eng(&mut *eng, "", typed, 12);
+        assert_eq!(
+            cands[0], want,
+            "multi-char fix failed for {typed}: {cands:?}"
+        );
+    }
+
+    // 3. Learned multi-character phrase typo recovery through full Chinese engine.
+    eng.clear();
+    eng.learn("sai bo da zi", "赛博打字");
+    let learned_typo = query_eng(&mut *eng, "", "saibodazo", 8);
+    assert!(
+        rank_of(&learned_typo, "赛博打字").is_some_and(|r| r < 2),
+        "expected learned phrase 赛博打字 in top-2 for saibodazo, got {learned_typo:?}"
+    );
+}
+
+#[test]
+fn long_input_over_64_letters_populates_rank_dump() {
+    let dir = TempDir::new("zh_long_dump");
+    let base = make_pinyin(&PinyinPaths {
+        dict_file: zh_dict(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: dir.str(),
+        touch: true,
+    });
+    let s = Settings {
+        page_size: 6,
+        fuzzy_pinyin: 0,
+        ..Settings::default()
+    };
+    let dumps: Arc<Mutex<Vec<ChineseRankDump>>> = Arc::new(Mutex::new(Vec::new()));
+    let dumps_cb = Arc::clone(&dumps);
+    let mut zh_paths = ChineseModelPaths {
+        model: zh_model(),
+        ..Default::default()
+    };
+    zh_paths.threads = 2;
+    zh_paths.synchronous = true;
+    zh_paths.on_dump = Some(Arc::new(move |d: &ChineseRankDump| {
+        dumps_cb.lock().unwrap().push(d.clone());
+    }));
+    let mut eng = with_chinese_model(base, zh_paths, None);
+    eng.apply_settings(&s, true);
+
+    // 68 letters (> MAX_LETTERS = 64) exercises `rank_long_plain_only`.
+    let long_py = "jintiantianqizhenhaowomenyiqiqugongyuanwanbawoxiangchihuoguohaoxianghe";
+    assert!(long_py.len() > 64);
+    for &b in long_py.as_bytes() {
+        eng.key(&Key::press(b as u32, 0));
+    }
+    let cands = eng.candidates(6);
+    assert!(!cands.is_empty());
+
+    let locked = dumps.lock().unwrap();
+    let last = locked
+        .last()
+        .expect("expected rank dump for >64-letter input");
+    assert!(last.ranked, "expected ranked=true on >64-letter dump");
+    assert_eq!(last.letters, long_py.len() as i32);
+    assert!(
+        !last.rime.is_empty(),
+        "expected populated rime candidates in >64-letter dump"
+    );
+    assert!(
+        last.rime.iter().any(|r| r.scored && r.plain < 0.0),
+        "expected plain-scored rime entries in >64-letter dump"
+    );
 }

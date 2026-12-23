@@ -10,7 +10,9 @@ mod viterbi;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use self::types::{FuzzyTarget, NineKeyPartialPrefix, SlipTarget};
+use sebtype_core::Layout;
+
+use self::types::{FuzzyTarget, NineKeyPartialPrefix, SlipTarget, TouchLayout};
 use crate::dict::PinyinDict;
 
 pub use self::types::{DecodedCandidate, LockedSyllable, NineKeyDecodeResult, NineKeySidebarEntry};
@@ -20,6 +22,7 @@ pub use self::types::{DecodedCandidate, LockedSyllable, NineKeyDecodeResult, Nin
 pub struct PinyinLattice {
     dict: Option<Arc<PinyinDict>>,
     touch: bool,
+    touch_layout: TouchLayout,
     fuzzy_mask: u16,
 
     sub_cost: [[f32; 26]; 26],
@@ -47,6 +50,7 @@ impl Default for PinyinLattice {
         Self {
             dict: None,
             touch: false,
+            touch_layout: TouchLayout::default(),
             fuzzy_mask: 0,
             sub_cost: [[0.0; 26]; 26],
             near_keys: std::array::from_fn(|_| Vec::new()),
@@ -89,6 +93,10 @@ impl PinyinLattice {
         self.touch = touch;
         self.build_keyboard_model();
         self.build_slip_map();
+    }
+
+    pub fn set_layout(&mut self, layout: &Layout) -> bool {
+        self.touch_layout.set_layout(layout)
     }
 
     pub fn set_fuzzy_mask(&mut self, mask: u16) {

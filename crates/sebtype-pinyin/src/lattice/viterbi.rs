@@ -76,11 +76,33 @@ impl PinyinLattice {
         require_edit: bool,
         prev_word_id: Option<u32>,
     ) -> Vec<DecodedCandidate> {
+        self.run_viterbi_n_best_with_zero_score(
+            input,
+            arcs,
+            k_best,
+            max_edits,
+            require_edit,
+            prev_word_id,
+        )
+        .0
+    }
+
+    /// Same as [`Self::run_viterbi_n_best`], also returning the best 0-edit full-span score in
+    /// `dp[n]` (if any) so callers can guard correction margins against clean exact parses.
+    pub(super) fn run_viterbi_n_best_with_zero_score(
+        &self,
+        input: &str,
+        arcs: &[Vec<WordArc>],
+        k_best: usize,
+        max_edits: Option<u8>,
+        require_edit: bool,
+        prev_word_id: Option<u32>,
+    ) -> (Vec<DecodedCandidate>, Option<f32>) {
         let bytes = input.as_bytes();
         let n = bytes.len();
         let start0 = skip_quotes(bytes, 0);
         let Some(dict) = self.dict() else {
-            return Vec::new();
+            return (Vec::new(), None);
         };
 
         let mut dp: Vec<Vec<State>> = vec![Vec::new(); n + 1];
@@ -124,7 +146,17 @@ impl PinyinLattice {
             if dp[pos].len() > beam_cap {
                 dp[pos].sort_by(|a, b| desc_f32(a.score, b.score));
                 let mut pruned: Vec<State> = Vec::with_capacity(beam_cap);
+                let has_edited = require_edit && dp[pos].iter().any(|s| s.edits > 0);
+                let max_zero = if has_edited {
+                    beam_cap.saturating_sub(4)
+                } else {
+                    beam_cap
+                };
+                let mut zero_count = 0usize;
                 for &s in &dp[pos] {
+                    if s.edits == 0 && zero_count >= max_zero {
+                        continue;
+                    }
                     let dup = pruned.iter().any(|p| {
                         p.prev_word_id == s.prev_word_id
                             && (p.prev_word_id.is_some()
@@ -132,9 +164,31 @@ impl PinyinLattice {
                             && (max_edits.is_none() || p.edits == s.edits)
                     });
                     if !dup {
+                        if s.edits == 0 {
+                            zero_count += 1;
+                        }
                         pruned.push(s);
                         if pruned.len() >= beam_cap {
                             break;
+                        }
+                    }
+                }
+                if pruned.len() < beam_cap && has_edited {
+                    for &s in &dp[pos] {
+                        if s.edits != 0 {
+                            continue;
+                        }
+                        let dup = pruned.iter().any(|p| {
+                            p.prev_word_id == s.prev_word_id
+                                && (p.prev_word_id.is_some()
+                                    || (p.prev_syl_count == 1) == (s.prev_syl_count == 1))
+                                && (max_edits.is_none() || p.edits == s.edits)
+                        });
+                        if !dup {
+                            pruned.push(s);
+                            if pruned.len() >= beam_cap {
+                                break;
+                            }
                         }
                     }
                 }
@@ -167,9 +221,10 @@ impl PinyinLattice {
         }
 
         if dp[n].is_empty() {
-            return Vec::new();
+            return (Vec::new(), None);
         }
         dp[n].sort_by(|a, b| desc_f32(a.score, b.score));
+        let best_zero_score = dp[n].iter().find(|s| s.edits == 0).map(|s| s.score);
 
         let build_candidate = |rev_arcs: &[(usize, usize)], score: f32| -> DecodedCandidate {
             let mut cand = DecodedCandidate {
@@ -275,16 +330,16 @@ impl PinyinLattice {
             let mut next_order = 0u64;
             let mut seeded_term_arcs: HashSet<u64> = HashSet::new();
             let max_seeds = (k_best * 2).max(32);
-            for (i, st) in dp[n].iter().enumerate() {
-                if seeded_term_arcs.len() >= max_seeds {
-                    break;
+            let mut seed_state = |i: usize, st: &State, cap: usize| -> bool {
+                if seeded_term_arcs.len() >= cap {
+                    return false;
                 }
                 let Some(link) = st.back else {
-                    continue;
+                    return true;
                 };
                 let key = ((link.prev_pos as u32 as u64) << 32) | (link.arc_idx as u32 as u64);
                 if !seeded_term_arcs.insert(key) {
-                    continue;
+                    return true;
                 }
                 pq.push(BackNode {
                     f_score: st.score,
@@ -296,6 +351,20 @@ impl PinyinLattice {
                     rev_arcs: Vec::new(),
                 });
                 next_order += 1;
+                seeded_term_arcs.len() < cap
+            };
+            if require_edit {
+                let edit_cap = max_seeds / 2;
+                for (i, st) in dp[n].iter().enumerate() {
+                    if st.edits > 0 && !seed_state(i, st, edit_cap) {
+                        break;
+                    }
+                }
+            }
+            for (i, st) in dp[n].iter().enumerate() {
+                if !seed_state(i, st, max_seeds) {
+                    break;
+                }
             }
 
             let mut expansions = 0usize;
@@ -358,6 +427,6 @@ impl PinyinLattice {
         }
 
         results.sort_by(|a, b| desc_f32(a.score, b.score));
-        results
+        (results, best_zero_score)
     }
 }

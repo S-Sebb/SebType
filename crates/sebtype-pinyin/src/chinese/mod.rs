@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use sebtype_core::pager;
 use sebtype_core::{
-    is_modifier, keysym, modifier, Candidate, Edit, Engine, Field, Key, Keys, Page, Preedit,
-    RecentContext, Settings,
+    is_modifier, keysym, modifier, Candidate, Edit, Engine, Field, Key, Keys, Layout, Page,
+    Preedit, RecentContext, Settings,
 };
 
 use self::types::{
@@ -568,6 +568,25 @@ impl Engine for Chinese {
             self.keys = keys;
             self.changed();
         }
+    }
+
+    fn set_layout(&mut self, layout: &Layout) {
+        let composing = {
+            let mut rime = self.rime.lock().unwrap_or_else(|e| e.into_inner());
+            rime.set_layout(layout);
+            rime.composing()
+        };
+        if composing {
+            self.changed();
+        }
+    }
+
+    fn learn(&mut self, code: &str, text: &str) {
+        self.rime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .learn(code, text);
+        self.changed();
     }
 
     fn syllable_prefixes(&mut self) -> Vec<String> {

@@ -6,12 +6,11 @@ use std::time::Instant;
 
 use sebtype_core::trace::TraceSection;
 use sebtype_core::{Candidate, Engine, Field, Keys, Lang, Preedit, RecentContext, LIST_WAIT};
-use sebtype_lm::zh_lm::MAX_LETTERS;
 
 use super::types::{
     active_preedit_text, han, keep_rime_first, locked_prefix_text, syllable_list, syllables,
-    whole_input, ChineseRankDump, DumpRimeCandidate, Item, Job, BEAM, CONTEXT_BYTES, SCORED,
-    SCORED_CTX_SHORT, SCORED_CTX_TWO, SCORED_PC, SCORED_PC_CTX_SHORT, TEACH_CANDIDATES,
+    whole_input, ChineseRankDump, DumpRimeCandidate, Item, Job, BEAM, CONTEXT_BYTES, MAX_FIXES,
+    SCORED, SCORED_CTX_SHORT, SCORED_CTX_TWO, SCORED_PC, SCORED_PC_CTX_SHORT, TEACH_CANDIDATES,
 };
 use super::Chinese;
 
@@ -442,14 +441,22 @@ impl Chinese {
         self.model_shown = model_present;
     }
 
-    fn correction(rime: &mut dyn Engine, input: &str) -> (String, bool) {
+    fn corrections(rime: &mut dyn Engine, input: &str) -> Vec<(String, bool, bool, bool)> {
         let _trace = TraceSection::new(c"SebType zh fixes");
-        for c in rime.corrections(input, 4) {
-            if !c.text.is_empty() && c.text.chars().all(han) {
-                return (c.text, c.sentence);
+        let mut out = Vec::with_capacity(MAX_FIXES);
+        for c in rime.corrections(input, MAX_FIXES as i32) {
+            if !c.text.is_empty()
+                && c.text.chars().all(han)
+                && !out.iter().any(|(t, _, _, _)| *t == c.text)
+            {
+                let spatial = c.comment == "spatial";
+                out.push((c.text, c.sentence, c.learned, spatial));
+                if out.len() >= MAX_FIXES {
+                    break;
+                }
             }
         }
-        (String::new(), false)
+        out
     }
 
     pub(super) fn pick(&mut self, index: i32) {
@@ -653,12 +660,7 @@ impl Chinese {
             } else {
                 default_scored
             };
-            if !text
-                || !has_active
-                || job.input.is_empty()
-                || job.input.len() > MAX_LETTERS
-                || (!alpha_input && !nine_key_input)
-            {
+            if !text || !has_active || job.input.is_empty() || (!alpha_input && !nine_key_input) {
                 let dump_opt = want_dump.then(|| {
                     let page_size = rime.page_size();
                     let fetch = 13.max(self.dump_score_count).max(2 * page_size);
@@ -771,9 +773,7 @@ impl Chinese {
                     .any(|c| !c.sentence && !c.partial && whole_input(&c.text, n));
             if !job.nine_key && rime.corrects() {
                 job.page_size = rime.page_size();
-                let (fix_t, fix_s) = Self::correction(rime.as_mut(), &job.input);
-                job.fix = fix_t;
-                job.fix_sentence = fix_s;
+                job.fixes = Self::corrections(rime.as_mut(), &job.input);
             }
             if self.learning && !self.recent_scope.is_empty() {
                 if let Some(ref recent) = self.recent {

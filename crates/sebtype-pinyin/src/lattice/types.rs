@@ -49,6 +49,37 @@ pub(super) const MAX_NINE_KEY_ARCS_PER_POS: usize = 64;
 pub(super) const MAX_NINE_KEY_ARCS_PER_END: usize = 8;
 pub(super) const MAX_NINE_KEY_SIDEBAR: usize = 32;
 
+/// Spatial touch model parameters for real `(x, y)` key-coordinate substitution scoring.
+pub(super) const TOUCH_DEADZONE_SQ: f32 = 0.04;
+pub(super) const TOUCH_BASE_SLIP_PRIOR: f32 = 1.50;
+pub(super) const TOUCH_DIST_SCALE: f32 = 3.50;
+pub(super) const TOUCH_AMBIG_TYPED_D2: f32 = 0.14;
+pub(super) const TOUCH_AMBIG_NEIGHBOR_D2: f32 = 0.75;
+pub(super) const TOUCH_SPATIAL_NEIGHBOR_D2: f32 = 0.56;
+pub(super) const TOUCH_NEIGHBOR_MAX_D2: f32 = 1.25;
+pub(super) const TOUCH_OPPOSITE_MAX_D2: f32 = 1.65;
+/// Extra cost above `max(c_swap, c_insert)` for accidental adjacent-key brush insertions
+/// (`nihsao` -> `nihao`), so brush deletion recovers fat-finger extra keys without undercutting
+/// valid adjacent transpositions (`saunxiang` -> `蒜香`).
+pub(super) const BRUSH_INSERT_EXTRA: f32 = 1.50;
+
+/// Normalized key rectangle `(cx, cy, 1/w, 1/h)` for one ASCII letter `'a'..='z'`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct TouchKey {
+    pub cx: f32,
+    pub cy: f32,
+    pub inv_w: f32,
+    pub inv_h: f32,
+    pub valid: bool,
+}
+
+/// Precomputed per-letter touch geometry derived from [`sebtype_core::Layout`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct TouchLayout {
+    pub keys: [TouchKey; 26],
+    pub valid: bool,
+}
+
 pub(super) const NON_VERB_START: &[char] = &[
     '不', '没', '很', '太', '最', '更', '都', '就', '也', '才', '再', '又', '还', '已', '大', '小',
     '这', '那',
