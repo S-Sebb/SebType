@@ -24,9 +24,12 @@ impl TempDirGuard {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let base = std::env::temp_dir();
         let pid = std::process::id();
+        #[cfg(unix)]
         let mut builder = DirBuilder::new();
         #[cfg(unix)]
         builder.mode(0o700);
+        #[cfg(not(unix))]
+        let builder = DirBuilder::new();
         for _ in 0..128 {
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
