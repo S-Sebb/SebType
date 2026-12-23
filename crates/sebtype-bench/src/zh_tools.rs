@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 
 use crate::py_compat::{find_repo_root, py_repr, PyRandom};
 use crate::zh_dict_meta::{
-    can_spell_exact, can_spell_fuzzy, can_spell_mixed_abbr, load_zh_dict_meta, ZhDictMeta,
+    can_spell_exact, can_spell_fuzzy, can_spell_mixed_abbr, load_zh_dict_meta,
+    word_matches_dict_reading, ZhDictMeta,
 };
-use crate::zh_score::load_manifest;
+use crate::zh_score::{load_manifest, ManifestEntry};
 
 // ---------------------------------------------------------------------------
 // check_sets (android/test/chinese-lm/check_sets.py)
@@ -35,6 +36,12 @@ pub fn run_check_sets(dev_dir_arg: Option<&Path>) -> Result<(String, i32), Strin
     let char_reads = dict_meta.as_ref().map(|d| &d.char_reads);
 
     let mut errors: Vec<String> = Vec::new();
+    if manifest.is_empty() {
+        errors.push(format!(
+            "manifest is missing or empty: {}",
+            manifest_path.display()
+        ));
+    }
     let mut seen_files: HashSet<String> = HashSet::new();
 
     for entry in &manifest {
@@ -231,13 +238,9 @@ const BANNED_STUTTERS_AND_FRAGS: &[&str] = &[
 ];
 
 fn validate_taps_note(keys: &str, note: &str) -> Result<(), String> {
-    let Some(taps_str) = note.split(';').find_map(|tok| tok.strip_prefix("taps=")) else {
+    let Some((_, raw_taps)) = note.split_once("taps=") else {
         return Err("missing taps= coordinate field".to_owned());
     };
-    let coords: Vec<&str> = taps_str.split(';').collect();
-    // taps=x,y;x,y... is split by ';', so pull from the raw note substring after "taps=".
-    let _ = coords;
-    let raw_taps = note.split_once("taps=").map(|(_, rest)| rest).unwrap_or("");
     let pts: Vec<&str> = raw_taps.split(';').filter(|s| !s.is_empty()).collect();
     if pts.len() != keys.len() {
         return Err(format!(
@@ -261,6 +264,51 @@ fn validate_taps_note(keys: &str, note: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+pub fn audit_manifest_entries(manifest: &[ManifestEntry]) -> Vec<String> {
+    let mut errors = Vec::new();
+    if manifest.is_empty() {
+        errors.push("manifest has 0 entries".to_owned());
+        return errors;
+    }
+    for e in manifest {
+        let opts: Vec<&str> = e.extra_opts.split_whitespace().collect();
+        match e.role.as_str() {
+            "touch_exact" | "touch_slips" if !opts.contains(&"phoneTouch=1") => {
+                errors.push(format!(
+                    "manifest entry {} (role={}) missing required extraOpts phoneTouch=1",
+                    e.name, e.role
+                ));
+            }
+            "rare_recall"
+                if !opts.iter().any(|o| {
+                    o.strip_prefix("candLimit=")
+                        .and_then(|v| v.parse::<i32>().ok())
+                        .is_some_and(|n| n >= 128)
+                }) =>
+            {
+                errors.push(format!(
+                    "manifest entry {} (role=rare_recall) missing required candLimit>=128",
+                    e.name
+                ));
+            }
+            "interactive" if !opts.contains(&"interactive=1") => {
+                errors.push(format!(
+                    "manifest entry {} (role=interactive) missing required extraOpts interactive=1",
+                    e.name
+                ));
+            }
+            "slips" if e.touch != 0 => {
+                errors.push(format!(
+                    "manifest entry {} (role=slips) must set touch=0",
+                    e.name
+                ));
+            }
+            _ => {}
+        }
+    }
+    errors
 }
 
 pub fn audit_set_rows(
@@ -290,20 +338,49 @@ pub fn audit_set_rows(
     );
 
     if is_clean_exact {
+        let check_empty_dup = matches!(role, "touch_exact");
+        let mut seen_empty: HashMap<&str, (usize, &str)> = HashMap::new();
         for (idx, r) in rows.iter().enumerate() {
             if r.len() < 3 {
                 errors.push(format!("{}:{} fewer than 3 columns", file_label, idx + 1));
                 continue;
             }
             let (ctx, keys, tgt) = (r[0], r[1], r[2]);
-            if !keys.is_empty() && !can_spell_exact(tgt, keys, cr) {
-                errors.push(format!(
-                    "{}:{} non-exact/typo reading {} for {}",
-                    file_label,
-                    idx + 1,
-                    py_repr(keys),
-                    py_repr(tgt)
-                ));
+            if !keys.is_empty() {
+                if !can_spell_exact(tgt, keys, cr) {
+                    errors.push(format!(
+                        "{}:{} non-exact/typo reading {} for {}",
+                        file_label,
+                        idx + 1,
+                        py_repr(keys),
+                        py_repr(tgt)
+                    ));
+                } else if !word_matches_dict_reading(tgt, keys, dict) {
+                    errors.push(format!(
+                        "{}:{} wrong word-level polyphone reading {} for {} (not in zh.dict word readings)",
+                        file_label,
+                        idx + 1,
+                        py_repr(keys),
+                        py_repr(tgt)
+                    ));
+                }
+            }
+            if check_empty_dup && ctx.is_empty() && !keys.is_empty() {
+                if let Some(&(prev_ln, prev_tgt)) = seen_empty.get(keys) {
+                    if prev_tgt != tgt {
+                        errors.push(format!(
+                            "{}:{} duplicate empty-context key {} ({} vs line {} {})",
+                            file_label,
+                            idx + 1,
+                            py_repr(keys),
+                            py_repr(tgt),
+                            prev_ln,
+                            py_repr(prev_tgt)
+                        ));
+                    }
+                } else {
+                    seen_empty.insert(keys, (idx + 1, tgt));
+                }
             }
             for &pat in BANNED_STUTTERS_AND_FRAGS {
                 if tgt.contains(pat) || ctx.contains(pat) {
@@ -443,12 +520,30 @@ pub fn audit_set_rows(
     }
 
     if role == "mixed_abbr" {
+        let mut seen_empty: HashMap<&str, (usize, &str)> = HashMap::new();
         for (idx, r) in rows.iter().enumerate() {
             if r.len() < 4 {
                 errors.push(format!("{}:{} missing kind note", file_label, idx + 1));
                 continue;
             }
-            let (keys, tgt, note) = (r[1], r[2], r[3]);
+            let (ctx, keys, tgt, note) = (r[0], r[1], r[2], r[3]);
+            if ctx.is_empty() && !keys.is_empty() {
+                if let Some(&(prev_ln, prev_tgt)) = seen_empty.get(keys) {
+                    if prev_tgt != tgt {
+                        errors.push(format!(
+                            "{}:{} duplicate empty-context key {} ({} vs line {} {})",
+                            file_label,
+                            idx + 1,
+                            py_repr(keys),
+                            py_repr(tgt),
+                            prev_ln,
+                            py_repr(prev_tgt)
+                        ));
+                    }
+                } else {
+                    seen_empty.insert(keys, (idx + 1, tgt));
+                }
+            }
             if note.contains("kind=apostrophe") {
                 if !keys.contains('\'') {
                     errors.push(format!(
@@ -462,6 +557,14 @@ pub fn audit_set_rows(
                 if !can_spell_exact(tgt, &stripped, cr) {
                     errors.push(format!(
                         "{}:{} invalid apostrophe spelling {} for {}",
+                        file_label,
+                        idx + 1,
+                        py_repr(keys),
+                        py_repr(tgt)
+                    ));
+                } else if !word_matches_dict_reading(tgt, &stripped, dict) {
+                    errors.push(format!(
+                        "{}:{} wrong word-level polyphone reading {} for {} (not in zh.dict word readings)",
                         file_label,
                         idx + 1,
                         py_repr(keys),
@@ -539,6 +642,7 @@ pub fn run_audit_sets(dev_dir_arg: Option<&Path>) -> Result<(String, i32), Strin
     let (manifest, _) = load_manifest(&manifest_path);
 
     let mut errors: Vec<String> = Vec::new();
+    errors.extend(audit_manifest_entries(&manifest));
     if check_code != 0 {
         for line in check_out.lines() {
             if let Some(rest) = line.strip_prefix("FAIL ") {
@@ -1170,6 +1274,72 @@ mod tests {
             ep_errs.iter().any(|e| e.contains("exact-homophone decoy")),
             "expected exact-homophone decoy error, got {:?}",
             ep_errs
+        );
+        // 4. Word-level polyphone mismatch (per-char valid in zh.dict, but wrong for the word!)
+        let poly_ep = audit_set_rows(
+            "exact-protect.tsv",
+            "exact_protect",
+            &[vec!["", "kaifei", "岂非", "no_hijack=咖啡"]],
+            &dict,
+        );
+        assert!(
+            poly_ep
+                .iter()
+                .any(|e| e.contains("wrong word-level polyphone reading")),
+            "expected word-level polyphone mismatch for kaifei->岂非, got {:?}",
+            poly_ep
+        );
+        let poly_apos = audit_set_rows(
+            "mixed-abbr-apostrophe.tsv",
+            "mixed_abbr",
+            &[
+                vec!["", "ke'e", "可恶", "kind=apostrophe"],
+                vec!["", "yan'an", "延安", "kind=apostrophe"],
+                vec!["", "yan'an", "沿岸", "kind=apostrophe"],
+            ],
+            &dict,
+        );
+        assert!(
+            poly_apos
+                .iter()
+                .any(|e| e.contains("wrong word-level polyphone reading")),
+            "expected word-level polyphone mismatch for ke'e->可恶, got {:?}",
+            poly_apos
+        );
+        assert!(
+            poly_apos
+                .iter()
+                .any(|e| e.contains("duplicate empty-context")),
+            "expected duplicate empty-context conflict for yan'an, got {:?}",
+            poly_apos
+        );
+    }
+
+    #[test]
+    fn audit_manifest_rejects_empty_and_missing_role_opts() {
+        let empty_errs = audit_manifest_entries(&[]);
+        assert!(
+            empty_errs.iter().any(|e| e.contains("0 entries")),
+            "expected empty manifest error, got {:?}",
+            empty_errs
+        );
+        let bad_entry = ManifestEntry {
+            name: "touch-spatial-slips".to_owned(),
+            file: "touch-spatial-slips.tsv".to_owned(),
+            tier: 4,
+            role: "touch_slips".to_owned(),
+            fuzzy_mask: 0,
+            touch: 1,
+            nine_key: 0,
+            session: 0,
+            bar_tol: 2.0,
+            extra_opts: String::new(),
+        };
+        let opt_errs = audit_manifest_entries(&[bad_entry]);
+        assert!(
+            opt_errs.iter().any(|e| e.contains("phoneTouch=1")),
+            "expected missing phoneTouch=1 error, got {:?}",
+            opt_errs
         );
     }
 

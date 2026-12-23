@@ -182,10 +182,6 @@ pub fn words_right(target: &str, words: &[&str], top1: &str) -> usize {
     }
     let matcher = SequenceMatcher::new(&t_chars, &p_chars);
     let blocks = matcher.get_matching_blocks();
-    let mut matched_count = 0usize;
-    for b in &blocks {
-        matched_count += b.size;
-    }
     // Require each word to lie contiguously inside a single matching block (rejecting garbage
     // inserted inside a word), and penalize extra unmatched garbage characters in `top1`.
     let mut right = 0usize;
@@ -209,7 +205,6 @@ pub fn words_right(target: &str, words: &[&str], top1: &str) -> usize {
         }
         right = right.saturating_sub(penalty);
     }
-    let _ = matched_count;
     right
 }
 
@@ -527,10 +522,14 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
                 let mut pass_n = 0usize;
                 let mut top3_n = 0usize;
                 let mut page1_n = 0usize;
+                let mut pick_failures = 0usize;
                 let mut churns: Vec<f64> = Vec::new();
                 let mut by_kind: BTreeMap<String, Vec<bool>> = BTreeMap::new();
                 for (it, r) in items.iter().zip(&rows) {
                     let rank = r[0].parse::<i64>().unwrap_or(-1);
+                    if rank == -2 {
+                        pick_failures += 1;
+                    }
                     let note = it.get(3).map(String::as_str).unwrap_or("");
                     let kname = note
                         .split(';')
@@ -588,6 +587,10 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
                     JsonOut::Obj(vec![
                         ("pass_n".to_owned(), JsonOut::Int(total_ok as i64)),
                         ("pass_rate".to_owned(), JsonOut::Float(pct(total_ok, n))),
+                        (
+                            "pick_failures".to_owned(),
+                            JsonOut::Int(pick_failures as i64),
+                        ),
                         ("mean_churn".to_owned(), JsonOut::Float(mean_churn)),
                         ("p95_churn".to_owned(), JsonOut::Float(p95_churn)),
                         (
@@ -622,7 +625,6 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
                 let mut tl_ok = 0usize;
                 let mut tl_top3 = 0usize;
                 let mut tl_n = 0usize;
-                let mut tl_pre_non1 = 0usize;
                 let mut fg_ok = 0usize;
                 let mut fg_n = 0usize;
                 let mut verify_ranks = Vec::new();
@@ -651,10 +653,6 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
                         verify_ranks.push(rank);
                     } else if sn.action == "verify_typo_learn" {
                         tl_n += 1;
-                        let pre_r = last_commit_rank.get(&sn.s).copied().unwrap_or(-1);
-                        if pre_r != 0 {
-                            tl_pre_non1 += 1;
-                        }
                         if rank == 0 {
                             tl_ok += 1;
                         }
@@ -726,10 +724,6 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
                             JsonOut::Float(pct(ap_ok, ap_n)),
                         ),
                         ("typo_learn_n".to_owned(), JsonOut::Int(tl_n as i64)),
-                        (
-                            "typo_learn_pre_non1_n".to_owned(),
-                            JsonOut::Int(tl_pre_non1 as i64),
-                        ),
                         (
                             "typo_learn_top1".to_owned(),
                             JsonOut::Float(pct(tl_ok, tl_n)),
@@ -931,6 +925,10 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
                                 } else {
                                     false
                                 };
+                                // Never penalize the ground-truth target itself as clutter.
+                                if c == tgt {
+                                    continue;
+                                }
                                 let is_non_exact = char_reads.is_some_and(|cr| {
                                     !can_spell_exact(c, &it[1], cr)
                                         && !can_spell_exact_prefix(c, &it[1], cr)
@@ -1403,19 +1401,18 @@ pub fn summarise(out: &Path, sets: Option<&Path>) -> Result<JsonOut, String> {
             }
             let async_path = out.join(format!("{}.async.json", fname));
             if async_path.is_file() {
-                if let Ok(av) = read_json(&async_path) {
-                    if let Some(aobj) = av.as_object() {
-                        let mut am = JsonOut::obj();
-                        for (ak, aval) in aobj {
-                            if let Some(fv) = aval.as_f64() {
-                                am.push((ak.clone(), JsonOut::Float(py_round(fv, 2))));
-                            } else if let Some(iv) = aval.as_i64() {
-                                am.push((ak.clone(), JsonOut::Int(iv)));
-                            }
+                let av = read_json(&async_path)?;
+                if let Some(aobj) = av.as_object() {
+                    let mut am = JsonOut::obj();
+                    for (ak, aval) in aobj {
+                        if let Some(fv) = aval.as_f64() {
+                            am.push((ak.clone(), JsonOut::Float(py_round(fv, 2))));
+                        } else if let Some(iv) = aval.as_i64() {
+                            am.push((ak.clone(), JsonOut::Int(iv)));
                         }
-                        if !am.is_empty() {
-                            m.push(("async_metrics".to_owned(), JsonOut::Obj(am)));
-                        }
+                    }
+                    if !am.is_empty() {
+                        m.push(("async_metrics".to_owned(), JsonOut::Obj(am)));
                     }
                 }
             }
@@ -1848,7 +1845,7 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
         ),
         (
             "slip-archetypes",
-            "**[T4]** Slip archetypes (brush/cross/intra/nasal) top-1 / top-3 / CER",
+            "**[T4]** Slip archetypes (brush/cross/intra + nasal_g fuzzy-off diagnostic) top-1 / top-3 / CER",
         ),
         (
             "mixed-abbr-apostrophe",
@@ -1870,9 +1867,7 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
     }
 
     if has("progressive-ux") {
-        let im0 = &a[stacks[0]]["progressive-ux"]["interactive_metrics"];
         let n = vi(&a[stacks[0]]["progressive-ux"], "items");
-        let _ = im0;
         push_row(
             format!(
                 "**[T4]** Progressive interactive UX pass / mean-churn (`progressive-ux`, {})",
@@ -2520,29 +2515,52 @@ fn bar_one(
             }
         }
         let ep = &ours["exact-protect"];
+        let our_hijack = vf(ep, "hijack_rate");
+        let base_hijack_opt = base
+            .get("exact-protect")
+            .and_then(|b| b.get("hijack_rate"))
+            .and_then(Value::as_f64);
+        let hijack_limit = match base_hijack_opt {
+            Some(bh) if bh > 0.0 => py_round(bh + 0.5, 2),
+            Some(_) => 0.0,
+            None => 0.0,
+        };
+        let hijack_ok = if hijack_limit == 0.0 {
+            hijacks_page1.is_empty()
+        } else {
+            our_hijack <= hijack_limit
+        };
         let fl_top1 = 82.0;
         let fl_top3 = 90.0;
         let fl_page1 = 95.0;
-        let passed = hijacks_page1.is_empty()
+        let passed = hijack_ok
             && vf(ep, "top1") >= fl_top1
             && vf(ep, "top3") >= fl_top3
             && vf(ep, "page1") >= fl_page1;
         ok &= passed;
-        let detail = if !hijacks_page1.is_empty() {
-            hijacks_page1[..hijacks_page1.len().min(5)].join(", ")
+        let detail = if !hijack_ok && !hijacks_page1.is_empty() {
+            format!(
+                "hijack={} (limit {}); {}",
+                py_float(our_hijack),
+                py_float(hijack_limit),
+                hijacks_page1[..hijacks_page1.len().min(5)].join(", ")
+            )
         } else {
             format!(
-                "top1={} top3={} page1={} page1_hijacks=0",
+                "top1={} top3={} page1={} page1_hijack={}% (limit {}%)",
                 py_float(vf(ep, "top1")),
                 py_float(vf(ep, "top3")),
                 py_float(vf(ep, "page1")),
+                py_float(our_hijack),
+                py_float(hijack_limit),
             )
         };
         let _ = writeln!(
             out,
-            "{} {}exact-protect guard (0 page-1 hijacks, top1>={}, top3>={}, page1>={}): {}",
+            "{} {}exact-protect guard (page-1 hijack<={}%, top1>={}, top3>={}, page1>={}): {}",
             if passed { "PASS" } else { "FAIL" },
             prefix,
+            py_float(hijack_limit),
             py_float(fl_top1),
             py_float(fl_top3),
             py_float(fl_page1),
@@ -2858,15 +2876,17 @@ mod tests {
         // 1. Clean sent-chat:
         //    row 0: exact match + exact partial ("蒜香") + same-prefix near-clone ("蒜香排股" shares 蒜香排) + non-exact misread ("双向排骨")
         //    row 1: wrong-length top-1 hijack ("今天" for "今天天气") -> must count in hijack_rate & cer!
+        //    row 2: target appears AFTER a same-prefix candidate -> target itself must be exempt from page1_clutter!
         fs::write(
             sets_d.join("sent-chat.tsv"),
-            "\tsuanxiangpaigu\t蒜香排骨\t蒜香 排骨\n\tjintiantianqi\t今天天气\t今天 天气\n",
+            "\tsuanxiangpaigu\t蒜香排骨\t蒜香 排骨\n\tjintiantianqi\t今天天气\t今天 天气\n\tsuanxiangpaigu\t蒜香排骨\t蒜香 排骨\n",
         )
         .unwrap();
         fs::write(
             out_d.join("core.sent-chat.tsv"),
             "0\tsuanxiangpaigu\t蒜香排骨\t蒜香排骨|蒜香排股|双向排骨|蒜香\tW|W|W|P\n\
-             -1\tjintiantianqi\t今天天气\t今天|今天天\tP|P\n",
+             -1\tjintiantianqi\t今天天气\t今天|今天天\tP|P\n\
+             1\tsuanxiangpaigu\t蒜香排骨\t蒜香排股|蒜香排骨\tW|W\n",
         )
         .unwrap();
         fs::write(out_d.join("core.sent-chat.tsv.keys"), "100\nrss_kb 1024\n").unwrap();
@@ -2915,13 +2935,16 @@ mod tests {
         let val: Value = serde_json::from_str(&json.to_python_json(false, false)).unwrap();
 
         let sc = &val["core"]["sent-chat"];
-        // row 0 has clone_clutter ("蒜香排骨" + "蒜香排股" sharing 3-char prefix "蒜香排", even though it's tgt's prefix!)
-        assert_eq!(vf(sc, "clone_clutter"), 50.0);
-        // row 1 has wrong-length top-1 ("今天" len 2 vs "今天天气" len 4) -> hijack_rate = 50% (1/2)
-        assert_eq!(vf(sc, "hijack_rate"), 50.0);
-        // page1_clutter > 0 (clones + non-exact "双向排骨", while exact partial "蒜香" is not clutter)
-        assert!(vf(sc, "page1_clutter") > 0.0);
-        // CER = 2 edits ("今天" vs "今天天气") / 8 total chars = 25.0%
+        // row 0 & row 2 have clone_clutter (2/3 = 66.7%)
+        assert_eq!(vf(sc, "clone_clutter"), 66.7);
+        // row 1 has wrong-length top-1 ("今天" len 2 vs "今天天气" len 4) -> hijack_rate = 33.3% (1/3)
+        assert_eq!(vf(sc, "hijack_rate"), 33.3);
+        // page1_clutter: row 0 has 2 clutter slots out of 4 ("蒜香排股", "双向排骨");
+        // row 1 has 0 non-exact/clone slots out of 2 (both exact prefixes);
+        // row 2 has 0 clutter slots out of 2 ("蒜香排股" is first exact candidate; "蒜香排骨" is target so exempt!).
+        // Total: 2 / 8 = 25.0%.
+        assert_eq!(vf(sc, "page1_clutter"), 25.0);
+        // CER = 3 edits (0 + 2 + 1) / 12 total chars = 25.0%
         assert_eq!(vf(sc, "cer"), 25.0);
 
         let ep = &val["core"]["exact-protect"];

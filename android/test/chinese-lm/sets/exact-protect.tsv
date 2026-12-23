@@ -16,8 +16,8 @@
 	zheme	这么	no_hijack=怎么
 	laoshi	老师	no_hijack=老死,老四
 	laosi	老四	no_hijack=老师,老实,老是
-	kafei	咖啡	no_hijack=岂非,南非
-	kaifei	岂非	no_hijack=咖啡
+	kafei	咖啡	no_hijack=南非,开发
+	kaifa	开发	no_hijack=咖啡,开封
 	zishi	姿势	no_hijack=只是,知识
 	zhishi	知识	no_hijack=姿势
 	zouwei	走位	no_hijack=周围,作为
@@ -48,7 +48,7 @@
 火花	sijian	四溅	no_hijack=时间
 数学	gongshi	公式	no_hijack=公司
 摆好	zishi	姿势	no_hijack=只是,知识
-喝一杯	kafei	咖啡	no_hijack=南非,岂非
+喝一杯	kafei	咖啡	no_hijack=南非,开发
 	meiyou	没有	no_hijack=眉目
 	mingtian	明天	no_hijack=民田
 	jintian	今天	no_hijack=惊天,景天

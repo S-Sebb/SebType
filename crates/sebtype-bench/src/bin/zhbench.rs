@@ -142,15 +142,36 @@ fn parse_explicit_taps(note: &str) -> Option<Vec<(i32, i32)>> {
     }
 }
 
-fn is_han(c: char) -> bool {
-    let cp = c as u32;
-    (0x3400..=0x4dbf).contains(&cp)
-        || (0x4e00..=0x9fff).contains(&cp)
-        || (0x20000..=0x3134f).contains(&cp)
+fn preedit_syllables(s: &str) -> Vec<String> {
+    s.split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|tok| !tok.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect()
 }
 
-fn han_prefix(s: &str) -> Vec<char> {
-    s.chars().filter(|&c| is_han(c)).collect()
+/// Teaches `(code, target)` into `Core`'s Chinese engine: calls `Engine::learn` AND performs a
+/// real user commit of `code` -> `target` so UserStore learns the phrase even when the LM wrapper
+/// does not forward `Engine::learn` directly.
+fn teach_phrase_core(cs: &mut Core, code: &str, target: &str) {
+    if cs.engine(Lang::Chinese).is_some_and(|e| e.composing()) {
+        cs.clear();
+    }
+    let _ = cs.take_commit();
+    if let Some(e) = cs.engine(Lang::Chinese) {
+        e.learn(code, target);
+    }
+    if code.is_empty() || target.is_empty() {
+        return;
+    }
+    cs.set_context("", "", false);
+    for &b in code.as_bytes() {
+        cs.key(&Key::press(b as u32, 0));
+    }
+    let _ = commit_target_core(cs, target);
+    let _ = cs.take_commit();
+    if cs.engine(Lang::Chinese).is_some_and(|e| e.composing()) {
+        cs.clear();
+    }
 }
 
 fn to_nine_key_digits(s: &str) -> String {
@@ -568,16 +589,6 @@ impl Runner {
             }
         }
     }
-    fn learn(&mut self, code: &str, text: &str) {
-        match self {
-            Runner::Direct(e) => e.learn(code, text),
-            Runner::Session(c) => {
-                if let Some(e) = c.engine(Lang::Chinese) {
-                    e.learn(code, text);
-                }
-            }
-        }
-    }
     fn set_context(&mut self, before: &str) {
         match self {
             Runner::Direct(e) => e.set_context(before, "", false),
@@ -927,6 +938,11 @@ fn main() {
         None
     };
 
+    let async_sidecar_path = format!("{}.async.json", args[4]);
+    if opt.async_burst_ms == 0 {
+        let _ = std::fs::remove_file(&async_sidecar_path);
+    }
+
     let mut item: i32 = -1;
     let mut prev_session = String::new();
     let mut session_failed = false;
@@ -968,9 +984,15 @@ fn main() {
                 current_item.store(item, AtomicOrd::Relaxed);
 
                 let mut committed = String::new();
-                let mut churn = 0usize;
-                let mut prev_han: Vec<char> = Vec::new();
+                // Measure real progressive typing instability:
+                // - `top1_churn`: leading top-1 candidate chars `[..k-1]` change as letters are appended
+                // - `seg_churn`: completed preedit pinyin syllables `[..m-1]` re-segment on the next key
+                let mut top1_churn = 0usize;
+                let mut seg_churn = 0usize;
+                let mut prev_top1: Vec<char> = Vec::new();
+                let mut prev_syls: Vec<String> = Vec::new();
                 let mut had_commit_cmd = false;
+                let mut pick_miss: Option<String> = None;
 
                 for cmd in keys.split(';').filter(|s| !s.is_empty()) {
                     if let Some(word) = cmd.strip_prefix("type:") {
@@ -978,38 +1000,51 @@ fn main() {
                             let k0 = Instant::now();
                             let k = Key::press(b as u32, 0);
                             cs.key(&k);
-                            let _ = cs.candidates(opt.page_size);
-                            let pe = cs.preedit().text();
-                            let cur_han = han_prefix(&pe);
-                            if prev_han.len() >= 2 {
-                                let stable = prev_han.len() - 1;
-                                if cur_han.len() < stable || cur_han[..stable] != prev_han[..stable]
+                            let cands = cs.candidates(opt.page_size);
+                            let cur_top1: Vec<char> = cands
+                                .first()
+                                .map(|c| c.text.chars().collect())
+                                .unwrap_or_default();
+                            if prev_top1.len() >= 2 {
+                                let stable = prev_top1.len() - 1;
+                                if cur_top1.len() < stable
+                                    || cur_top1[..stable] != prev_top1[..stable]
                                 {
-                                    churn += 1;
+                                    top1_churn += 1;
                                 }
                             }
-                            prev_han = cur_han;
+                            prev_top1 = cur_top1;
+                            let cur_syls = preedit_syllables(&cs.preedit().text());
+                            if prev_syls.len() >= 2 {
+                                let stable = prev_syls.len() - 1;
+                                if cur_syls.len() < stable
+                                    || cur_syls[..stable] != prev_syls[..stable]
+                                {
+                                    seg_churn += 1;
+                                }
+                            }
+                            prev_syls = cur_syls;
                             let _ = writeln!(keys_out, "{}", k0.elapsed().as_secs_f64() * 1e6);
                         }
                     } else if let Some(idx_s) = cmd.strip_prefix("pick:") {
                         if let Ok(idx) = idx_s.parse::<i32>() {
                             cs.select_candidate(idx);
                             committed.push_str(&cs.take_commit());
-                            prev_han.clear();
+                            prev_top1.clear();
+                            prev_syls.clear();
                             had_commit_cmd = true;
                         }
                     } else if let Some(ptxt) = cmd.strip_prefix("pick_text:") {
                         let cands = cs.candidates(opt.cand_limit);
-                        let pick_idx = cands
-                            .iter()
-                            .position(|c| c.text == ptxt)
-                            .map(|i| i as i32)
-                            .unwrap_or(0);
-                        if !cands.is_empty() {
-                            cs.select_candidate(pick_idx);
+                        if let Some(pos) = cands.iter().position(|c| c.text == ptxt) {
+                            cs.select_candidate(pos as i32);
                             committed.push_str(&cs.take_commit());
-                            prev_han.clear();
+                            prev_top1.clear();
+                            prev_syls.clear();
                             had_commit_cmd = true;
+                        } else {
+                            pick_miss = Some(ptxt.to_owned());
+                            break;
                         }
                     } else if let Some(bs_s) = cmd.strip_prefix("bs:") {
                         let n_bs = bs_s.parse::<usize>().unwrap_or(1);
@@ -1017,17 +1052,18 @@ fn main() {
                             cs.key(&Key::press(keysym::BACK_SPACE, 0));
                             let _ = cs.candidates(opt.page_size);
                         }
-                        prev_han.clear();
+                        prev_top1.clear();
+                        prev_syls.clear();
                     } else if cmd == "space" {
                         cs.key(&Key::press(keysym::SPACE, 0));
                         committed.push_str(&cs.take_commit());
-                        prev_han.clear();
+                        prev_top1.clear();
+                        prev_syls.clear();
                         had_commit_cmd = true;
                     } else if let Some(pair) = cmd.strip_prefix("learn:") {
                         if let Some((code, text)) = pair.split_once('=') {
-                            if let Some(e) = cs.engine(Lang::Chinese) {
-                                e.learn(code, text);
-                            }
+                            teach_phrase_core(cs, code, text);
+                            cs.set_context(&context, "", false);
                         }
                     } else if cmd == "trad:1" {
                         cs.set_alternate(true);
@@ -1038,7 +1074,10 @@ fn main() {
                     }
                 }
 
-                let (out_rank, top) = if had_commit_cmd {
+                let churn = top1_churn + seg_churn;
+                let (out_rank, top) = if let Some(missed) = pick_miss {
+                    (-2, format!("PICK_TEXT_MISS:{missed}"))
+                } else if had_commit_cmd {
                     let r = if committed == *target { 0 } else { -1 };
                     (r, committed.clone())
                 } else {
@@ -1059,7 +1098,10 @@ fn main() {
                 if cs.engine(Lang::Chinese).is_some_and(|e| e.composing()) {
                     cs.clear();
                 }
-                let _ = writeln!(out, "{out_rank}\t{keys}\t{target}\t{top}\tchurn={churn}");
+                let _ = writeln!(
+                    out,
+                    "{out_rank}\t{keys}\t{target}\t{top}\tchurn={churn};top1_churn={top1_churn};seg_churn={seg_churn}"
+                );
             }
             continue;
         }
@@ -1096,11 +1138,10 @@ fn main() {
                         continue;
                     }
                 } else if sn.action == "learn" {
-                    if runner.composing() {
-                        runner.clear();
-                    }
                     if !sn.learn_code.is_empty() {
-                        runner.learn(&sn.learn_code, target);
+                        teach_phrase_core(cs, &sn.learn_code, target);
+                    } else if cs.engine(Lang::Chinese).is_some_and(|e| e.composing()) {
+                        cs.clear();
                     }
                     if keys.is_empty() {
                         let _ = writeln!(out, "-1\t{keys}\t{target}\t\t");
@@ -1145,7 +1186,17 @@ fn main() {
             }
             current_item.store(item, AtomicOrd::Relaxed);
             let bytes = typed_keys.as_bytes();
+            let burst_start = Instant::now();
             for (i, &b) in bytes.iter().enumerate() {
+                if opt.async_burst_ms > 0 && i > 0 {
+                    let target_at =
+                        burst_start + Duration::from_millis((i as u64) * opt.async_burst_ms);
+                    while Instant::now() < target_at {
+                        runner.update();
+                        let rem = target_at.saturating_duration_since(Instant::now());
+                        thread::sleep(rem.min(Duration::from_millis(2)));
+                    }
+                }
                 let k0 = Instant::now();
                 let mut k = Key::press(b as u32, 0);
                 if opt.phone_touch != 0 {
@@ -1163,22 +1214,29 @@ fn main() {
                 runner.key(&k);
                 dump_now.store(false, AtomicOrd::Relaxed);
                 let _ = runner.candidates(opt.page_size);
+                // Log pure key-processing latency (separate from artificial async cadence sleep).
+                let _ = writeln!(keys_out, "{}", k0.elapsed().as_secs_f64() * 1e6);
                 if opt.async_burst_ms > 0 {
                     async_keys_total += 1;
-                    let deadline = Instant::now() + Duration::from_millis(opt.async_burst_ms);
-                    let mut held = runner.list_held() > Duration::ZERO;
-                    while runner.list_coming() && Instant::now() < deadline {
-                        if runner.list_held() > Duration::ZERO {
-                            held = true;
-                        }
-                        thread::sleep(Duration::from_millis(2));
+                    let next_deadline =
+                        burst_start + Duration::from_millis(((i + 1) as u64) * opt.async_burst_ms);
+                    let visible_hold_at = Instant::now() + Duration::from_millis(16);
+                    let mut visibly_held = false;
+                    while Instant::now() < next_deadline {
                         runner.update();
+                        if Instant::now() >= visible_hold_at
+                            && (runner.list_held() > Duration::ZERO || runner.list_coming())
+                        {
+                            visibly_held = true;
+                        }
+                        let rem = next_deadline.saturating_duration_since(Instant::now());
+                        thread::sleep(rem.min(Duration::from_millis(2)));
                     }
-                    if held || runner.list_coming() {
+                    runner.update();
+                    if visibly_held || runner.list_coming() {
                         async_keys_held += 1;
                     }
                 }
-                let _ = writeln!(keys_out, "{}", k0.elapsed().as_secs_f64() * 1e6);
             }
             if opt.async_burst_ms > 0 && !typed_keys.is_empty() {
                 let sp0 = Instant::now();
@@ -1362,7 +1420,7 @@ fn main() {
             }
         }
 
-        let mut rank: i32 = if let Some(ar) = async_override_rank {
+        let rank: i32 = if let Some(ar) = async_override_rank {
             ar
         } else {
             let mut found = -1;
@@ -1374,7 +1432,6 @@ fn main() {
             }
             found
         };
-        let _ = &mut rank;
         let emit_top = opt.engine_page_size.max(6) as usize;
         let mut top = String::new();
         let mut top_tags = String::new();
@@ -1451,18 +1508,23 @@ fn main() {
         } else {
             100.0 * async_top1_ok as f64 / async_items_total as f64
         };
-        if let Ok(mut af) = File::create(format!("{}.async.json", args[4])) {
-            let _ = writeln!(
-                af,
-                "{{\"burst_ms\":{},\"keys_total\":{},\"keys_held\":{},\"hold_rate\":{:.2},\"catch_up_p50_ms\":{:.2},\"catch_up_p95_ms\":{:.2},\"async_top1\":{:.2}}}",
-                opt.async_burst_ms,
-                async_keys_total,
-                async_keys_held,
-                hold_rate,
-                p50,
-                p95,
-                async_top1
-            );
+        let mut af = File::create(&async_sidecar_path).unwrap_or_else(|e| {
+            eprintln!("failed to create async sidecar {async_sidecar_path}: {e}");
+            process::exit(1);
+        });
+        if let Err(e) = writeln!(
+            af,
+            "{{\"burst_ms\":{},\"keys_total\":{},\"keys_held\":{},\"hold_rate\":{:.2},\"catch_up_p50_ms\":{:.2},\"catch_up_p95_ms\":{:.2},\"async_top1\":{:.2}}}",
+            opt.async_burst_ms,
+            async_keys_total,
+            async_keys_held,
+            hold_rate,
+            p50,
+            p95,
+            async_top1
+        ) {
+            eprintln!("failed to write async sidecar {async_sidecar_path}: {e}");
+            process::exit(1);
         }
     }
 

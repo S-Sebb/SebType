@@ -8,6 +8,8 @@ pub struct ZhDictMeta {
     pub char_reads: HashMap<char, HashSet<String>>,
     pub words: HashMap<String, f64>,
     pub all_words: HashSet<String>,
+    /// Exact word-level concatenated pinyin readings indexed in `zh.dict`'s `TRIE` + `POST` sections.
+    pub word_reads: HashMap<String, HashSet<String>>,
 }
 
 fn read_u16_le(data: &[u8], off: usize) -> u16 {
@@ -92,6 +94,7 @@ pub fn load_zh_dict_meta(path: &Path) -> Option<ZhDictMeta> {
 
     let mut words: HashMap<String, f64> = HashMap::new();
     let mut all_words: HashSet<String> = HashSet::with_capacity(word_cnt);
+    let mut word_strs: Vec<String> = Vec::with_capacity(word_cnt);
     for i in 0..word_cnt {
         let base = meta_off + i * 8;
         let co = read_u32_le(&data, base) as usize;
@@ -112,14 +115,95 @@ pub fn load_zh_dict_meta(path: &Path) -> Option<ZhDictMeta> {
                 })
                 .or_insert(u);
         }
-        all_words.insert(w);
+        all_words.insert(w.clone());
+        word_strs.push(w);
+    }
+
+    let mut word_reads: HashMap<String, HashSet<String>> = HashMap::new();
+    if let (Some(&(toff, _, _)), Some(&(poff, _, pcnt))) = (secs.get(b"TRIE"), secs.get(b"POST")) {
+        let node_cnt = read_u32_le(&data, toff) as usize;
+        let edge_cnt = read_u32_le(&data, toff + 4) as usize;
+        let nodes_off = toff + 16;
+        let etgt_off = nodes_off + node_cnt * 12;
+        let esyl_off = etgt_off + edge_cnt * 4;
+        const TRIE_LEAF_BIT: u32 = 0x8000_0000;
+        const POSTING_WORD_MASK: u32 = 0x000f_ffff;
+
+        let mut stack: Vec<(usize, String)> = Vec::with_capacity(64);
+        if node_cnt > 0 {
+            stack.push((0, String::new()));
+        }
+        while let Some((ni, prefix)) = stack.pop() {
+            let nbase = nodes_off + ni * 12;
+            let cstart = read_u32_le(&data, nbase) as usize;
+            let pstart = read_u32_le(&data, nbase + 4) as usize;
+            let ccnt = read_u16_le(&data, nbase + 8) as usize;
+            let pcnt_n = read_u16_le(&data, nbase + 10) as usize;
+            if pcnt_n > 0 && pstart + pcnt_n <= pcnt {
+                for k in pstart..pstart + pcnt_n {
+                    let wid = (read_u32_le(&data, poff + k * 4) & POSTING_WORD_MASK) as usize;
+                    if let Some(w) = word_strs.get(wid) {
+                        if w.chars().count() >= 2 {
+                            word_reads
+                                .entry(w.clone())
+                                .or_default()
+                                .insert(prefix.clone());
+                        }
+                    }
+                }
+            }
+            if cstart + ccnt <= edge_cnt {
+                for e in cstart..cstart + ccnt {
+                    let sid = read_u16_le(&data, esyl_off + e * 2) as usize;
+                    let tgt = read_u32_le(&data, etgt_off + e * 4);
+                    let Some(syl) = syls.get(sid) else {
+                        continue;
+                    };
+                    let mut nxt = String::with_capacity(prefix.len() + syl.len());
+                    nxt.push_str(&prefix);
+                    nxt.push_str(syl);
+                    if (tgt & TRIE_LEAF_BIT) != 0 {
+                        let pidx = (tgt & !TRIE_LEAF_BIT) as usize;
+                        if pidx < pcnt {
+                            let wid =
+                                (read_u32_le(&data, poff + pidx * 4) & POSTING_WORD_MASK) as usize;
+                            if let Some(w) = word_strs.get(wid) {
+                                if w.chars().count() >= 2 {
+                                    word_reads.entry(w.clone()).or_default().insert(nxt);
+                                }
+                            }
+                        }
+                    } else if (tgt as usize) < node_cnt {
+                        stack.push((tgt as usize, nxt));
+                    }
+                }
+            }
+        }
     }
 
     Some(ZhDictMeta {
         char_reads,
         words,
         all_words,
+        word_reads,
     })
+}
+
+/// If `target` is a 2+ char dictionary word in `zh.dict`, verifies that `keys` matches one of its
+/// actual word-level readings in `zh.dict` (catching polyphone errors like `岂非=kaifei` or `可恶=ke'e`).
+/// Returns `true` for non-dictionary multi-word phrases (which fall back to per-char checks).
+pub fn word_matches_dict_reading(target: &str, keys: &str, dict: &ZhDictMeta) -> bool {
+    if target.chars().count() < 2 {
+        return true;
+    }
+    let Some(rds) = dict.word_reads.get(target) else {
+        return true;
+    };
+    if rds.contains(keys) {
+        return true;
+    }
+    let norm = keys.replace("lue", "lve").replace("nue", "nve");
+    rds.contains(&norm)
 }
 
 /// True iff `keys` can be partitioned into valid `zh.dict` readings for each char of `target`.

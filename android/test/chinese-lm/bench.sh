@@ -98,6 +98,9 @@ fi
 entries=()
 declare -A seen_dev_files=()
 while IFS=$'\t' read -r name file tier role fuzzy_mask touch nine_key session bar_tol extra_opts; do
+  name=${name%$'\r'}
+  bar_tol=${bar_tol%$'\r'}
+  extra_opts=${extra_opts%$'\r'}
   [[ -z $name || $name == name || $name == \#* ]] && continue
   if [[ $dev ]]; then
     set_path="$dev/dev-$file"
