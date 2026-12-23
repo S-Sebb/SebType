@@ -219,7 +219,7 @@ impl SblmVocabEntry {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct SblmTensorDesc {
     pub name: [u8; 32],
     pub dtype: u32,
@@ -227,19 +227,6 @@ pub struct SblmTensorDesc {
     pub dims: [u32; 2],
     pub offset: u64,
     pub n_bytes: u64,
-}
-
-impl Default for SblmTensorDesc {
-    fn default() -> Self {
-        Self {
-            name: [0u8; 32],
-            dtype: 0,
-            n_dims: 0,
-            dims: [0, 0],
-            offset: 0,
-            n_bytes: 0,
-        }
-    }
 }
 
 impl SblmTensorDesc {

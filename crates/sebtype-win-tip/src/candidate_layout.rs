@@ -79,7 +79,11 @@ pub struct ResolvedScale {
 /// 1440p@100%, 4K@150%, portrait 1080x1920@100%), gently compacts 1080p@100% (`~0.92x`), and
 /// smoothly scales down on compact / low-res screens (1366x768@100%, 1280x720@100%, 1920x1080@150%).
 pub fn viewport_compact_scale(logical_work_width: f32, logical_work_height: f32) -> f32 {
-    if !(logical_work_width > 0.0) || !(logical_work_height > 0.0) {
+    if logical_work_width.is_nan()
+        || logical_work_width <= 0.0
+        || logical_work_height.is_nan()
+        || logical_work_height <= 0.0
+    {
         return 1.0;
     }
     const MIN_H: f32 = 640.0;
@@ -641,8 +645,8 @@ impl CandidateLayout {
                         let cw = self.cells[i].all.r;
                         let ch = self.cells[i].all.b;
                         if i > 0 && x + cand_spacing + cw > self.width - margin {
-                            for j in row_start..i {
-                                self.cells[j].all.b = self.cells[j].all.t + h;
+                            for cell in &mut self.cells[row_start..i] {
+                                cell.all.b = cell.all.t + h;
                             }
                             self.rows.push(LayoutRow {
                                 start: row_start as i32,
@@ -662,8 +666,8 @@ impl CandidateLayout {
                         x += cw;
                         h = h.max(ch);
                     }
-                    for j in row_start..cell_count {
-                        self.cells[j].all.b = self.cells[j].all.t + h;
+                    for cell in &mut self.cells[row_start..cell_count] {
+                        cell.all.b = cell.all.t + h;
                     }
                     self.rows.push(LayoutRow {
                         start: row_start as i32,

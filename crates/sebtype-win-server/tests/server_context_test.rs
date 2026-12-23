@@ -179,8 +179,10 @@ fn protocol_has_before_round_trip() {
 fn trusted_pid_scope_and_focus_out() {
     let zh_slot: Arc<Mutex<Option<Arc<Mutex<MockState>>>>> = Arc::new(Mutex::new(None));
     let zh_slot_cb = Arc::clone(&zh_slot);
-    let mut s = Settings::default();
-    s.languages = vec![Lang::Chinese, Lang::English];
+    let s = Settings {
+        languages: vec![Lang::Chinese, Lang::English],
+        ..Settings::default()
+    };
     let mut core = Core::with_default_clock(
         Box::new(move |l| {
             if l == Lang::Chinese {
@@ -223,8 +225,10 @@ fn trusted_pid_scope_and_focus_out() {
 fn hybrid_set_context_and_password_gating() {
     let zh_slot: Arc<Mutex<Option<Arc<Mutex<MockState>>>>> = Arc::new(Mutex::new(None));
     let zh_slot_cb = Arc::clone(&zh_slot);
-    let mut s = Settings::default();
-    s.languages = vec![Lang::Chinese, Lang::English];
+    let s = Settings {
+        languages: vec![Lang::Chinese, Lang::English],
+        ..Settings::default()
+    };
     let mut core = Core::with_default_clock(
         Box::new(move |l| {
             if l == Lang::Chinese {
@@ -316,8 +320,10 @@ fn hybrid_set_context_and_password_gating() {
 fn focus_in_does_not_cold_start_stopped_engine() {
     let factory_calls = Arc::new(Mutex::new(0usize));
     let fc_cb = Arc::clone(&factory_calls);
-    let mut s = Settings::default();
-    s.languages = vec![Lang::Chinese, Lang::English];
+    let s = Settings {
+        languages: vec![Lang::Chinese, Lang::English],
+        ..Settings::default()
+    };
     let mut core = Core::with_default_clock(
         Box::new(move |l| {
             if l == Lang::Chinese {
@@ -353,8 +359,10 @@ fn focus_in_does_not_cold_start_stopped_engine() {
 fn interleaved_focus_in_delayed_focus_out_and_first_key_takeover() {
     let zh_slot: Arc<Mutex<Option<Arc<Mutex<MockState>>>>> = Arc::new(Mutex::new(None));
     let zh_slot_cb = Arc::clone(&zh_slot);
-    let mut s = Settings::default();
-    s.languages = vec![Lang::Chinese, Lang::English];
+    let s = Settings {
+        languages: vec![Lang::Chinese, Lang::English],
+        ..Settings::default()
+    };
     let mut core = Core::with_default_clock(
         Box::new(move |l| {
             if l == Lang::Chinese {
@@ -450,8 +458,10 @@ fn interleaved_focus_in_delayed_focus_out_and_first_key_takeover() {
 fn clear_live_context_on_idle_app_switch_and_composing_key_skip() {
     let zh_slot: Arc<Mutex<Option<Arc<Mutex<MockState>>>>> = Arc::new(Mutex::new(None));
     let zh_slot_cb = Arc::clone(&zh_slot);
-    let mut s = Settings::default();
-    s.languages = vec![Lang::Chinese, Lang::English];
+    let s = Settings {
+        languages: vec![Lang::Chinese, Lang::English],
+        ..Settings::default()
+    };
     let mut core = Core::with_default_clock(
         Box::new(move |l| {
             if l == Lang::Chinese {
@@ -524,12 +534,17 @@ fn expanded_protocol_and_composer() {
     assert_eq!(q_dec.client, 42);
     assert_eq!(q_dec.thread, 7);
 
-    let mut r = Reply::default();
-    r.refreshed = true;
-    r.has_more = true;
-    r.highlighted = 14;
-    r.page_size = 6;
-    r.page.items = vec![Candidate::new("是"), Candidate::new("时")];
+    let r = Reply {
+        refreshed: true,
+        has_more: true,
+        highlighted: 14,
+        page_size: 6,
+        page: Page {
+            items: vec![Candidate::new("是"), Candidate::new("时")],
+            ..Page::default()
+        },
+        ..Reply::default()
+    };
     let r_dec = decode_reply(&encode_reply(&r)).expect("decodes");
     assert!(r_dec.refreshed && r_dec.has_more);
     assert_eq!(r_dec.highlighted, 14);
@@ -569,8 +584,10 @@ fn tray_latin_menu_and_state_language_handling() {
     let zh_cb = Arc::clone(&zh_slot);
     let ja_cb = Arc::clone(&ja_slot);
 
-    let mut s = Settings::default();
-    s.languages = vec![Lang::English, Lang::Chinese, Lang::Japanese];
+    let s = Settings {
+        languages: vec![Lang::English, Lang::Chinese, Lang::Japanese],
+        ..Settings::default()
+    };
     let mut core = Core::with_default_clock(
         Box::new(move |l| match l {
             Lang::Chinese => {

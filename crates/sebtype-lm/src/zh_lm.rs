@@ -653,7 +653,7 @@ impl ZhLm {
         let mut followers = Vec::with_capacity(texts.len());
         for text in texts {
             let mut p = self.tokenize(text);
-            if p.len() + 1 <= max_cand_len {
+            if p.len() < max_cand_len {
                 followers.push(p.clone());
             }
             p.push(self.tok_e);

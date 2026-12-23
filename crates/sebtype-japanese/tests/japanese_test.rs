@@ -1,4 +1,4 @@
-// Comprehensive unit tests for sebtype-japanese (ported from core/test/japanese_test.cpp + Rust hardening).
+// Comprehensive unit and hardening tests for `sebtype-japanese`.
 // Apache-2.0, SebType.
 
 mod common;
@@ -1153,8 +1153,10 @@ fn japanese_engine_pc_conversion_segments_resize_partial_commit_f6_to_f10_and_un
     assert_eq!(eng.take_commit(), "　");
     eng.key(&Key::press(K_SPACE, modifier::CTRL));
     assert_eq!(eng.take_commit(), " ");
-    let mut s = Settings::default();
-    s.half_width_space = Some(true);
+    let s = Settings {
+        half_width_space: Some(true),
+        ..Settings::default()
+    };
     eng.apply_settings(&s, true);
     eng.key(&Key::press(K_SPACE, 0));
     assert_eq!(eng.take_commit(), " ");
@@ -1498,8 +1500,10 @@ fn japanese_engine_clamps_page_size_to_one_through_ten() {
     assert!(eng.available());
     assert_eq!(eng.page_size(), 6);
 
-    let mut s = Settings::default();
-    s.page_size = 25;
+    let mut s = Settings {
+        page_size: 25,
+        ..Settings::default()
+    };
     eng.apply_settings(&s, false);
     assert_eq!(eng.page_size(), 10);
 
@@ -2596,8 +2600,10 @@ fn japanese_engine_pc_chinese_aligned_numbering_digits_paging_arrows_and_convers
 
     // 3. pageSize == 10 labels 10th slot "0. "
     {
-        let mut s10 = Settings::default();
-        s10.page_size = 10;
+        let s10 = Settings {
+            page_size: 10,
+            ..Settings::default()
+        };
         eng.apply_settings(&s10, false);
         type_ascii(eng.as_mut(), "kann");
         let p10 = eng.page();
@@ -2612,8 +2618,10 @@ fn japanese_engine_pc_chinese_aligned_numbering_digits_paging_arrows_and_convers
         assert!(eng.key(&Key::press(K_KP0, 0)));
         assert_eq!(eng.take_commit(), all_kan[9].text);
 
-        let mut s6 = Settings::default();
-        s6.page_size = 6;
+        let s6 = Settings {
+            page_size: 6,
+            ..Settings::default()
+        };
         eng.apply_settings(&s6, false);
     }
 
@@ -2799,8 +2807,10 @@ fn core_integration_with_japanese_engine_alt_grave_katakana_expanded_and_trim() 
     let dict_str = dict_path.to_string_lossy().into_owned();
     let user_str = tmp.path.join("user").to_string_lossy().into_owned();
 
-    let mut settings = Settings::default();
-    settings.half_width_space = Some(true);
+    let settings = Settings {
+        half_width_space: Some(true),
+        ..Settings::default()
+    };
 
     let mut core = Core::new(
         Box::new(move |lang| {

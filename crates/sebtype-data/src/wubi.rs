@@ -1,5 +1,4 @@
 //! Builds SebType's openly licensed Wubi 86 binary lexicon (`wb86.dict`, SBWB v1) — zero GPL.
-//! Ported from `data/wubi/build.py`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -269,7 +268,8 @@ pub fn pack_wb86_dict(
     let mut str_pool: Vec<u8> = Vec::new();
     let mut str_intern: HashMap<&[u8], (u32, u8)> = HashMap::new();
     // (short_len, short_rank, short_key, full_len, full_rank, full_key)
-    let mut rev_map: BTreeMap<&[u8], (usize, u32, u32, usize, u32, u32)> = BTreeMap::new();
+    type RevRecord = (usize, u32, u32, usize, u32, u32);
+    let mut rev_map: BTreeMap<&[u8], RevRecord> = BTreeMap::new();
 
     let mut entr_records: Vec<u8> = Vec::with_capacity(prepared.len() * 12);
     for r in &prepared {

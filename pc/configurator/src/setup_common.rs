@@ -684,7 +684,8 @@ fn parse_group_item(sec: &str) -> Option<(usize, usize)> {
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn extract_fcitx5_groups(secs: &IniSections) -> Vec<(Vec<String>, Vec<Vec<String>>)> {
-    let mut groups: BTreeMap<usize, (Vec<String>, BTreeMap<usize, Vec<String>>)> = BTreeMap::new();
+    type GroupEntry = (Vec<String>, BTreeMap<usize, Vec<String>>);
+    let mut groups: BTreeMap<usize, GroupEntry> = BTreeMap::new();
     for (name, lines) in secs {
         if let Some(g) = parse_group_header(name) {
             groups.entry(g).or_default().0 = lines.clone();
@@ -869,8 +870,8 @@ pub fn restore_fcitx5_profile_text(
         }
     }
 
-    let mut before: BTreeMap<Option<String>, (Option<String>, Vec<(String, String)>)> =
-        BTreeMap::new();
+    type BackupGroup = (Option<String>, Vec<(String, String)>);
+    let mut before: BTreeMap<Option<String>, BackupGroup> = BTreeMap::new();
     for btext in backup_profiles {
         for (lines, items) in extract_fcitx5_groups(&parse_ini_sections(btext)) {
             if items

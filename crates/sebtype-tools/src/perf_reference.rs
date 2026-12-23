@@ -1,6 +1,4 @@
 //! Stored reference keyboard numbers, shared by Windows `compare-table` and Linux `perf-compare` (#684).
-//!
-//! Port of `tools/perf_reference.py` to Rust.
 
 use std::collections::BTreeMap;
 use std::fs;

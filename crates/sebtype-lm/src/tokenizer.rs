@@ -204,7 +204,7 @@ impl Tokenizer {
             };
             let s_off = e.str_offset as usize;
             let s_len = e.str_len as usize;
-            if s_off.checked_add(s_len).map_or(true, |end| end > str_pool.len()) {
+            if s_off.checked_add(s_len).is_none_or(|end| end > str_pool.len()) {
                 self.clear();
                 return false;
             }

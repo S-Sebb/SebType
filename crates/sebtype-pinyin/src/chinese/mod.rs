@@ -25,7 +25,8 @@ use self::types::{
 use self::worker::worker_loop;
 
 pub use self::types::{
-    ChineseModelPaths, ChineseRankDump, DumpFixCandidate, DumpGenCandidate, DumpRimeCandidate,
+    ChineseModelPaths, ChineseRankDump, DumpCallback, DumpFixCandidate, DumpGenCandidate,
+    DumpRimeCandidate,
 };
 
 /// Wraps a base Chinese input engine with background `ZhLm` reranking, beam generation,
@@ -39,7 +40,7 @@ pub struct Chinese {
     score_count: i32,
     max_gen_syllables: i32,
     dump_active: Option<Box<dyn Fn() -> bool + Send>>,
-    on_dump: Option<Arc<dyn Fn(&ChineseRankDump) + Send + Sync>>,
+    on_dump: Option<DumpCallback>,
     dump_score_count: i32,
 
     field: Field,

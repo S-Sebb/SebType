@@ -1337,8 +1337,10 @@ fn a_field_that_must_not_learn_turns_learning_off_in_every_engine() {
     assert!(!h.engine_state(Lang::Japanese).lock().unwrap().learning);
     h.core.set_field(Field::Text, true);
     assert!(h.engine_state(Lang::Chinese).lock().unwrap().learning);
-    let mut incognito = Settings::default();
-    incognito.learning = false;
+    let incognito = Settings {
+        learning: false,
+        ..Settings::default()
+    };
     h.core.set_settings(incognito);
     assert!(!h.engine_state(Lang::Japanese).lock().unwrap().learning);
 }
@@ -1722,8 +1724,10 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
     let now_clone = Arc::clone(&now);
     let zh_slot: Arc<Mutex<Option<Arc<Mutex<SpyState>>>>> = Arc::new(Mutex::new(None));
     let zh_slot_clone = Arc::clone(&zh_slot);
-    let mut settings = Settings::default();
-    settings.languages = vec![Lang::Chinese, Lang::English];
+    let mut settings = Settings {
+        languages: vec![Lang::Chinese, Lang::English],
+        ..Settings::default()
+    };
     let mut core = Core::new(
         Box::new(move |l| {
             if l != Lang::Chinese {

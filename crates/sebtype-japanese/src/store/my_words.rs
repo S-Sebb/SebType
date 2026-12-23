@@ -147,7 +147,7 @@ fn decode_shift_jis_to_utf8(raw: &[u8]) -> String {
     }
     #[cfg(all(unix, not(target_os = "android")))]
     {
-        use std::ffi::{c_char, c_int, c_void, CStr};
+        use std::ffi::{c_char, c_int, c_void};
 
         #[cfg_attr(target_os = "macos", link(name = "iconv"))]
         extern "C" {
@@ -163,10 +163,10 @@ fn decode_shift_jis_to_utf8(raw: &[u8]) -> String {
         }
 
         let invalid = usize::MAX as *mut c_void;
-        let to_ignore = CStr::from_bytes_with_nul(b"UTF-8//IGNORE\0").unwrap();
-        let to_plain = CStr::from_bytes_with_nul(b"UTF-8\0").unwrap();
-        let from_cp932 = CStr::from_bytes_with_nul(b"CP932\0").unwrap();
-        let from_sjis = CStr::from_bytes_with_nul(b"SHIFT_JIS\0").unwrap();
+        let to_ignore = c"UTF-8//IGNORE";
+        let to_plain = c"UTF-8";
+        let from_cp932 = c"CP932";
+        let from_sjis = c"SHIFT_JIS";
 
         // SAFETY: Both CStr pointers are NUL-terminated static strings.
         let mut cd = unsafe { iconv_open(to_ignore.as_ptr(), from_cp932.as_ptr()) };

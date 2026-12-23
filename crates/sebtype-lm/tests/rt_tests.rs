@@ -441,7 +441,7 @@ fn all_japanese_chars(s: &str) -> bool {
 }
 
 // ============================================================================
-// Ported from engines/sebtype-lm/rt/sblm_rt_test.cpp
+// Runtime math & forward-pass unit tests
 // ============================================================================
 
 #[test]
@@ -548,8 +548,8 @@ fn test_threadpool() {
             let mut pool = ThreadPool::new(threads, polling);
             let out: Vec<AtomicUsize> = (0..1024).map(|_| AtomicUsize::new(0)).collect();
             pool.parallel_for(1024, 16, |b, e| {
-                for i in b..e {
-                    out[i].store(i * 3 + 7, Ordering::Relaxed);
+                for (i, slot) in out.iter().enumerate().take(e).skip(b) {
+                    slot.store(i * 3 + 7, Ordering::Relaxed);
                 }
             });
             for (i, slot) in out.iter().enumerate() {
@@ -562,8 +562,8 @@ fn test_threadpool() {
                     for &sz in &sizes {
                         let v: Vec<AtomicUsize> = (0..sz).map(|_| AtomicUsize::new(0)).collect();
                         guard.parallel_for(sz, 2, |b, e| {
-                            for i in b..e {
-                                v[i].store(i + iter, Ordering::Relaxed);
+                            for (i, slot) in v.iter().enumerate().take(e).skip(b) {
+                                slot.store(i + iter, Ordering::Relaxed);
                             }
                         });
                         for (i, slot) in v.iter().enumerate() {
@@ -574,8 +574,8 @@ fn test_threadpool() {
                     let sz = sizes[iter % 8];
                     let v: Vec<AtomicUsize> = (0..sz).map(|_| AtomicUsize::new(0)).collect();
                     pool.parallel_for(sz, 2, |b, e| {
-                        for i in b..e {
-                            v[i].store(i + iter, Ordering::Relaxed);
+                        for (i, slot) in v.iter().enumerate().take(e).skip(b) {
+                            slot.store(i + iter, Ordering::Relaxed);
                         }
                     });
                     for (i, slot) in v.iter().enumerate() {
@@ -604,8 +604,8 @@ fn test_threadpool_worker_panic_propagates() {
     // Pool must remain usable after propagating a worker panic.
     let out: Vec<AtomicUsize> = (0..64).map(|_| AtomicUsize::new(0)).collect();
     pool.parallel_for(64, 4, |b, e| {
-        for i in b..e {
-            out[i].store(i + 1, Ordering::Relaxed);
+        for (i, slot) in out.iter().enumerate().take(e).skip(b) {
+            slot.store(i + 1, Ordering::Relaxed);
         }
     });
     for (i, slot) in out.iter().enumerate() {
@@ -628,16 +628,16 @@ fn test_simd_vs_scalar_kernels() {
     for blk in &mut w4 {
         for r in 0..4 {
             blk.d[r] = f32_to_fp16_scalar(0.03 * (r + 1) as f32).to_le_bytes();
-            for j in 0..16 {
-                blk.qs[r][j] = (rng.next_u64() & 0xFF) as u8;
+            for q in &mut blk.qs[r] {
+                *q = (rng.next_u64() & 0xFF) as u8;
             }
         }
     }
     let mut w8 = vec![BlockQ8_0 { d: [0; 2], qs: [0; 32] }; rows_q8 * nb];
     for blk in &mut w8 {
         blk.d = f32_to_fp16_scalar(0.02).to_le_bytes();
-        for j in 0..32 {
-            blk.qs[j] = ((rng.next_u64() % 255) as i32 - 127) as i8;
+        for q in &mut blk.qs {
+            *q = ((rng.next_u64() % 255) as i32 - 127) as i8;
         }
     }
 
@@ -682,8 +682,8 @@ fn test_simd_vs_scalar_kernels() {
 
     let mut r4 = vec![BlockQ4_0 { d: f32_to_fp16_scalar(0.05).to_le_bytes(), qs: [0; 16] }; nb];
     for blk in &mut r4 {
-        for j in 0..16 {
-            blk.qs[j] = (rng.next_u64() & 0xFF) as u8;
+        for q in &mut blk.qs {
+            *q = (rng.next_u64() & 0xFF) as u8;
         }
     }
     sc.dequant_q4_0_row(&r4, &mut dq_sc);
@@ -1279,7 +1279,7 @@ fn test_deep_context_window_normalization_and_arena() {
 }
 
 // ============================================================================
-// Ported from engines/sebtype-lm/ja_lm_test.cpp (runs on real japanese.sblm)
+// Japanese LM integration suite (runs on real `japanese.sblm`)
 // ============================================================================
 
 #[test]
@@ -1308,7 +1308,7 @@ fn test_real_japanese_lm_suite() {
     let together = model.score(context, typed, &texts).unwrap();
     assert!(model.profile.decodes >= 1 && model.profile.tokens >= 260);
     for (t, text) in texts.iter().enumerate() {
-        let alone = model.score(context, typed, &[text.clone()]).unwrap()[0];
+        let alone = model.score(context, typed, std::slice::from_ref(text)).unwrap()[0];
         assert!(
             (together[t] - alone).abs() < 2.0f32.max(0.01 * alone.abs()),
             "text {t}: {} in tree vs {alone} alone",
@@ -1522,7 +1522,7 @@ fn test_real_models_simd_vs_scalar_and_rankings() {
         assert_close("zh.plain", &pl, &[-3.072095, -20.326118, -30.518484], score_tol);
         assert!(pl[0] > pl[1] && pl[1] > pl[2]);
         let gen = zh.generate("今天天气", "henhao", 4, 4).unwrap();
-        let want_gen = [("很好", -0.005276f32), ("真好", -5.639322), ("很好啊", -6.881700), ("甚好", -8.809658)];
+        let want_gen = [("很好", -0.005276f32), ("真好", -5.639322), ("很好啊", -6.8817), ("甚好", -8.809658)];
         assert_eq!(gen.len(), want_gen.len());
         assert_eq!(gen[0].text, want_gen[0].0);
         #[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
@@ -1605,10 +1605,10 @@ fn test_real_models_simd_vs_scalar_and_rankings() {
         let sc = en
             .score("I am going to the ", "stote", &s(&["store", "state", "stove", "stote"]), false, None, false, None, None)
             .unwrap();
-        assert_close("en.score", &sc, &[-0.045478, -3.204130, -14.325842, -12.110591], score_tol);
+        assert_close("en.score", &sc, &[-0.045478, -3.20413, -14.325842, -12.110591], score_tol);
         assert!(sc[0] > sc[1] && sc[1] > sc[3] && sc[3] > sc[2]);
         let ic = en.score_in_context("I am going to the ", &s(&["store", "park", "beach"])).unwrap();
-        assert_close("en.score_in_context", &ic, &[-3.390995, -3.936620, -2.709930], score_tol);
+        assert_close("en.score_in_context", &ic, &[-3.390995, -3.93662, -2.70993], score_tol);
         let nw = en.next_words("Thank you very ", 5).unwrap();
         let want_nw = [("much", -0.000737f32), ("highly", -9.743616), ("little", -9.782454), ("very", -10.349752), ("often", -10.984496)];
         assert_eq!(nw.len(), want_nw.len());
@@ -1672,8 +1672,10 @@ fn test_cpp_binary_logits_parity() {
         let bin_path = Path::new(&dir).join(format!("cpp_{name}_5tok.bin"));
         let bytes = fs::read(&bin_path).expect("read C++ logits bin");
         let cpp_logits: Vec<f32> = bytes
-            .chunks_exact(4)
-            .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c))
             .collect();
         let model = Arc::new(Model::from_file(&model_path, 0, 0).unwrap());
         let bos = model.tokenizer().bos_id().max(0);

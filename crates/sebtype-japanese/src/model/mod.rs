@@ -933,7 +933,7 @@ impl Engine for JapaneseModel {
             return Duration::from_millis(1);
         }
         let rem = until - now;
-        let ms = rem.as_millis() as u64 + u64::from(rem.subsec_nanos() % 1_000_000 != 0);
+        let ms = rem.as_millis() as u64 + u64::from(!rem.subsec_nanos().is_multiple_of(1_000_000));
         Duration::from_millis(ms.max(1))
     }
 }

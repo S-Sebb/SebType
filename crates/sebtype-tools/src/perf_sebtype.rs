@@ -1,6 +1,4 @@
 //! One run of a private standalone `sebtype-im` for `perf.sh` (#655, #659, #789).
-//!
-//! Port of `pc/linux/perf-sebtype.py` to Rust.
 
 use std::collections::BTreeMap;
 use std::fs;

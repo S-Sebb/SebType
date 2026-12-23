@@ -27,7 +27,7 @@ impl EnglishEngine {
     pub(super) fn after_at(&self) -> &str {
         let start = self
             .context
-            .rfind(|c| matches!(c, ' ' | '\t' | '\n'))
+            .rfind([' ', '\t', '\n'])
             .map_or(0, |i| i + 1);
         let word = &self.context[start..];
         match word.rfind('@') {
@@ -39,7 +39,7 @@ impl EnglishEngine {
     pub(super) fn at_email(&self) -> bool {
         let start = self
             .context
-            .rfind(|c| matches!(c, ' ' | '\t' | '\n'))
+            .rfind([' ', '\t', '\n'])
             .map_or(0, |i| i + 1);
         self.context[start..].contains('@')
     }

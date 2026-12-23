@@ -464,7 +464,7 @@ impl EnglishLm {
         } else {
             None
         };
-        if space.map_or(true, |sp| sp + 1 < earliest) {
+        if space.is_none_or(|sp| sp + 1 < earliest) {
             space = line_b[latest..]
                 .iter()
                 .position(|&b| b == b' ')
@@ -1094,12 +1094,12 @@ impl EnglishLm {
                 capped: Vec::new(),
                 raised: Vec::new(),
             };
-            for i in 0..words.len() {
-                if !words[i].contains(' ')
-                    && hint_letters(&fold(&words[i])) == letters
-                    && (typed_is_word || words[i] != typed)
+            for (i, word) in words.iter().enumerate() {
+                if !word.contains(' ')
+                    && hint_letters(&fold(word)) == letters
+                    && (typed_is_word || word != typed)
                 {
-                    let idx = in_text(&words[i], &mut followers, &mut from, &mut terms, &mut out);
+                    let idx = in_text(word, &mut followers, &mut from, &mut terms, &mut out);
                     s.raised.push((i, idx));
                 }
             }
@@ -1429,10 +1429,10 @@ pub fn decide(
             out.strip.push(words[i].clone());
         }
     }
-    for i in 0..last_idx {
+    for (i, word) in words[..last_idx].iter().enumerate() {
         if learned(i) {
             let pos = i.min(out.strip.len());
-            out.strip.insert(pos, words[i].clone());
+            out.strip.insert(pos, word.clone());
         }
     }
 
@@ -1446,9 +1446,7 @@ pub fn decide(
         let one_letter = typed.bytes().filter(|&b| (b & 0xc0) != 0x80).count() == 1;
         let same_word = lower_ascii(&words[best]) == typed_lower;
         let recased = !one_letter && same_word;
-        let margin = if recased && titled {
-            0.0
-        } else if !typed_is_word && contractions {
+        let margin = if (recased && titled) || (!typed_is_word && contractions) {
             0.0
         } else if typed_is_word {
             MARGIN_WORD

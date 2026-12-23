@@ -1,6 +1,4 @@
 //! Puts a PC Rime userdb into a FUTO Keyboard settings backup, so its learned words carry over.
-//!
-//! Port of `tools/userdb-to-futo-backup.py` to Rust.
 
 use std::fs::{self, DirBuilder};
 use std::io::{self, Read, Write};

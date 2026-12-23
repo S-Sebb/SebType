@@ -46,7 +46,7 @@ const MAX_EXACT_COMPLETION_VISITS: i32 = 4000;
 const MAX_EXACT_COMPLETION_VISITS_LEN1: i32 = 600;
 const MAX_COMPLETION_DEPTH: i32 = 14;
 
-const VOWEL_MASK: u32 = (1u32 << (b'a' - b'a'))
+const VOWEL_MASK: u32 = 1u32 // 'a'
     | (1u32 << (b'e' - b'a'))
     | (1u32 << (b'i' - b'a'))
     | (1u32 << (b'o' - b'a'))
@@ -582,8 +582,8 @@ fn beam_key(s: &BeamState) -> u64 {
         return ((s.node_offset as u64) << 16) | ((s.edge_pos as u64) << 8) | 1;
     }
     let mut h = 1469598103934665603u64;
-    for i in 0..s.word_len as usize {
-        h ^= s.word[i] as u64;
+    for &c in &s.word[..s.word_len as usize] {
+        h ^= c as u64;
         h = h.wrapping_mul(1099511628211);
     }
     h | (1u64 << 63)
@@ -826,9 +826,7 @@ fn collect_exact_completions<T: Lexicon>(
             }
             let mut buf = [0u32; MAX_WORD_LENGTH];
             buf[..cur_len].copy_from_slice(&cur.buf[..cur_len]);
-            for k in 0..cc {
-                buf[cur_len + k] = child.chars[k];
-            }
+            buf[cur_len..(cc + cur_len)].copy_from_slice(&child.chars[..cc]);
             let next_len = cur_len + cc;
             if child.terminal && !child.not_a_word && !child.offensive {
                 emit(&buf[..next_len], next_extra, child.freq);
@@ -1584,7 +1582,7 @@ fn run_t9_suggest<T: Lexicon>(
         });
     }
 
-    completions.sort_by(|a, b| b.prob.cmp(&a.prob));
+    completions.sort_by_key(|c| std::cmp::Reverse(c.prob));
     completions.truncate(MAX_RESULTS);
     exact.extend(completions);
     exact
@@ -1619,8 +1617,8 @@ pub fn damerau_levenshtein(a: &[u32], b: &[u32]) -> i32 {
     for i in 0..=nn {
         dp[i * stride] = i as i32;
     }
-    for j in 0..=mm {
-        dp[j] = j as i32;
+    for (j, slot) in dp.iter_mut().enumerate().take(mm + 1) {
+        *slot = j as i32;
     }
 
     for i in 1..=nn {
@@ -1666,10 +1664,7 @@ pub const fn t9_digit(c: u32) -> u8 {
     if b == 0 {
         return 0;
     }
-    const MAP: [u8; 26] = [
-        b'2', b'2', b'2', b'3', b'3', b'3', b'4', b'4', b'4', b'5', b'5', b'5', b'6', b'6', b'6',
-        b'7', b'7', b'7', b'7', b'8', b'8', b'8', b'9', b'9', b'9', b'9',
-    ];
+    const MAP: [u8; 26] = *b"22233344455566677778889999";
     MAP[(b - b'a') as usize]
 }
 

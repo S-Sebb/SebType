@@ -101,6 +101,7 @@ unsafe fn quantize_row_q8_neon(x: *const f32, out: *mut ActQ8, cols: usize) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn gemm_q4_0_4x8_neon(
     w: *const BlockQ4_0_4x8,
     x: *const ActQ8,
@@ -119,7 +120,7 @@ unsafe fn gemm_q4_0_4x8_neon(
         let mut m = 0usize;
 
         while m + 1 < m_count {
-            let x0 = x.add((m + 0) * nb);
+            let x0 = x.add(m * nb);
             let x1 = x.add((m + 1) * nb);
             let mut acc0 = vdupq_n_f32(0.0);
             let mut acc1 = vdupq_n_f32(0.0);
@@ -168,7 +169,7 @@ unsafe fn gemm_q4_0_4x8_neon(
                     acc1 = vfmaq_f32(acc1, vcvtq_f32_s32(sum4), vmulq_f32(vwd, vdupq_n_f32(xb.d)));
                 }
             }
-            vst1q_f32(y.add((m + 0) * total_rows + r_base), acc0);
+            vst1q_f32(y.add(m * total_rows + r_base), acc0);
             vst1q_f32(y.add((m + 1) * total_rows + r_base), acc1);
             m += 2;
         }
@@ -207,6 +208,7 @@ unsafe fn gemm_q4_0_4x8_neon(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn gemm_q8_0_neon(
     w: *const BlockQ8_0,
     x: *const ActQ8,
@@ -245,7 +247,7 @@ unsafe fn dequant_q8_0_row_neon(w: *const BlockQ8_0, out: *mut f32, nb: usize) {
         let mut k = 0usize;
         while k < 32 {
             let q16 = vmovl_s8(vld1_s8(wb.qs.as_ptr().add(k)));
-            vst1q_f32(dst.add(k + 0), vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(q16))), vd));
+            vst1q_f32(dst.add(k), vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(q16))), vd));
             vst1q_f32(dst.add(k + 4), vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(q16))), vd));
             k += 8;
         }
@@ -439,7 +441,7 @@ unsafe fn canon_conv_add_neon(
 unsafe fn matvec_f32_neon(w: *const f32, x: *const f32, y: *mut f32, rows: usize, cols: usize) {
     let mut r = 0usize;
     while r + 3 < rows {
-        let w0 = w.add((r + 0) * cols);
+        let w0 = w.add(r * cols);
         let w1 = w.add((r + 1) * cols);
         let w2 = w.add((r + 2) * cols);
         let w3 = w.add((r + 3) * cols);
@@ -468,7 +470,7 @@ unsafe fn matvec_f32_neon(w: *const f32, x: *const f32, y: *mut f32, rows: usize
                 s[3] += *w3.add(k) * xv;
                 k += 1;
             }
-            *y.add(r + 0) = s[0];
+            *y.add(r) = s[0];
             *y.add(r + 1) = s[1];
             *y.add(r + 2) = s[2];
             *y.add(r + 3) = s[3];
@@ -512,6 +514,7 @@ unsafe fn sdot32(w_lo: int8x16_t, w_hi: int8x16_t, x_lo: int8x16_t, x_hi: int8x1
     vaddvq_s32(sdot32_vec(w_lo, w_hi, x_lo, x_hi))
 }
 
+#[allow(clippy::too_many_arguments)]
 #[target_feature(enable = "neon,dotprod")]
 unsafe fn gemm_q4_0_4x8_dotprod(
     w: *const BlockQ4_0_4x8,
@@ -533,7 +536,7 @@ unsafe fn gemm_q4_0_4x8_dotprod(
         // 4 rows x 4 tokens
         while m + 3 < m_count {
             let xm = [
-                x.add((m + 0) * nb),
+                x.add(m * nb),
                 x.add((m + 1) * nb),
                 x.add((m + 2) * nb),
                 x.add((m + 3) * nb),
@@ -570,8 +573,8 @@ unsafe fn gemm_q4_0_4x8_dotprod(
                     acc[k] = vfmaq_f32(acc[k], vcvtq_f32_s32(sum4), vmulq_f32(vwd, vdupq_n_f32(xb.d)));
                 }
             }
-            for k in 0..4 {
-                vst1q_f32(y.add((m + k) * total_rows + r_base), acc[k]);
+            for (k, &a) in acc.iter().enumerate() {
+                vst1q_f32(y.add((m + k) * total_rows + r_base), a);
             }
             m += 4;
         }
@@ -610,6 +613,7 @@ unsafe fn gemm_q4_0_4x8_dotprod(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 #[target_feature(enable = "neon,dotprod")]
 unsafe fn gemm_q8_0_dotprod(
     w: *const BlockQ8_0,
@@ -623,14 +627,14 @@ unsafe fn gemm_q8_0_dotprod(
 ) {
     let mut r = r_begin;
     while r + 3 < r_end {
-        let w0 = w.add((r + 0) * nb);
+        let w0 = w.add(r * nb);
         let w1 = w.add((r + 1) * nb);
         let w2 = w.add((r + 2) * nb);
         let w3 = w.add((r + 3) * nb);
         let mut m = 0usize;
         while m + 3 < m_count {
             let xm = [
-                x.add((m + 0) * nb),
+                x.add(m * nb),
                 x.add((m + 1) * nb),
                 x.add((m + 2) * nb),
                 x.add((m + 3) * nb),
@@ -668,8 +672,8 @@ unsafe fn gemm_q8_0_dotprod(
                     acc[k] = vfmaq_f32(acc[k], vcvtq_f32_s32(sum4), vmulq_f32(vwd, vdupq_n_f32(xb.d)));
                 }
             }
-            for k in 0..4 {
-                vst1q_f32(y.add((m + k) * total_rows + r), acc[k]);
+            for (k, &a) in acc.iter().enumerate() {
+                vst1q_f32(y.add((m + k) * total_rows + r), a);
             }
             m += 4;
         }

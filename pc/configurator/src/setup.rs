@@ -55,23 +55,27 @@ impl WizardState {
         self.install_error = None;
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn packages_installed(&mut self) {
         if self.step == Step::Installing {
             self.install_phase = InstallPhase::UserSetup;
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn install_failed(&mut self, error: String) {
         self.step = Step::Installing;
         self.install_phase = InstallPhase::Failed;
         self.install_error = Some(error);
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn install_succeeded(&mut self) {
         self.install_error = None;
         self.step = Step::Common;
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn common_saved(&mut self) {
         if self.step == Step::Common {
             self.step = Step::Sync;
@@ -85,6 +89,7 @@ impl WizardState {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn sync_succeeded(&mut self) {
         if self.step == Step::Sync {
             self.sync_signed_in = true;

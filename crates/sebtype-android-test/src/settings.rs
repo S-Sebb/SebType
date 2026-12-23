@@ -951,6 +951,8 @@ pub struct AndroidString {
 /// strings resource file.
 pub fn parse_android_strings_xml(raw: &str) -> Result<HashMap<String, AndroidString>> {
     let mut out = HashMap::new();
+    let name_re = Regex::new(r#"name="([^"]+)""#).expect("valid attr regex");
+    let trans_re = Regex::new(r#"translatable="([^"]+)""#).expect("valid attr regex");
     let bytes = raw.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
@@ -982,8 +984,6 @@ pub fn parse_android_strings_xml(raw: &str) -> Result<HashMap<String, AndroidStr
                 .ok_or_else(|| Error::fail("unterminated <string> tag"))?;
             let open_tag = &raw[i..i + tag_end + 1];
             let self_closing = open_tag.ends_with("/>");
-            let name_re = Regex::new(r#"name="([^"]+)""#).expect("valid attr regex");
-            let trans_re = Regex::new(r#"translatable="([^"]+)""#).expect("valid attr regex");
             let name = name_re
                 .captures(open_tag)
                 .map(|c| c[1].to_string())
@@ -1655,7 +1655,7 @@ impl SettingsSuite {
         }
     }
 
-    fn to_language(&mut self, probe: &str, word: &str) -> Result<()> {
+    fn switch_to_language(&mut self, probe: &str, word: &str) -> Result<()> {
         let lang = probe_language(probe)?;
         let adb_clone = self.kb.adb.clone();
         to_language_with(&adb_clone, probe, word, || {
@@ -3160,10 +3160,8 @@ impl SettingsSuite {
             self.screenshot("setup-tips")?;
             let night = self.night_mode()?;
             self.kb.adb.shell(&["cmd", "uimode", "night", "yes"])?;
-            let dark_body = (|| -> Result<()> {
-                thread::sleep(Duration::from_secs(2));
-                self.screenshot("setup-tips-dark")
-            })();
+            thread::sleep(Duration::from_secs(2));
+            let dark_body = self.screenshot("setup-tips-dark");
             finish_with_cleanup(
                 dark_body,
                 self.kb.adb.shell(&["cmd", "uimode", "night", &night]).map(|_| ()),
@@ -3686,13 +3684,13 @@ impl SettingsSuite {
     }
 
     fn full_width_punctuation(&mut self) -> Result<String> {
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         let on = self.punctuation_typed()?;
         self.toggle(&[PathStep::First(HOME_LANGUAGES)], FULL_WIDTH)?;
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         let off = self.punctuation_typed()?;
         self.toggle(&[PathStep::First(HOME_LANGUAGES)], FULL_WIDTH)?;
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         let again = self.punctuation_typed()?;
         if (on.as_str(), off.as_str(), again.as_str()) != ("。", ".", "。") {
             return Err(Error::fail(format!(
@@ -3703,14 +3701,14 @@ impl SettingsSuite {
     }
 
     fn emoji_candidates(&mut self) -> Result<String> {
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         let on: Vec<String> = self
             .candidates_for("xiao", true, None)?
             .into_iter()
             .filter(|c| is_emoji(c))
             .collect();
         self.toggle(&[PathStep::First(HOME_LANGUAGES)], EMOJI)?;
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         let off: Vec<String> = self
             .candidates_for("xiao", true, None)?
             .into_iter()
@@ -3727,7 +3725,7 @@ impl SettingsSuite {
     }
 
     fn my_words(&mut self) -> Result<String> {
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         self.add_my_word("sebword", "qqzz")?;
         let first_all = self.candidates_for("qqzz", false, None)?;
         let first = &first_all[..first_all.len().min(3)];
@@ -3750,9 +3748,9 @@ impl SettingsSuite {
     }
 
     fn forget_chinese(&mut self) -> Result<String> {
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         self.forget(&["中文"])?;
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         let fresh = self.candidates_for("lh", true, None)?;
         let pick = fresh
             .iter()
@@ -3779,7 +3777,7 @@ impl SettingsSuite {
     }
 
     fn forget_japanese(&mut self) -> Result<String> {
-        self.to_language("nihongo", "日本語")?;
+        self.switch_to_language("nihongo", "日本語")?;
         let fresh = self.candidates_for("kaku", false, None)?;
         let pick = fresh
             .get(1)
@@ -3789,7 +3787,7 @@ impl SettingsSuite {
         let learned_all = self.candidates_for("kaku", false, None)?;
         let learned = &learned_all[..learned_all.len().min(3)];
         self.forget(&["日本語"])?;
-        self.to_language("nihongo", "日本語")?;
+        self.switch_to_language("nihongo", "日本語")?;
         let after_all = self.candidates_for("kaku", false, None)?;
         let after = &after_all[..after_all.len().min(3)];
         let fresh3 = &fresh[..fresh.len().min(3)];
@@ -3806,7 +3804,7 @@ impl SettingsSuite {
 
     fn forget_english(&mut self) -> Result<String> {
         let word = "zorbleq";
-        self.to_language("hello", "hello")?;
+        self.switch_to_language("hello", "hello")?;
         self.open_field(None, None)?;
         self.commit_twice(word)?;
         let learned = self.suggested_after(word, None)?;
@@ -3862,7 +3860,7 @@ impl SettingsSuite {
             thread::sleep(Duration::from_secs(1));
             self.screenshot("dark-home")?;
             let home = self.picnic_share(None, PICNIC)?;
-            self.to_language("ni", "你")?;
+            self.switch_to_language("ni", "你")?;
             self.open_field(None, None)?;
             thread::sleep(Duration::from_secs(1));
             self.screenshot("dark-keyboard")?;
@@ -3917,7 +3915,7 @@ impl SettingsSuite {
     }
 
     fn picnic_look(&mut self) -> Result<String> {
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         let ns = self.nodes()?;
         let spots = self.candidate_spots(&ns);
         if spots.len() < 2 {
@@ -3939,7 +3937,7 @@ impl SettingsSuite {
             return Err(Error::fail(summary));
         }
         let english = match (|| -> Result<String> {
-            self.to_language("hello", "hello")?;
+            self.switch_to_language("hello", "hello")?;
             let ns_en = self.nodes()?;
             let mut en_shares = Vec::new();
             for (x, y, _) in self.en_spots(&ns_en) {
@@ -3958,7 +3956,7 @@ impl SettingsSuite {
     }
 
     fn gboard_size(&mut self) -> Result<String> {
-        self.to_language("hello", "hello")?;
+        self.switch_to_language("hello", "hello")?;
         let ns = self.nodes()?;
         let k = KeyboardDriver::keys(&ns);
         let q = k.get(&'q').ok_or_else(|| Error::fail("no 'q' key"))?;
@@ -4294,7 +4292,8 @@ impl SettingsSuite {
             .root(&format!("stat -c %u:%g /data/data/{PKG}/files"))?;
         let owner = owner.trim();
 
-        let body = (|| -> Result<Vec<(&'static str, usize, f64, u64, usize)>> {
+        type FlingStats = (&'static str, usize, f64, u64, usize);
+        let body = (|| -> Result<Vec<FlingStats>> {
             self.kb.adb.root(&format!(
                 "mkdir -p $(dirname {WORDS_FILE}) && cp /data/local/tmp/sebtype-words.txt {WORDS_FILE} && chown -R {owner} $(dirname {WORDS_FILE}) && restorecon -R $(dirname {WORDS_FILE})"
             ))?;
@@ -4446,7 +4445,7 @@ impl SettingsSuite {
     }
 
     fn incognito_private_en(&mut self) -> Result<String> {
-        self.to_language("hello", "hello")?;
+        self.switch_to_language("hello", "hello")?;
         self.open_field(Some("private"), None)?;
         self.commit_twice("vemquat")?;
         let got = self.suggested_after("vemquat", None)?;
@@ -4462,7 +4461,7 @@ impl SettingsSuite {
     }
 
     fn incognito_private_ja(&mut self) -> Result<String> {
-        self.to_language("nihongo", "日本語")?;
+        self.switch_to_language("nihongo", "日本語")?;
         let before = self.candidates_for("kami", false, None)?;
         let word = before
             .get(2)
@@ -4490,7 +4489,7 @@ impl SettingsSuite {
     }
 
     fn incognito_toggle(&mut self) -> Result<String> {
-        self.to_language("hello", "hello")?;
+        self.switch_to_language("hello", "hello")?;
         self.set_incognito(true, Some("31-action-bar.png"))?;
         self.open_field(None, None)?;
         self.screenshot("698-incognito-on.png")?;
@@ -4545,7 +4544,7 @@ impl SettingsSuite {
     }
 
     fn incognito_zh(&mut self) -> Result<String> {
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         let before = self.candidates_for("sx", false, None)?;
         let word = before
             .get(2)
@@ -4566,7 +4565,7 @@ impl SettingsSuite {
     }
 
     fn incognito_ja(&mut self) -> Result<String> {
-        self.to_language("nihongo", "日本語")?;
+        self.switch_to_language("nihongo", "日本語")?;
         let before = self.candidates_for("hashi", false, None)?;
         let word = before.get(2).cloned().ok_or_else(|| {
             Error::fail(format!("fewer than 3 candidates for hashi: {before:?}"))
@@ -4653,7 +4652,7 @@ impl SettingsSuite {
     }
 
     fn learns_again_en(&mut self) -> Result<String> {
-        self.to_language("hello", "hello")?;
+        self.switch_to_language("hello", "hello")?;
         self.open_field(None, None)?;
         self.commit_twice("zorbleq")?;
         let got = self.suggested_after("zorbleq", None)?;
@@ -4677,7 +4676,7 @@ impl SettingsSuite {
     }
 
     fn learns_again(&mut self, probe: &str, probe_word: &str, code: &str) -> Result<String> {
-        self.to_language(probe, probe_word)?;
+        self.switch_to_language(probe, probe_word)?;
         let first_list = self.candidates_for(code, false, None)?;
         let word = first_list
             .get(1)
@@ -4768,7 +4767,7 @@ impl SettingsSuite {
 
     fn sync_setup(&mut self) -> Result<String> {
         self.set_incognito(false, None)?;
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         self.start_sync_server()?;
         let port = self
             .sync
@@ -5311,7 +5310,7 @@ impl SettingsSuite {
                     OTHER_ZH.1
                 )));
             }
-            self.to_language("ni", "你")?;
+            self.switch_to_language("ni", "你")?;
             let zh_got = self.candidates_for(OTHER_ZH.0, false, None)?;
             wait_for(
                 "the other device's words in the phone's dictionary",
@@ -5329,7 +5328,7 @@ impl SettingsSuite {
                 30,
                 Duration::from_secs(1),
             )?;
-            self.to_language("nihongo", "日本語")?;
+            self.switch_to_language("nihongo", "日本語")?;
             let ja = self.candidates_for("purumoni", false, None)?;
             let detail = format!(
                 "purumoni -> {:?}, plonk -> no English suggestions yet, {} -> {:?}; the phone's files: {:?}, {:?}",
@@ -5357,7 +5356,7 @@ impl SettingsSuite {
             .device
             .clone()
             .ok_or_else(|| Error::fail("sync device id not set"))?;
-        self.to_language("nihongo", "日本語")?;
+        self.switch_to_language("nihongo", "日本語")?;
         let kanji = self.candidates_for("kanji", true, None)?;
         let other = "幹事";
         if kanji.is_empty()
@@ -5447,7 +5446,7 @@ impl SettingsSuite {
             Duration::from_secs(1),
         )?;
         self.forget(&["日本語"])?;
-        self.to_language("nihongo", "日本語")?;
+        self.switch_to_language("nihongo", "日本語")?;
         let base = self.candidates_for("kanji", false, None)?;
         let after = "漢字";
         if base.first().map(String::as_str) == Some(other)
@@ -5633,7 +5632,7 @@ impl SettingsSuite {
 
     fn import_personal_data(&mut self, spec: &PersonalDataSpec) -> Result<String> {
         let (probe, probe_word) = lang_probe(spec.language)?;
-        self.to_language(probe, probe_word)?;
+        self.switch_to_language(probe, probe_word)?;
         if spec.language == "en" {
             self.drop_personal_word(spec.word)?;
         }
@@ -5680,7 +5679,7 @@ impl SettingsSuite {
             .shell_unchecked(&[&format!("rm -f /sdcard/Download/{}", spec.file)]);
         import_body?;
 
-        self.to_language(probe, probe_word)?;
+        self.switch_to_language(probe, probe_word)?;
         let after = wait_for(
             &format!("{} for {}", spec.word, spec.code),
             || {
@@ -5749,7 +5748,7 @@ impl SettingsSuite {
     }
 
     fn backup_installation_id(&mut self) -> Result<String> {
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         let own = wait_for(
             "Rime's installation_id",
             || self.installation_id(),
@@ -5793,7 +5792,7 @@ impl SettingsSuite {
     }
 
     fn backup_rime_fails(&mut self) -> Result<String> {
-        self.to_language("ni", "你")?;
+        self.switch_to_language("ni", "你")?;
         let user = format!("{FILES}/rime/user");
         let marker = "sebtype-282-test.txt";
         let broken_sst = "rime_ice.userdb/000005.ldb";
@@ -5894,7 +5893,7 @@ impl SettingsSuite {
                     )));
                 }
             }
-            self.to_language("ni", "你")?;
+            self.switch_to_language("ni", "你")?;
             let got = self.candidates_for("ranh", false, None)?;
             let got3 = &got[..got.len().min(3)];
             if !got3.iter().any(|c| c == "然后" || c == "然後") {

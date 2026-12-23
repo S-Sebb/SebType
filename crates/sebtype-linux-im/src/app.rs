@@ -408,7 +408,7 @@ impl AppSharedConfig {
                     let mut empty = libc_sys::sigset_t { val: [0; 16] };
                     libc_sys::sigemptyset(&mut empty);
                     libc_sys::sigprocmask(libc_sys::SIG_SETMASK, &empty, std::ptr::null_mut());
-                    let devnull = libc_sys::open(b"/dev/null\0".as_ptr() as *const _, libc_sys::O_RDWR);
+                    let devnull = libc_sys::open(c"/dev/null".as_ptr(), libc_sys::O_RDWR);
                     if devnull >= 0 {
                         libc_sys::dup2(devnull, libc_sys::STDIN_FILENO);
                         libc_sys::dup2(devnull, libc_sys::STDOUT_FILENO);
@@ -619,12 +619,14 @@ struct AppState {
     quit_defer: *mut sd_event_source,
 }
 
+type DebugInfoListener = Rc<dyn Fn(&mut String)>;
+
 #[derive(Default)]
 struct AppListeners {
     status: Vec<Rc<dyn Fn()>>,
     config_reload: Vec<Rc<dyn Fn()>>,
     restart: Vec<Rc<dyn Fn()>>,
-    debug_info: Vec<Rc<dyn Fn(&mut String)>>,
+    debug_info: Vec<DebugInfoListener>,
 }
 
 pub struct SebTypeApp {
@@ -637,6 +639,8 @@ pub struct SebTypeApp {
 }
 
 impl SebTypeApp {
+    // `event` is a null-checked `sd_event*` handle owned by the daemon's main loop.
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     pub fn new(event: EventLoopPtr, mut options: AppOptions) -> Rc<Self> {
         if !options.config_dir.is_empty() || !options.data_dir.is_empty() {
             options.allow_legacy_migration = false;

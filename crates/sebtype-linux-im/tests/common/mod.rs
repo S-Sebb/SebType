@@ -236,6 +236,8 @@ impl ChildGuard {
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => {
+                    // Child was just reaped by `try_wait()` above; Drop cleans up any other path.
+                    #[allow(clippy::zombie_processes)]
                     let mut c = self.child.take().unwrap();
                     if !self.quiet_stderr_on_stop || !status.success() {
                         Self::dump_stderr(self.name, &mut c);

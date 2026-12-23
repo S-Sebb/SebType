@@ -1,6 +1,5 @@
 //! SebType's full English engine harness (`english-core`, #244, #789, #870): drives
-//! `sebtype_english::make_english` (or `Core` in `session=1` mode) as the keyboard drives it.
-//! Port of `android/test/english/src/core.cpp`. Apache-2.0, SebType.
+//! `sebtype_english::make_english` (or `Core` in `session=1` mode) as the keyboard drives it. Apache-2.0, SebType.
 //!
 //!   english-core SET.tsv OUT.tsv LAYOUT DICT MODEL [session=0|1]
 
@@ -58,7 +57,7 @@ impl ReadyGate {
 
 enum CoreOrEngine {
     Direct(Box<dyn Engine>),
-    Session(Core),
+    Session(Box<Core>),
 }
 
 struct CoreStack {
@@ -75,9 +74,11 @@ impl CoreStack {
         let ready_cb = gate.callback();
 
         let inner = if session {
-            let mut cs = Settings::default();
-            cs.languages = vec![Lang::English];
-            cs.learning = true;
+            let cs = Settings {
+                languages: vec![Lang::English],
+                learning: true,
+                ..Settings::default()
+            };
             let dict_s = dict.to_owned();
             let model_s = model.to_owned();
             let mut core = Core::with_default_clock(
@@ -105,7 +106,7 @@ impl CoreStack {
             core.key(&Key::press(keysym::BACK_SPACE, 0));
             gate.wait_ready(before)?;
             core.forget();
-            CoreOrEngine::Session(core)
+            CoreOrEngine::Session(Box::new(core))
         } else {
             let mut engine = make_english(
                 EnglishPaths {
@@ -269,7 +270,7 @@ impl EnglishStack for CoreStack {
                     repeat: false,
                 });
             } else {
-                if c.engine(Lang::English).map_or(false, |e| e.composing()) {
+                if c.engine(Lang::English).is_some_and(|e| e.composing()) {
                     c.flush();
                     committed_turn.push_str(&c.take_commit());
                 }
@@ -281,7 +282,7 @@ impl EnglishStack for CoreStack {
                 }
             }
         }
-        if c.engine(Lang::English).map_or(false, |e| e.composing()) {
+        if c.engine(Lang::English).is_some_and(|e| e.composing()) {
             c.flush();
             committed_turn.push_str(&c.take_commit());
         }

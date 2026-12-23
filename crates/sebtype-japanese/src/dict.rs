@@ -110,7 +110,7 @@ pub fn is_katakana_text(s: &str) -> bool {
         let cp = ch as u32;
         if is_katakana(cp) || (0x30F7..=0x30FA).contains(&cp) {
             has_kana = true;
-        } else if matches!(cp, 0x30FB | 0x30FC | 0x30FD | 0x30FE) {
+        } else if matches!(cp, 0x30FB..=0x30FE) {
             // ・, ー, ヽ, ヾ
         } else {
             return false;
@@ -174,17 +174,17 @@ pub fn to_half_width_katakana(s: &str) -> String {
         if (0x30A1..=0x30F6).contains(&cp) {
             out.push_str(HALF[(cp - 0x30A1) as usize]);
         } else if cp == 0x30FC {
-            out.push_str("ｰ");
+            out.push('ｰ');
         } else if cp == 0x3001 {
-            out.push_str("､");
+            out.push('､');
         } else if cp == 0x3002 {
-            out.push_str("｡");
+            out.push('｡');
         } else if cp == 0x300C {
-            out.push_str("｢");
+            out.push('｢');
         } else if cp == 0x300D {
-            out.push_str("｣");
+            out.push('｣');
         } else if cp == 0x30FB {
-            out.push_str("･");
+            out.push('･');
         } else if cp == 0x3000 {
             out.push(' ');
         } else if (0xFF01..=0xFF5E).contains(&cp) {
@@ -786,7 +786,7 @@ impl JaDict {
             let tag = &data[desc_off..desc_off + 4];
             let sec_off = read_u32(data, desc_off + 4) as usize;
             let sec_size = read_u32(data, desc_off + 8) as usize;
-            if sec_off % 8 != 0 {
+            if !sec_off.is_multiple_of(8) {
                 return None;
             }
             if sec_off > size || sec_size > size - sec_off {
@@ -818,7 +818,7 @@ impl JaDict {
                     has_trie = true;
                 }
                 b"POST" => {
-                    if sec_size % 4 != 0 {
+                    if !sec_size.is_multiple_of(4) {
                         return None;
                     }
                     sec.posting_count = u32::try_from(sec_size / 4).ok()?;
@@ -881,7 +881,7 @@ impl JaDict {
                     }
                     sec.conn_row_block_rank_off = sec_off + off;
                     off += rank_bytes;
-                    if off % 8 != 0 {
+                    if !off.is_multiple_of(8) {
                         off = off.checked_add(8 - (off % 8))?;
                     }
                     let bits_bytes = (pos_count as usize)

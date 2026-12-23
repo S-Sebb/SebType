@@ -244,7 +244,7 @@ pub fn set_langs(langs: &[(String, bool)]) -> io::Result<()> {
 /// sebtype.conf with `change` made; `sebtype-im` reads it again when it changed.
 fn set_settings(change: impl FnOnce(&str) -> String) -> io::Result<bool> {
     let old = fs::read_to_string(settings()).unwrap_or_default();
-    let changed = write_file(&settings(), &change(&old))?;
+    let changed = write_file(&settings(), change(&old))?;
     if changed && control::running() {
         let _ = control::reload_config();
     }
@@ -264,7 +264,7 @@ pub fn save_chinese_settings(c: &rime::Chinese) -> io::Result<bool> {
     let path = settings();
     write_file(
         &path,
-        &conf::set_chinese(&fs::read_to_string(&path).unwrap_or_default(), c),
+        conf::set_chinese(&fs::read_to_string(&path).unwrap_or_default(), c),
     )?;
     if control::running() {
         control::reload_config()?;
@@ -308,7 +308,7 @@ pub fn save_japanese_settings(j: &mozc::Japanese) -> io::Result<bool> {
     let path = settings();
     write_file(
         &path,
-        &conf::set_japanese(&fs::read_to_string(&path).unwrap_or_default(), j),
+        conf::set_japanese(&fs::read_to_string(&path).unwrap_or_default(), j),
     )?;
     if control::running() {
         control::reload_config()?;
@@ -351,7 +351,7 @@ pub fn set_learning(on: bool) -> io::Result<()> {
     let path = settings();
     write_file(
         &path,
-        &conf::set_learning(&fs::read_to_string(&path).unwrap_or_default(), on),
+        conf::set_learning(&fs::read_to_string(&path).unwrap_or_default(), on),
     )?;
     if control::running() {
         control::reload_config()?;

@@ -945,7 +945,7 @@ impl CandidateRenderer {
                 let mut lo = 0usize;
                 let mut hi = bounds.len() - 1;
                 while lo < hi {
-                    let mid = (lo + hi + 1) / 2;
+                    let mid = (lo + hi).div_ceil(2);
                     let cand = format!("{}{ELLIPSIS}", &text[..bounds[mid]]);
                     if measure_w(&cand) <= max_w + 0.5 {
                         lo = mid;

@@ -1,4 +1,4 @@
-//! Japanese evaluation scorer (exact port of `android/test/japanese-lm/score.py` and `test_score.py`, #565).
+//! Japanese evaluation scorer (#565).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -126,7 +126,9 @@ fn latency_pair(xs: &[f64]) -> JsonOut {
     }
 }
 
-fn parse_keys_file(path: &Path) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>, i64), String> {
+type KeysMetrics = (Vec<f64>, Vec<f64>, Vec<f64>, i64);
+
+fn parse_keys_file(path: &Path) -> Result<KeysMetrics, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("{}: {}", path.display(), e))?;
     let mut keys = Vec::new();
     let mut converts = Vec::new();
@@ -1157,6 +1159,7 @@ pub fn table(a_path: &Path, b_path: &Path) -> Result<String, String> {
     Ok(format!("{}{}\n", all.join("\n"), note))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn gate_sets(
     ours: &Value,
     cand: &str,
@@ -1283,9 +1286,7 @@ pub fn bar(
         "combined"
     } else if has_pc {
         "pc"
-    } else if has_touch {
-        "touch"
-    } else if !ours_has_convert {
+    } else if has_touch || !ours_has_convert {
         "touch"
     } else {
         "pc"
@@ -1473,12 +1474,15 @@ mod tests {
         dir
     }
 
+    type SetRows<'a> = &'a [(&'a str, &'a [(&'a str, &'a str, &'a str, &'a str)])];
+    type OutRows<'a> = &'a [(&'a str, &'a [(i64, &'a str, &'a str, &'a str)])];
+
     fn write_run(
         run_dir: &Path,
         sets_dir: &Path,
         stack: &str,
-        set_rows: &[(&str, &[(&str, &str, &str, &str)])],
-        out_rows: &[(&str, &[(i64, &str, &str, &str)])],
+        set_rows: SetRows<'_>,
+        out_rows: OutRows<'_>,
         key_lines: &[(&str, &[&str])],
     ) -> PathBuf {
         fs::create_dir_all(run_dir).unwrap();
@@ -1588,7 +1592,7 @@ mod tests {
     fn test_summarise_and_compare_and_table() {
         let root = temp_dir("sum-cmp-tbl");
         let sets_dir = root.join("sets");
-        let set_rows: &[(&str, &[(&str, &str, &str, &str)])] = &[
+        let set_rows: SetRows<'_> = &[
             (
                 "sent-chat",
                 &[
@@ -1605,7 +1609,7 @@ mod tests {
                 &[("明日は", "", "晴れ", "ha|は"), ("昨日は", "", "雨", "ha|は")],
             ),
         ];
-        let out_rows: &[(&str, &[(i64, &str, &str, &str)])] = &[
+        let out_rows: OutRows<'_> = &[
             (
                 "sent-chat",
                 &[
@@ -1669,10 +1673,8 @@ mod tests {
     fn test_compare_rejects_latency_regression() {
         let root = temp_dir("lat-reg");
         let sets_dir = root.join("sets");
-        let set_rows: &[(&str, &[(&str, &str, &str, &str)])] =
-            &[("sent-chat", &[("", "a", "あ", "あ")])];
-        let out_rows: &[(&str, &[(i64, &str, &str, &str)])] =
-            &[("sent-chat", &[(0, "a", "あ", "あ")])];
+        let set_rows: SetRows<'_> = &[("sent-chat", &[("", "a", "あ", "あ")])];
+        let out_rows: OutRows<'_> = &[("sent-chat", &[(0, "a", "あ", "あ")])];
         let s1 = write_run(
             &root.join("r1"),
             &sets_dir,

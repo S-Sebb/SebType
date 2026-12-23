@@ -376,15 +376,13 @@ impl JaLattice {
             }
         }
 
-        let mut pool_emitted = 0usize;
-        for c in pool {
+        for (pool_emitted, c) in pool.into_iter().enumerate() {
             if pool_emitted == 4 && !sym_cands.is_empty() {
                 for sc in sym_cands.drain(..) {
                     push_unique(&mut out, &mut seen, sc);
                 }
             }
             push_unique(&mut out, &mut seen, c);
-            pool_emitted += 1;
         }
         for sc in sym_cands {
             push_unique(&mut out, &mut seen, sc);

@@ -119,7 +119,7 @@ pub(crate) unsafe fn append_empty_dict(m: *mut sd_bus_message) -> c_int {
     // SAFETY: Caller passes a valid open writable `sd_bus_message*`.
     unsafe {
         let r =
-            sd_bus_message_open_container(m, b'a' as c_char, b"{sv}\0".as_ptr() as *const c_char);
+            sd_bus_message_open_container(m, b'a' as c_char, c"{sv}".as_ptr());
         if r < 0 {
             return r;
         }
@@ -137,7 +137,7 @@ pub(crate) unsafe fn append_ibus_attribute_variant(
         let mut r = sd_bus_message_open_container(
             m,
             b'v' as c_char,
-            b"(sa{sv}uuuu)\0".as_ptr() as *const c_char,
+            c"(sa{sv}uuuu)".as_ptr(),
         );
         if r < 0 {
             return r;
@@ -145,7 +145,7 @@ pub(crate) unsafe fn append_ibus_attribute_variant(
         r = sd_bus_message_open_container(
             m,
             b'r' as c_char,
-            b"sa{sv}uuuu\0".as_ptr() as *const c_char,
+            c"sa{sv}uuuu".as_ptr(),
         );
         if r < 0 {
             return r;
@@ -153,7 +153,7 @@ pub(crate) unsafe fn append_ibus_attribute_variant(
         r = sd_bus_message_append_basic(
             m,
             b's' as c_char,
-            b"IBusAttribute\0".as_ptr() as *const c_void,
+            c"IBusAttribute".as_ptr() as *const c_void,
         );
         if r < 0 {
             return r;
@@ -164,7 +164,7 @@ pub(crate) unsafe fn append_ibus_attribute_variant(
         }
         r = sd_bus_message_append(
             m,
-            b"uuuu\0".as_ptr() as *const c_char,
+            c"uuuu".as_ptr(),
             attr.attr_type,
             attr.value,
             attr.start,
@@ -192,7 +192,7 @@ pub(crate) unsafe fn append_ibus_text_variant(
         let mut r = sd_bus_message_open_container(
             m,
             b'v' as c_char,
-            b"(sa{sv}sv)\0".as_ptr() as *const c_char,
+            c"(sa{sv}sv)".as_ptr(),
         );
         if r < 0 {
             return r;
@@ -200,7 +200,7 @@ pub(crate) unsafe fn append_ibus_text_variant(
         r = sd_bus_message_open_container(
             m,
             b'r' as c_char,
-            b"sa{sv}sv\0".as_ptr() as *const c_char,
+            c"sa{sv}sv".as_ptr(),
         );
         if r < 0 {
             return r;
@@ -208,7 +208,7 @@ pub(crate) unsafe fn append_ibus_text_variant(
         r = sd_bus_message_append_basic(
             m,
             b's' as c_char,
-            b"IBusText\0".as_ptr() as *const c_void,
+            c"IBusText".as_ptr() as *const c_void,
         );
         if r < 0 {
             return r;
@@ -226,7 +226,7 @@ pub(crate) unsafe fn append_ibus_text_variant(
         r = sd_bus_message_open_container(
             m,
             b'v' as c_char,
-            b"(sa{sv}av)\0".as_ptr() as *const c_char,
+            c"(sa{sv}av)".as_ptr(),
         );
         if r < 0 {
             return r;
@@ -234,7 +234,7 @@ pub(crate) unsafe fn append_ibus_text_variant(
         r = sd_bus_message_open_container(
             m,
             b'r' as c_char,
-            b"sa{sv}av\0".as_ptr() as *const c_char,
+            c"sa{sv}av".as_ptr(),
         );
         if r < 0 {
             return r;
@@ -242,7 +242,7 @@ pub(crate) unsafe fn append_ibus_text_variant(
         r = sd_bus_message_append_basic(
             m,
             b's' as c_char,
-            b"IBusAttrList\0".as_ptr() as *const c_void,
+            c"IBusAttrList".as_ptr() as *const c_void,
         );
         if r < 0 {
             return r;
@@ -251,7 +251,7 @@ pub(crate) unsafe fn append_ibus_text_variant(
         if r < 0 {
             return r;
         }
-        r = sd_bus_message_open_container(m, b'a' as c_char, b"v\0".as_ptr() as *const c_char);
+        r = sd_bus_message_open_container(m, b'a' as c_char, c"v".as_ptr());
         if r < 0 {
             return r;
         }
@@ -292,7 +292,7 @@ pub(crate) unsafe fn append_ibus_lookup_table_variant(
         let mut r = sd_bus_message_open_container(
             m,
             b'v' as c_char,
-            b"(sa{sv}uubbiavav)\0".as_ptr() as *const c_char,
+            c"(sa{sv}uubbiavav)".as_ptr(),
         );
         if r < 0 {
             return r;
@@ -300,7 +300,7 @@ pub(crate) unsafe fn append_ibus_lookup_table_variant(
         r = sd_bus_message_open_container(
             m,
             b'r' as c_char,
-            b"sa{sv}uubbiavav\0".as_ptr() as *const c_char,
+            c"sa{sv}uubbiavav".as_ptr(),
         );
         if r < 0 {
             return r;
@@ -308,7 +308,7 @@ pub(crate) unsafe fn append_ibus_lookup_table_variant(
         r = sd_bus_message_append_basic(
             m,
             b's' as c_char,
-            b"IBusLookupTable\0".as_ptr() as *const c_void,
+            c"IBusLookupTable".as_ptr() as *const c_void,
         );
         if r < 0 {
             return r;
@@ -333,7 +333,7 @@ pub(crate) unsafe fn append_ibus_lookup_table_variant(
         let orientation: i32 = 0;
         r = sd_bus_message_append(
             m,
-            b"uubbi\0".as_ptr() as *const c_char,
+            c"uubbi".as_ptr(),
             ps,
             cursor_pos,
             cursor_visible,
@@ -344,7 +344,7 @@ pub(crate) unsafe fn append_ibus_lookup_table_variant(
             return r;
         }
 
-        r = sd_bus_message_open_container(m, b'a' as c_char, b"v\0".as_ptr() as *const c_char);
+        r = sd_bus_message_open_container(m, b'a' as c_char, c"v".as_ptr());
         if r < 0 {
             return r;
         }
@@ -364,7 +364,7 @@ pub(crate) unsafe fn append_ibus_lookup_table_variant(
             return r;
         }
 
-        r = sd_bus_message_open_container(m, b'a' as c_char, b"v\0".as_ptr() as *const c_char);
+        r = sd_bus_message_open_container(m, b'a' as c_char, c"v".as_ptr());
         if r < 0 {
             return r;
         }
@@ -429,7 +429,7 @@ pub(crate) unsafe fn read_ibus_text_variant(m: *mut sd_bus_message) -> Option<St
                     b's' as c_char,
                     (&mut type_name as *mut *const c_char) as *mut c_void,
                 ) >= 0
-                    && sd_bus_message_skip(m, b"a{sv}\0".as_ptr() as *const c_char) >= 0
+                    && sd_bus_message_skip(m, c"a{sv}".as_ptr()) >= 0
                     && sd_bus_message_read_basic(
                         m,
                         b's' as c_char,

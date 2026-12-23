@@ -128,7 +128,7 @@ pub fn candidates_with_default_font(
             .map(|n| n.clamp(8, 72))
             .unwrap_or(default_font_size.clamp(8, 72)),
         picnic: get("Picnic").map_or(default_picnic, bool_val),
-        pinyin_row: get("PinyinRow").map_or(true, bool_val),
+        pinyin_row: get("PinyinRow").is_none_or(bool_val),
     }
 }
 

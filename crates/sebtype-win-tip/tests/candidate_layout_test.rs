@@ -474,7 +474,7 @@ fn viewport_scaling_pill_clearance_and_low_res_proportions() {
     let c1440 = viewport_compact_scale(2560.0, 1392.0); // 2560x1440@100%
     assert!(c720 >= 0.75 && c720 < c768);
     assert!(c768 < c125 && c125 < c1080);
-    assert!(c1080 >= 0.90 && c1080 <= 0.93 && c1080 < c1440 && c1440 == 1.0);
+    assert!((0.90..=0.93).contains(&c1080) && c1080 < c1440 && c1440 == 1.0);
 
     // Legible font floor: >= 9 pt (Windows 11 UI font), distinguishing 12 vs 11 pt on 768p/1080p@150%
     // and 10/11/12 pt on 1080p@100%, without enlarging explicit 8 pt user choices.
@@ -583,13 +583,13 @@ fn viewport_scaling_pill_clearance_and_low_res_proportions() {
                     3.0 * rs.dpi_scale
                 );
                 if sc.low_res {
-                    assert!(col_dip_h >= 50.0 && col_dip_h <= 64.0, "{} col_dip_h={}", sc.name, col_dip_h);
+                    assert!((50.0..=64.0).contains(&col_dip_h), "{} col_dip_h={}", sc.name, col_dip_h);
                     if work_h / rs.dpi_scale >= 640.0 {
                         assert!(col_dip_h / (work_h / rs.dpi_scale) < 0.095, "{}", sc.name);
                         assert!(col_dip_w / (work_w / rs.dpi_scale) < 0.26, "{}", sc.name);
                     }
                 } else {
-                    assert!(col_dip_h >= 54.0 && col_dip_h <= 78.0, "{} col_dip_h={}", sc.name, col_dip_h);
+                    assert!((54.0..=78.0).contains(&col_dip_h), "{} col_dip_h={}", sc.name, col_dip_h);
                 }
                 if picnic_mode {
                     let margin_px = (LAYOUT_MARGIN * rs.layout_scale).round();

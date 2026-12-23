@@ -1,7 +1,6 @@
 //! The Japanese harness (#565, #870): types each item of a set into `JapaneseEngine` (ja-dict)
 //! or `JapaneseEngine` + `with_japanese_model` (ja-core) in PC mode (`mode=pc`) or touch mode
-//! (`mode=touch`).
-//! Port of `android/test/japanese-lm/src/main.cpp`. Apache-2.0, SebType.
+//! (`mode=touch`). Apache-2.0, SebType.
 //!
 //!   jabench PROFILE_DIR SET OUT [NAME=VALUE...]
 
@@ -112,7 +111,7 @@ fn push_unique(list: &mut Vec<String>, text: String, limit: usize) {
 
 enum Runner {
     Direct(Box<dyn Engine>),
-    Session(Core),
+    Session(Box<Core>),
 }
 
 impl Runner {
@@ -240,7 +239,7 @@ fn collect_touch_candidates(engine: &mut dyn Engine, top: i32) -> Vec<String> {
 fn commit_target_core_ja(core_session: &mut Core, target: &str, touch: bool) -> String {
     let composing = core_session
         .engine(Lang::Japanese)
-        .map_or(false, |e| e.composing());
+        .is_some_and(|e| e.composing());
     if !composing || target.is_empty() {
         if let Some(e) = core_session.engine(Lang::Japanese) {
             if e.composing() {
@@ -254,7 +253,7 @@ fn commit_target_core_ja(core_session: &mut Core, target: &str, touch: bool) -> 
         for _ in 0..64 {
             let composing = core_session
                 .engine(Lang::Japanese)
-                .map_or(false, |e| e.composing());
+                .is_some_and(|e| e.composing());
             if !composing {
                 break;
             }
@@ -332,7 +331,7 @@ fn commit_target_core_ja(core_session: &mut Core, target: &str, touch: bool) -> 
         }
         let composing = core_session
             .engine(Lang::Japanese)
-            .map_or(false, |e| e.composing());
+            .is_some_and(|e| e.composing());
         if composing && clean_candidate(&core_session.preedit().text()) == target {
             core_session.key(&Key::press(keysym::RETURN, 0));
             committed.push_str(&core_session.take_commit());
@@ -365,7 +364,7 @@ fn commit_target_core_ja(core_session: &mut Core, target: &str, touch: bool) -> 
     for _ in 0..64 {
         let composing = core_session
             .engine(Lang::Japanese)
-            .map_or(false, |e| e.composing());
+            .is_some_and(|e| e.composing());
         if !composing || rem.is_empty() {
             break;
         }
@@ -501,28 +500,30 @@ fn main() {
             ..Default::default()
         };
         let base = make_japanese(&jpaths);
-        let mut mpaths = JapaneseModelPaths::default();
-        mpaths.model = opt.model.clone();
-        mpaths.threads = opt.threads;
-        mpaths.synchronous = true;
-        mpaths.next_words = if opt.next_words >= 0 {
-            opt.next_words != 0
-        } else {
-            touch
+        let mpaths = JapaneseModelPaths {
+            model: opt.model.clone(),
+            threads: opt.threads,
+            synchronous: true,
+            next_words: if opt.next_words >= 0 {
+                opt.next_words != 0
+            } else {
+                touch
+            },
+            field_text: true,
+            polling: true,
+            require_model: true,
+            beam: opt.beam,
+            score_count: opt.score_count,
+            rank_weight: opt.rank_weight,
+            alone_rank_weight: opt.alone_rank_weight,
+            own_penalty: opt.own_penalty,
+            alone_own_penalty: opt.alone_own_penalty,
+            plain_weight: opt.plain_weight,
+            own_plain_weight: opt.own_plain_weight,
+            plain_count: opt.plain_count,
+            confidence_margin: opt.confidence_margin,
+            ..JapaneseModelPaths::default()
         };
-        mpaths.field_text = true;
-        mpaths.polling = true;
-        mpaths.require_model = true;
-        mpaths.beam = opt.beam;
-        mpaths.score_count = opt.score_count;
-        mpaths.rank_weight = opt.rank_weight;
-        mpaths.alone_rank_weight = opt.alone_rank_weight;
-        mpaths.own_penalty = opt.own_penalty;
-        mpaths.alone_own_penalty = opt.alone_own_penalty;
-        mpaths.plain_weight = opt.plain_weight;
-        mpaths.own_plain_weight = opt.own_plain_weight;
-        mpaths.plain_count = opt.plain_count;
-        mpaths.confidence_margin = opt.confidence_margin;
         with_japanese_model(*base, mpaths, None)
     } else {
         eprintln!(
@@ -541,9 +542,11 @@ fn main() {
     }
 
     let mut runner = if opt.session != 0 {
-        let mut cs = Settings::default();
-        cs.languages = vec![Lang::Japanese];
-        cs.learning = true;
+        let cs = Settings {
+            languages: vec![Lang::Japanese],
+            learning: true,
+            ..Settings::default()
+        };
         let mut eng_slot = Some(engine);
         let mut core_session = Core::with_default_clock(
             Box::new(move |lang| {
@@ -559,12 +562,12 @@ fn main() {
         core_session.set_scope("test.app", true);
         if !core_session
             .engine(Lang::Japanese)
-            .map_or(false, |e| e.available())
+            .is_some_and(|e| e.available())
         {
             eprintln!("jabench: failed to initialize Core Japanese session");
             process::exit(1);
         }
-        Runner::Session(core_session)
+        Runner::Session(Box::new(core_session))
     } else {
         engine.apply_settings(&Settings::default(), false);
         Runner::Direct(engine)

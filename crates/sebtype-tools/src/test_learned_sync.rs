@@ -1,6 +1,4 @@
 //! Japanese learned conversions sync (#409, #565, #789).
-//!
-//! Port of `pc/linux/test-learned-sync.py` to Rust.
 
 use std::collections::BTreeMap;
 use std::env;

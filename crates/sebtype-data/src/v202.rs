@@ -103,9 +103,12 @@ fn read_be_uint(data: &[u8], pos: usize, size: usize) -> Result<usize, String> {
     Ok(v)
 }
 
+/// Decoded format-202 binary dictionary: `(header attributes in file order, word map)`.
+pub type DecodedDict = (Vec<(String, String)>, BTreeMap<String, WordEntry>);
+
 /// Decodes a format-202 binary dictionary.
 /// Returns `(header attributes in file order, word map)`.
-pub fn decode(data: &[u8]) -> Result<(Vec<(String, String)>, BTreeMap<String, WordEntry>), String> {
+pub fn decode(data: &[u8]) -> Result<DecodedDict, String> {
     if data.len() < 12 || data[..4] != MAGIC {
         return Err("not a binary dictionary".to_string());
     }

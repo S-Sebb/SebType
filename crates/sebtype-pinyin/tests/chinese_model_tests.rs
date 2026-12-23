@@ -1,5 +1,4 @@
-// Port of all 13 ChinesePinyinModelTest tests from core/test/core_test.cpp
-// running on real data/chinese/zh.dict + real engines/sebtype-lm/chinese.sblm.
+// Chinese Pinyin LM integration tests running on real `data/chinese/zh.dict` + `engines/sebtype-lm/chinese.sblm`.
 // Apache-2.0, SebType.
 
 use std::fs;
@@ -84,11 +83,11 @@ fn rank_of(list: &[String], w: &str) -> Option<usize> {
 }
 
 fn not_in_top_3(list: &[String], w: &str) -> bool {
-    rank_of(list, w).map_or(true, |r| r >= 3)
+    rank_of(list, w).is_none_or(|r| r >= 3)
 }
 
 fn not_on_page_1(list: &[String], w: &str, page_size: usize) -> bool {
-    rank_of(list, w).map_or(true, |r| r >= page_size)
+    rank_of(list, w).is_none_or(|r| r >= page_size)
 }
 
 fn query_eng(eng: &mut dyn Engine, ctx: &str, input: &str, max: i32) -> Vec<String> {
@@ -108,8 +107,10 @@ fn field_text_digit_separator_survives_changed_and_clears_on_external_non_digit(
         touch: true,
     });
     assert!(base.available());
-    let mut s = Settings::default();
-    s.full_width_punctuation = Some(true);
+    let s = Settings {
+        full_width_punctuation: Some(true),
+        ..Settings::default()
+    };
     base.apply_settings(&s, true);
 
     let mut zh_paths = ChineseModelPaths {
@@ -153,8 +154,10 @@ fn zoulaizhe_typo_recovery_and_abbreviations() {
         touch: true,
     });
     assert!(base.available());
-    let mut s = Settings::default();
-    s.page_size = 6;
+    let s = Settings {
+        page_size: 6,
+        ..Settings::default()
+    };
     base.apply_settings(&s, true);
 
     let mut zh_paths = ChineseModelPaths {
@@ -201,8 +204,10 @@ fn repeated_typing_after_cancel_is_deterministic() {
                 touch: !pc,
             });
             assert!(base.available());
-            let mut s = Settings::default();
-            s.page_size = 6;
+            let s = Settings {
+                page_size: 6,
+                ..Settings::default()
+            };
             base.apply_settings(&s, true);
 
             let mut zh_paths = ChineseModelPaths {
@@ -256,8 +261,10 @@ fn repeated_typing_after_cancel_is_deterministic() {
             touch: false,
         });
         assert!(base.available());
-        let mut s = Settings::default();
-        s.page_size = 6;
+        let s = Settings {
+            page_size: 6,
+            ..Settings::default()
+        };
         base.apply_settings(&s, true);
 
         let mut zh_paths = ChineseModelPaths {
@@ -334,8 +341,10 @@ fn dominated_sentence_clones_deferred_below_prefixes() {
         touch: false,
     });
     assert!(base.available());
-    let mut s = Settings::default();
-    s.page_size = 6;
+    let s = Settings {
+        page_size: 6,
+        ..Settings::default()
+    };
     base.apply_settings(&s, true);
 
     let mut zh_paths = ChineseModelPaths {
@@ -412,8 +421,10 @@ fn transposed_pinyin_huangmen_surfaces_word_and_first_syllable() {
             touch,
         });
         assert!(base.available());
-        let mut s = Settings::default();
-        s.page_size = 6;
+        let s = Settings {
+            page_size: 6,
+            ..Settings::default()
+        };
         base.apply_settings(&s, true);
 
         let mut zh_paths = ChineseModelPaths {
@@ -480,9 +491,11 @@ fn unified_scoring_fuzzy_guard_one_two_and_clone_hygiene() {
             touch,
         });
         assert!(base.available());
-        let mut s = Settings::default();
-        s.page_size = 6;
-        s.fuzzy_pinyin = 0;
+        let mut s = Settings {
+            page_size: 6,
+            fuzzy_pinyin: 0,
+            ..Settings::default()
+        };
         base.apply_settings(&s, false);
 
         let mut zh_paths = ChineseModelPaths {
@@ -585,9 +598,11 @@ fn multi_word_fuzzy_off_and_compound_protection() {
             touch,
         });
         assert!(base.available());
-        let mut s = Settings::default();
-        s.page_size = 6;
-        s.fuzzy_pinyin = 0;
+        let mut s = Settings {
+            page_size: 6,
+            fuzzy_pinyin: 0,
+            ..Settings::default()
+        };
         base.apply_settings(&s, true);
 
         let mut zh_paths = ChineseModelPaths {
@@ -889,10 +904,12 @@ fn pc_candidate_length_ordering_monotonic_across_pages() {
         touch: false,
     });
     assert!(base.available());
-    let mut s = Settings::default();
-    s.page_size = 6;
-    s.fuzzy_pinyin = 0;
-    s.emoji = Some(false);
+    let s = Settings {
+        page_size: 6,
+        fuzzy_pinyin: 0,
+        emoji: Some(false),
+        ..Settings::default()
+    };
     base.apply_settings(&s, false);
 
     let mut zh_paths = ChineseModelPaths {
@@ -959,9 +976,11 @@ fn touch_candidate_window_prefix_consistent_between_33_and_128() {
         touch: true,
     });
     assert!(base.available());
-    let mut s = Settings::default();
-    s.page_size = 6;
-    s.fuzzy_pinyin = 0;
+    let s = Settings {
+        page_size: 6,
+        fuzzy_pinyin: 0,
+        ..Settings::default()
+    };
     base.apply_settings(&s, false);
 
     let mut zh_paths = ChineseModelPaths {
@@ -1032,10 +1051,12 @@ fn deferred_candidates_do_not_truncate_paging_or_jiwuchuzhu_877() {
             touch: false,
         });
         assert!(base.available());
-        let mut s = Settings::default();
-        s.page_size = 6;
-        s.fuzzy_pinyin = 0;
-        s.emoji = Some(false);
+        let mut s = Settings {
+            page_size: 6,
+            fuzzy_pinyin: 0,
+            emoji: Some(false),
+            ..Settings::default()
+        };
         base.apply_settings(&s, false);
 
         let mut zh_paths = ChineseModelPaths {
@@ -1141,10 +1162,12 @@ fn deferred_candidates_do_not_truncate_paging_or_jiwuchuzhu_877() {
             touch: true,
         });
         assert!(base.available());
-        let mut s = Settings::default();
-        s.page_size = 6;
-        s.fuzzy_pinyin = 0;
-        s.emoji = Some(false);
+        let mut s = Settings {
+            page_size: 6,
+            fuzzy_pinyin: 0,
+            emoji: Some(false),
+            ..Settings::default()
+        };
         base.apply_settings(&s, false);
 
         let mut zh_paths = ChineseModelPaths {

@@ -469,10 +469,7 @@ fn matches_bypass_rule(target: &UrlTarget, raw_rule: &str) -> bool {
         return t_ip == p_ip;
     }
     // Plain hostname suffix match (e.g. `github.com` matches `api.github.com`), never for IPs.
-    if pattern.parse::<IpAddr>().is_err() && target.host.ends_with(&format!(".{pattern}")) {
-        return true;
-    }
-    false
+    pattern.parse::<IpAddr>().is_err() && target.host.ends_with(&format!(".{pattern}"))
 }
 
 fn split_rule_host_port(rule: &str) -> (&str, Option<u16>) {
@@ -798,10 +795,8 @@ pub fn parse_windows_proxy_server(proxy_server: &str, target_scheme: &str) -> Op
                             socks_proxy = normalize_proxy_url(val, "socks5h");
                         }
                     }
-                    "socks4" | "socks4a" => {
-                        if socks_proxy.is_none() {
-                            socks_proxy = normalize_proxy_url(val, "socks4a");
-                        }
+                    "socks4" | "socks4a" if socks_proxy.is_none() => {
+                        socks_proxy = normalize_proxy_url(val, "socks4a");
                     }
                     _ => {}
                 }
@@ -1263,13 +1258,12 @@ where
                         .and_then(get_env)
                         .and_then(|v| normalize_proxy_url(&v, "socks5h"))
                 });
-            match proxy_url {
-                Some(url) => Some(Some(ResolvedProxy {
+            proxy_url.map(|url| {
+                Some(ResolvedProxy {
                     proxy_url: Some(url),
                     no_proxy: None,
-                })),
-                None => None,
-            }
+                })
+            })
         }
     }
 }

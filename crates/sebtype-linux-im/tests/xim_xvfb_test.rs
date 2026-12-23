@@ -38,6 +38,7 @@ extern "C" {
     fn setlocale(category: c_int, locale: *const c_char) -> *const c_char;
 }
 
+#[allow(clippy::upper_case_acronyms)]
 type XID = c_ulong;
 type Window = XID;
 type Atom = c_ulong;
@@ -65,7 +66,9 @@ struct _XOC {
     _private: [u8; 0],
 }
 
+#[allow(clippy::upper_case_acronyms)]
 type XIM = *mut _XIM;
+#[allow(clippy::upper_case_acronyms)]
 type XIC = *mut _XIC;
 type XFontSet = *mut _XOC;
 type XVaNestedList = *mut c_void;
@@ -239,7 +242,7 @@ struct LibX11 {
 
 impl LibX11 {
     unsafe fn load() -> Self {
-        let handle = dlopen(b"libX11.so.6\0".as_ptr() as *const c_char, RTLD_NOW | RTLD_LOCAL);
+        let handle = dlopen(c"libX11.so.6".as_ptr(), RTLD_NOW | RTLD_LOCAL);
         if handle.is_null() {
             let err = dlerror();
             let msg = if err.is_null() {
@@ -254,6 +257,7 @@ impl LibX11 {
             ($name:literal) => {{
                 let p = dlsym(handle, concat!($name, "\0").as_ptr() as *const c_char);
                 assert!(!p.is_null(), "dlsym({}) failed in libX11.so.6", $name);
+                #[allow(clippy::missing_transmute_annotations)]
                 mem::transmute(p)
             }};
         }
@@ -315,8 +319,8 @@ impl Drop for LibX11 {
 // --- Pure-Rust libX11 XIM client logic (runs in subprocess via xim_x11_client_helper) ---
 
 unsafe fn check_root_has_sebtype(x11: &LibX11, dpy: *mut Display) -> bool {
-    let xim_servers = (x11.XInternAtom)(dpy, b"XIM_SERVERS\0".as_ptr() as *const c_char, 1);
-    let sebtype = (x11.XInternAtom)(dpy, b"@server=sebtype\0".as_ptr() as *const c_char, 1);
+    let xim_servers = (x11.XInternAtom)(dpy, c"XIM_SERVERS".as_ptr(), 1);
+    let sebtype = (x11.XInternAtom)(dpy, c"@server=sebtype".as_ptr(), 1);
     if xim_servers == X_NONE || sebtype == X_NONE {
         return false;
     }
@@ -441,6 +445,7 @@ unsafe fn pump_x11_events(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn send_x11_key(
     x11: &LibX11,
     dpy: *mut Display,
@@ -502,7 +507,7 @@ unsafe fn type_ascii(
 
 unsafe fn run_x11_client(mode: &str) {
     assert!(
-        !setlocale(LC_ALL, b"\0".as_ptr() as *const c_char).is_null(),
+        !setlocale(LC_ALL, c"".as_ptr()).is_null(),
         "setlocale(LC_ALL, \"\") failed"
     );
 
@@ -522,7 +527,7 @@ unsafe fn run_x11_client(mode: &str) {
 
     assert!((x11.XSupportsLocale)() != 0, "XSupportsLocale false");
     assert!(
-        !(x11.XSetLocaleModifiers)(b"@im=sebtype\0".as_ptr() as *const c_char).is_null(),
+        !(x11.XSetLocaleModifiers)(c"@im=sebtype".as_ptr()).is_null(),
         "XSetLocaleModifiers(@im=sebtype) failed"
     );
 
@@ -566,7 +571,7 @@ unsafe fn run_x11_client(mode: &str) {
     let mut defstr: *mut c_char = ptr::null_mut();
     let fontset = (x11.XCreateFontSet)(
         dpy,
-        b"fixed\0".as_ptr() as *const c_char,
+        c"fixed".as_ptr(),
         &mut missing,
         &mut nmissing,
         &mut defstr,

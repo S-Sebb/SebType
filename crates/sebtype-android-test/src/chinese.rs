@@ -13,6 +13,8 @@ use crate::checks::{
     finish_with_cleanup, parse_prefixes, resolve_wanted, CheckRunner, CheckSpec, CleanupErrors,
 };
 use crate::image::encode_solid_rgb_png;
+
+type OptionDump = (String, Vec<(Vec<String>, Option<bool>)>);
 use crate::keyboard::{
     KeyboardDriver, ALL_ACTIONS, APPLY, CLIPBOARD_ACTION, CLIPBOARD_SEARCH, CLOSE_BAR,
     CLOSE_SEARCH, EMOJI_ACTION, FACES, FAILURE_NOTICES, IMAGE_CLIP, IME, KEEP_CLIPBOARD,
@@ -2174,7 +2176,7 @@ impl ChineseSuite {
         let res = (|| -> Result<String> {
             let f = self.set_mode("Floating")?;
             let w = self.drv.screen_width()?;
-            if !((f.width() as f64) < 0.9 * w as f64) {
+            if (f.width() as f64) >= 0.9 * w as f64 {
                 return Err(Error::fail(format!(
                     "the floating keyboard is {} px wide of {w}",
                     f.width()
@@ -2205,7 +2207,7 @@ impl ChineseSuite {
         self.drv.tap_label(SHORTER, 10)?;
         self.drv.open_field(None, None, false)?;
         let back = self.drv.frame_now()?.height();
-        if !((after as f64) > (before as f64) * 1.05) {
+        if (after as f64) <= (before as f64) * 1.05 {
             return Err(Error::fail(format!(
                 "two taps on Taller: {before} -> {after} px"
             )));
@@ -2260,7 +2262,8 @@ impl ChineseSuite {
         let (ex, _) = require_spot(&k, "e")?;
         let edge = (qx + wx) / 2;
         let dp = self.drv.screen_density()?;
-        let cases: Vec<(&str, i32, Vec<i32>, &str, i32, &str)> = vec![
+        type SlideCase<'a> = (&'a str, i32, Vec<i32>, &'a str, i32, &'a str);
+        let cases: Vec<SlideCase<'_>> = vec![
             (
                 "q -> w",
                 qx,
@@ -3549,7 +3552,7 @@ impl ChineseSuite {
     fn set_old_options(
         &mut self,
         paths: &[&[&str]],
-    ) -> Result<(String, Vec<(Vec<String>, Option<bool>)>)> {
+    ) -> Result<OptionDump> {
         let shown = self.options_shown(OLD_SETTINGS, paths, true)?;
         self.drv.adb.shell(&["am", "force-stop", PKG])?;
         let data = format!("/data/user/0/{PKG}");

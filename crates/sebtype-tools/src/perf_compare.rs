@@ -1,6 +1,4 @@
 //! `perf.sh`'s rows from `perf-sebtype` runs (#659, #666, #789).
-//!
-//! Port of `pc/linux/perf-compare.py` to Rust.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -31,11 +29,7 @@ fn py_round(x: f64) -> usize {
     let f = x.floor();
     let frac = x - f;
     let base = f as usize;
-    if frac > 0.5 {
-        base + 1
-    } else if frac < 0.5 {
-        base
-    } else if base % 2 == 0 {
+    if frac < 0.5 || (frac == 0.5 && base.is_multiple_of(2)) {
         base
     } else {
         base + 1

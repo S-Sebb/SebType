@@ -1,5 +1,4 @@
-//! Builds SebType's English main dictionary from AOSP's word list, wordfreq, and SCOWL
-//! (ported from `data/en-dict/make_dict.py` and `data/en-dict/bench.py`).
+//! Builds SebType's English main dictionary from AOSP's word list, wordfreq, and SCOWL.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
@@ -56,7 +55,7 @@ pub fn decode_msgpack(data: &[u8], mut pos: usize) -> Result<(MsgPack, usize), S
     if b <= 0x7F {
         return Ok((MsgPack::Int(b as u64), pos));
     }
-    if (0xA0..=0xBF).contains(&b) || matches!(b, 0xD9 | 0xDA | 0xDB) {
+    if (0xA0..=0xBF).contains(&b) || matches!(b, 0xD9..=0xDB) {
         let len = if b <= 0xBF {
             (b & 0x1F) as usize
         } else {
@@ -634,7 +633,7 @@ pub fn build_en_dict(
     Ok(())
 }
 
-/// Port of `data/en-dict/bench.py` (dictionary-only English benchmark from #40).
+/// Runs the dictionary-only English benchmark (#40).
 pub fn run_bench(chat_path: &Path, misspellings_path: &Path, dicts: &[PathBuf]) -> Result<(), String> {
     if dicts.is_empty() {
         return Err("en-bench requires at least one dictionary path".to_string());

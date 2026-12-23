@@ -1,4 +1,4 @@
-//! English evaluation scorer (exact port of `android/test/english/score.py`).
+//! English evaluation scorer.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -1151,7 +1151,7 @@ mod tests {
             .unwrap();
             fs::write(
                 dir.join("core.next-chat.tsv"),
-                format!("\thello\t\thello,world,hi\t1500\t0\n\tmissing\t\ta,b,c\t2000\t0\n"),
+                "\thello\t\thello,world,hi\t1500\t0\n\tmissing\t\ta,b,c\t2000\t0\n",
             )
             .unwrap();
             let s = summarise(dir).unwrap().to_python_json(true, true);

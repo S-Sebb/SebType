@@ -1,6 +1,5 @@
 //! Direct SebType English decoder + `EnglishLm` driver (`english-sebtype`, #231, #789, #870),
-//! supporting `SEBTYPE_LM_DUMP=FILE` for `tools/english-lm/{dev.sh,tune.py,parity.py}`.
-//! Port of `android/test/english/src/sebtype.cpp`. Apache-2.0, SebType.
+//! supporting `SEBTYPE_LM_DUMP=FILE` for `tools/english-lm/{dev.sh,tune.py,parity.py}`. Apache-2.0, SebType.
 //!
 //!   english-sebtype SET.tsv OUT.tsv LAYOUT DICT MODEL
 

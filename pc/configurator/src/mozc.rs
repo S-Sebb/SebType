@@ -1345,7 +1345,7 @@ mod tests {
         let (noun, name) = (word("もふ", "モフ", 0, None), word("もふ", "モフ", 1, None));
         save_words(&d, &[noun.clone(), name.clone()]).unwrap();
         remove(&name, 0);
-        assert_eq!(words(&d).unwrap(), [noun.clone()]);
+        assert_eq!(words(&d).unwrap(), std::slice::from_ref(&noun));
         // Of two identical entries with their own comments, Edit and Delete change the one chosen (its
         // occurrence), and Edit keeps that one's comment.
         let with = |comment: &str| Word {

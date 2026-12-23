@@ -643,7 +643,7 @@ fn build_state_and_jstring_array_bail_on_oom_without_calling_further_jni() {
     MOCK.with(|m| m.borrow_mut().fail_new_string_on_call = Some(2));
     // SAFETY: Mock `JniEnv` is backed by `make_mock_vtable()`.
     let arr = unsafe {
-        to_jstring_array_with_class(&mut env, 3, ["a", "b", "c"].into_iter(), 0x10 as Jclass)
+        to_jstring_array_with_class(&mut env, 3, ["a", "b", "c"], 0x10 as Jclass)
     };
     assert!(arr.is_null());
     MOCK.with(|m| {

@@ -766,6 +766,11 @@ fn unregister_server() -> HRESULT {
     S_OK
 }
 
+/// `DllMain` entrypoint implementation for `sebtype-en.dll`.
+///
+/// # Safety
+/// Must be called by the Windows loader (or a test harness honoring `DllMain` contracts) with a
+/// valid `HINSTANCE` for this DLL.
 pub unsafe fn en_dll_main(instance: HINSTANCE, reason: DWORD) -> BOOL {
     if reason == DLL_PROCESS_ATTACH {
         EN_DLL_INSTANCE.store(instance, Ordering::Relaxed);
@@ -774,6 +779,11 @@ pub unsafe fn en_dll_main(instance: HINSTANCE, reason: DWORD) -> BOOL {
     1
 }
 
+/// `DllGetClassObject` COM factory entrypoint for `sebtype-en.dll`.
+///
+/// # Safety
+/// `clsid` and `riid`, when non-null, must point to valid [`Guid`] values, and `out`, when
+/// non-null, must be a valid writable pointer to receive the COM interface pointer.
 pub unsafe fn en_dll_get_class_object(
     clsid: *const Guid,
     riid: *const Guid,

@@ -179,10 +179,10 @@ impl PopupController {
                     sd_bus_match_signal(
                         bus,
                         &mut slot,
-                        b"org.freedesktop.portal.Desktop\0".as_ptr() as *const c_char,
-                        b"/org/freedesktop/portal/desktop\0".as_ptr() as *const c_char,
-                        b"org.freedesktop.portal.Settings\0".as_ptr() as *const c_char,
-                        b"SettingChanged\0".as_ptr() as *const c_char,
+                        c"org.freedesktop.portal.Desktop".as_ptr(),
+                        c"/org/freedesktop/portal/desktop".as_ptr(),
+                        c"org.freedesktop.portal.Settings".as_ptr(),
+                        c"SettingChanged".as_ptr(),
                         Some(Self::on_portal_setting_changed),
                         Rc::as_ptr(self) as *mut c_void,
                     )
@@ -427,39 +427,39 @@ impl PopupController {
     fn present_buffer(&self, buf: &RenderedBuffer) {
         if buf.is_empty() {
             self.hide(true);
-            return;
-        }
-        #[cfg(has_system_libs)]
-        {
-            let (backend, caret, wl_popup, x11_popup) = {
-                let st = self.state.borrow();
-                (
-                    st.active_backend,
-                    st.last_caret,
-                    st.wayland_popup.clone(),
-                    st.x11_popup.clone(),
-                )
-            };
-            if backend == PopupBackend::Wayland {
-                if let Some(x11) = x11_popup {
-                    if x11.is_mapped() {
-                        x11.hide();
+        } else {
+            #[cfg(has_system_libs)]
+            {
+                let (backend, caret, wl_popup, x11_popup) = {
+                    let st = self.state.borrow();
+                    (
+                        st.active_backend,
+                        st.last_caret,
+                        st.wayland_popup.clone(),
+                        st.x11_popup.clone(),
+                    )
+                };
+                if backend == PopupBackend::Wayland {
+                    if let Some(x11) = x11_popup {
+                        if x11.is_mapped() {
+                            x11.hide();
+                        }
                     }
-                }
-                if let Some(wl) = wl_popup {
-                    if wl.is_ready() {
-                        wl.present(buf);
+                    if let Some(wl) = wl_popup {
+                        if wl.is_ready() {
+                            wl.present(buf);
+                        }
                     }
-                }
-            } else {
-                if let Some(wl) = wl_popup {
-                    if wl.is_mapped() {
-                        wl.hide();
+                } else {
+                    if let Some(wl) = wl_popup {
+                        if wl.is_mapped() {
+                            wl.hide();
+                        }
                     }
-                }
-                if let Some(x11) = x11_popup {
-                    if x11.connected() {
-                        x11.present(buf, caret);
+                    if let Some(x11) = x11_popup {
+                        if x11.connected() {
+                            x11.present(buf, caret);
+                        }
                     }
                 }
             }
@@ -1019,7 +1019,7 @@ impl PopupController {
         let mut key: *const c_char = ptr::null();
         let r = sd_bus_message_read(
             m,
-            b"ss\0".as_ptr() as *const c_char,
+            c"ss".as_ptr(),
             &mut ns as *mut *const c_char,
             &mut key as *mut *const c_char,
         );

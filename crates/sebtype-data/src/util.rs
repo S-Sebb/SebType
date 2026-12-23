@@ -449,13 +449,16 @@ pub fn extract_zst_tar_member(tar_zst_path: &Path, target: &str) -> Result<Vec<u
     Ok(output.stdout)
 }
 
+/// Single-char codepoint map plus multi-char phrase map loaded from an OpenCC dictionary.
+pub type OpenCcTable = (BTreeMap<u32, u32>, BTreeMap<String, String>);
+
 /// Loads an OpenCC dictionary file into (single-char cp->cp map, multi-char phrase map).
-pub fn load_opencc_table(path: &Path) -> Result<(BTreeMap<u32, u32>, BTreeMap<String, String>), String> {
+pub fn load_opencc_table(path: &Path) -> Result<OpenCcTable, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("read({}): {e}", path.display()))?;
     Ok(parse_opencc_table(&text))
 }
 
-pub fn parse_opencc_table(text: &str) -> (BTreeMap<u32, u32>, BTreeMap<String, String>) {
+pub fn parse_opencc_table(text: &str) -> OpenCcTable {
     let mut chars = BTreeMap::new();
     let mut phrases = BTreeMap::new();
     for raw in text.lines() {

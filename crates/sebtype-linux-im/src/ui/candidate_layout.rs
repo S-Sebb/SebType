@@ -535,8 +535,8 @@ impl CandidateLayout {
                         let cw = self.cells[i].all.r;
                         let ch = self.cells[i].all.b;
                         if i > 0 && x + cand_spacing + cw > self.width - margin {
-                            for j in row_start..i {
-                                self.cells[j].all.b = self.cells[j].all.t + h;
+                            for cell in &mut self.cells[row_start..i] {
+                                cell.all.b = cell.all.t + h;
                             }
                             self.rows.push(ExpandedRow {
                                 start: row_start as i32,
@@ -561,8 +561,8 @@ impl CandidateLayout {
                         x += cw;
                         h = h.max(ch);
                     }
-                    for j in row_start..n {
-                        self.cells[j].all.b = self.cells[j].all.t + h;
+                    for cell in &mut self.cells[row_start..n] {
+                        cell.all.b = cell.all.t + h;
                     }
                     self.rows.push(ExpandedRow {
                         start: row_start as i32,

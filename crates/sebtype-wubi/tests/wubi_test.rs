@@ -104,7 +104,7 @@ impl MiniWubiDictBuilder {
 
     fn build(&mut self) -> Vec<u8> {
         let align8 = |buf: &mut Vec<u8>| {
-            while buf.len() % 8 != 0 {
+            while !buf.len().is_multiple_of(8) {
                 buf.push(0);
             }
         };
@@ -1155,8 +1155,10 @@ fn paging_does_not_shift_lower_priority_candidate_on_last_page() {
         ..Default::default()
     });
     e.learn("zidingyici", "自定义词");
-    let mut s = Settings::default();
-    s.page_size = 5;
+    let s = Settings {
+        page_size: 5,
+        ..Settings::default()
+    };
     e.apply_settings(&s, true);
 
     type_str(&mut *e, "ipwy");

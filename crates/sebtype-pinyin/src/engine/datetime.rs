@@ -167,7 +167,7 @@ fn current_local_calendar() -> CalendarTime {
         unsafe { GetLocalTime(st.as_mut_ptr()) };
         // SAFETY: `GetLocalTime` populated every field of `st`.
         let st = unsafe { st.assume_init() };
-        return CalendarTime {
+        CalendarTime {
             epoch,
             year: st.year as i32,
             month: st.month as i32,
@@ -176,7 +176,7 @@ fn current_local_calendar() -> CalendarTime {
             min: st.minute as i32,
             sec: st.second as i32,
             wday: (st.day_of_week as i32).clamp(0, 6),
-        };
+        }
     }
 
     #[cfg(not(windows))]

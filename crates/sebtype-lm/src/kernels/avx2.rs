@@ -121,6 +121,7 @@ unsafe fn fma_q4_block(
     _mm256_fmadd_ps(_mm256_cvtepi32_ps(p32), _mm256_set1_ps(scale), acc)
 }
 
+#[allow(clippy::too_many_arguments)]
 #[target_feature(enable = "avx2,fma,f16c")]
 unsafe fn gemm_q4_0_4x8_avx2(
     w: *const BlockQ4_0_4x8,
@@ -142,7 +143,7 @@ unsafe fn gemm_q4_0_4x8_avx2(
 
         // 1 row x 8 tokens (8 YMM accumulators, 8x weight load & unpack reuse for M >= 8)
         while m + 7 < m_count {
-            let x0 = x.add((m + 0) * nb);
+            let x0 = x.add(m * nb);
             let x1 = x.add((m + 1) * nb);
             let x2 = x.add((m + 2) * nb);
             let x3 = x.add((m + 3) * nb);
@@ -185,7 +186,7 @@ unsafe fn gemm_q4_0_4x8_avx2(
                 }
 
                 let row = r_base + r;
-                *y.add((m + 0) * total_rows + row) = hsum256(a0);
+                *y.add(m * total_rows + row) = hsum256(a0);
                 *y.add((m + 1) * total_rows + row) = hsum256(a1);
                 *y.add((m + 2) * total_rows + row) = hsum256(a2);
                 *y.add((m + 3) * total_rows + row) = hsum256(a3);
@@ -199,7 +200,7 @@ unsafe fn gemm_q4_0_4x8_avx2(
 
         // 2 rows x 4 tokens (8 YMM accumulators, zero spills)
         while m + 3 < m_count {
-            let x0 = x.add((m + 0) * nb);
+            let x0 = x.add(m * nb);
             let x1 = x.add((m + 1) * nb);
             let x2 = x.add((m + 2) * nb);
             let x3 = x.add((m + 3) * nb);
@@ -247,11 +248,11 @@ unsafe fn gemm_q4_0_4x8_avx2(
                 }
 
                 let r = r_base + r_half;
-                *y.add((m + 0) * total_rows + r + 0) = hsum256(a00);
-                *y.add((m + 1) * total_rows + r + 0) = hsum256(a01);
-                *y.add((m + 2) * total_rows + r + 0) = hsum256(a02);
-                *y.add((m + 3) * total_rows + r + 0) = hsum256(a03);
-                *y.add((m + 0) * total_rows + r + 1) = hsum256(a10);
+                *y.add(m * total_rows + r) = hsum256(a00);
+                *y.add((m + 1) * total_rows + r) = hsum256(a01);
+                *y.add((m + 2) * total_rows + r) = hsum256(a02);
+                *y.add((m + 3) * total_rows + r) = hsum256(a03);
+                *y.add(m * total_rows + r + 1) = hsum256(a10);
                 *y.add((m + 1) * total_rows + r + 1) = hsum256(a11);
                 *y.add((m + 2) * total_rows + r + 1) = hsum256(a12);
                 *y.add((m + 3) * total_rows + r + 1) = hsum256(a13);
@@ -261,7 +262,7 @@ unsafe fn gemm_q4_0_4x8_avx2(
 
         // 4 rows x 2 tokens
         while m + 1 < m_count {
-            let x0 = x.add((m + 0) * nb);
+            let x0 = x.add(m * nb);
             let x1 = x.add((m + 1) * nb);
             let mut a00 = _mm256_setzero_ps();
             let mut a01 = _mm256_setzero_ps();
@@ -302,7 +303,7 @@ unsafe fn gemm_q4_0_4x8_avx2(
                 a31 = fma_q4_block(u3, xq1, b1, ones_16, wd3 * xb1.d, a31);
             }
 
-            let y0 = y.add((m + 0) * total_rows + r_base);
+            let y0 = y.add(m * total_rows + r_base);
             let y1 = y.add((m + 1) * total_rows + r_base);
             *y0.add(0) = hsum256(a00);
             *y0.add(1) = hsum256(a10);
@@ -362,6 +363,7 @@ unsafe fn fma_q8_block(
     _mm256_fmadd_ps(_mm256_cvtepi32_ps(p32), _mm256_set1_ps(scale), acc)
 }
 
+#[allow(clippy::too_many_arguments)]
 #[target_feature(enable = "avx2,fma,f16c")]
 unsafe fn gemm_q8_0_avx2(
     w: *const BlockQ8_0,
@@ -383,7 +385,7 @@ unsafe fn gemm_q8_0_avx2(
 
         while m + 7 < m_count {
             let xm = [
-                x.add((m + 0) * nb),
+                x.add(m * nb),
                 x.add((m + 1) * nb),
                 x.add((m + 2) * nb),
                 x.add((m + 3) * nb),
@@ -426,7 +428,7 @@ unsafe fn gemm_q8_0_avx2(
                     a7 = fma_q8_block(wq, aw, _mm256_load_si256(b7.qs.as_ptr() as *const __m256i), ones_16, wd * b7.d, a7);
                 }
                 let row = r + rr;
-                *y.add((m + 0) * total_rows + row) = hsum256(a0);
+                *y.add(m * total_rows + row) = hsum256(a0);
                 *y.add((m + 1) * total_rows + row) = hsum256(a1);
                 *y.add((m + 2) * total_rows + row) = hsum256(a2);
                 *y.add((m + 3) * total_rows + row) = hsum256(a3);
@@ -439,7 +441,7 @@ unsafe fn gemm_q8_0_avx2(
         }
 
         while m + 3 < m_count {
-            let x0 = x.add((m + 0) * nb);
+            let x0 = x.add(m * nb);
             let x1 = x.add((m + 1) * nb);
             let x2 = x.add((m + 2) * nb);
             let x3 = x.add((m + 3) * nb);
@@ -483,11 +485,11 @@ unsafe fn gemm_q8_0_avx2(
                 a03 = fma_q8_block(wq0, aw0, xq3, ones_16, wd0 * xb3.d, a03);
                 a13 = fma_q8_block(wq1, aw1, xq3, ones_16, wd1 * xb3.d, a13);
             }
-            *y.add((m + 0) * total_rows + r + 0) = hsum256(a00);
-            *y.add((m + 1) * total_rows + r + 0) = hsum256(a01);
-            *y.add((m + 2) * total_rows + r + 0) = hsum256(a02);
-            *y.add((m + 3) * total_rows + r + 0) = hsum256(a03);
-            *y.add((m + 0) * total_rows + r + 1) = hsum256(a10);
+            *y.add(m * total_rows + r) = hsum256(a00);
+            *y.add((m + 1) * total_rows + r) = hsum256(a01);
+            *y.add((m + 2) * total_rows + r) = hsum256(a02);
+            *y.add((m + 3) * total_rows + r) = hsum256(a03);
+            *y.add(m * total_rows + r + 1) = hsum256(a10);
             *y.add((m + 1) * total_rows + r + 1) = hsum256(a11);
             *y.add((m + 2) * total_rows + r + 1) = hsum256(a12);
             *y.add((m + 3) * total_rows + r + 1) = hsum256(a13);
@@ -511,7 +513,7 @@ unsafe fn gemm_q8_0_avx2(
                 let wq1 = _mm256_loadu_si256(wb1.qs.as_ptr() as *const __m256i);
                 a1 = fma_q8_block(wq1, _mm256_sign_epi8(wq1, wq1), xq, ones_16, fp16_to_f32_hw(wb1.scale_bits()) * xd, a1);
             }
-            *y.add(m * total_rows + r + 0) = hsum256(a0);
+            *y.add(m * total_rows + r) = hsum256(a0);
             *y.add(m * total_rows + r + 1) = hsum256(a1);
             m += 1;
         }
@@ -779,7 +781,7 @@ unsafe fn canon_conv_add_avx2(
 unsafe fn matvec_f32_avx2(w: *const f32, x: *const f32, y: *mut f32, rows: usize, cols: usize) {
     let mut r = 0usize;
     while r + 3 < rows {
-        let w0 = w.add((r + 0) * cols);
+        let w0 = w.add(r * cols);
         let w1 = w.add((r + 1) * cols);
         let w2 = w.add((r + 2) * cols);
         let w3 = w.add((r + 3) * cols);
@@ -808,7 +810,7 @@ unsafe fn matvec_f32_avx2(w: *const f32, x: *const f32, y: *mut f32, rows: usize
             s3 += *w3.add(k) * xv;
             k += 1;
         }
-        *y.add(r + 0) = s0;
+        *y.add(r) = s0;
         *y.add(r + 1) = s1;
         *y.add(r + 2) = s2;
         *y.add(r + 3) = s3;

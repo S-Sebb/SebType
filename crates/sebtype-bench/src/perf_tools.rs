@@ -165,9 +165,9 @@ const REF_SETS: &[(&str, &str)] = &[
 ];
 
 enum RowSource {
-    PerFieldPct { phase: &'static str, p: usize, col: &'static str },
-    PerFieldLate { phase: &'static str },
-    PerRun { phase: &'static str, key: &'static str, scale: f64 },
+    FieldPct { phase: &'static str, p: usize, col: &'static str },
+    FieldLate { phase: &'static str },
+    Run { phase: &'static str, key: &'static str, scale: f64 },
 }
 
 struct RowSpec {
@@ -195,7 +195,7 @@ fn ref_rows() -> Vec<RowSpec> {
                     version: "1",
                     unit: "ms",
                     label: format!("{}: {}, p{}", label, text, p),
-                    source: RowSource::PerFieldPct { phase, p, col: column },
+                    source: RowSource::FieldPct { phase, p, col: column },
                 });
             }
         }
@@ -204,7 +204,7 @@ fn ref_rows() -> Vec<RowSpec> {
             version: "1",
             unit: "%",
             label: format!("{}: frames late because of the app", label),
-            source: RowSource::PerFieldLate { phase },
+            source: RowSource::FieldLate { phase },
         });
     }
     for &(phase, label) in &[
@@ -217,7 +217,7 @@ fn ref_rows() -> Vec<RowSpec> {
                 version: "1",
                 unit: "ms",
                 label: format!("{}, p{}", label, p),
-                source: RowSource::PerRun { phase, key, scale: 1.0 },
+                source: RowSource::Run { phase, key, scale: 1.0 },
             });
         }
     }
@@ -234,7 +234,7 @@ fn ref_rows() -> Vec<RowSpec> {
             version: "1",
             unit: "MB",
             label: format!("Memory (PSS) {}", label),
-            source: RowSource::PerRun { phase, key, scale: 1024.0 },
+            source: RowSource::Run { phase, key, scale: 1024.0 },
         });
     }
     rows.push(RowSpec {
@@ -242,7 +242,7 @@ fn ref_rows() -> Vec<RowSpec> {
         version: "1",
         unit: "MB",
         label: "APK size".to_owned(),
-        source: RowSource::PerRun {
+        source: RowSource::Run {
             phase: "compare-setup",
             key: "apk_mb",
             scale: 1.0,
@@ -287,7 +287,7 @@ fn read_fields(work: &Path, phase: &str) -> Result<Vec<Vec<BTreeMap<String, Stri
 
 fn eval_row(work: &Path, src: &RowSource) -> Result<Vec<f64>, String> {
     match *src {
-        RowSource::PerFieldPct { phase, p, col } => {
+        RowSource::FieldPct { phase, p, col } => {
             let fields = read_fields(work, phase)?;
             let mut out = Vec::with_capacity(fields.len());
             for rows in fields {
@@ -315,7 +315,7 @@ fn eval_row(work: &Path, src: &RowSource) -> Result<Vec<f64>, String> {
             }
             Ok(out)
         }
-        RowSource::PerFieldLate { phase } => {
+        RowSource::FieldLate { phase } => {
             let fields = read_fields(work, phase)?;
             let mut out = Vec::with_capacity(fields.len());
             for rows in fields {
@@ -339,7 +339,7 @@ fn eval_row(work: &Path, src: &RowSource) -> Result<Vec<f64>, String> {
             }
             Ok(out)
         }
-        RowSource::PerRun { phase, key, scale } => {
+        RowSource::Run { phase, key, scale } => {
             let map = read_out_map(work, phase);
             let raw = map
                 .get(key)

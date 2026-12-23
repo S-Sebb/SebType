@@ -223,7 +223,7 @@ pub const fn vtable_method(
                 result: result.as_ptr() as *const c_char,
                 handler: Some(handler),
                 offset: 0,
-                names: b"\0".as_ptr() as *const c_char,
+                names: c"".as_ptr(),
             },
         },
     }
@@ -238,7 +238,7 @@ pub const fn vtable_signal(
     u.signal = sd_bus_vtable_signal {
         member: member.as_ptr() as *const c_char,
         signature: signature.as_ptr() as *const c_char,
-        names: b"\0".as_ptr() as *const c_char,
+        names: c"".as_ptr(),
     };
     sd_bus_vtable {
         type_and_flags: pack_type_flags(_SD_BUS_VTABLE_SIGNAL, flags),
@@ -505,6 +505,10 @@ extern "C" {
     ) -> c_int;
 }
 
+/// Unrefs and clears a non-null `sd_event_source*` slot.
+///
+/// # Safety
+/// `*slot` must be null or a valid, uniquely owned `sd_event_source` reference.
 pub unsafe fn unref_event_source(slot: &mut *mut sd_event_source) {
     if !slot.is_null() {
         sd_event_source_unref(*slot);
@@ -512,6 +516,10 @@ pub unsafe fn unref_event_source(slot: &mut *mut sd_event_source) {
     }
 }
 
+/// Unrefs and clears a non-null `sd_bus_slot*` slot.
+///
+/// # Safety
+/// `*slot` must be null or a valid, uniquely owned `sd_bus_slot` reference.
 pub unsafe fn unref_bus_slot(slot: &mut *mut sd_bus_slot) {
     if !slot.is_null() {
         sd_bus_slot_unref(*slot);

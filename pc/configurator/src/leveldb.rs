@@ -499,13 +499,12 @@ pub fn read_db(dir: &Path) -> io::Result<BTreeMap<Vec<u8>, Vec<u8>>> {
                     tables.push((num, path));
                 }
             }
-            "log" => {
-                if manifest
-                    .as_ref()
-                    .is_none_or(|m| num >= m.log_number || (m.prev_log_number != 0 && num == m.prev_log_number))
-                {
-                    logs.push((num, path));
-                }
+            "log"
+                if manifest.as_ref().is_none_or(|m| {
+                    num >= m.log_number || (m.prev_log_number != 0 && num == m.prev_log_number)
+                }) =>
+            {
+                logs.push((num, path));
             }
             _ => {}
         }

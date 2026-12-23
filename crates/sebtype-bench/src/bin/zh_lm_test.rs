@@ -1,7 +1,6 @@
 //! `ZhLm` runtime self-checks (bench.sh runs them before the sets): multi-batch tree parity,
 //! `TREE_MAX` overflow, `plain()` cache safety beside `score()`, cancel/backspace determinism
-//! (#769), and same-prefix cross-keystroke guess reuse (#769).
-//! Port of `android/test/chinese-lm/src/zh_lm_test.cpp`. Apache-2.0, SebType.
+//! (#769), and same-prefix cross-keystroke guess reuse (#769). Apache-2.0, SebType.
 //!
 //!   zh_lm_test MODEL.sblm
 
@@ -42,7 +41,9 @@ fn main() {
         let alone = model
             .score(context, typed, std::slice::from_ref(text))
             .expect("score alone")[0];
-        if !((together[t] - alone).abs() < 2.0_f32.max(0.01 * alone.abs())) {
+        let diff = (together[t] - alone).abs();
+        let tol = 2.0_f32.max(0.01 * alone.abs());
+        if diff.is_nan() || diff >= tol {
             eprintln!("text {t}: {:.3} in the tree, {:.3} alone", together[t], alone);
             failed += 1;
         }

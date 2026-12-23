@@ -224,7 +224,7 @@ mod tests {
         dir
     }
 
-    /// Direct port of the `perf_reference` assertions from `tools/test-perf-reference.py` (#684).
+    /// Verifies `perf_reference` round-trip, staleness checks, and comparison formatting (#684).
     #[test]
     fn perf_reference_round_trip_stale_and_compare() {
         let d = temp_dir("core");

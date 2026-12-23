@@ -357,7 +357,9 @@ pub(crate) unsafe fn extract_layout(
     };
 
     let rects = raw
-        .chunks_exact(5)
+        .as_chunks::<5>()
+        .0
+        .iter()
         .map(|chunk| KeyRect {
             code: chunk[0] as u32,
             x: chunk[1],

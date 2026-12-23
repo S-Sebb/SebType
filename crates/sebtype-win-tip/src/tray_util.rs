@@ -183,7 +183,7 @@ where
 }
 
 #[cfg(windows)]
-pub mod win {
+pub(crate) mod win {
     use std::ffi::c_void;
     use std::ptr;
     use std::sync::OnceLock;

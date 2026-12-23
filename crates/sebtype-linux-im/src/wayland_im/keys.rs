@@ -247,10 +247,8 @@ impl WaylandImSession {
             let mut st = self.state.borrow_mut();
             let fwd = if st.forwarded_keys.remove(&keycode) {
                 true
-            } else if st.swallowed_keys.remove(&keycode) {
-                false
             } else {
-                true
+                !st.swallowed_keys.remove(&keycode)
             };
             (fwd, st.serial)
         };

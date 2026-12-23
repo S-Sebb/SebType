@@ -194,7 +194,9 @@ impl Model {
         {
             return false;
         }
-        if (hdr.d_model as usize % QUANT_GROUP) != 0 || (hdr.ffn_dim as usize % QUANT_GROUP) != 0 {
+        if !(hdr.d_model as usize).is_multiple_of(QUANT_GROUP)
+            || !(hdr.ffn_dim as usize).is_multiple_of(QUANT_GROUP)
+        {
             return false;
         }
         if (hdr.n_heads as u64) * (hdr.head_dim as u64) != (hdr.d_model as u64) {
@@ -204,7 +206,7 @@ impl Model {
             return false;
         }
         let kv_dim64 = (hdr.n_kv_heads as u64) * (hdr.head_dim as u64);
-        if kv_dim64 == 0 || kv_dim64 > hdr.d_model as u64 || (kv_dim64 % 4) != 0 {
+        if kv_dim64 == 0 || kv_dim64 > hdr.d_model as u64 || !kv_dim64.is_multiple_of(4) {
             return false;
         }
 
@@ -314,7 +316,7 @@ impl Model {
                 || (b & (b - 1)) != 0
                 || nd == 0
                 || nd > MAX_NGRAM_DIM
-                || (nd as usize % QUANT_GROUP) != 0
+                || !(nd as usize).is_multiple_of(QUANT_GROUP)
             {
                 return false;
             }

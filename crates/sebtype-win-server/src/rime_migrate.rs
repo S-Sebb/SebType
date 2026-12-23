@@ -191,7 +191,7 @@ fn parse_rime_value(meta: &str) -> Option<(i32, i64, bool)> {
             .position(|&b| b == b' ')
             .map(|rel| pos + rel)
             .unwrap_or(bytes.len());
-        let kv = meta[pos..end].trim_end_matches(|ch| matches!(ch, '\r' | '\t'));
+        let kv = meta[pos..end].trim_end_matches(['\r', '\t']);
         if let Some(rest) = kv.strip_prefix("c=") {
             if let Some(v) = parse_i64_strict(rest) {
                 c = v;
@@ -601,10 +601,10 @@ fn read_level_db_dir(
             if !read_level_sst(&entry.path(), &mut recs) {
                 ok = false;
             }
-        } else if ends_with_ignore_ascii_case(&name, ".log") {
-            if !read_level_wal(&entry.path(), &mut recs) {
-                ok = false;
-            }
+        } else if ends_with_ignore_ascii_case(&name, ".log")
+            && !read_level_wal(&entry.path(), &mut recs)
+        {
+            ok = false;
         }
     }
     for (key_bytes, rec) in recs {
@@ -679,9 +679,7 @@ fn parse_installation_yaml(rime_dir: &Path) -> Option<InstallationInfo> {
         id: String::new(),
         sync_dir: rime_dir.join("sync"),
     };
-    let Some(opt_content) = read_file_string_checked(&rime_dir.join("installation.yaml")) else {
-        return None;
-    };
+    let opt_content = read_file_string_checked(&rime_dir.join("installation.yaml"))?;
     let Some(content) = opt_content else {
         return Some(info);
     };

@@ -305,7 +305,7 @@ impl JapaneseModel {
             && !latin
             && (!self.base.as_bridge().is_some_and(|b| b.is_touch()) || self.keys == Keys::Kana);
         let want_dump = self.paths.on_dump.is_some()
-            && self.paths.dump_active.as_ref().map_or(true, |f| f());
+            && self.paths.dump_active.as_ref().is_none_or(|f| f());
 
         if !allow_lm {
             self.want(None);

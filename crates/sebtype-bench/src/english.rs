@@ -1,5 +1,4 @@
-//! Shared English evaluation harness driver (`english-core`, `english-sebtype`).
-//! Port of `android/test/english/src/{harness.h,main.cpp}`. Apache-2.0, SebType.
+//! Shared English evaluation harness driver (`english-core`, `english-sebtype`). Apache-2.0, SebType.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
@@ -315,8 +314,10 @@ mod tests {
     use std::fs;
     use std::sync::{Arc, Mutex};
 
+    type RecordedRun = (String, Vec<i32>, Vec<i32>);
+
     struct RecordingStack {
-        seen: Arc<Mutex<Vec<(String, Vec<i32>, Vec<i32>)>>>,
+        seen: Arc<Mutex<Vec<RecordedRun>>>,
     }
 
     impl EnglishStack for RecordingStack {

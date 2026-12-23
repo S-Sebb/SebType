@@ -437,7 +437,7 @@ impl PinyinLattice {
                     reachable[sa.next_pos as usize] = true;
                 }
             }
-            if pos + 1 <= n && syl_dag[pos].is_empty() {
+            if pos < n && syl_dag[pos].is_empty() {
                 reachable[skip_quotes(bytes, pos + 1)] = true;
             }
         }

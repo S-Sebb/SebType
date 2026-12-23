@@ -609,31 +609,45 @@ struct ServerState {
 
 impl ServerState {
     fn state(&mut self, taken: bool, mut commit: String) -> Reply {
-        let mut r = Reply::default();
-        r.taken = taken;
         commit.push_str(&self.core.take_commit());
-        r.commit = commit;
-        r.delete_before = self.core.take_edit().delete_before;
+        let delete_before = self.core.take_edit().delete_before;
         // Read updating/list_coming BEFORE preedit/page so a list arriving mid-read still triggers refresh.
         let lang = self.core.language();
-        if let Some(e) = self.core.running(lang) {
-            r.updating = e.updating();
-            r.list_coming = e.list_coming();
-        }
-        r.preedit = self.core.preedit();
-        r.page = self.core.page();
-        r.aux = self.core.aux();
-        r.highlighted = self.core.highlighted();
-        r.page_size = self.core.page_size();
-        r.lang = self.core.language();
-        r.icon = self.core.icon();
-        r.menu = self.core.menu();
-        r.notice = self.core.take_notice(true);
-        r.busy = self.core.chores_wait();
+        let (updating, list_coming) = self
+            .core
+            .running(lang)
+            .map_or((false, false), |e| (e.updating(), e.list_coming()));
+        let preedit = self.core.preedit();
+        let page = self.core.page();
+        let aux = self.core.aux();
+        let highlighted = self.core.highlighted();
+        let page_size = self.core.page_size();
+        let lang = self.core.language();
+        let icon = self.core.icon();
+        let menu = self.core.menu();
+        let notice = self.core.take_notice(true);
+        let mut busy = self.core.chores_wait();
         self.core.for_each_engine(|e| {
-            r.busy = r.busy || e.busy();
+            busy = busy || e.busy();
         });
-        r
+        Reply {
+            taken,
+            commit,
+            delete_before,
+            updating,
+            list_coming,
+            preedit,
+            page,
+            aux,
+            highlighted,
+            page_size,
+            lang,
+            icon,
+            menu,
+            notice,
+            busy,
+            ..Reply::default()
+        }
     }
 
     fn idle(&mut self, lang: Lang) -> Reply {

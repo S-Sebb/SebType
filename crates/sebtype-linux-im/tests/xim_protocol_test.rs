@@ -340,6 +340,7 @@ fn make_set_spot(order: xim::ByteOrder, imid: u16, icid: u16, spot_x: i16, spot_
     w.finish_packet(xim::OP_SET_IC_VALUES, 0)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_forward_key(
     order: xim::ByteOrder,
     imid: u16,

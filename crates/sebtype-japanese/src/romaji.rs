@@ -784,7 +784,7 @@ impl RomajiBuffer {
         }
         if !self.pending.is_empty() {
             if finalize_for_query && self.pending == "n" {
-                out.push_str("ん");
+                out.push('ん');
             } else if finalize_for_query {
                 if let Some(ref table) = self.table {
                     let m = table.lookup(&self.pending);

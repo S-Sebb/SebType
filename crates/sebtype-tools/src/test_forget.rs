@@ -1,6 +1,4 @@
 //! Forget learned words while standalone `sebtype-im` runs (#375, #789).
-//!
-//! Port of `pc/linux/test-forget.py` to Rust.
 
 use std::env;
 use std::fs::{self, OpenOptions};

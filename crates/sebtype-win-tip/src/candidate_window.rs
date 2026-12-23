@@ -808,7 +808,7 @@ impl Inner {
         let mut hi = bounds.len() - 1;
         let mut cand = Vec::with_capacity(t.len() + 1);
         while lo < hi {
-            let mid = (lo + hi + 1) / 2;
+            let mid = (lo + hi).div_ceil(2);
             cand.clear();
             cand.extend_from_slice(&t[..bounds[mid]]);
             cand.push(0x2026);

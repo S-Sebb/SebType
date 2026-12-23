@@ -41,7 +41,7 @@ impl PinyinLattice {
         let mut last = "";
         for tok in top
             .preedit
-            .split(|c| c == ' ' || c == '\'')
+            .split([' ', '\''])
             .filter(|t| !t.is_empty())
         {
             if !last.is_empty() {
@@ -149,7 +149,7 @@ impl PinyinLattice {
 
         let top_syls = full.first().map_or(0, |f| {
             f.preedit
-                .split(|c| c == ' ' || c == '\'')
+                .split([' ', '\''])
                 .filter(|t| !t.is_empty())
                 .count()
         });

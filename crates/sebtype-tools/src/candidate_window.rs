@@ -1,6 +1,4 @@
 //! Types into a private `sebtype-im` on this D-Bus session and saves its candidate window (#94).
-//!
-//! Port of `pc/configurator/candidate-window.py` to Rust (using `zbus`, `x11rb`, `png`).
 
 use std::env;
 use std::fs::File;

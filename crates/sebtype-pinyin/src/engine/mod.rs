@@ -261,8 +261,7 @@ impl PinyinEngine {
             let dt = date_time_candidates(&active);
             if !dt.is_empty() {
                 let insert_base = usize::from(self.cands.first().is_some_and(|c| c.exact_full));
-                let mut at = insert_base.min(self.cands.len());
-                for s in dt {
+                for (at, s) in (insert_base.min(self.cands.len())..).zip(dt) {
                     self.cands.insert(
                         at,
                         DecodedCandidate {
@@ -272,7 +271,6 @@ impl PinyinEngine {
                             ..Default::default()
                         },
                     );
-                    at += 1;
                 }
             }
         }
@@ -424,7 +422,7 @@ impl PinyinEngine {
             let raw_b = self.raw_input.as_bytes();
             for tok in first
                 .preedit
-                .split(|c| c == ' ' || c == '\'')
+                .split([' ', '\''])
                 .filter(|t| !t.is_empty())
             {
                 cur = max_pos.min(cur + tok.len());

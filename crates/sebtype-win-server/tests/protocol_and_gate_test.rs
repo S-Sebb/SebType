@@ -21,22 +21,24 @@ fn key_req() -> Request {
 
 #[test]
 fn reply_suffix_and_request_backward_compat() {
-    let mut now = Reply::default();
-    now.commit = "x".to_owned();
-    now.busy = true;
-    now.forgets = true;
-    now.lang_busy = true;
-    now.forget_error = "segment.db: denied".to_owned();
-    now.delete_before = 2;
-    now.settings = true;
-    now.updating = true;
-    now.refreshed = true;
-    now.keeps = true;
-    now.pending = true;
-    now.list_coming = true;
-    now.has_more = true;
-    now.highlighted = 14;
-    now.page_size = 6;
+    let now = Reply {
+        commit: "x".to_owned(),
+        busy: true,
+        forgets: true,
+        lang_busy: true,
+        forget_error: "segment.db: denied".to_owned(),
+        delete_before: 2,
+        settings: true,
+        updating: true,
+        refreshed: true,
+        keeps: true,
+        pending: true,
+        list_coming: true,
+        has_more: true,
+        highlighted: 14,
+        page_size: 6,
+        ..Reply::default()
+    };
 
     let full = encode_reply(&now);
     let r = decode_reply(&full).expect("full reply decodes");
@@ -222,11 +224,15 @@ fn refresh_only_for_the_typing_app() {
 
     let mut ni = Preedit::default();
     ni.segments.push(Segment::new("ni", false, false));
-    let mut not_typing = Reply::default();
-    not_typing.pending = true;
+    let not_typing = Reply {
+        pending: true,
+        ..Reply::default()
+    };
     assert_eq!(left_in_field(true, &not_typing, "", &ni), "ni");
-    let mut typing = Reply::default();
-    typing.commit = "你".to_owned();
+    let typing = Reply {
+        commit: "你".to_owned(),
+        ..Reply::default()
+    };
     assert_eq!(left_in_field(true, &typing, "", &ni), "你");
     assert_eq!(left_in_field(false, &typing, "我", &ni), "我ni");
     assert_eq!(left_in_field(true, &typing, "我", &ni), "我你");

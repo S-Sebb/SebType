@@ -1,5 +1,4 @@
-// Port of ChineseTest and ChineseFixTest from core/test/core_test.cpp
-// running FakeRime + real engines/sebtype-lm/chinese.sblm.
+// Chinese engine & LM fix tests running FakeRime + real `engines/sebtype-lm/chinese.sblm`.
 // Apache-2.0, SebType.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -337,7 +336,7 @@ impl Engine for FakeRime {
             s.select_at(0);
         }
         if k.sym == b',' as u32 {
-            s.commit.push_str("，");
+            s.commit.push('，');
             return true;
         }
         false
@@ -1312,7 +1311,7 @@ fn updating_until_the_models_list_comes() {
 fn a_late_models_list_is_waited_for() {
     let mut h = Harness::new();
     for pc in [true, false] {
-        h.start(Duration::from_millis(150), |_| {}, pc, |_| {});
+        h.start(Duration::from_millis(60), |_| {}, pc, |_| {});
         h.type_and_wait("woain");
         let before = h.list();
         let readies = h.ready_count();
@@ -1329,13 +1328,13 @@ fn a_late_models_list_is_waited_for() {
         h.zh().key(&Key::press(b' ' as u32, 0));
         assert_eq!(h.zh().take_commit(), "我爱你", "pc={pc}");
 
-        h.start(Duration::from_millis(150), |_| {}, pc, |_| {});
+        h.start(Duration::from_millis(60), |_| {}, pc, |_| {});
         h.type_and_wait("woain");
         h.type_str("i");
         h.zh().flush();
         assert_eq!(h.zh().take_commit(), "我爱你", "pc={pc}");
     }
-    h.start(Duration::from_millis(150), |_| {}, true, |_| {});
+    h.start(Duration::from_millis(60), |_| {}, true, |_| {});
     h.type_and_wait("woain");
     h.type_str("i");
     let _ = h.zh().page();
@@ -1787,11 +1786,11 @@ fn rank_dump_captures_ranking_features_without_changing_output() {
         assert_eq!(d.letters, 3);
         assert_eq!(d.score_count, 4);
         assert!(d.rime.len() >= 7);
-        for i in 0..6 {
-            assert!(d.rime[i].whole);
-            assert!(d.rime[i].scored);
-            assert!(d.rime[i].cond < 0.0);
-            assert!(d.rime[i].plain < 0.0);
+        for r in &d.rime[..6] {
+            assert!(r.whole);
+            assert!(r.scored);
+            assert!(r.cond < 0.0);
+            assert!(r.plain < 0.0);
         }
         assert!(!d.rime[6].scored);
         assert!(!d.generated.is_empty());

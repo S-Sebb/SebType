@@ -1,4 +1,4 @@
-// Port of core/test/pinyin_test.cpp plus Rust hardening & Wubi Z-key assist integration tests.
+// Pinyin engine unit, hardening, and Wubi Z-key assist integration tests.
 // Apache-2.0, SebType.
 
 use std::collections::BTreeMap;
@@ -91,7 +91,7 @@ fn push_u32(out: &mut Vec<u8>, v: u32) {
     out.extend_from_slice(&v.to_le_bytes());
 }
 fn align8(buf: &mut Vec<u8>) {
-    while buf.len() % 8 != 0 {
+    while !buf.len().is_multiple_of(8) {
         buf.push(0);
     }
 }
@@ -636,7 +636,7 @@ impl MiniDictBuilder {
 
         // ZhDictHeader = 24 bytes, SectionDesc = 16 bytes
         let hdr_size = 24usize;
-        let body_start = ((hdr_size + secs.len() * 16 + 7) / 8) * 8;
+        let body_start = (hdr_size + secs.len() * 16).div_ceil(8) * 8;
         let mut dir_buf = Vec::new();
         let mut payload = Vec::new();
         let mut cur_off = body_start as u32;
@@ -1049,8 +1049,10 @@ fn engine_partial_picks_preedit_backspace_and_paging() {
         touch: false,
     });
     assert!(eng.available());
-    let mut s = Settings::default();
-    s.page_size = 2;
+    let s = Settings {
+        page_size: 2,
+        ..Settings::default()
+    };
     eng.apply_settings(&s, true);
 
     type_str(&mut *eng, "zhongguoren");
@@ -1155,8 +1157,10 @@ fn engine_modes_traditional_emoji_punctuation_and_date_time() {
     eng.set_alternate(false);
 
     // Emoji on vs off
-    let mut s = Settings::default();
-    s.emoji = Some(true);
+    let mut s = Settings {
+        emoji: Some(true),
+        ..Settings::default()
+    };
     eng.apply_settings(&s, true);
     let cands = eng.try_typing("haha", 6, Field::Text);
     assert!(cands.iter().any(|c| c.text == "😂"));
@@ -1613,8 +1617,10 @@ fn regression_fuzzy_only_spellings_exact_priority_multi_syl_paging_and_long_inpu
     });
     assert!(eng.available());
 
-    let mut s = Settings::default();
-    s.fuzzy_pinyin = fuzzy::IN_ING | fuzzy::L_N;
+    let mut s = Settings {
+        fuzzy_pinyin: fuzzy::IN_ING | fuzzy::L_N,
+        ..Settings::default()
+    };
     eng.apply_settings(&s, true);
     assert_eq!(eng.try_typing("tinhua", 8, Field::Text)[0].text, "听话");
     assert_eq!(eng.try_typing("nihao", 8, Field::Text)[0].text, "你好");
@@ -2410,8 +2416,8 @@ fn lattice_real_dict_learned_prefix_single_char_surfacing_and_cnen_hybrids() {
         assert_eq!(c[0].text, "审计");
         assert_eq!(c[1].text, "神级");
         assert_eq!(c[2].text, "神迹");
-        for i in 0..6 {
-            assert!(!c[i].sentence, "unexpected synthetic at {i}: {}", c[i].text);
+        for (i, item) in c.iter().enumerate().take(6) {
+            assert!(!item.sentence, "unexpected synthetic at {i}: {}", item.text);
         }
         let single_pos = c.iter().position(|x| x.raw_end < 6).unwrap();
         for x in &c[..single_pos] {

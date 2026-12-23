@@ -23,6 +23,10 @@ mod exports {
         dll_main(instance, reason)
     }
 
+    /// COM class-factory export invoked by Windows TSF.
+    ///
+    /// # Safety
+    /// Follows standard COM `DllGetClassObject` pointer validity requirements.
     #[no_mangle]
     pub unsafe extern "system" fn DllGetClassObject(
         clsid: *const Guid,

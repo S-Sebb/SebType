@@ -1,8 +1,7 @@
 //! The Chinese harness (#259, #564, #870): types each item of a set into SebType's 中文
 //! (`PinyinEngine` on `zh.dict`), one key at a time as a keyboard does, reading the candidates
 //! after every key, and with a model (`ZhLm` or `with_chinese_model`) re-ranks them and predicts
-//! next words.
-//! Port of `android/test/chinese-lm/src/main.cpp`. Apache-2.0, SebType.
+//! next words. Apache-2.0, SebType.
 //!
 //!   zhbench DICT USER SET OUT [MODEL.sblm] [NAME=VALUE...]
 
@@ -263,7 +262,7 @@ fn write_core_dump(out: &mut dyn Write, item: i32, d: &ChineseRankDump) {
 fn commit_target_core(core_session: &mut Core, target: &str) -> String {
     let composing = core_session
         .engine(Lang::Chinese)
-        .map_or(false, |e| e.composing());
+        .is_some_and(|e| e.composing());
     if !composing || target.is_empty() {
         if let Some(e) = core_session.engine(Lang::Chinese) {
             if e.composing() {
@@ -290,7 +289,7 @@ fn commit_target_core(core_session: &mut Core, target: &str) -> String {
     for _ in 0..32 {
         let composing = core_session
             .engine(Lang::Chinese)
-            .map_or(false, |e| e.composing());
+            .is_some_and(|e| e.composing());
         if !composing || rem.is_empty() {
             break;
         }
@@ -406,14 +405,14 @@ fn rerank(
 
 enum Runner {
     Direct(Box<dyn Engine>),
-    Session(Core),
+    Session(Box<Core>),
 }
 
 impl Runner {
     fn composing(&mut self) -> bool {
         match self {
             Runner::Direct(e) => e.composing(),
-            Runner::Session(c) => c.engine(Lang::Chinese).map_or(false, |e| e.composing()),
+            Runner::Session(c) => c.engine(Lang::Chinese).is_some_and(|e| e.composing()),
         }
     }
     fn clear(&mut self) {
@@ -615,17 +614,21 @@ fn main() {
         eprintln!("failed to open pinyin dict {dict_path}");
         process::exit(1);
     }
-    let mut s = Settings::default();
-    s.page_size = opt.engine_page_size;
-    s.fuzzy_pinyin = opt.fuzzy_mask as u16;
+    let s = Settings {
+        page_size: opt.engine_page_size,
+        fuzzy_pinyin: opt.fuzzy_mask as u16,
+        ..Settings::default()
+    };
     engine.apply_settings(&s, true);
 
     if core {
-        let mut zh = ChineseModelPaths::default();
-        zh.model = model_path.clone();
-        zh.threads = opt.threads.max(1) as usize;
-        zh.synchronous = true;
-        zh.polling = opt.polling != 0;
+        let mut zh = ChineseModelPaths {
+            model: model_path.clone(),
+            threads: opt.threads.max(1) as usize,
+            synchronous: true,
+            polling: opt.polling != 0,
+            ..ChineseModelPaths::default()
+        };
         if opt.generate_set {
             zh.beam = if opt.generate > 0 {
                 opt.generate as i32
@@ -683,12 +686,12 @@ fn main() {
         }
         if !core_session
             .engine(Lang::Chinese)
-            .map_or(false, |e| e.available())
+            .is_some_and(|e| e.available())
         {
             eprintln!("failed to initialize Core Chinese session");
             process::exit(1);
         }
-        Runner::Session(core_session)
+        Runner::Session(Box::new(core_session))
     } else {
         Runner::Direct(engine)
     };

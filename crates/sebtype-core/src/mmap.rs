@@ -322,7 +322,7 @@ mod windows {
             // SAFETY: `file.as_raw_handle()` is a valid open read-only file handle of non-zero size.
             let mh = unsafe {
                 CreateFileMappingW(
-                    file.as_raw_handle() as *mut c_void,
+                    file.as_raw_handle(),
                     std::ptr::null_mut(),
                     PAGE_READONLY,
                     0,
@@ -584,7 +584,7 @@ impl MappedFile {
     /// Panics if `align > 1` is not a power of two or if `self.len() + align` overflows `usize`.
     pub fn into_aligned(self, align: usize) -> Self {
         let src = self.as_slice();
-        if align <= 1 || (src.as_ptr() as usize) % align == 0 {
+        if align <= 1 || (src.as_ptr() as usize).is_multiple_of(align) {
             return self;
         }
         assert!(align.is_power_of_two(), "alignment must be a power of two");

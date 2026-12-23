@@ -8,6 +8,10 @@ on:
       - Cargo.toml
       - Cargo.lock
       - crates/**
+      - sync-server/**
+      - pc/configurator/Cargo.toml
+      - pc/configurator/build.rs
+      - pc/configurator/src/**
       - data/chinese/zh.dict
       - data/emoji/ascii.txt
       - data/en-dict/en_US.dict
@@ -41,6 +45,13 @@ jobs:
           workspaces: .
           shared-key: rust-crates-${{ matrix.os }}
           save-if: ${{ github.event_name != 'pull_request' }}
+      - name: Format & Clippy (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --profile ci-test --locked --all-targets -p sebtype-core -p sebtype-lm -p sebtype-wubi -p sebtype-english -p sebtype-japanese -p sebtype-pinyin -p sebtype-jni -p sebtype-bench -p sebtype-data -p sebtype-linux-im -p sebtype-win-server -p sebtype-win-tip -p sebtype-tools -p sebtype-android-test -p sebtype-sync -- -D warnings
+          cargo clippy --profile ci-test --locked --all-targets --no-default-features -p sebtype-tools -- -D warnings
       - name: Test crates (Linux)
         if: runner.os == 'Linux'
         shell: bash

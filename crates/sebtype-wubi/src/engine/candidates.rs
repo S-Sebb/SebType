@@ -29,7 +29,7 @@ pub(super) struct WubiCandidate {
 }
 
 impl WubiCandidate {
-    pub(super) fn from_pinyin(&self) -> bool {
+    pub(super) fn is_from_pinyin(&self) -> bool {
         self.pinyin.is_some()
     }
 }

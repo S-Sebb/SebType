@@ -23,22 +23,26 @@ fn tip_protocol_roundtrip_and_draw_queue() {
     let decoded_req = decode_request(&encode_request(&req)).expect("request round-trip");
     assert_eq!(decoded_req, req);
 
-    let mut rep = Reply::default();
-    rep.taken = true;
-    rep.lang = Lang::Japanese;
-    rep.icon = "hira".to_owned();
-    rep.keeps = true;
-    rep.list_coming = true;
-    rep.has_more = true;
-    rep.highlighted = 3;
-    rep.page_size = 6;
+    let rep = Reply {
+        taken: true,
+        lang: Lang::Japanese,
+        icon: "hira".to_owned(),
+        keeps: true,
+        list_coming: true,
+        has_more: true,
+        highlighted: 3,
+        page_size: 6,
+        ..Reply::default()
+    };
     let decoded_rep = decode_reply(&encode_reply(&rep)).expect("reply round-trip");
     assert_eq!(decoded_rep, rep);
 
     let mut shown = Preedit::default();
     shown.segments.push(Segment::new("ni", false, false));
-    let mut pending = Reply::default();
-    pending.pending = true;
+    let pending = Reply {
+        pending: true,
+        ..Reply::default()
+    };
     assert_eq!(left_in_field(true, &pending, "我", &shown), "我ni");
 
     let mut q: DrawQueue<u32> = DrawQueue::default();

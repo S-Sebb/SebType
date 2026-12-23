@@ -467,8 +467,8 @@ impl Session {
                 h.rms_norm_eps,
             );
             let gate = self.model.ngram_gate();
-            for r in 0..d {
-                *dst.add(r) += gate * self.ngram_norm_buf[r];
+            for (r, &v) in self.ngram_norm_buf[..d].iter().enumerate() {
+                *dst.add(r) += gate * v;
             }
         }
     }

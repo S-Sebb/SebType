@@ -264,7 +264,7 @@ impl JaLattice {
                         };
                         cur = nxt;
                         append_utf8(cp, &mut alt_read);
-                        if e >= np + 1 {
+                        if e > np {
                             let has_exact_span = by_start[s]
                                 .iter()
                                 .any(|ex| ex.end as usize == e + 1 && !ex.is_fallback);

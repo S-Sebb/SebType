@@ -114,6 +114,9 @@ pub struct ChineseRankDump {
     pub fix: Option<DumpFixCandidate>,
 }
 
+/// Callback invoked with ranking diagnostics when dump mode is active.
+pub type DumpCallback = Arc<dyn Fn(&ChineseRankDump) + Send + Sync>;
+
 /// Configuration for wrapping a base Chinese engine with [`super::Chinese`].
 pub struct ChineseModelPaths {
     pub model: String,
@@ -128,7 +131,7 @@ pub struct ChineseModelPaths {
     pub score_count: i32,
     pub max_gen_syllables: i32,
     pub dump_active: Option<Box<dyn Fn() -> bool + Send>>,
-    pub on_dump: Option<Arc<dyn Fn(&ChineseRankDump) + Send + Sync>>,
+    pub on_dump: Option<DumpCallback>,
     pub dump_score_count: i32,
     pub model_offset: i64,
     pub model_length: i64,
@@ -272,7 +275,7 @@ pub(super) struct WorkerConfig {
     pub next_words: bool,
     pub polling: bool,
     pub max_gen_syllables: i32,
-    pub on_dump: Option<Arc<dyn Fn(&ChineseRankDump) + Send + Sync>>,
+    pub on_dump: Option<DumpCallback>,
     pub dump_score_count: i32,
     pub model_offset: i64,
     pub model_length: i64,

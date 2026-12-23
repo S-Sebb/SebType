@@ -764,10 +764,11 @@ impl TextService {
         };
         let unsent = self.take_reply_commit();
         if !self.send(&q) {
-            let mut r = Reply::default();
-            r.lang = lang;
-            r.icon = not_ready_icon(lang, Readiness::Unavailable);
-            *self.reply.borrow_mut() = r;
+            *self.reply.borrow_mut() = Reply {
+                lang,
+                icon: not_ready_icon(lang, Readiness::Unavailable),
+                ..Reply::default()
+            };
         }
         if !unsent.is_empty() {
             self.reply.borrow_mut().commit.insert_str(0, &unsent);

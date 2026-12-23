@@ -1,4 +1,4 @@
-//! Chinese 4-tier evaluation scorer (exact port of `android/test/chinese-lm/score.py`).
+//! Chinese 4-tier evaluation scorer.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -1747,7 +1747,8 @@ fn bar_one(
     }
 
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let load_set_rows = |run_name: &str| -> Option<(Vec<Vec<String>>, Vec<Vec<String>>)> {
+    type TsvRows = Vec<Vec<String>>;
+    let load_set_rows = |run_name: &str| -> Option<(TsvRows, TsvRows)> {
         let (it_path, _) = resolve_set_path(&sets_dir, run_name, &by_name);
         let r_path = parent.join(format!("{}.{}.tsv", stack, run_name));
         if !it_path.exists() || !r_path.exists() {

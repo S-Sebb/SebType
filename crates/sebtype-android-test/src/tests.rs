@@ -1035,7 +1035,7 @@ fn settings_english_strings_and_check_specs() {
     let _ = fs::remove_dir_all(dir);
 }
 
-// --- 8. Offline tests of settings keyboard-restart recovery (#352), ported from android/test/test_settings.py ---
+// --- 8. Offline tests of settings keyboard-restart recovery (#352) ---
 
 mod settings_helpers {
     use std::cell::RefCell;

@@ -1,6 +1,6 @@
 //! A game's window for `test-game-keys.sh` (#665): SDL2 with text input on, and no text field.
 //!
-//! Port of `pc/linux/sdl-game.py` to Rust (dynamically loads `libSDL2-2.0.so.0`).
+//! Dynamically loads `libSDL2-2.0.so.0`.
 
 #[cfg(unix)]
 mod imp {

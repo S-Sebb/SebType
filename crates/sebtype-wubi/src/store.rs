@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use sebtype_core::storage::wal::complete_lines;
 use sebtype_core::storage::{
     append_wal_line, atomic_write_str, has_control_char, now_sec, parse_i64_strict,
     read_file_bytes, trim_ascii_ws, ProfileLock, EARLIEST_VALID_TIMESTAMP, MAX_FUTURE_SKEW_SECS,
@@ -86,18 +87,6 @@ fn sort_matches(v: &mut [UserMatch]) {
             }
         })
     });
-}
-
-/// Iterates over complete `'\n'`-terminated lines in `content`, ignoring any trailing
-/// unterminated fragment (crash-safe against torn WAL appends).
-fn complete_lines(content: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let mut rest = content;
-    std::iter::from_fn(move || {
-        let nl = rest.iter().position(|&b| b == b'\n')?;
-        let raw = &rest[..nl];
-        rest = &rest[nl + 1..];
-        Some(raw.strip_suffix(b"\r").unwrap_or(raw))
-    })
 }
 
 /// Persistent Wubi 86 user learning store with WAL compaction and multi-device CRDT merge.
@@ -681,8 +670,8 @@ impl WubiStore {
                     if prev_valid {
                         stamp = stamp.max(entry.last_time.saturating_add(1)).min(max_stamp);
                     }
-                } else if entry.commits < i32::MAX {
-                    entry.commits += 1;
+                } else {
+                    entry.commits = entry.commits.saturating_add(1);
                 }
                 entry.last_time = if prev_valid {
                     stamp.max(entry.last_time)
@@ -803,12 +792,13 @@ impl WubiStore {
                     }
                 }
             }
-            for bytes_opt in [tsv_res.ok().flatten(), wal_res.ok().flatten()] {
-                if let Some(data) = bytes_opt {
-                    for e in Self::parse_learned_tsv_bytes(&data) {
-                        if e.last_time <= max_valid_time {
-                            max_own_time = max_own_time.max(e.last_time);
-                        }
+            for data in [tsv_res.ok().flatten(), wal_res.ok().flatten()]
+                .into_iter()
+                .flatten()
+            {
+                for e in Self::parse_learned_tsv_bytes(&data) {
+                    if e.last_time <= max_valid_time {
+                        max_own_time = max_own_time.max(e.last_time);
                     }
                 }
             }

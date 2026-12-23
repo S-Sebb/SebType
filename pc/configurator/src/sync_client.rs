@@ -208,7 +208,7 @@ impl Drop for TempFile {
 fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] =
         b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0];
         let b1 = *chunk.get(1).unwrap_or(&0);
@@ -1765,7 +1765,7 @@ mod tests {
 
         // One past MAX_LEARNED isn't downloaded at all.
         let mut big = b"# SebType mozc_learned 1\n".to_vec();
-        big.extend(std::iter::repeat(b'x').take(MAX_LEARNED as usize));
+        big.extend(std::iter::repeat_n(b'x', MAX_LEARNED as usize));
         client
             .request("PUT", "/v1/files/phone-0011/mozc_learned.txt", Some(&big))
             .unwrap();

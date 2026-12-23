@@ -1,6 +1,4 @@
 //! The daily update check (#422) on Linux, in a private D-Bus session (`test.sh`'s `update-check`).
-//!
-//! Port of `pc/configurator/test-update.py` to Rust.
 
 use std::collections::HashMap;
 use std::env;

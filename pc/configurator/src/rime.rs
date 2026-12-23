@@ -163,7 +163,7 @@ pub fn drop_old_learning(dir: &Path) -> io::Result<bool> {
         .lines()
         .filter(|l| l.trim() != OLD_LEARNING_OFF)
         .collect();
-    write_file(&path, &format!("{}\n", kept.join("\n")))
+    write_file(&path, format!("{}\n", kept.join("\n")))
 }
 
 fn page_size(schema_patch: &str) -> i32 {
@@ -530,7 +530,7 @@ fn parse_yaml_block_scalar(header: &str, lines: &[&str], idx: &mut usize) -> Res
     let folded = header.starts_with('>');
     let rest = &header[1..];
     let indicator_end = rest
-        .find(|c: char| c == ' ' || c == '\t')
+        .find([' ', '\t'])
         .unwrap_or(rest.len());
     let indicators = &rest[..indicator_end];
     if !trailing_comment_or_empty(&rest[indicator_end..]) {
@@ -762,7 +762,7 @@ fn parse_installation_yaml(text: &str) -> Result<HashMap<String, YamlValue>, Str
         loop {
             if val.starts_with('!') && tag.is_none() {
                 let end = val
-                    .find(|c: char| c == ' ' || c == '\t')
+                    .find([' ', '\t'])
                     .unwrap_or(val.len());
                 tag = Some(&val[..end]);
                 val = val[end..].trim_start_matches([' ', '\t']);
@@ -771,7 +771,7 @@ fn parse_installation_yaml(text: &str) -> Result<HashMap<String, YamlValue>, Str
                     return Err("duplicate anchor on node".into());
                 }
                 let end = rest
-                    .find(|c: char| c == ' ' || c == '\t')
+                    .find([' ', '\t'])
                     .unwrap_or(rest.len());
                 let name = &rest[..end];
                 if name.is_empty() || name.contains(['[', ']', '{', '}', ',']) {
@@ -792,7 +792,7 @@ fn parse_installation_yaml(text: &str) -> Result<HashMap<String, YamlValue>, Str
                 return Err("alias node cannot carry tag or anchor properties".into());
             }
             let end = rest
-                .find(|c: char| c == ' ' || c == '\t')
+                .find([' ', '\t'])
                 .unwrap_or(rest.len());
             let name = &rest[..end];
             if name.is_empty()
@@ -1780,10 +1780,10 @@ mod tests {
         assert_eq!(parsed.commits, 3);
         assert_eq!(parsed.last_time, EARLIEST_TIME + 5);
         assert!(!parsed.deleted);
-        let tsv = format_learned_tsv(&[parsed.clone()]);
+        let tsv = format_learned_tsv(std::slice::from_ref(&parsed));
         fs::write(d.join(LEARNED_TSV), &tsv).unwrap();
         assert_eq!(read_store_learned(&d), vec![parsed.clone()]);
-        let exported = export_learned_as_rime_userdb("dev-1", &[parsed.clone()]);
+        let exported = export_learned_as_rime_userdb("dev-1", std::slice::from_ref(&parsed));
         assert_eq!(parse_rime_userdb_txt(&exported), vec![parsed]);
 
         // Forget deletes learned files and synced snapshots while keeping zh_my_words.tsv and

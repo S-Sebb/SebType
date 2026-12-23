@@ -525,15 +525,19 @@ fn preedit_routing_and_surrounding_delete_utf8_conversion() {
     assert!(!session.wants_preedit_in_panel(Lang::Japanese, true));
     assert!(!session.wants_preedit_in_panel(Lang::English, true));
 
-    let mut inline_upd = PanelUpdate::default();
-    inline_upd.preedit_in_panel = false;
-    inline_upd.preedit.segments.push(Segment {
-        text: "にほん".to_string(),
-        underline: true,
-        highlight: true,
-    });
-    inline_upd.preedit.cursor = 9;
-    inline_upd.unfinished = "にほん".to_string();
+    let inline_upd = PanelUpdate {
+        preedit_in_panel: false,
+        preedit: Preedit {
+            segments: vec![Segment {
+                text: "にほん".to_string(),
+                underline: true,
+                highlight: true,
+            }],
+            cursor: 9,
+        },
+        unfinished: "にほん".to_string(),
+        ..PanelUpdate::default()
+    };
     session.apply_update(&inline_upd);
     {
         let st = sink.st.borrow();
@@ -546,9 +550,11 @@ fn preedit_routing_and_surrounding_delete_utf8_conversion() {
     }
 
     session.on_surrounding_text("hello日本", 11, 11);
-    let mut del_upd = PanelUpdate::default();
-    del_upd.delete_before = 2;
-    del_upd.commit = "にほん".to_string();
+    let del_upd = PanelUpdate {
+        delete_before: 2,
+        commit: "にほん".to_string(),
+        ..PanelUpdate::default()
+    };
     session.apply_update(&del_upd);
     let st = sink.st.borrow();
     assert_eq!(st.deletes, vec![DeleteSurroundingEvent { index: -6, length: 6 }]);
@@ -585,14 +591,18 @@ fn preedit_emits_when_cursor_or_styling_changes_with_identical_text() {
     session.on_activate(false);
     session.on_commit_state(5);
 
-    let mut u1 = PanelUpdate::default();
-    u1.preedit_in_panel = false;
-    u1.preedit.segments = vec![
-        Segment { text: "日本".to_string(), underline: true, highlight: true },
-        Segment { text: "ご".to_string(), underline: true, highlight: false },
-    ];
-    u1.preedit.cursor = 6;
-    u1.unfinished = "日本ご".to_string();
+    let u1 = PanelUpdate {
+        preedit_in_panel: false,
+        preedit: Preedit {
+            segments: vec![
+                Segment { text: "日本".to_string(), underline: true, highlight: true },
+                Segment { text: "ご".to_string(), underline: true, highlight: false },
+            ],
+            cursor: 6,
+        },
+        unfinished: "日本ご".to_string(),
+        ..PanelUpdate::default()
+    };
     session.apply_update(&u1);
     assert_eq!(sink.st.borrow().preedits.len(), 1);
 
@@ -1660,8 +1670,10 @@ fn mid_char_surrounding_cursor_never_panics_on_ctrl_backspace_or_delete_before()
     // Cursor 4 floors to char boundary 3 (after "你"), so deleting 1 code point removes "你" (3 bytes).
     sink.st.borrow_mut().deletes.clear();
     session.on_surrounding_text("你好", 4, 4);
-    let mut del_upd = PanelUpdate::default();
-    del_upd.delete_before = 1;
+    let del_upd = PanelUpdate {
+        delete_before: 1,
+        ..PanelUpdate::default()
+    };
     session.apply_update(&del_upd);
     assert_eq!(
         sink.st.borrow().deletes,
@@ -1806,8 +1818,10 @@ fn commit_and_idle_key_clear_stale_surrounding_snapshot() {
     session.on_commit_state(2);
     assert_eq!(session.context_push_count(), 1);
 
-    let mut commit_upd = PanelUpdate::default();
-    commit_upd.commit = "世界".to_string();
+    let commit_upd = PanelUpdate {
+        commit: "世界".to_string(),
+        ..PanelUpdate::default()
+    };
     session.apply_update(&commit_upd);
 
     let (k_n, k_esc, k_bs) = (49, 1, 14);
@@ -2273,7 +2287,7 @@ mod display_source_tests {
             let cb_id = req[2];
             let reply: [u32; 6] = [
                 cb_id,
-                (12 << 16) | 0,
+                12 << 16,
                 1,
                 1,
                 (12 << 16) | 1,

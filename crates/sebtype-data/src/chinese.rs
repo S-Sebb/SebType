@@ -1,5 +1,4 @@
 //! Builds SebType's openly licensed Chinese binary lexicon (`zh.dict`, SBZH v1) — zero GPL.
-//! Ported from `data/chinese/build.py`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -933,9 +932,13 @@ pub fn pack_zh_dict(inp: &ZhPackInput<'_>) -> Vec<u8> {
     out
 }
 
+type CharReadingsMap = HashMap<u32, Vec<&'static str>>;
+type PhraseReadingsMap = HashMap<String, Vec<&'static str>>;
+type MultiPhraseReadingsMap = HashMap<String, Vec<Vec<&'static str>>>;
+
 fn load_pypinyin(
     wheel_path: &Path,
-) -> Result<(HashMap<u32, Vec<&'static str>>, HashMap<String, Vec<&'static str>>), String> {
+) -> Result<(CharReadingsMap, PhraseReadingsMap), String> {
     let mut char_readings: HashMap<u32, Vec<&'static str>> = HashMap::new();
     let mut phrase_readings: HashMap<String, Vec<&'static str>> = HashMap::new();
 
@@ -1011,7 +1014,7 @@ fn load_pypinyin(
 
 fn load_overrides(
     path: &Path,
-) -> Result<(HashMap<u32, Vec<&'static str>>, HashMap<String, Vec<Vec<&'static str>>>), String> {
+) -> Result<(CharReadingsMap, MultiPhraseReadingsMap), String> {
     let mut char_ov: HashMap<u32, Vec<&'static str>> = HashMap::new();
     let mut phrase_ov: HashMap<String, Vec<Vec<&'static str>>> = HashMap::new();
     if !path.is_file() {
@@ -1086,7 +1089,7 @@ const SKIP_CEDICT_DEF: &[&str] = &[
 
 fn load_cedict(
     path: &Path,
-) -> Result<(HashMap<String, Vec<Vec<&'static str>>>, Vec<(String, String)>), String> {
+) -> Result<(MultiPhraseReadingsMap, Vec<(String, String)>), String> {
     let bytes = fs::read(path).map_err(|e| format!("read({}): {e}", path.display()))?;
     let text = String::from_utf8_lossy(&bytes);
     let re = Regex::new(r"^(\S+)\s+(\S+)\s+\[([^\]]+)\]\s+/(.*)/$").unwrap();
@@ -1156,7 +1159,7 @@ fn load_thuocl(paths: &[PathBuf]) -> Result<HashMap<String, i64>, String> {
         let bytes = fs::read(p).map_err(|e| format!("read({}): {e}", p.display()))?;
         let text = String::from_utf8_lossy(&bytes);
         for raw in crate::util::split_lines(&text) {
-            let mut parts = raw.trim().split_whitespace();
+            let mut parts = raw.split_whitespace();
             let Some(w) = parts.next() else {
                 continue;
             };
@@ -2128,7 +2131,7 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
             } else {
                 p_raw
             };
-            let p_bi = p_mix.max(1e-12).min(0.99);
+            let p_bi = p_mix.clamp(1e-12, 0.99);
             let p_u2 = word_probs[id2 as usize];
             let lift = p_bi / p_u2.max(1e-12);
             if lift < 0.30 && cnt < 20 {

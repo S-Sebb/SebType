@@ -41,6 +41,7 @@ unsafe fn quantize_row_q8_scalar(x: *const f32, out: *mut ActQ8, cols: usize) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn gemm_q4_0_4x8_scalar(
     w: *const BlockQ4_0_4x8,
     x: *const ActQ8,
@@ -81,6 +82,7 @@ unsafe fn gemm_q4_0_4x8_scalar(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn gemm_q8_0_scalar(
     w: *const BlockQ8_0,
     x: *const ActQ8,
@@ -115,8 +117,8 @@ unsafe fn dequant_q8_0_row_scalar(w: *const BlockQ8_0, out: *mut f32, nb: usize)
         let wb = &*w.add(b);
         let d = fp16_to_f32_scalar(wb.scale_bits());
         let dst = out.add(b * QUANT_GROUP);
-        for j in 0..QUANT_GROUP {
-            *dst.add(j) = (wb.qs[j] as f32) * d;
+        for (j, &q) in wb.qs.iter().enumerate() {
+            *dst.add(j) = (q as f32) * d;
         }
     }
 }
@@ -126,8 +128,7 @@ unsafe fn dequant_q4_0_row_scalar(w: *const BlockQ4_0, out: *mut f32, nb: usize)
         let wb = &*w.add(b);
         let d = fp16_to_f32_scalar(wb.scale_bits());
         let dst = out.add(b * QUANT_GROUP);
-        for j in 0..16 {
-            let packed = wb.qs[j];
+        for (j, &packed) in wb.qs.iter().enumerate() {
             *dst.add(j) = (((packed & 0x0F) as i32) - 8) as f32 * d;
             *dst.add(j + 16) = (((packed >> 4) as i32) - 8) as f32 * d;
         }

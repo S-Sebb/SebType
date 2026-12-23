@@ -1,6 +1,6 @@
 //! The setup wizard's window read and driven through AT-SPI (Slint's AccessKit tree), for `test-upgrade.sh`.
 //!
-//! Port of `pc/linux/setup-wizard.py` to Rust (talks AT-SPI2 over D-Bus via `zbus`).
+//! Talks AT-SPI2 over D-Bus via `zbus`.
 
 use std::env;
 use std::io::{self, Write};

@@ -106,17 +106,13 @@ impl Readings {
         let Some(ref engine) = self.engine else {
             return self.of.get(&cp).map(Vec::as_slice);
         };
-        if !self.cache.contains_key(&cp) {
-            let readings = engine
+        let entry = self.cache.entry(cp).or_insert_with(|| {
+            engine
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .char_readings(cp);
-            self.cache.insert(cp, readings);
-        }
-        self.cache
-            .get(&cp)
-            .filter(|v| !v.is_empty())
-            .map(Vec::as_slice)
+                .char_readings(cp)
+        });
+        (!entry.is_empty()).then_some(entry.as_slice())
     }
 
     pub(super) fn is_syllable_prefix(&self, tok: &str) -> bool {
@@ -324,8 +320,9 @@ impl Readings {
             match rd_opt {
                 None => {
                     for j in 0..n {
-                        for k in (j + 1)..=n.min(j + 6) {
-                            next.in_row[k] = next.in_row[k].min(least(&at, j));
+                        let cost = least(&at, j);
+                        for cell in &mut next.in_row[(j + 1)..=n.min(j + 6)] {
+                            *cell = (*cell).min(cost);
                         }
                     }
                     excess(&mut next);
@@ -395,7 +392,7 @@ impl Readings {
                                 if is_ng_fuzzy_cut && (j < n || block_trailing_ng) {
                                     continue;
                                 }
-                                if &tb[j - len..j] == &rb[..len] {
+                                if tb[j - len..j] == rb[..len] {
                                     let v = add_cost(least(&at, j - len), cut_delta);
                                     next.in_row[j] = next.in_row[j].min(v);
                                 }

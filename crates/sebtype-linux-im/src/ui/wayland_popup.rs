@@ -120,7 +120,7 @@ static POINTER_LISTENER: wl_pointer_listener = wl_pointer_listener {
 };
 
 impl WaylandPopup {
-    pub fn new(
+    pub(crate) fn new(
         display: *mut wl_display,
         compositor: *mut wl_compositor,
         shm: *mut wl_shm,
@@ -309,7 +309,7 @@ impl WaylandPopup {
         // and creates a `wl_buffer` backed by it; `destroy_slot` destroys the buffer and unmaps.
         unsafe {
             let fd = libc_sys::memfd_create(
-                b"sebtype-popup\0".as_ptr() as *const c_char,
+                c"sebtype-popup".as_ptr(),
                 libc_sys::MFD_CLOEXEC,
             );
             if fd < 0 {

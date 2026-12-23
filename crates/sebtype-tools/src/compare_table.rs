@@ -1,6 +1,4 @@
 //! SebType next to its reference input methods on Windows (#659, #674, #685).
-//!
-//! Port of `pc/windows/setup/compare-table.py` to Rust.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

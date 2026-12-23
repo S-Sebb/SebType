@@ -45,7 +45,7 @@ impl JaLattice {
         for i in 1..path.len() {
             let prev = &path[i - 1];
             let next = &path[i];
-            let bnd = dict.map_or(true, |d| d.is_bunsetsu_boundary(prev.rid, next.lid));
+            let bnd = dict.is_none_or(|d| d.is_bunsetsu_boundary(prev.rid, next.lid));
             if bnd {
                 cur.reading = full_reading
                     [sl.char_off[cur_local_start]..sl.char_off[cur_local_end]]

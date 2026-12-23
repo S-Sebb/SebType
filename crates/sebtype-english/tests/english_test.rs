@@ -1,7 +1,6 @@
-// SebType English engine integration & unit tests: full 1:1 port of every EnglishTest,
-// EnglishModel, and EnglishDecide test from `core/test/core_test.cpp`, plus Rust-specific
-// 4-byte APK subfile offset, store corruption/skew-guard/I/O-error preservation, trim(),
-// and Send-bound tests (#870 Phase 3B-4). Apache-2.0, SebType.
+// SebType English engine integration & unit tests: decoder, model, decision, 4-byte APK subfile
+// offset, store corruption/skew-guard/I/O-error preservation, trim(), and Send-bound tests.
+// Apache-2.0, SebType.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -497,24 +496,26 @@ fn a_curly_apostrophe_is_read_as_asciis_and_kept() {
     assert_eq!(curly_commit, "don’t ");
     assert_eq!(curly_commit, curly(&ascii_commit));
 
-    let mut s = Settings::default();
-    s.english_words = vec![
-        PersonalWord {
-            word: "rock’n’roll".into(),
-            frequency: 250,
-            shortcut: String::new(),
-        },
-        PersonalWord {
-            word: "dpn’t".into(),
-            frequency: 250,
-            shortcut: String::new(),
-        },
-        PersonalWord {
-            word: "I'm testing this".into(),
-            frequency: 250,
-            shortcut: "im’t".into(),
-        },
-    ];
+    let mut s = Settings {
+        english_words: vec![
+            PersonalWord {
+                word: "rock’n’roll".into(),
+                frequency: 250,
+                shortcut: String::new(),
+            },
+            PersonalWord {
+                word: "dpn’t".into(),
+                frequency: 250,
+                shortcut: String::new(),
+            },
+            PersonalWord {
+                word: "I'm testing this".into(),
+                frequency: 250,
+                shortcut: "im’t".into(),
+            },
+        ],
+        ..Settings::default()
+    };
     f.en().apply_settings(&s, true);
     for (context, typed, offered) in [
         ("I like ", "rock'n'ro", "rock’n’roll"),
@@ -1318,8 +1319,10 @@ fn a_cursor_put_into_a_word_reopens_it() {
 #[test]
 fn the_phones_options_turn_corrections_off_add_personal_words_and_type_double_space_periods() {
     let mut f = EnglishFixture::new("phone_options", false);
-    let mut s = Settings::default();
-    s.autocorrect = false;
+    let mut s = Settings {
+        autocorrect: false,
+        ..Settings::default()
+    };
     f.en().apply_settings(&s, true);
     f.type_str("teh ");
     assert_eq!(f.en().take_commit(), "teh ");
@@ -1350,19 +1353,21 @@ fn the_phones_options_turn_corrections_off_add_personal_words_and_type_double_sp
 fn a_personal_words_shortcut_offers_it_without_correcting_to_it() {
     let _g = lock_lm();
     let mut f = EnglishFixture::new("personal_shortcut", false);
-    let mut s = Settings::default();
-    s.english_words = vec![
-        PersonalWord {
-            word: "plimbo vexter".into(),
-            frequency: 250,
-            shortcut: "qvz".into(),
-        },
-        PersonalWord {
-            word: "because".into(),
-            frequency: 250,
-            shortcut: "becuase".into(),
-        },
-    ];
+    let s = Settings {
+        english_words: vec![
+            PersonalWord {
+                word: "plimbo vexter".into(),
+                frequency: 250,
+                shortcut: "qvz".into(),
+            },
+            PersonalWord {
+                word: "because".into(),
+                frequency: 250,
+                shortcut: "becuase".into(),
+            },
+        ],
+        ..Settings::default()
+    };
 
     for model in [String::new(), en_model_path()] {
         let readies = f.ready_count();
@@ -1410,8 +1415,10 @@ fn a_personal_word_that_is_also_a_shortcut_stays_a_word() {
         shortcut: "zorblax".into(),
     };
     for words in [vec![word.clone(), phrase.clone()], vec![phrase, word]] {
-        let mut s = Settings::default();
-        s.english_words = words;
+        let s = Settings {
+            english_words: words,
+            ..Settings::default()
+        };
         f.en().apply_settings(&s, true);
         f.type_str("zorbl");
         assert!(f.lists("zorblax"), "{:?}", f.list());
@@ -1584,12 +1591,14 @@ fn english_t9_capitalization_shift_and_caps_lock() {
     f.type_str(" ");
     assert_eq!(f.en().take_commit(), "Don't ");
 
-    let mut s = Settings::default();
-    s.english_words = vec![PersonalWord {
-        word: "iPhone".into(),
-        frequency: 250,
-        shortcut: String::new(),
-    }];
+    let s = Settings {
+        english_words: vec![PersonalWord {
+            word: "iPhone".into(),
+            frequency: 250,
+            shortcut: String::new(),
+        }],
+        ..Settings::default()
+    };
     f.en().apply_settings(&s, true);
     f.en().set_context("", "", false);
     f.en().key(&Key::press(b'4' as u32, modifier::SHIFT));
@@ -1627,19 +1636,21 @@ fn english_t9_personal_words_learned_words_and_oov_fallback() {
     f.en().key(&Key::press(keysym::BACK_SPACE, 0));
     assert!(f.ready(0));
 
-    let mut s = Settings::default();
-    s.english_words = vec![
-        PersonalWord {
-            word: "SebType".into(),
-            frequency: 250,
-            shortcut: String::new(),
-        },
-        PersonalWord {
-            word: "On my way!".into(),
-            frequency: 250,
-            shortcut: "omw".into(),
-        },
-    ];
+    let s = Settings {
+        english_words: vec![
+            PersonalWord {
+                word: "SebType".into(),
+                frequency: 250,
+                shortcut: String::new(),
+            },
+            PersonalWord {
+                word: "On my way!".into(),
+                frequency: 250,
+                shortcut: "omw".into(),
+            },
+        ],
+        ..Settings::default()
+    };
     f.en().apply_settings(&s, true);
 
     f.en().set_context("Using ", "", false);
@@ -1877,8 +1888,10 @@ fn utf8_safe_context_slice_password_forget_hygiene_and_session_cache_shield() {
 
     // App boundary clearing via Core::focus_app().
     {
-        let mut core_settings = Settings::default();
-        core_settings.languages = vec![Lang::English];
+        let core_settings = Settings {
+            languages: vec![Lang::English],
+            ..Settings::default()
+        };
         let dict = en_dict_path();
         let mut en_core = Core::new(
             Box::new(move |l| {
@@ -2265,19 +2278,21 @@ fn mixed_case_words_are_learned_suggested_and_preserved() {
         f.en().select_at(idx as i32);
         assert_eq!(f.en().take_commit(), "sebtype ");
 
-        let mut s = Settings::default();
-        s.english_words = vec![
-            PersonalWord {
-                word: "SebType".into(),
-                frequency: 250,
-                shortcut: String::new(),
-            },
-            PersonalWord {
-                word: "SebType Pro".into(),
-                frequency: 250,
-                shortcut: String::new(),
-            },
-        ];
+        let mut s = Settings {
+            english_words: vec![
+                PersonalWord {
+                    word: "SebType".into(),
+                    frequency: 250,
+                    shortcut: String::new(),
+                },
+                PersonalWord {
+                    word: "SebType Pro".into(),
+                    frequency: 250,
+                    shortcut: String::new(),
+                },
+            ],
+            ..Settings::default()
+        };
         f.en().apply_settings(&s, true);
 
         type_ranked(&mut f, "sebtype", "using ");

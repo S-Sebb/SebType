@@ -115,7 +115,7 @@ impl PinyinLattice {
             .filter(|f| f.sentence)
             .map_or(0, |f| {
                 f.preedit
-                    .split(|c| c == ' ' || c == '\'')
+                    .split([' ', '\''])
                     .filter(|t| !t.is_empty())
                     .count()
             });
@@ -133,7 +133,7 @@ impl PinyinLattice {
             .first()
             .and_then(|c| {
                 c.preedit
-                    .split(|ch| ch == ' ' || ch == '\'')
+                    .split([' ', '\''])
                     .filter(|t| !t.is_empty())
                     .nth(locked_complete_count)
             })
@@ -185,7 +185,7 @@ impl PinyinLattice {
             let mut cur_pos = start0;
             for tok in out[0]
                 .preedit
-                .split(|c| c == ' ' || c == '\'')
+                .split([' ', '\''])
                 .filter(|t| !t.is_empty())
             {
                 cur_pos += tok.len();

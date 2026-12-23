@@ -1,6 +1,4 @@
 //! Fails on a download in the repository that isn't capped at 300 Mbit/s (#365).
-//!
-//! Port of `tools/check-downloads.py` to Rust.
 
 use std::collections::HashSet;
 use std::fs;

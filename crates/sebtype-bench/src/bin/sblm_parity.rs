@@ -1,5 +1,4 @@
-//! SebType zero-dependency inference runtime (`sebtype-lm`): parity CLI for Python-vs-Rust verification.
-//! Port of `engines/sebtype-lm/rt/sblm_parity.cpp`. Apache-2.0, SebType.
+//! SebType zero-dependency inference runtime (`sebtype-lm`): parity CLI for Python-vs-Rust verification. Apache-2.0, SebType.
 //!
 //! Modes:
 //!   sblm-parity --logits MODEL.sblm OUT_BIN [THREADS]

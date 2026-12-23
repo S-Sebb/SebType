@@ -95,7 +95,7 @@ unsafe extern "C" fn on_watcher_register_item(
         let state = &*(userdata as *const RefCell<WatcherState>);
         state.borrow_mut().registered_items.push(service);
     }
-    sd_bus_reply_method_return(m, b"\0".as_ptr() as *const c_char)
+    sd_bus_reply_method_return(m, c"".as_ptr())
 }
 
 unsafe extern "C" fn on_watcher_register_host(
@@ -104,7 +104,7 @@ unsafe extern "C" fn on_watcher_register_host(
     _ret_err: *mut sd_bus_error,
 ) -> c_int {
     let _ = read_basic_string(m, b's');
-    sd_bus_reply_method_return(m, b"\0".as_ptr() as *const c_char)
+    sd_bus_reply_method_return(m, c"".as_ptr())
 }
 
 unsafe extern "C" fn get_watcher_registered_items(
@@ -118,7 +118,7 @@ unsafe extern "C" fn get_watcher_registered_items(
 ) -> c_int {
     let state = &*(userdata as *const RefCell<WatcherState>);
     let items = state.borrow().registered_items.clone();
-    let r = sd_bus_message_open_container(reply, b'a' as c_char, b"s\0".as_ptr() as *const c_char);
+    let r = sd_bus_message_open_container(reply, b'a' as c_char, c"s".as_ptr());
     if r < 0 {
         return r;
     }
@@ -179,8 +179,8 @@ impl MockWatcher {
             sd_bus_add_object_vtable(
                 conn.raw(),
                 &mut slot,
-                b"/StatusNotifierWatcher\0".as_ptr() as *const c_char,
-                b"org.kde.StatusNotifierWatcher\0".as_ptr() as *const c_char,
+                c"/StatusNotifierWatcher".as_ptr(),
+                c"org.kde.StatusNotifierWatcher".as_ptr(),
                 WATCHER_VTABLE.as_ptr(),
                 Rc::as_ptr(&state) as *mut c_void,
             )
@@ -194,7 +194,7 @@ impl MockWatcher {
         let r = unsafe {
             sd_bus_request_name(
                 conn.raw(),
-                b"org.kde.StatusNotifierWatcher\0".as_ptr() as *const c_char,
+                c"org.kde.StatusNotifierWatcher".as_ptr(),
                 0,
             )
         };
@@ -327,22 +327,22 @@ struct IbusSignals {
 }
 
 unsafe fn parse_ibus_text_variant(m: *mut sd_bus_message) -> Result<String, String> {
-    if sd_bus_message_enter_container(m, b'v' as c_char, b"(sa{sv}sv)\0".as_ptr() as *const c_char)
+    if sd_bus_message_enter_container(m, b'v' as c_char, c"(sa{sv}sv)".as_ptr())
         <= 0
     {
         return Err("enter IBusText variant failed".to_string());
     }
-    if sd_bus_message_enter_container(m, b'r' as c_char, b"sa{sv}sv\0".as_ptr() as *const c_char)
+    if sd_bus_message_enter_container(m, b'r' as c_char, c"sa{sv}sv".as_ptr())
         <= 0
     {
         return Err("enter IBusText struct failed".to_string());
     }
     let _kind = read_basic_string(m, b's')?;
-    if sd_bus_message_skip(m, b"a{sv}\0".as_ptr() as *const c_char) < 0 {
+    if sd_bus_message_skip(m, c"a{sv}".as_ptr()) < 0 {
         return Err("skip IBusText attachments failed".to_string());
     }
     let text = read_basic_string(m, b's')?;
-    if sd_bus_message_skip(m, b"v\0".as_ptr() as *const c_char) < 0 {
+    if sd_bus_message_skip(m, c"v".as_ptr()) < 0 {
         return Err("skip IBusText attrs failed".to_string());
     }
     sd_bus_message_exit_container(m); // r
@@ -354,7 +354,7 @@ unsafe fn parse_ibus_lookup_table_variant(m: *mut sd_bus_message) -> Result<Vec<
     if sd_bus_message_enter_container(
         m,
         b'v' as c_char,
-        b"(sa{sv}uubbiavav)\0".as_ptr() as *const c_char,
+        c"(sa{sv}uubbiavav)".as_ptr(),
     ) <= 0
     {
         return Err("enter IBusLookupTable variant failed".to_string());
@@ -362,16 +362,16 @@ unsafe fn parse_ibus_lookup_table_variant(m: *mut sd_bus_message) -> Result<Vec<
     if sd_bus_message_enter_container(
         m,
         b'r' as c_char,
-        b"sa{sv}uubbiavav\0".as_ptr() as *const c_char,
+        c"sa{sv}uubbiavav".as_ptr(),
     ) <= 0
     {
         return Err("enter IBusLookupTable struct failed".to_string());
     }
     let _kind = read_basic_string(m, b's')?;
-    if sd_bus_message_skip(m, b"a{sv}uubbi\0".as_ptr() as *const c_char) < 0 {
+    if sd_bus_message_skip(m, c"a{sv}uubbi".as_ptr()) < 0 {
         return Err("skip IBusLookupTable header failed".to_string());
     }
-    if sd_bus_message_enter_container(m, b'a' as c_char, b"v\0".as_ptr() as *const c_char) <= 0 {
+    if sd_bus_message_enter_container(m, b'a' as c_char, c"v".as_ptr()) <= 0 {
         return Err("enter IBusLookupTable candidates failed".to_string());
     }
     let mut cands = Vec::new();
@@ -379,7 +379,7 @@ unsafe fn parse_ibus_lookup_table_variant(m: *mut sd_bus_message) -> Result<Vec<
         cands.push(parse_ibus_text_variant(m)?);
     }
     sd_bus_message_exit_container(m); // candidates av
-    let _ = sd_bus_message_skip(m, b"av\0".as_ptr() as *const c_char); // labels av
+    let _ = sd_bus_message_skip(m, c"av".as_ptr()); // labels av
     sd_bus_message_exit_container(m); // r
     sd_bus_message_exit_container(m); // v
     Ok(cands)
@@ -464,7 +464,7 @@ fn sni_prop_string(bus: &BusConn, tray_bus: &str, prop: &str) -> String {
             sd_bus_message_enter_container(
                 reply.raw(),
                 b'v' as c_char,
-                b"s\0".as_ptr() as *const c_char,
+                c"s".as_ptr(),
             ) > 0,
             "expected string variant for SNI.{prop}"
         );
@@ -482,7 +482,7 @@ fn sni_prop_object_path(bus: &BusConn, tray_bus: &str, prop: &str) -> String {
             sd_bus_message_enter_container(
                 reply.raw(),
                 b'v' as c_char,
-                b"o\0".as_ptr() as *const c_char,
+                c"o".as_ptr(),
             ) > 0,
             "expected object-path variant for SNI.{prop}"
         );
@@ -502,14 +502,14 @@ fn sni_prop_pixmaps(bus: &BusConn, tray_bus: &str) -> Vec<(i32, i32, Vec<u8>)> {
             sd_bus_message_enter_container(
                 m,
                 b'v' as c_char,
-                b"a(iiay)\0".as_ptr() as *const c_char,
+                c"a(iiay)".as_ptr(),
             ) > 0
         );
         assert!(
             sd_bus_message_enter_container(
                 m,
                 b'a' as c_char,
-                b"(iiay)\0".as_ptr() as *const c_char,
+                c"(iiay)".as_ptr(),
             ) > 0
         );
         while sd_bus_message_at_end(m, 0) == 0 {
@@ -517,7 +517,7 @@ fn sni_prop_pixmaps(bus: &BusConn, tray_bus: &str) -> Vec<(i32, i32, Vec<u8>)> {
                 sd_bus_message_enter_container(
                     m,
                     b'r' as c_char,
-                    b"iiay\0".as_ptr() as *const c_char,
+                    c"iiay".as_ptr(),
                 ) > 0
             );
             let w = read_basic_i32(m).expect("pixmap width");
@@ -549,18 +549,18 @@ fn sni_prop_tooltip(bus: &BusConn, tray_bus: &str) -> (String, String, String) {
             sd_bus_message_enter_container(
                 m,
                 b'v' as c_char,
-                b"(sa(iiay)ss)\0".as_ptr() as *const c_char,
+                c"(sa(iiay)ss)".as_ptr(),
             ) > 0
         );
         assert!(
             sd_bus_message_enter_container(
                 m,
                 b'r' as c_char,
-                b"sa(iiay)ss\0".as_ptr() as *const c_char,
+                c"sa(iiay)ss".as_ptr(),
             ) > 0
         );
         let icon = read_basic_string(m, b's').expect("tooltip icon");
-        assert!(sd_bus_message_skip(m, b"a(iiay)\0".as_ptr() as *const c_char) >= 0);
+        assert!(sd_bus_message_skip(m, c"a(iiay)".as_ptr()) >= 0);
         let title = read_basic_string(m, b's').expect("tooltip title");
         let desc = read_basic_string(m, b's').expect("tooltip desc");
         sd_bus_message_exit_container(m);
@@ -572,11 +572,11 @@ fn sni_prop_tooltip(bus: &BusConn, tray_bus: &str) -> (String, String, String) {
 unsafe fn read_sv_string_dict(m: *mut sd_bus_message) -> HashMap<String, String> {
     let mut map = HashMap::new();
     assert!(
-        sd_bus_message_enter_container(m, b'a' as c_char, b"{sv}\0".as_ptr() as *const c_char) > 0
+        sd_bus_message_enter_container(m, b'a' as c_char, c"{sv}".as_ptr()) > 0
     );
     while sd_bus_message_at_end(m, 0) == 0 {
         assert!(
-            sd_bus_message_enter_container(m, b'e' as c_char, b"sv\0".as_ptr() as *const c_char)
+            sd_bus_message_enter_container(m, b'e' as c_char, c"sv".as_ptr())
                 > 0
         );
         let key = read_basic_string(m, b's').expect("dict key");
@@ -587,14 +587,14 @@ unsafe fn read_sv_string_dict(m: *mut sd_bus_message) -> HashMap<String, String>
         let c_sig = cstr_opt(contents);
         if c_sig == "s" {
             assert!(
-                sd_bus_message_enter_container(m, b'v' as c_char, b"s\0".as_ptr() as *const c_char)
+                sd_bus_message_enter_container(m, b'v' as c_char, c"s".as_ptr())
                     > 0
             );
             let val = read_basic_string(m, b's').expect("dict string val");
             sd_bus_message_exit_container(m);
             map.insert(key, val);
         } else {
-            assert!(sd_bus_message_skip(m, b"v\0".as_ptr() as *const c_char) >= 0);
+            assert!(sd_bus_message_skip(m, c"v".as_ptr()) >= 0);
         }
         sd_bus_message_exit_container(m); // dict entry
     }
@@ -602,10 +602,14 @@ unsafe fn read_sv_string_dict(m: *mut sd_bus_message) -> HashMap<String, String>
     map
 }
 
-fn menu_get_layout(
-    bus: &BusConn,
-    tray_bus: &str,
-) -> (u32, i32, HashMap<String, String>, Vec<(i32, HashMap<String, String>)>) {
+type MenuLayout = (
+    u32,
+    i32,
+    HashMap<String, String>,
+    Vec<(i32, HashMap<String, String>)>,
+);
+
+fn menu_get_layout(bus: &BusConn, tray_bus: &str) -> MenuLayout {
     let req = bus
         .new_method_call(tray_bus, "/MenuBar", "com.canonical.dbusmenu", "GetLayout")
         .unwrap();
@@ -617,7 +621,7 @@ fn menu_get_layout(
             sd_bus_message_open_container(
                 req.raw(),
                 b'a' as c_char,
-                b"s\0".as_ptr() as *const c_char,
+                c"s".as_ptr(),
             ) >= 0
         );
         assert!(sd_bus_message_close_container(req.raw()) >= 0);
@@ -631,13 +635,13 @@ fn menu_get_layout(
             sd_bus_message_enter_container(
                 m,
                 b'r' as c_char,
-                b"ia{sv}av\0".as_ptr() as *const c_char,
+                c"ia{sv}av".as_ptr(),
             ) > 0
         );
         let root_id = read_basic_i32(m).expect("root id");
         let root_props = read_sv_string_dict(m);
         assert!(
-            sd_bus_message_enter_container(m, b'a' as c_char, b"v\0".as_ptr() as *const c_char)
+            sd_bus_message_enter_container(m, b'a' as c_char, c"v".as_ptr())
                 > 0
         );
         let mut children = Vec::new();
@@ -646,19 +650,19 @@ fn menu_get_layout(
                 sd_bus_message_enter_container(
                     m,
                     b'v' as c_char,
-                    b"(ia{sv}av)\0".as_ptr() as *const c_char,
+                    c"(ia{sv}av)".as_ptr(),
                 ) > 0
             );
             assert!(
                 sd_bus_message_enter_container(
                     m,
                     b'r' as c_char,
-                    b"ia{sv}av\0".as_ptr() as *const c_char,
+                    c"ia{sv}av".as_ptr(),
                 ) > 0
             );
             let cid = read_basic_i32(m).expect("child id");
             let cprops = read_sv_string_dict(m);
-            assert!(sd_bus_message_skip(m, b"av\0".as_ptr() as *const c_char) >= 0);
+            assert!(sd_bus_message_skip(m, c"av".as_ptr()) >= 0);
             sd_bus_message_exit_container(m); // r
             sd_bus_message_exit_container(m); // v
             children.push((cid, cprops));
@@ -686,13 +690,13 @@ fn menu_get_group_properties(
     // SAFETY: appending `aias`.
     unsafe {
         let m = req.raw();
-        assert!(sd_bus_message_open_container(m, b'a' as c_char, b"i\0".as_ptr() as *const c_char) >= 0);
+        assert!(sd_bus_message_open_container(m, b'a' as c_char, c"i".as_ptr()) >= 0);
         for &id in ids {
             req.append_i32(id).unwrap();
         }
         assert!(sd_bus_message_close_container(m) >= 0);
 
-        assert!(sd_bus_message_open_container(m, b'a' as c_char, b"s\0".as_ptr() as *const c_char) >= 0);
+        assert!(sd_bus_message_open_container(m, b'a' as c_char, c"s".as_ptr()) >= 0);
         for name in prop_names {
             req.append_str(name).unwrap();
         }
@@ -707,7 +711,7 @@ fn menu_get_group_properties(
             sd_bus_message_enter_container(
                 m,
                 b'a' as c_char,
-                b"(ia{sv})\0".as_ptr() as *const c_char,
+                c"(ia{sv})".as_ptr(),
             ) > 0
         );
         while sd_bus_message_at_end(m, 0) == 0 {
@@ -715,7 +719,7 @@ fn menu_get_group_properties(
                 sd_bus_message_enter_container(
                     m,
                     b'r' as c_char,
-                    b"ia{sv}\0".as_ptr() as *const c_char,
+                    c"ia{sv}".as_ptr(),
                 ) > 0
             );
             let id = read_basic_i32(m).expect("group item id");
@@ -741,7 +745,7 @@ fn menu_get_property_string(bus: &BusConn, tray_bus: &str, id: i32, prop: &str) 
             sd_bus_message_enter_container(
                 reply.raw(),
                 b'v' as c_char,
-                b"s\0".as_ptr() as *const c_char,
+                c"s".as_ptr(),
             ) > 0
         );
         let val = read_basic_string(reply.raw(), b's').expect("menu property string");
@@ -762,7 +766,7 @@ fn menu_send_event_clicked(bus: &BusConn, tray_bus: &str, id: i32) {
             sd_bus_message_open_container(
                 req.raw(),
                 b'v' as c_char,
-                b"s\0".as_ptr() as *const c_char,
+                c"s".as_ptr(),
             ) >= 0
         );
         req.append_str("").unwrap();
@@ -1240,11 +1244,11 @@ fn daemon_integration_end_to_end() {
         unsafe {
             let m = req.raw();
             assert!(
-                sd_bus_message_open_container(m, b'v' as c_char, b"(uu)\0".as_ptr() as *const c_char)
+                sd_bus_message_open_container(m, b'v' as c_char, c"(uu)".as_ptr())
                     >= 0
             );
             assert!(
-                sd_bus_message_open_container(m, b'r' as c_char, b"uu\0".as_ptr() as *const c_char)
+                sd_bus_message_open_container(m, b'r' as c_char, c"uu".as_ptr())
                     >= 0
             );
             req.append_u32(IBUS_PURPOSE_PASSWORD).unwrap();

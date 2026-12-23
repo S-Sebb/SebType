@@ -1,5 +1,4 @@
 //! Builds SebType's openly licensed Japanese binary lexicon (`ja.dict`, SBJA v1) — zero GPL.
-//! Ported from `data/japanese/build.py`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -306,14 +305,24 @@ pub fn compile_boundary_def(path: &Path, features: &[String]) -> Result<(Vec<u16
     Ok((prefix_pen, suffix_pen))
 }
 
+type SegmenterTable = (Vec<u16>, Vec<u16>, usize, usize, Vec<u8>);
+type SegmenterRule = (Option<HashSet<usize>>, Option<HashSet<usize>>, bool);
+type JmdictEntries = (
+    HashSet<(String, String)>,
+    HashSet<(String, String)>,
+    Vec<(String, String, bool)>,
+);
+type SudachiCandidate = (String, u16, u16, i32, String);
+type SourceInfoTuple = (String, String, String, Option<String>, Option<String>);
+
 pub fn compile_segmenter_def(
     path: &Path,
     features: &[String],
-) -> Result<(Vec<u16>, Vec<u16>, usize, usize, Vec<u8>), String> {
+) -> Result<SegmenterTable, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("read({}): {e}", path.display()))?;
     let pos_count = features.len();
 
-    let mut rules: Vec<(Option<HashSet<usize>>, Option<HashSet<usize>>, bool)> = Vec::new();
+    let mut rules: Vec<SegmenterRule> = Vec::new();
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -361,7 +370,7 @@ pub fn compile_segmenter_def(
     let mut rid_sig_map: HashMap<Vec<i32>, usize> = HashMap::new();
     let mut rid_map = vec![0u16; pos_count];
     let mut rid_repr: Vec<usize> = Vec::new();
-    for rid in 0..pos_count {
+    for (rid, slot) in rid_map.iter_mut().enumerate() {
         let sig: Vec<i32> = if rid == 0 {
             vec![-1]
         } else {
@@ -378,13 +387,13 @@ pub fn compile_segmenter_def(
             rid_repr.push(rid);
             c
         });
-        rid_map[rid] = cls as u16;
+        *slot = cls as u16;
     }
 
     let mut lid_sig_map: HashMap<Vec<i32>, usize> = HashMap::new();
     let mut lid_map = vec![0u16; pos_count];
     let mut lid_repr: Vec<usize> = Vec::new();
-    for lid in 0..pos_count {
+    for (lid, slot) in lid_map.iter_mut().enumerate() {
         let sig: Vec<i32> = if lid == 0 {
             vec![-1]
         } else {
@@ -401,7 +410,7 @@ pub fn compile_segmenter_def(
             lid_repr.push(lid);
             c
         });
-        lid_map[lid] = cls as u16;
+        *slot = cls as u16;
     }
 
     let r_classes = rid_repr.len();
@@ -504,16 +513,15 @@ pub fn compile_connection_matrix(path: &Path, pos_count: usize) -> Result<Vec<u8
                 let mut word = 0u64;
                 let c_start = w * 64;
                 let c_end = (c_start + 64).min(n);
-                for c in c_start..c_end {
-                    let v = row[c];
+                for (offset, &v) in row[c_start..c_end].iter().enumerate() {
                     if v >= 29000 {
-                        word |= 1u64 << (c - c_start);
+                        word |= 1u64 << offset;
                         non_mode_vals.push(CONN_INVALID_BYTE);
                         row_non_mode += 1;
                     } else if v != mode_val {
                         let q = ((v + CONN_RESOLUTION / 2).div_euclid(CONN_RESOLUTION)).clamp(0, 254) as u8;
                         if q != mode_q {
-                            word |= 1u64 << (c - c_start);
+                            word |= 1u64 << offset;
                             non_mode_vals.push(q);
                             row_non_mode += 1;
                         }
@@ -728,9 +736,7 @@ fn map_sudachi_pos(pos6: &[&str], c: &CanonPos) -> Option<u16> {
     }
 }
 
-fn load_jmdict(
-    zip_path: &Path,
-) -> Result<(HashSet<(String, String)>, HashSet<(String, String)>, Vec<(String, String, bool)>), String> {
+fn load_jmdict(zip_path: &Path) -> Result<JmdictEntries, String> {
     let (_name, raw) = zip_read_file(zip_path, None)?;
     let data: Value =
         serde_json::from_slice(&raw).map_err(|e| format!("JMdict JSON parse error: {e}"))?;
@@ -876,7 +882,7 @@ fn load_sudachi_entries(
     existing_pairs: &HashSet<(String, String)>,
     corpus_pair: &HashMap<(String, String), i64>,
     max_additions: usize,
-) -> Result<Vec<(String, u16, u16, i32, String)>, String> {
+) -> Result<Vec<SudachiCandidate>, String> {
     let mut candidates: HashMap<(String, String, u16), i32> = HashMap::new();
     for zp in zip_paths {
         let (_name, raw) = zip_read_file(zp, None)?;
@@ -927,7 +933,7 @@ fn load_sudachi_entries(
                 let boost = (260.0 * (1.0 + ccnt as f64 / 15.0).ln()).min(1800.0) as i32;
                 mozc_cost = (mozc_cost - boost).max(3400);
             } else if pos6.get(1).copied() == Some("固有名詞") && ccnt < 15 {
-                mozc_cost = (mozc_cost + 900).max(7400).min(9500);
+                mozc_cost = (mozc_cost + 900).clamp(7400, 9500);
             }
             if is_pure_ascii_alpha(surface) {
                 mozc_cost = (mozc_cost + 1800).min(12000);
@@ -1486,7 +1492,7 @@ pub fn pack_ja_dict(sections: &[(&str, Vec<u8>, u32)]) -> Vec<u8> {
     let header_size = 24usize;
     let table_size = 16 * sections.len();
     let mut cur = header_size + table_size;
-    if cur % 8 != 0 {
+    if !cur.is_multiple_of(8) {
         cur += 8 - (cur % 8);
     }
 
@@ -1494,7 +1500,7 @@ pub fn pack_ja_dict(sections: &[(&str, Vec<u8>, u32)]) -> Vec<u8> {
     let mut payload = Vec::new();
     for (tag, data, count) in sections {
         assert_eq!(tag.len(), 4);
-        if cur % 8 != 0 {
+        if !cur.is_multiple_of(8) {
             let pad = 8 - (cur % 8);
             payload.resize(payload.len() + pad, 0);
             cur += pad;
@@ -1557,7 +1563,7 @@ fn write_manifests(
     stats: &JaBuildStats,
 ) -> Result<(), String> {
     let root = repo_root();
-    let mut sources_info: Vec<(String, String, String, Option<String>, Option<String>)> = Vec::new();
+    let mut sources_info: Vec<SourceInfoTuple> = Vec::new();
     let mut sorted_specs: Vec<&SourceSpec> = SOURCES.iter().collect();
     sorted_specs.sort_by_key(|s| s.key);
     for meta in sorted_specs {

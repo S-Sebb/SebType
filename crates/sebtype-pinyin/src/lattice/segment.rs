@@ -303,14 +303,14 @@ impl PinyinLattice {
                     reachable[sa.next_pos as usize] = true;
                 }
             }
-            if pos + 1 <= n && syl_dag[pos].is_empty() {
+            if pos < n && syl_dag[pos].is_empty() {
                 reachable[skip_quotes(bytes, pos + 1)] = true;
             }
         }
 
         let mut inside_exact_syl = vec![false; n + 1];
-        for pos in start0..n {
-            for sa in &syl_dag[pos] {
+        for (pos, arcs) in syl_dag[..n].iter().enumerate().skip(start0) {
+            for sa in arcs {
                 if sa.kind == ArcKind::Exact && (sa.end as usize) > pos + 1 {
                     for flag in inside_exact_syl
                         .iter_mut()

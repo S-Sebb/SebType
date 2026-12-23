@@ -359,7 +359,7 @@ pub(super) fn ngram_context(context: &str) -> NgramContext {
         None => context,
     };
     let words: Vec<&str> = line
-        .split(|c| c == ' ' || c == '\t')
+        .split([' ', '\t'])
         .filter(|w| !w.is_empty())
         .collect();
     let mut ctx = NgramContext::default();

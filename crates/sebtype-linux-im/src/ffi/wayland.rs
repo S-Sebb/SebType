@@ -1,7 +1,8 @@
 // Thin FFI bindings for libwayland-client + pure-Rust protocol interface tables
 // (input-method-unstable-v1, viewporter, fractional-scale-v1, plasma-window-management).
 // Apache-2.0, SebType.
-#![allow(dead_code, non_camel_case_types)]
+// Low-level C Wayland protocol marshaling wrappers; callers pass valid wl_proxy handles.
+#![allow(dead_code, non_camel_case_types, clippy::missing_safety_doc)]
 
 use std::ffi::{c_char, c_int, c_void};
 use std::mem::size_of;
@@ -271,7 +272,7 @@ static ZWP_INPUT_METHOD_CONTEXT_V1_EVENTS: [wl_message; 6] = [
 ];
 
 pub static ZWP_INPUT_METHOD_CONTEXT_V1_INTERFACE: wl_interface = wl_interface {
-    name: b"zwp_input_method_context_v1\0".as_ptr() as *const c_char,
+    name: c"zwp_input_method_context_v1".as_ptr(),
     version: 1,
     method_count: 14,
     methods: ZWP_INPUT_METHOD_CONTEXT_V1_REQUESTS.as_ptr(),
@@ -293,7 +294,7 @@ static ZWP_INPUT_METHOD_V1_EVENTS: [wl_message; 2] = [
 ];
 
 pub static ZWP_INPUT_METHOD_V1_INTERFACE: wl_interface = wl_interface {
-    name: b"zwp_input_method_v1\0".as_ptr() as *const c_char,
+    name: c"zwp_input_method_v1".as_ptr(),
     version: 1,
     method_count: 0,
     methods: ptr::null(),
@@ -308,7 +309,7 @@ static ZWP_INPUT_PANEL_V1_REQUESTS: [wl_message; 1] = [msg(
 )];
 
 pub static ZWP_INPUT_PANEL_V1_INTERFACE: wl_interface = wl_interface {
-    name: b"zwp_input_panel_v1\0".as_ptr() as *const c_char,
+    name: c"zwp_input_panel_v1".as_ptr(),
     version: 1,
     method_count: 1,
     methods: ZWP_INPUT_PANEL_V1_REQUESTS.as_ptr(),
@@ -330,7 +331,7 @@ static ZWP_INPUT_PANEL_SURFACE_V1_REQUESTS: [wl_message; 2] = [
 ];
 
 pub static ZWP_INPUT_PANEL_SURFACE_V1_INTERFACE: wl_interface = wl_interface {
-    name: b"zwp_input_panel_surface_v1\0".as_ptr() as *const c_char,
+    name: c"zwp_input_panel_surface_v1".as_ptr(),
     version: 1,
     method_count: 2,
     methods: ZWP_INPUT_PANEL_SURFACE_V1_REQUESTS.as_ptr(),
@@ -358,7 +359,7 @@ static WP_VIEWPORTER_REQUESTS: [wl_message; 2] = [
 ];
 
 pub static WP_VIEWPORTER_INTERFACE: wl_interface = wl_interface {
-    name: b"wp_viewporter\0".as_ptr() as *const c_char,
+    name: c"wp_viewporter".as_ptr(),
     version: 1,
     method_count: 2,
     methods: WP_VIEWPORTER_REQUESTS.as_ptr(),
@@ -373,7 +374,7 @@ static WP_VIEWPORT_REQUESTS: [wl_message; 3] = [
 ];
 
 pub static WP_VIEWPORT_INTERFACE: wl_interface = wl_interface {
-    name: b"wp_viewport\0".as_ptr() as *const c_char,
+    name: c"wp_viewport".as_ptr(),
     version: 1,
     method_count: 3,
     methods: WP_VIEWPORT_REQUESTS.as_ptr(),
@@ -398,7 +399,7 @@ static WP_FRACTIONAL_SCALE_MANAGER_V1_REQUESTS: [wl_message; 2] = [
 ];
 
 pub static WP_FRACTIONAL_SCALE_MANAGER_V1_INTERFACE: wl_interface = wl_interface {
-    name: b"wp_fractional_scale_manager_v1\0".as_ptr() as *const c_char,
+    name: c"wp_fractional_scale_manager_v1".as_ptr(),
     version: 1,
     method_count: 2,
     methods: WP_FRACTIONAL_SCALE_MANAGER_V1_REQUESTS.as_ptr(),
@@ -419,7 +420,7 @@ static WP_FRACTIONAL_SCALE_V1_EVENTS: [wl_message; 1] = [msg(
 )];
 
 pub static WP_FRACTIONAL_SCALE_V1_INTERFACE: wl_interface = wl_interface {
-    name: b"wp_fractional_scale_v1\0".as_ptr() as *const c_char,
+    name: c"wp_fractional_scale_v1".as_ptr(),
     version: 1,
     method_count: 1,
     methods: WP_FRACTIONAL_SCALE_V1_REQUESTS.as_ptr(),
@@ -455,7 +456,7 @@ static ORG_KDE_PLASMA_STACKING_ORDER_EVENTS: [wl_message; 2] = [
 ];
 
 static ORG_KDE_PLASMA_STACKING_ORDER_INTERFACE: wl_interface = wl_interface {
-    name: b"org_kde_plasma_stacking_order\0".as_ptr() as *const c_char,
+    name: c"org_kde_plasma_stacking_order".as_ptr(),
     version: 21,
     method_count: 0,
     methods: ptr::null(),
@@ -492,7 +493,7 @@ static ORG_KDE_PLASMA_WINDOW_MANAGEMENT_EVENTS: [wl_message; 6] = [
 ];
 
 pub static ORG_KDE_PLASMA_WINDOW_MANAGEMENT_INTERFACE: wl_interface = wl_interface {
-    name: b"org_kde_plasma_window_management\0".as_ptr() as *const c_char,
+    name: c"org_kde_plasma_window_management".as_ptr(),
     version: 21,
     method_count: 4,
     methods: ORG_KDE_PLASMA_WINDOW_MANAGEMENT_REQUESTS.as_ptr(),
@@ -557,7 +558,7 @@ static ORG_KDE_PLASMA_WINDOW_EVENTS: [wl_message; 19] = [
 ];
 
 pub static ORG_KDE_PLASMA_WINDOW_INTERFACE: wl_interface = wl_interface {
-    name: b"org_kde_plasma_window\0".as_ptr() as *const c_char,
+    name: c"org_kde_plasma_window".as_ptr(),
     version: 21,
     method_count: 15,
     methods: ORG_KDE_PLASMA_WINDOW_REQUESTS.as_ptr(),

@@ -523,10 +523,11 @@ impl Default for Variant {
 
 impl Variant {
     pub fn i4(val: i32) -> Self {
-        let mut v = Self::default();
-        v.vt = VT_I4;
-        v.data.l_val = val;
-        v
+        Self {
+            vt: VT_I4,
+            data: VariantData { l_val: val },
+            ..Self::default()
+        }
     }
 }
 

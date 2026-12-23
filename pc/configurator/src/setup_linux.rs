@@ -225,11 +225,10 @@ fn restore_backup(src: &Path, dst: &Path) -> io::Result<()> {
     let prep = if is_symlink(src) {
         fs::read_link(src).and_then(|target| std::os::unix::fs::symlink(target, &tmp))
     } else {
-        fs::copy(src, &tmp).and_then(|_| {
+        fs::copy(src, &tmp).map(|_| {
             if let Ok(meta) = fs::metadata(src) {
                 let _ = fs::set_permissions(&tmp, meta.permissions());
             }
-            Ok(())
         })
     };
     if let Err(e) = prep {
@@ -1015,21 +1014,25 @@ pub fn run_apply(opts: ApplyOptions) -> i32 {
         }
     }
 
-    if fcitx5_running()
+    if (fcitx5_running()
         || run_quiet(
             "systemctl",
-            &["--user", "is-active", "--quiet", "app-org.fcitx.Fcitx5@autostart.service"],
-        )
+            &[
+                "--user",
+                "is-active",
+                "--quiet",
+                "app-org.fcitx.Fcitx5@autostart.service",
+            ],
+        ))
+        && rep.change("stop running Fcitx5 so it doesn't compete with SebType")
     {
-        if rep.change("stop running Fcitx5 so it doesn't compete with SebType") {
-            let _ = run_quiet(
-                "systemctl",
-                &["--user", "stop", "app-org.fcitx.Fcitx5@autostart.service"],
-            );
-            if fcitx5_running() && !run_quiet("fcitx5-remote", &["-e"]) {
-                let uid_s = current_euid().to_string();
-                let _ = run_quiet("pkill", &["-u", &uid_s, "-x", "fcitx5"]);
-            }
+        let _ = run_quiet(
+            "systemctl",
+            &["--user", "stop", "app-org.fcitx.Fcitx5@autostart.service"],
+        );
+        if fcitx5_running() && !run_quiet("fcitx5-remote", &["-e"]) {
+            let uid_s = current_euid().to_string();
+            let _ = run_quiet("pkill", &["-u", &uid_s, "-x", "fcitx5"]);
         }
     }
 
@@ -1054,38 +1057,42 @@ pub fn run_apply(opts: ApplyOptions) -> i32 {
         .ok()
         .is_some_and(|d| d == want_desktop);
 
-    if opts.configurator_stale || !src_bin_ok || !bin_matches || !desktop_matches || !icon_matches {
-        if rep.change(&format!(
+    if (opts.configurator_stale
+        || !src_bin_ok
+        || !bin_matches
+        || !desktop_matches
+        || !icon_matches)
+        && rep.change(&format!(
             "install SebType Configurator in {} with its app-menu entry (undo: {} --undo-configurator)",
             p.app_dir.display(),
             opts.self_cmd
-        )) {
-            if let Some(src_bin) = opts.source_bin.as_deref().filter(|s| is_executable(s)) {
-                let _ = fs::create_dir_all(&p.app_dir);
-                if let Some(parent) = p.app_desktop.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                if let Some(parent) = p.app_icon.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                let new_bin = p.app_dir.join("sebtype-configurator.new");
-                if let Err(e) = fs::copy(src_bin, &new_bin)
-                    .and_then(|_| fs::set_permissions(&new_bin, fs::Permissions::from_mode(0o755)))
-                    .and_then(|_| fs::rename(&new_bin, &p.app_bin))
-                {
-                    eprintln!("error: install configurator: {e}");
+        ))
+    {
+        if let Some(src_bin) = opts.source_bin.as_deref().filter(|s| is_executable(s)) {
+            let _ = fs::create_dir_all(&p.app_dir);
+            if let Some(parent) = p.app_desktop.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Some(parent) = p.app_icon.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let new_bin = p.app_dir.join("sebtype-configurator.new");
+            if let Err(e) = fs::copy(src_bin, &new_bin)
+                .and_then(|_| fs::set_permissions(&new_bin, fs::Permissions::from_mode(0o755)))
+                .and_then(|_| fs::rename(&new_bin, &p.app_bin))
+            {
+                eprintln!("error: install configurator: {e}");
+                return 1;
+            }
+            if let Some(src_icon) = opts.source_icon.as_deref() {
+                if let Err(e) = fs::copy(src_icon, &p.app_icon) {
+                    eprintln!("error: install configurator icon: {e}");
                     return 1;
                 }
-                if let Some(src_icon) = opts.source_icon.as_deref() {
-                    if let Err(e) = fs::copy(src_icon, &p.app_icon) {
-                        eprintln!("error: install configurator icon: {e}");
-                        return 1;
-                    }
-                }
-                if let Err(e) = fs::write(&p.app_desktop, &want_desktop) {
-                    eprintln!("error: write {}: {e}", p.app_desktop.display());
-                    return 1;
-                }
+            }
+            if let Err(e) = fs::write(&p.app_desktop, &want_desktop) {
+                eprintln!("error: write {}: {e}", p.app_desktop.display());
+                return 1;
             }
         }
     }

@@ -755,9 +755,9 @@ fn headless_cairo_render_and_optional_preview_export() {
             let gap = 16;
             let mut total_w = pad;
             let mut max_h = 0;
-            for i in 0..4 {
-                total_w += pill_bufs[i].phys_width() + if i < 3 { gap } else { pad };
-                max_h = max_h.max(pill_bufs[i].phys_height());
+            for (i, pill) in pill_bufs.iter().enumerate() {
+                total_w += pill.phys_width() + if i < 3 { gap } else { pad };
+                max_h = max_h.max(pill.phys_height());
             }
             let total_h = max_h + 2 * pad;
             // SAFETY: Allocates an ARGB32 Cairo surface of validated positive dimensions, composites
@@ -769,20 +769,20 @@ fn headless_cairo_render_and_optional_preview_export() {
                 cp::cairo_paint(cr);
                 cp::cairo_set_operator(cr, cp::CAIRO_OPERATOR_OVER);
                 let mut x = pad;
-                for i in 0..4 {
-                    let mut copy = pill_bufs[i].argb32().to_vec();
+                for pill in &pill_bufs {
+                    let mut copy = pill.argb32().to_vec();
                     let src = cp::cairo_image_surface_create_for_data(
                         copy.as_mut_ptr(),
                         cp::CAIRO_FORMAT_ARGB32,
-                        pill_bufs[i].phys_width(),
-                        pill_bufs[i].phys_height(),
-                        pill_bufs[i].stride(),
+                        pill.phys_width(),
+                        pill.phys_height(),
+                        pill.stride(),
                     );
-                    let y = pad + (max_h - pill_bufs[i].phys_height()) / 2;
+                    let y = pad + (max_h - pill.phys_height()) / 2;
                     cp::cairo_set_source_surface(cr, src, x as f64, y as f64);
                     cp::cairo_paint(cr);
                     cp::cairo_surface_destroy(src);
-                    x += pill_bufs[i].phys_width() + gap;
+                    x += pill.phys_width() + gap;
                 }
                 cp::cairo_destroy(cr);
                 let c_out = CString::new(out_dir.join("pills-1x.png").to_string_lossy().as_ref()).unwrap();

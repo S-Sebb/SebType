@@ -113,11 +113,11 @@ fn hex_val(b: u8) -> Option<u8> {
 
 fn hex_decode(s: &str) -> Option<Vec<u8>> {
     let bytes = s.as_bytes();
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return None;
     }
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         let hi = hex_val(pair[0])?;
         let lo = hex_val(pair[1])?;
         out.push((hi << 4) | lo);
@@ -139,7 +139,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 /// Strict RFC 4648 base64 decoder (matching Python's `base64.b64decode(..., validate=True)`).
 fn base64_decode(input: &str) -> Option<Vec<u8>> {
     let bytes = input.as_bytes();
-    if bytes.is_empty() || bytes.len() % 4 != 0 {
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
         return None;
     }
     let val = |b: u8| -> Option<u8> {
@@ -153,7 +153,7 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
         }
     };
     let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-    for (idx, chunk) in bytes.chunks_exact(4).enumerate() {
+    for (idx, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
         let is_last = (idx + 1) * 4 == bytes.len();
         let a = val(chunk[0])?;
         let b = val(chunk[1])?;
@@ -551,10 +551,9 @@ fn accept_loop(listener: TcpListener, state: Arc<ServerState>) {
                 handle_tcp_connection(stream, &_permit.state);
             })
             .is_err()
+            && !state.quiet
         {
-            if !state.quiet {
-                eprintln!("sebtype-sync: failed to spawn worker thread");
-            }
+            eprintln!("sebtype-sync: failed to spawn worker thread");
         }
     }
 }
@@ -985,12 +984,12 @@ fn serve_http_stream<S: Read + Write>(stream: &mut S, state: &ServerState) -> io
                 }
 
                 let mut body = vec![0u8; length];
-                if let Err(_) = reader.read_exact(&mut body) {
+                if reader.read_exact(&mut body).is_err() {
                     return Ok(());
                 }
 
                 let dest = folder.join(&name);
-                if let Err(_) = write_atomic_private(&folder, ".upload-", &dest, &body) {
+                if write_atomic_private(&folder, ".upload-", &dest, &body).is_err() {
                     close = true;
                     log_request(state, &method, &path, 500);
                     write_reply(
@@ -1091,7 +1090,7 @@ mod tests {
     fn base64_encode(input: &[u8]) -> String {
         const TABLE: &[u8; 64] =
             b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+        let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
         for chunk in input.chunks(3) {
             let b0 = chunk[0];
             let b1 = *chunk.get(1).unwrap_or(&0);

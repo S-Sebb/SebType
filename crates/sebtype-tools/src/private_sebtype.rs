@@ -1,6 +1,4 @@
 //! A private standalone `sebtype-im` daemon on the session D-Bus, shared by Linux test/perf tools.
-//!
-//! Port of `pc/linux/private_sebtype.py` to Rust (using `zbus`).
 
 use std::env;
 use std::fs::File;

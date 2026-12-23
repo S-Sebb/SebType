@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+use sebtype_core::storage::wal::complete_lines;
 use sebtype_core::storage::{parse_i64_strict, read_file_bytes, trim_ascii_ws as trim_ws};
 
 use super::{LearnedEntry, UserMatch, UserStore};
@@ -18,7 +19,7 @@ pub(super) struct CustomEntry {
 }
 
 pub(super) fn split_spaces(s: &str) -> Vec<String> {
-    s.split(|c| c == ' ' || c == '\'')
+    s.split([' ', '\''])
         .filter(|tok| !tok.is_empty())
         .map(str::to_owned)
         .collect()
@@ -57,18 +58,6 @@ pub(super) fn sort_matches(v: &mut [UserMatch]) {
             }
         })
     });
-}
-
-/// Iterates over complete `'\n'`-terminated lines in `content`, ignoring any trailing
-/// unterminated fragment so torn WAL writes are safely skipped.
-fn complete_lines(content: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let mut rest = content;
-    std::iter::from_fn(move || {
-        let nl = rest.iter().position(|&b| b == b'\n')?;
-        let raw = &rest[..nl];
-        rest = &rest[nl + 1..];
-        Some(raw.strip_suffix(b"\r").unwrap_or(raw))
-    })
 }
 
 pub(super) fn parse_learned_tsv_bytes(content: &[u8]) -> Vec<LearnedEntry> {

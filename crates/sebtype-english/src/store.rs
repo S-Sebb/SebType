@@ -175,7 +175,7 @@ fn parse_ver4_unigram_meta(
     const LINK_MASK: u32 = 0x7F_FFFF;
     const REJECT_FLAGS: u8 = 0x01 | 0x02 | 0x04 | 0x08 | 0x10;
 
-    if buf.len() < ROOT_POS + ENTRY_SIZE || (buf.len() - ROOT_POS) % ENTRY_SIZE != 0 {
+    if buf.len() < ROOT_POS + ENTRY_SIZE || !(buf.len() - ROOT_POS).is_multiple_of(ENTRY_SIZE) {
         return false;
     }
     let num_entries = (buf.len() - ROOT_POS) / ENTRY_SIZE;
@@ -888,13 +888,13 @@ impl EnHistoryStore {
             if self.ngrams.contains_key(&p0) {
                 return true;
             }
-            if ctx.count >= 2 && !ctx.prev[1].is_empty() {
-                if self
+            if ctx.count >= 2
+                && !ctx.prev[1].is_empty()
+                && self
                     .ngrams
                     .contains_key(&trigram_key(&lower_ascii_and_latin(&ctx.prev[1]), &p0))
-                {
-                    return true;
-                }
+            {
+                return true;
             }
         }
         false

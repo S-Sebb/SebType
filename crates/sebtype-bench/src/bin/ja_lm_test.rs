@@ -1,5 +1,4 @@
-//! `JaLm` runtime checks & parity probe CLI (`--score`, `--plain`, `--probe`, default 11 self-tests).
-//! Port of `engines/sebtype-lm/ja_lm_test.cpp`. Apache-2.0, SebType.
+//! `JaLm` runtime checks & parity probe CLI (`--score`, `--plain`, `--probe`, default 11 self-tests). Apache-2.0, SebType.
 //!
 //!   ja_lm_test MODEL.sblm
 //!   ja_lm_test --score MODEL.sblm < probes.tsv
@@ -218,7 +217,9 @@ fn main() {
         let alone = model
             .score(context, typed, std::slice::from_ref(text))
             .expect("score alone")[0];
-        if !((together[t] - alone).abs() < 2.0_f32.max(0.01 * alone.abs())) {
+        let diff = (together[t] - alone).abs();
+        let tol = 2.0_f32.max(0.01 * alone.abs());
+        if diff.is_nan() || diff >= tol {
             eprintln!("text {t}: {:.3} in the tree, {:.3} alone", together[t], alone);
             tree_failed += 1;
         }

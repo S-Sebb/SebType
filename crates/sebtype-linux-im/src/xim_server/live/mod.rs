@@ -854,11 +854,11 @@ impl XimServer {
                 xkb::xkb_keymap_mod_get_index(km, xkb::XKB_MOD_NAME_CTRL.as_ptr() as *const c_char);
             st.mod1_idx =
                 xkb::xkb_keymap_mod_get_index(km, xkb::XKB_MOD_NAME_ALT.as_ptr() as *const c_char);
-            st.mod2_idx = xkb::xkb_keymap_mod_get_index(km, b"Mod2\0".as_ptr() as *const c_char);
-            st.mod3_idx = xkb::xkb_keymap_mod_get_index(km, b"Mod3\0".as_ptr() as *const c_char);
+            st.mod2_idx = xkb::xkb_keymap_mod_get_index(km, c"Mod2".as_ptr());
+            st.mod3_idx = xkb::xkb_keymap_mod_get_index(km, c"Mod3".as_ptr());
             st.mod4_idx =
                 xkb::xkb_keymap_mod_get_index(km, xkb::XKB_MOD_NAME_LOGO.as_ptr() as *const c_char);
-            st.mod5_idx = xkb::xkb_keymap_mod_get_index(km, b"Mod5\0".as_ptr() as *const c_char);
+            st.mod5_idx = xkb::xkb_keymap_mod_get_index(km, c"Mod5".as_ptr());
         }
     }
 

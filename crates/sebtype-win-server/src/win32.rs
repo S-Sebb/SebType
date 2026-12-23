@@ -2,7 +2,13 @@
 //! kernel-handle guards with zero external crates.
 
 #![cfg(windows)]
-#![allow(non_snake_case, non_camel_case_types, dead_code)]
+// Win32 FFI bindings intentionally preserve standard SDK typedef and symbol naming.
+#![allow(
+    non_snake_case,
+    non_camel_case_types,
+    dead_code,
+    clippy::upper_case_acronyms
+)]
 
 use std::ffi::{c_void, OsStr, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
