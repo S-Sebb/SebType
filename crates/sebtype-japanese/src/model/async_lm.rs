@@ -30,10 +30,12 @@ pub(super) fn worker_loop(
         extern "C" {
             fn setpriority(which: i32, who: u32, prio: i32) -> i32;
         }
-        // SAFETY: `setpriority(PRIO_PROCESS=0, 0, 5)` adjusts the calling worker thread's nice
-        // value on Android without dereferencing memory.
+        // SAFETY: `setpriority(PRIO_PROCESS=0, 0, 0)` requests normal `nice = 0` scheduling
+        // priority for the calling worker thread on Android without dereferencing memory, so LM
+        // threads share CPU fairly rather than yielding behind background apps while remaining
+        // below UI (-10) and SebTypeEngine (-4).
         unsafe {
-            let _ = setpriority(0, 0, 5);
+            let _ = setpriority(0, 0, 0);
         }
     }
 

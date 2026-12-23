@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use crate::cjk_context::{next_codepoint, ContextWindow};
 use crate::model::Model;
-use crate::session::{BatchItem, Session};
+use crate::session::{BatchItem, Session, EVAL_CANCELLED};
 use crate::zh_lm::{select_top_k, Profile, ProfileStep, Text};
 
 pub const MAX_INPUT: usize = 64;
@@ -67,7 +67,7 @@ fn desc_f32(a: f32, b: f32) -> Ordering {
 struct Node {
     cell: i32,
     norm: f32,
-    logits: Vec<f32>,
+    logit_slot: usize,
 }
 
 pub struct JaLm {
@@ -88,6 +88,7 @@ pub struct JaLm {
 
     example: Vec<i32>,
     nodes: BTreeMap<Vec<i32>, Node>,
+    node_logits: Vec<f32>,
     guesses: Vec<Vec<i32>>,
     empty_words: (usize, Vec<Text>),
 
@@ -159,6 +160,7 @@ impl JaLm {
             ctx_window: ContextWindow::default(),
             example: Vec::new(),
             nodes: BTreeMap::new(),
+            node_logits: Vec::new(),
             guesses: Vec::new(),
             empty_words: (0, Vec::new()),
             profile: Profile::default(),
@@ -183,6 +185,27 @@ impl JaLm {
     #[inline]
     fn is_stale(&mut self) -> bool {
         self.stale.as_mut().is_some_and(|f| f())
+    }
+
+    #[inline]
+    fn eval_batch_cancel(&mut self, batch: &[BatchItem], logits: &mut Vec<f32>) -> i32 {
+        let stale = &mut self.stale;
+        self.session
+            .eval_batch_with_cancel(batch, logits, || stale.as_mut().is_some_and(|f| f()))
+    }
+
+    fn rollback_cached(&mut self, keep: usize) {
+        for &c in &self.cached_cells[keep..] {
+            self.session.free_cell(c);
+        }
+        self.cached.truncate(keep);
+        self.cached_cells.truncate(keep);
+    }
+
+    #[inline]
+    fn node_logits_slice(&self, slot: usize) -> &[f32] {
+        let off = slot * self.vocab_size;
+        &self.node_logits[off..off + self.vocab_size]
     }
 
     #[inline]
@@ -262,11 +285,13 @@ impl JaLm {
         self.branch_cells.clear();
         self.example.clear();
         self.nodes.clear();
+        self.node_logits.clear();
     }
 
     pub fn trim(&mut self) {
         self.clear_branches();
         self.branch_cells.shrink_to_fit();
+        self.node_logits.shrink_to_fit();
         self.session.trim();
     }
 
@@ -277,12 +302,16 @@ impl JaLm {
         self.branch_cells.clear();
         self.example.clear();
         self.nodes.clear();
+        self.node_logits.clear();
         self.ctx_window.clear();
     }
 
-    fn advance(&mut self, prefix: &[i32]) -> Result<Vec<f32>, String> {
+    fn advance(&mut self, prefix: &[i32]) -> Result<Option<Vec<f32>>, String> {
         if prefix.is_empty() {
             return Err("sblm-ja-lm: empty prefix in advance()".to_string());
+        }
+        if self.is_stale() {
+            return Ok(None);
         }
         let t0 = Instant::now();
         self.clear_branches();
@@ -291,11 +320,7 @@ impl JaLm {
             keep += 1;
         }
         keep = keep.min(prefix.len() - 1);
-        for &c in &self.cached_cells[keep..] {
-            self.session.free_cell(c);
-        }
-        self.cached.truncate(keep);
-        self.cached_cells.truncate(keep);
+        self.rollback_cached(keep);
 
         let mut batch = Vec::with_capacity(prefix.len() - keep);
         let mut parent = if keep > 0 {
@@ -320,17 +345,25 @@ impl JaLm {
         let mut logits = Vec::new();
         self.profile.decodes += 1;
         self.profile.tokens += batch.len() as i32;
-        if self.session.eval_batch(&batch, &mut logits) != 1 {
+        let n_logits = self.eval_batch_cancel(&batch, &mut logits);
+        if n_logits == EVAL_CANCELLED {
+            self.rollback_cached(keep);
+            return Ok(None);
+        }
+        if n_logits != 1 {
             self.reset_state();
             return Err("sblm-ja-lm: eval_batch failed in advance()".to_string());
         }
         self.profile.us[ProfileStep::Advance as usize] += t0.elapsed().as_secs_f64() * 1e6;
-        Ok(logits)
+        Ok(Some(logits))
     }
 
-    fn decode_example(&mut self, prefix: &[i32], followers: &[Vec<i32>]) -> Result<(), String> {
+    fn decode_example(&mut self, prefix: &[i32], followers: &[Vec<i32>]) -> Result<bool, String> {
         if prefix.is_empty() {
             return Err("sblm-ja-lm: empty prefix in decode_example()".to_string());
+        }
+        if self.is_stale() {
+            return Ok(false);
         }
         let t_cache = Instant::now();
         let max_ctx = self.session.model().header().max_ctx as usize;
@@ -379,11 +412,7 @@ impl JaLm {
 
         self.clear_branches();
         if !aside {
-            for &c in &self.cached_cells[keep..] {
-                self.session.free_cell(c);
-            }
-            self.cached.truncate(keep);
-            self.cached_cells.truncate(keep);
+            self.rollback_cached(keep);
         }
 
         let mut batch = Vec::with_capacity((prefix.len() - keep) + paths.len());
@@ -433,10 +462,21 @@ impl JaLm {
         self.profile.us[ProfileStep::BranchCache as usize] += t_cache.elapsed().as_secs_f64() * 1e6;
 
         let t_dec = Instant::now();
-        let mut logits = Vec::new();
         self.profile.decodes += 1;
         self.profile.tokens += batch.len() as i32;
-        let n_logits = self.session.eval_batch(&batch, &mut logits);
+        let n_logits = {
+            let stale = &mut self.stale;
+            let node_logits = &mut self.node_logits;
+            self.session
+                .eval_batch_with_cancel(&batch, node_logits, || stale.as_mut().is_some_and(|f| f()))
+        };
+        if n_logits == EVAL_CANCELLED {
+            self.clear_branches();
+            if !aside {
+                self.rollback_cached(keep);
+            }
+            return Ok(false);
+        }
         if n_logits != (1 + paths.len()) as i32 {
             self.reset_state();
             return Err("sblm-ja-lm: eval_batch failed in decode_example()".to_string());
@@ -444,67 +484,42 @@ impl JaLm {
         self.profile.us[ProfileStep::BranchDecode as usize] += t_dec.elapsed().as_secs_f64() * 1e6;
 
         let t_norm = Instant::now();
-        let v = self.vocab_size;
-        let root_l = &logits[0..v];
+        let root_norm = self.log_norm(self.node_logits_slice(0));
         self.nodes.insert(
             Vec::new(),
             Node {
                 cell: root_cell,
-                norm: self.log_norm(root_l),
-                logits: root_l.to_vec(),
+                norm: root_norm,
+                logit_slot: 0,
             },
         );
         for (i, path) in paths.into_iter().enumerate() {
-            let off = (i + 1) * v;
-            let l = &logits[off..off + v];
+            let slot = i + 1;
+            let norm = self.log_norm(self.node_logits_slice(slot));
             self.nodes.insert(
                 path,
                 Node {
                     cell: tree_cells[i],
-                    norm: self.log_norm(l),
-                    logits: l.to_vec(),
+                    norm,
+                    logit_slot: slot,
                 },
             );
         }
         self.example = prefix.to_vec();
         self.profile.us[ProfileStep::ScoreNorm as usize] += t_norm.elapsed().as_secs_f64() * 1e6;
-        Ok(())
+        Ok(true)
     }
 
+    #[inline]
     fn log_norm(&self, logits: &[f32]) -> f32 {
-        let split = if self.tok_b >= 0 && (self.tok_b as usize) < self.vocab_size {
+        let skip = if self.tok_b >= 0 && (self.tok_b as usize) < self.vocab_size {
             self.tok_b as usize
         } else {
             self.vocab_size
         };
-        let mut top = f32::NEG_INFINITY;
-        for &v in &logits[..split] {
-            if v > top {
-                top = v;
-            }
-        }
-        if split < self.vocab_size {
-            for &v in &logits[split + 1..self.vocab_size] {
-                if v > top {
-                    top = v;
-                }
-            }
-        }
-        let cutoff = top - 16.0;
-        let mut sum = 0.0f32;
-        for &v in &logits[..split] {
-            if v > cutoff {
-                sum += (v - top).exp();
-            }
-        }
-        if split < self.vocab_size {
-            for &v in &logits[split + 1..self.vocab_size] {
-                if v > cutoff {
-                    sum += (v - top).exp();
-                }
-            }
-        }
-        top + sum.ln()
+        self.session
+            .kernels()
+            .log_norm_f32(&logits[..self.vocab_size], skip, 16.0)
     }
 
     #[inline]
@@ -523,9 +538,10 @@ impl JaLm {
                     acc = f32::NEG_INFINITY;
                     break;
                 };
-                acc += n.logits[tok as usize] - n.norm;
+                let l = self.node_logits_slice(n.logit_slot);
+                acc += l[tok as usize] - n.norm;
                 if tok == self.tok_e {
-                    acc += self.log_end(&n.logits);
+                    acc += self.log_end(l);
                 }
                 path.push(tok);
             }
@@ -548,6 +564,9 @@ impl JaLm {
         typed: &str,
         texts: &[String],
     ) -> Result<Vec<f32>, String> {
+        if self.is_stale() {
+            return Ok(vec![f32::NEG_INFINITY; texts.len()]);
+        }
         let t0 = Instant::now();
         let prefix = self.example_prefix(context, typed);
         let max_ctx = self.session.model().header().max_ctx as usize;
@@ -569,7 +588,9 @@ impl JaLm {
         }
         self.profile.us[ProfileStep::Prefix as usize] += t0.elapsed().as_secs_f64() * 1e6;
 
-        self.decode_example(&prefix, &followers)?;
+        if !self.decode_example(&prefix, &followers)? {
+            return Ok(vec![f32::NEG_INFINITY; texts.len()]);
+        }
         Ok(self.path_scores(&pieces))
     }
 
@@ -581,6 +602,9 @@ impl JaLm {
     ) -> Result<Vec<f32>, String> {
         if texts.is_empty() {
             return Ok(Vec::new());
+        }
+        if self.is_stale() {
+            return Ok(vec![f32::NEG_INFINITY; texts.len()]);
         }
         let t0 = Instant::now();
         let prefix = self.example_prefix(context, typed);
@@ -749,7 +773,14 @@ impl JaLm {
         let mut logits = Vec::new();
         self.profile.decodes += 1;
         self.profile.tokens += batch.len() as i32;
-        let n_logits = self.session.eval_batch(&batch, &mut logits);
+        let n_logits = self.eval_batch_cancel(&batch, &mut logits);
+        if n_logits == EVAL_CANCELLED {
+            self.clear_branches();
+            if !aside {
+                self.rollback_cached(keep);
+            }
+            return Ok(vec![f32::NEG_INFINITY; texts.len()]);
+        }
         if n_logits != logit_node_order.len() as i32 {
             self.reset_state();
             return Err("sblm-ja-lm: eval_batch failed in score_fast()".to_string());
@@ -775,6 +806,9 @@ impl JaLm {
     pub fn plain(&mut self, context: &str, texts: &[String]) -> Result<Vec<f32>, String> {
         if texts.is_empty() {
             return Ok(Vec::new());
+        }
+        if self.is_stale() {
+            return Ok(vec![f32::NEG_INFINITY; texts.len()]);
         }
         let t0 = Instant::now();
         let prefix = self.context_tokens(context);
@@ -927,7 +961,14 @@ impl JaLm {
         let mut logits = Vec::new();
         self.profile.decodes += 1;
         self.profile.tokens += batch.len() as i32;
-        let n_logits = self.session.eval_batch(&batch, &mut logits);
+        let n_logits = self.eval_batch_cancel(&batch, &mut logits);
+        if n_logits == EVAL_CANCELLED {
+            self.clear_branches();
+            if !aside {
+                self.rollback_cached(keep);
+            }
+            return Ok(vec![f32::NEG_INFINITY; texts.len()]);
+        }
         if n_logits != logit_node_order.len() as i32 {
             self.reset_state();
             return Err("sblm-ja-lm: eval_batch failed in plain()".to_string());
@@ -964,12 +1005,17 @@ impl JaLm {
         if width == 0 || max_chars == 0 {
             return Ok(Vec::new());
         }
+        if self.is_stale() {
+            self.guesses.clear();
+            return Ok(Vec::new());
+        }
         let t0 = Instant::now();
         let prefix = self.example_prefix(context, typed);
         self.profile.us[ProfileStep::Prefix as usize] += t0.elapsed().as_secs_f64() * 1e6;
 
-        if prefix != self.example {
-            self.decode_example(&prefix, &[])?;
+        if prefix != self.example && !self.decode_example(&prefix, &[])? {
+            self.guesses.clear();
+            return Ok(Vec::new());
         }
 
         #[derive(Clone)]
@@ -1024,7 +1070,9 @@ impl JaLm {
             let mut options: Vec<OptionItem> = Vec::new();
             for (i, beam) in beams.iter().enumerate() {
                 let l: &[f32] = match &beam.logit_ref {
-                    LogitRef::Node(k) => &self.nodes.get(k).unwrap().logits,
+                    LogitRef::Node(k) => {
+                        self.node_logits_slice(self.nodes.get(k).unwrap().logit_slot)
+                    }
                     LogitRef::Step(si, slot) => &step_logits[*si][slot * v..(slot + 1) * v],
                 };
                 let norm = if beam.norm.is_nan() {
@@ -1118,7 +1166,13 @@ impl JaLm {
                 self.profile.decodes += 1;
                 self.profile.tokens += batch.len() as i32;
                 let mut logits = Vec::new();
-                if self.session.eval_batch(&batch, &mut logits) != batch.len() as i32 {
+                let n_logits = self.eval_batch_cancel(&batch, &mut logits);
+                if n_logits == EVAL_CANCELLED {
+                    self.session.free_cells(&temp_cells);
+                    self.guesses.clear();
+                    return Ok(Vec::new());
+                }
+                if n_logits != batch.len() as i32 {
                     self.session.free_cells(&temp_cells);
                     return Err("sblm-ja-lm: eval_batch failed in generate()".to_string());
                 }
@@ -1158,6 +1212,9 @@ impl JaLm {
         if n == 0 {
             return Ok(Vec::new());
         }
+        if self.is_stale() {
+            return Ok(Vec::new());
+        }
         struct PrefixItem {
             tokens: Vec<i32>,
             log_prob: f32,
@@ -1175,7 +1232,9 @@ impl JaLm {
             return Ok(self.empty_words.1.clone());
         }
 
-        let mut cur_logits = self.advance(&ctx)?;
+        let Some(mut cur_logits) = self.advance(&ctx)? else {
+            return Ok(Vec::new());
+        };
         let root_cell = *self.cached_cells.last().unwrap();
         let mut live = vec![PrefixItem {
             tokens: Vec::new(),
@@ -1262,7 +1321,12 @@ impl JaLm {
             }
             self.profile.decodes += 1;
             self.profile.tokens += batch.len() as i32;
-            if self.session.eval_batch(&batch, &mut cur_logits) != batch.len() as i32 {
+            let n_logits = self.eval_batch_cancel(&batch, &mut cur_logits);
+            if n_logits == EVAL_CANCELLED {
+                self.session.free_cells(&temp_cells);
+                return Ok(Vec::new());
+            }
+            if n_logits != batch.len() as i32 {
                 self.session.free_cells(&temp_cells);
                 return Err("sblm-ja-lm: eval_batch failed in next_words()".to_string());
             }
@@ -1303,8 +1367,13 @@ impl JaLm {
         if n == 0 {
             return Ok(Vec::new());
         }
+        if self.is_stale() {
+            return Ok(Vec::new());
+        }
         let ctx = self.context_tokens(context);
-        let logits = self.advance(&ctx)?;
+        let Some(logits) = self.advance(&ctx)? else {
+            return Ok(Vec::new());
+        };
 
         let mut out: Vec<Text> = Vec::with_capacity(candidates.len() + n);
         for (i, cand) in candidates.iter().enumerate() {

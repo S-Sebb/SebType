@@ -182,10 +182,12 @@ pub(super) fn worker_loop(
             ) -> std::ffi::c_int;
         }
         const PRIO_PROCESS: std::ffi::c_int = 0;
-        // SAFETY: `setpriority(PRIO_PROCESS, 0, 5)` lowers the calling worker thread's scheduling
-        // priority on Android without accessing memory.
+        // SAFETY: `setpriority(PRIO_PROCESS, 0, 0)` requests normal `nice = 0` scheduling
+        // priority for the calling worker thread on Android without accessing memory, so LM
+        // threads share CPU fairly rather than yielding behind background apps while remaining
+        // below UI (-10) and SebTypeEngine (-4).
         unsafe {
-            let _ = setpriority(PRIO_PROCESS, 0, 5);
+            let _ = setpriority(PRIO_PROCESS, 0, 0);
         }
     }
 
@@ -207,10 +209,13 @@ pub(super) fn worker_loop(
             let _trace = TraceSection::new(c"SebType load");
             let threads = if paths.threads > 0 {
                 paths.threads
-            } else if thread::available_parallelism().map_or(1, |n| n.get()) > 1 {
-                2
             } else {
-                1
+                match thread::available_parallelism().map_or(1, |n| n.get()) {
+                    0..=1 => 1,
+                    2..=3 => 2,
+                    4..=5 => 3,
+                    _ => 4,
+                }
             };
             match EnglishLm::open(
                 &paths.model,

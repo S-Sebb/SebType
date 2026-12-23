@@ -1,4 +1,4 @@
-//! Persistent threadpool with race-free all-worker barrier, Android nice +5 priority,
+//! Persistent threadpool with race-free all-worker barrier, Android nice 0 priority,
 //! bounded 64,000-iter lock-free spin, Dekker `SeqCst` condvar barrier, and panic-safe
 //! worker propagation (zero missed wakeups, zero deadlock on worker panic).
 //! Apache-2.0, SebType.
@@ -85,6 +85,11 @@ impl<'a> ScopedBatch<'a> {
     pub fn new(pool: &'a mut ThreadPool) -> Self {
         pool.begin_batch();
         Self { pool }
+    }
+
+    #[inline]
+    pub fn num_threads(&self) -> usize {
+        self.pool.num_threads()
     }
 
     #[inline]

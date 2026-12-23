@@ -18,7 +18,7 @@ use sebtype_lm::format::{
 };
 use sebtype_lm::{
     detect_kernels, rank, scalar_kernels, BatchItem, Candidate, EnglishLm, JaLm, KernelOps, Model,
-    PieceScores, ScopedBatch, Session, ThreadPool, ZhLm,
+    PieceScores, ScopedBatch, Session, ThreadPool, ZhLm, EVAL_CANCELLED,
 };
 
 // Simple deterministic PRNG (xorshift64* + Box-Muller) so tests have zero external crate deps.
@@ -741,7 +741,7 @@ fn test_simd_vs_scalar_kernels() {
         }
     }
 
-    for m_count in [1usize, 2, 3, 4, 5, 6, 11, 24] {
+    for m_count in [1usize, 2, 3, 4, 5, 6, 7, 8, 9, 11, 14, 24] {
         let xf: Vec<f32> = (0..m_count * k).map(|_| rng.normal(1.0)).collect();
         let mut a_sc = vec![ActQ8::default(); m_count * nb];
         let mut a_hw = vec![ActQ8::default(); m_count * nb];
@@ -840,6 +840,66 @@ fn test_simd_vs_scalar_kernels() {
     hw.matvec_f32(&wm, &xm, &mut ym_hw);
     for i in 0..rows {
         assert!((ym_sc[i] - ym_hw[i]).abs() < 1e-4);
+    }
+
+    // Verify swiglu_f32 across normal + extreme values (non-multiple-of-8 length).
+    let sw_n = 135usize;
+    let mut gate: Vec<f32> = (0..sw_n).map(|_| rng.normal(4.0)).collect();
+    let up: Vec<f32> = (0..sw_n).map(|_| rng.normal(2.0)).collect();
+    gate[0] = -100.0;
+    gate[1] = -20.0;
+    gate[2] = 0.0;
+    gate[3] = 20.0;
+    gate[4] = 100.0;
+    let mut sw_sc = vec![0.0f32; sw_n];
+    let mut sw_hw = vec![0.0f32; sw_n];
+    sc.swiglu_f32(&gate, &up, &mut sw_sc);
+    hw.swiglu_f32(&gate, &up, &mut sw_hw);
+    for i in 0..sw_n {
+        let tol = 1e-5f32.max(sw_sc[i].abs() * 1e-5);
+        assert!(
+            (sw_sc[i] - sw_hw[i]).abs() <= tol,
+            "swiglu[{i}]: sc={} hw={}",
+            sw_sc[i],
+            sw_hw[i]
+        );
+    }
+
+    // Verify softmax_inplace on non-multiple-of-8 length.
+    let sm_n = 53usize;
+    let sm_init: Vec<f32> = (0..sm_n).map(|_| rng.normal(5.0)).collect();
+    let sm_max = sm_init.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mut sm_sc = sm_init.clone();
+    let mut sm_hw = sm_init;
+    sc.softmax_inplace(&mut sm_sc, sm_max);
+    hw.softmax_inplace(&mut sm_hw, sm_max);
+    let sum_hw: f32 = sm_hw.iter().sum();
+    assert!((sum_hw - 1.0).abs() < 1e-5, "softmax sum={sum_hw}");
+    for i in 0..sm_n {
+        assert!(
+            (sm_sc[i] - sm_hw[i]).abs() < 1e-5,
+            "softmax[{i}]: sc={} hw={}",
+            sm_sc[i],
+            sm_hw[i]
+        );
+    }
+
+    // Verify log_norm_f32 with sparse active logits (realistic LM distribution) and boundary skip indices.
+    let ln_n = 259usize;
+    let mut logits: Vec<f32> = (0..ln_n).map(|_| -25.0 + rng.normal(3.0)).collect();
+    logits[5] = 12.5;
+    logits[6] = 11.8; // boundary token candidate
+    logits[120] = 10.2;
+    logits[258] = 9.4;
+    for skip in [0usize, 5, 6, 120, 258, 259, 999] {
+        for delta in [16.0f32, 18.0f32] {
+            let ln_sc = sc.log_norm_f32(&logits, skip, delta);
+            let ln_hw = hw.log_norm_f32(&logits, skip, delta);
+            assert!(
+                (ln_sc - ln_hw).abs() < 1e-5,
+                "log_norm skip={skip} delta={delta}: sc={ln_sc} hw={ln_hw}"
+            );
+        }
     }
 }
 
@@ -2147,5 +2207,353 @@ fn test_cpp_binary_logits_parity() {
             max_diff < 0.1,
             "{name}.sblm C++ vs Rust max logit diff = {max_diff}"
         );
+    }
+}
+
+#[test]
+fn test_mid_batch_cancellation_preserves_kv_cache_bit_exact() {
+    let bytes = make_synthetic_sblm(false, true, true, true, 9001, 128);
+    let model = Arc::new(Model::from_buffer(bytes).expect("open_buffer"));
+
+    // 1. Session::eval_batch rejects duplicate cells in one batch (prevents parallel KV data races).
+    {
+        let mut sess = Session::new(Arc::clone(&model), 4, false, 64, None);
+        let root = sess.alloc_cell(1, -1);
+        let child = sess.alloc_cell(8, root);
+        let mut logits = Vec::new();
+        assert_eq!(
+            sess.eval_batch(
+                &[
+                    BatchItem {
+                        cell: root,
+                        need_logits: false,
+                    },
+                    BatchItem {
+                        cell: child,
+                        need_logits: false,
+                    },
+                    BatchItem {
+                        cell: child,
+                        need_logits: true,
+                    },
+                ],
+                &mut logits,
+            ),
+            -1
+        );
+    }
+
+    // 2. Session::eval_batch_with_cancel aborts between layers and before lm_head, and leaves
+    //    previously evaluated ancestor cells 100% untouched (bit-exact recovery after freeing).
+    {
+        let mut sess = Session::new(Arc::clone(&model), 4, false, 64, None);
+        let mut ref_sess = Session::new(Arc::clone(&model), 4, false, 64, None);
+        let prefix = [1i32, 8, 9, 10];
+        let mut p = -1;
+        let mut rp = -1;
+        let mut pbatch = Vec::new();
+        let mut rpbatch = Vec::new();
+        for &tok in &prefix {
+            p = sess.alloc_cell(tok, p);
+            rp = ref_sess.alloc_cell(tok, rp);
+            pbatch.push(BatchItem {
+                cell: p,
+                need_logits: false,
+            });
+            rpbatch.push(BatchItem {
+                cell: rp,
+                need_logits: false,
+            });
+        }
+        let mut tmp = Vec::new();
+        assert_eq!(sess.eval_batch(&pbatch, &mut tmp), 0);
+        assert_eq!(ref_sess.eval_batch(&rpbatch, &mut tmp), 0);
+        let prefix_used = sess.used_cells();
+
+        // Cancel on poll #1 (upfront), #2 (between layer 0 and 1), and #3 (before lm_head).
+        // Synthetic model has n_layers = 2, so polls are: upfront (1), before layer 1 (2), before lm_head (3).
+        for cancel_on_poll in [1usize, 2, 3] {
+            let mut branch = Vec::new();
+            let mut items = Vec::new();
+            let mut parent = p;
+            for &tok in &[11i32, 12, 13, 14] {
+                let c = sess.alloc_cell(tok, parent);
+                branch.push(c);
+                items.push(BatchItem {
+                    cell: c,
+                    need_logits: true,
+                });
+                parent = c;
+            }
+            let mut polls = 0usize;
+            let mut out = vec![123.0f32; 8];
+            let rc = sess.eval_batch_with_cancel(&items, &mut out, || {
+                polls += 1;
+                polls >= cancel_on_poll
+            });
+            assert_eq!(rc, EVAL_CANCELLED, "cancel_on_poll={cancel_on_poll}");
+            assert_eq!(polls, cancel_on_poll);
+            assert!(out.is_empty());
+            sess.free_cells(&branch);
+            assert_eq!(sess.used_cells(), prefix_used);
+        }
+
+        // Now evaluate the branch cleanly and verify bit-exact match with the uncancelled session.
+        let mut items = Vec::new();
+        let mut ritems = Vec::new();
+        let mut parent = p;
+        let mut rparent = rp;
+        for &tok in &[11i32, 12, 13, 14] {
+            let c = sess.alloc_cell(tok, parent);
+            let rc = ref_sess.alloc_cell(tok, rparent);
+            items.push(BatchItem {
+                cell: c,
+                need_logits: true,
+            });
+            ritems.push(BatchItem {
+                cell: rc,
+                need_logits: true,
+            });
+            parent = c;
+            rparent = rc;
+        }
+        let mut got = Vec::new();
+        let mut want = Vec::new();
+        assert_eq!(sess.eval_batch(&items, &mut got), 4);
+        assert_eq!(ref_sess.eval_batch(&ritems, &mut want), 4);
+        assert_eq!(got.len(), want.len());
+        for (i, (&a, &b)) in got.iter().zip(&want).enumerate() {
+            assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
+                "session recovery mismatch at [{i}]: {a} vs {b}"
+            );
+        }
+    }
+
+    // 3. ZhLm mid-batch cancellation across prime, score, plain (aside & non-aside), generate,
+    //    and next_words: zero leaked cells and bit-exact subsequent results vs fresh ZhLm.
+    {
+        let mut zh = ZhLm::from_model(Arc::clone(&model), 4, false).unwrap();
+        let mut fresh = ZhLm::from_model(Arc::clone(&model), 4, false).unwrap();
+        let cands = s(&["我们", "今天", "你好"]);
+
+        // Prime a baseline prefix first.
+        zh.prime("你好").unwrap();
+        let ref_sc = fresh.score("你好", "women", &cands).unwrap();
+        let ref_pl = fresh.plain("你好", &cands).unwrap();
+        let ref_gen = fresh.generate("你好", "women", 2, 3).unwrap();
+        let ref_nw = fresh.next_words("你好", 3).unwrap();
+
+        // Trigger mid-batch cancellations at poll 1..=6 for every ZhLm operation.
+        for trigger in 1usize..=6 {
+            // (a) score() mid-layer cancel (hits advance / ensure_letters / decode_example)
+            {
+                let count = Arc::new(AtomicUsize::new(0));
+                let c = Arc::clone(&count);
+                zh.set_stale_check(move || c.fetch_add(1, Ordering::Relaxed) + 1 >= trigger);
+                let sc = zh.score("你好今天", "women", &cands).unwrap();
+                assert_eq!(sc.len(), cands.len());
+                if count.load(Ordering::Relaxed) >= trigger {
+                    assert!(sc.iter().all(|v| *v == f32::NEG_INFINITY));
+                }
+                zh.clear_stale_check();
+            }
+
+            // (b) plain() mid-layer cancel (non-aside, different context)
+            {
+                let count = Arc::new(AtomicUsize::new(0));
+                let c = Arc::clone(&count);
+                zh.set_stale_check(move || c.fetch_add(1, Ordering::Relaxed) + 1 >= trigger);
+                let pl = zh.plain("我们", &cands).unwrap();
+                assert_eq!(pl.len(), cands.len());
+                zh.clear_stale_check();
+            }
+
+            // (c) plain() mid-layer cancel on aside branch (warm longer prefix cached first)
+            zh.score("你好", "women", &cands).unwrap();
+            {
+                let count = Arc::new(AtomicUsize::new(0));
+                let c = Arc::clone(&count);
+                zh.set_stale_check(move || c.fetch_add(1, Ordering::Relaxed) + 1 >= trigger);
+                let pl = zh.plain("你好", &cands).unwrap();
+                assert_eq!(pl.len(), cands.len());
+                zh.clear_stale_check();
+            }
+
+            // (d) generate() mid-layer cancel (beam steps)
+            {
+                let count = Arc::new(AtomicUsize::new(0));
+                let c = Arc::clone(&count);
+                zh.set_stale_check(move || c.fetch_add(1, Ordering::Relaxed) + 1 >= trigger);
+                let gen = zh.generate("你好", "women", 2, 3).unwrap();
+                if count.load(Ordering::Relaxed) >= trigger {
+                    assert!(gen.is_empty());
+                }
+                zh.clear_stale_check();
+            }
+
+            // (e) next_words() mid-layer cancel
+            {
+                let count = Arc::new(AtomicUsize::new(0));
+                let c = Arc::clone(&count);
+                zh.set_stale_check(move || c.fetch_add(1, Ordering::Relaxed) + 1 >= trigger);
+                let nw = zh.next_words("今天", 3).unwrap();
+                if count.load(Ordering::Relaxed) >= trigger {
+                    assert!(nw.is_empty());
+                }
+                zh.clear_stale_check();
+            }
+        }
+
+        // Verify bit-exact parity with fresh uncancelled ZhLm across all methods.
+        let got_sc = zh.score("你好", "women", &cands).unwrap();
+        let got_pl = zh.plain("你好", &cands).unwrap();
+        let got_gen = zh.generate("你好", "women", 2, 3).unwrap();
+        let got_nw = zh.next_words("你好", 3).unwrap();
+
+        assert_eq!(got_sc.len(), ref_sc.len());
+        for (a, b) in got_sc.iter().zip(&ref_sc) {
+            assert_eq!(a.to_bits(), b.to_bits(), "zh score mismatch: {a} vs {b}");
+        }
+        assert_eq!(got_pl.len(), ref_pl.len());
+        for (a, b) in got_pl.iter().zip(&ref_pl) {
+            assert_eq!(a.to_bits(), b.to_bits(), "zh plain mismatch: {a} vs {b}");
+        }
+        assert_eq!(got_gen.len(), ref_gen.len());
+        for (a, b) in got_gen.iter().zip(&ref_gen) {
+            assert_eq!(a.text, b.text);
+            assert_eq!(a.log_prob.to_bits(), b.log_prob.to_bits());
+        }
+        assert_eq!(got_nw.len(), ref_nw.len());
+        for (a, b) in got_nw.iter().zip(&ref_nw) {
+            assert_eq!(a.text, b.text);
+            assert_eq!(a.log_prob.to_bits(), b.log_prob.to_bits());
+        }
+
+        // Zero leaked cells after trim (only cached prefix of "你好" = <s> + 你 + 好 = 3 cells).
+        zh.trim();
+        assert_eq!(zh.session().used_cells(), 3);
+    }
+
+    // 4. JaLm mid-batch cancellation parity check.
+    {
+        let mut ja = JaLm::from_model(Arc::clone(&model), 4, false).unwrap();
+        let mut fresh = JaLm::from_model(Arc::clone(&model), 4, false).unwrap();
+        let cands = s(&["あい", "東京"]);
+
+        let ref_sc = fresh.score("東京", "あい", &cands).unwrap();
+        let ref_sf = fresh.score_fast("東京", "あい", &cands).unwrap();
+        let ref_pl = fresh.plain("東京", &cands).unwrap();
+        let ref_gen = fresh.generate("東京", "あい", 2, 3).unwrap();
+        let ref_nw = fresh.next_words("東京", 3).unwrap();
+        let ref_nwf = fresh.next_words_fast("東京", &cands, 3).unwrap();
+
+        for trigger in 1usize..=5 {
+            // Reset the stale counter independently before each operation so every method
+            // exercises mid-batch cancellation rather than exiting at entry after an earlier cancel.
+            {
+                let count = Arc::new(AtomicUsize::new(0));
+                let c = Arc::clone(&count);
+                ja.set_stale_check(move || c.fetch_add(1, Ordering::Relaxed) + 1 >= trigger);
+                let sc = ja.score("東京あい", "あい", &cands).unwrap();
+                assert_eq!(sc.len(), cands.len());
+                if count.load(Ordering::Relaxed) >= trigger {
+                    assert!(sc.iter().all(|v| *v == f32::NEG_INFINITY));
+                }
+                ja.clear_stale_check();
+            }
+            {
+                let count = Arc::new(AtomicUsize::new(0));
+                let c = Arc::clone(&count);
+                ja.set_stale_check(move || c.fetch_add(1, Ordering::Relaxed) + 1 >= trigger);
+                let sf = ja.score_fast("東京", "あい", &cands).unwrap();
+                assert_eq!(sf.len(), cands.len());
+                if count.load(Ordering::Relaxed) >= trigger {
+                    assert!(sf.iter().all(|v| *v == f32::NEG_INFINITY));
+                }
+                ja.clear_stale_check();
+            }
+            {
+                let count = Arc::new(AtomicUsize::new(0));
+                let c = Arc::clone(&count);
+                ja.set_stale_check(move || c.fetch_add(1, Ordering::Relaxed) + 1 >= trigger);
+                let pl = ja.plain("東京", &cands).unwrap();
+                assert_eq!(pl.len(), cands.len());
+                if count.load(Ordering::Relaxed) >= trigger {
+                    assert!(pl.iter().all(|v| *v == f32::NEG_INFINITY));
+                }
+                ja.clear_stale_check();
+            }
+            {
+                let count = Arc::new(AtomicUsize::new(0));
+                let c = Arc::clone(&count);
+                ja.set_stale_check(move || c.fetch_add(1, Ordering::Relaxed) + 1 >= trigger);
+                let gen = ja.generate("東京", "あい", 2, 3).unwrap();
+                if count.load(Ordering::Relaxed) >= trigger {
+                    assert!(gen.is_empty());
+                }
+                ja.clear_stale_check();
+            }
+            {
+                let count = Arc::new(AtomicUsize::new(0));
+                let c = Arc::clone(&count);
+                ja.set_stale_check(move || c.fetch_add(1, Ordering::Relaxed) + 1 >= trigger);
+                let nw = ja.next_words("東京", 3).unwrap();
+                if count.load(Ordering::Relaxed) >= trigger {
+                    assert!(nw.is_empty());
+                }
+                ja.clear_stale_check();
+            }
+            {
+                let count = Arc::new(AtomicUsize::new(0));
+                let c = Arc::clone(&count);
+                ja.set_stale_check(move || c.fetch_add(1, Ordering::Relaxed) + 1 >= trigger);
+                let nwf = ja.next_words_fast("東京", &cands, 3).unwrap();
+                if count.load(Ordering::Relaxed) >= trigger {
+                    assert!(nwf.is_empty());
+                }
+                ja.clear_stale_check();
+            }
+        }
+
+        let got_sc = ja.score("東京", "あい", &cands).unwrap();
+        let got_sf = ja.score_fast("東京", "あい", &cands).unwrap();
+        let got_pl = ja.plain("東京", &cands).unwrap();
+        let got_gen = ja.generate("東京", "あい", 2, 3).unwrap();
+        let got_nw = ja.next_words("東京", 3).unwrap();
+        let got_nwf = ja.next_words_fast("東京", &cands, 3).unwrap();
+
+        for (a, b) in got_sc.iter().zip(&ref_sc) {
+            assert_eq!(a.to_bits(), b.to_bits(), "ja score mismatch: {a} vs {b}");
+        }
+        for (a, b) in got_sf.iter().zip(&ref_sf) {
+            assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
+                "ja score_fast mismatch: {a} vs {b}"
+            );
+        }
+        for (a, b) in got_pl.iter().zip(&ref_pl) {
+            assert_eq!(a.to_bits(), b.to_bits(), "ja plain mismatch: {a} vs {b}");
+        }
+        assert_eq!(got_gen.len(), ref_gen.len());
+        for (a, b) in got_gen.iter().zip(&ref_gen) {
+            assert_eq!(a.text, b.text);
+            assert_eq!(a.log_prob.to_bits(), b.log_prob.to_bits());
+        }
+        assert_eq!(got_nw.len(), ref_nw.len());
+        for (a, b) in got_nw.iter().zip(&ref_nw) {
+            assert_eq!(a.text, b.text);
+            assert_eq!(a.log_prob.to_bits(), b.log_prob.to_bits());
+        }
+        assert_eq!(got_nwf.len(), ref_nwf.len());
+        for (a, b) in got_nwf.iter().zip(&ref_nwf) {
+            assert_eq!(a.text, b.text);
+            assert_eq!(a.log_prob.to_bits(), b.log_prob.to_bits());
+        }
+
+        ja.trim();
+        assert_eq!(ja.session().used_cells(), 3);
     }
 }

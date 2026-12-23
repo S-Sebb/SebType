@@ -84,10 +84,11 @@ pub(crate) fn lock_state() -> MutexGuard<'static, BridgeState> {
 }
 
 pub(crate) fn hw_model_threads() -> usize {
-    if thread::available_parallelism().map_or(1, |n| n.get()) > 1 {
-        2
-    } else {
-        1
+    match thread::available_parallelism().map_or(1, |n| n.get()) {
+        0..=1 => 1,
+        2..=3 => 2,
+        4..=5 => 3,
+        _ => 4,
     }
 }
 
@@ -139,7 +140,11 @@ pub(crate) fn make_engine(paths: &Arc<Mutex<EnginePaths>>, lang: Lang) -> Option
             if snap.english.dictionary.is_empty() {
                 return None;
             }
-            Some(make_english(snap.english, Some(Arc::new(on_english_ready))))
+            let mut english = snap.english;
+            if english.threads == 0 {
+                english.threads = hw_model_threads();
+            }
+            Some(make_english(english, Some(Arc::new(on_english_ready))))
         }
     }
 }

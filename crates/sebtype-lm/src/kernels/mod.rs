@@ -68,6 +68,10 @@ pub struct KernelOps {
     pub(crate) canon_conv_add: CanonConvAddFn,
     pub(crate) matvec_f32:
         unsafe fn(w: *const f32, x: *const f32, y: *mut f32, rows: usize, cols: usize),
+    pub(crate) swiglu_f32: unsafe fn(gate: *const f32, up: *const f32, out: *mut f32, n: usize),
+    pub(crate) softmax_inplace: unsafe fn(scores: *mut f32, n: usize, max_score: f32),
+    pub(crate) log_norm_f32:
+        unsafe fn(logits: *const f32, n: usize, skip_idx: usize, cutoff_delta: f32) -> f32,
 }
 
 impl KernelOps {
@@ -268,6 +272,23 @@ impl KernelOps {
         assert!(rows.checked_mul(cols).is_some_and(|n| w.len() >= n));
         // SAFETY: `w` has at least `rows * cols` floats, `x` has `cols`, and `y` has `rows`.
         unsafe { (self.matvec_f32)(w.as_ptr(), x.as_ptr(), y.as_mut_ptr(), rows, cols) };
+    }
+
+    pub fn swiglu_f32(&self, gate: &[f32], up: &[f32], out: &mut [f32]) {
+        let n = gate.len();
+        assert!(up.len() >= n && out.len() >= n);
+        // SAFETY: `gate`, `up`, and `out` all have at least `n` elements and CPU features are verified.
+        unsafe { (self.swiglu_f32)(gate.as_ptr(), up.as_ptr(), out.as_mut_ptr(), n) };
+    }
+
+    pub fn softmax_inplace(&self, scores: &mut [f32], max_score: f32) {
+        // SAFETY: `scores` has `scores.len()` valid elements and CPU features are verified.
+        unsafe { (self.softmax_inplace)(scores.as_mut_ptr(), scores.len(), max_score) };
+    }
+
+    pub fn log_norm_f32(&self, logits: &[f32], skip_idx: usize, cutoff_delta: f32) -> f32 {
+        // SAFETY: `logits` has `logits.len()` valid elements and CPU features are verified.
+        unsafe { (self.log_norm_f32)(logits.as_ptr(), logits.len(), skip_idx, cutoff_delta) }
     }
 }
 

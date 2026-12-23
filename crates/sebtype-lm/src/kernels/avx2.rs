@@ -1064,6 +1064,156 @@ unsafe fn matvec_f32_avx2(w: *const f32, x: *const f32, y: *mut f32, rows: usize
     }
 }
 
+#[inline]
+#[target_feature(enable = "avx2,fma,f16c")]
+unsafe fn fast_exp_avx2(x: __m256) -> __m256 {
+    let x = _mm256_max_ps(
+        _mm256_min_ps(x, _mm256_set1_ps(88.0)),
+        _mm256_set1_ps(-87.0),
+    );
+    let inv_ln2 = _mm256_set1_ps(std::f32::consts::LOG2_E);
+    let fx = _mm256_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(_mm256_mul_ps(
+        x, inv_ln2,
+    ));
+    // Full 48-bit FMA Cody-Waite range reduction: LN2_HI = f32::consts::LN_2, LN2_LO = ln(2) - LN2_HI.
+    let r = _mm256_fnmadd_ps(fx, _mm256_set1_ps(std::f32::consts::LN_2), x);
+    let r = _mm256_fnmadd_ps(fx, _mm256_set1_ps(-1.904_654_2e-9_f32), r);
+
+    // Degree-7 Horner on [-ln(2)/2, ln(2)/2]: <= 1 ULP max error.
+    let one = _mm256_set1_ps(1.0);
+    let mut p = _mm256_fmadd_ps(
+        _mm256_set1_ps(1.984_127e-4_f32),
+        r,
+        _mm256_set1_ps(1.388_888_9e-3_f32),
+    );
+    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(8.333_334e-3_f32));
+    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(4.166_666_8e-2_f32));
+    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(1.666_666_7e-1_f32));
+    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(0.5_f32));
+    p = _mm256_fmadd_ps(p, r, one);
+    p = _mm256_fmadd_ps(p, r, one);
+
+    let n = _mm256_cvtps_epi32(fx);
+    let pow2n = _mm256_castsi256_ps(_mm256_slli_epi32::<23>(_mm256_add_epi32(
+        n,
+        _mm256_set1_epi32(127),
+    )));
+    _mm256_mul_ps(p, pow2n)
+}
+
+#[target_feature(enable = "avx2,fma,f16c")]
+unsafe fn swiglu_f32_avx2(gate: *const f32, up: *const f32, out: *mut f32, n: usize) {
+    // Keep exact libm `expf` on x86_64 so Q8 activation rounding stays bit-exact with the
+    // reference x86_64 glibc scores (`1e-4` parity test); per-token parallelism across `m`
+    // eliminates the single-threaded bottleneck.
+    for i in 0..n {
+        let g = *gate.add(i);
+        *out.add(i) = (g / (1.0 + (-g).exp())) * *up.add(i);
+    }
+}
+
+#[target_feature(enable = "avx2,fma,f16c")]
+unsafe fn softmax_inplace_avx2(scores: *mut f32, n: usize, max_score: f32) {
+    let mut sum_exp = 0.0f32;
+    for i in 0..n {
+        let w = (*scores.add(i) - max_score).exp();
+        *scores.add(i) = w;
+        sum_exp += w;
+    }
+    let inv_sum = 1.0 / sum_exp;
+    let vinv = _mm256_set1_ps(inv_sum);
+    let mut i = 0usize;
+    while i + 7 < n {
+        _mm256_storeu_ps(
+            scores.add(i),
+            _mm256_mul_ps(_mm256_loadu_ps(scores.add(i)), vinv),
+        );
+        i += 8;
+    }
+    while i < n {
+        *scores.add(i) *= inv_sum;
+        i += 1;
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2,fma,f16c")]
+unsafe fn max_slice_avx2(ptr: *const f32, len: usize, init: f32) -> f32 {
+    let mut m0 = _mm256_set1_ps(init);
+    let mut m1 = _mm256_set1_ps(init);
+    let mut i = 0usize;
+    while i + 15 < len {
+        m0 = _mm256_max_ps(m0, _mm256_loadu_ps(ptr.add(i)));
+        m1 = _mm256_max_ps(m1, _mm256_loadu_ps(ptr.add(i + 8)));
+        i += 16;
+    }
+    m0 = _mm256_max_ps(m0, m1);
+    while i + 7 < len {
+        m0 = _mm256_max_ps(m0, _mm256_loadu_ps(ptr.add(i)));
+        i += 8;
+    }
+    let hi = _mm256_extractf128_ps::<1>(m0);
+    let m4 = _mm_max_ps(_mm256_castps256_ps128(m0), hi);
+    let m4 = _mm_max_ps(m4, _mm_movehl_ps(m4, m4));
+    let m4 = _mm_max_ss(m4, _mm_shuffle_ps::<1>(m4, m4));
+    let mut top = _mm_cvtss_f32(m4);
+    while i < len {
+        let v = *ptr.add(i);
+        if v > top {
+            top = v;
+        }
+        i += 1;
+    }
+    top
+}
+
+#[inline]
+#[target_feature(enable = "avx2,fma,f16c")]
+unsafe fn sum_exp_cutoff_avx2(ptr: *const f32, len: usize, top: f32, cutoff: f32) -> f32 {
+    let vtop = _mm256_set1_ps(top);
+    let vcut = _mm256_set1_ps(cutoff);
+    let mut vsum = _mm256_setzero_ps();
+    let mut i = 0usize;
+    while i + 7 < len {
+        let v = _mm256_loadu_ps(ptr.add(i));
+        let mask = _mm256_cmp_ps::<_CMP_GT_OQ>(v, vcut);
+        if _mm256_movemask_ps(mask) != 0 {
+            let e = fast_exp_avx2(_mm256_sub_ps(_mm256_max_ps(v, vcut), vtop));
+            vsum = _mm256_add_ps(vsum, _mm256_and_ps(e, mask));
+        }
+        i += 8;
+    }
+    let mut sum = hsum256(vsum);
+    while i < len {
+        let v = *ptr.add(i);
+        if v > cutoff {
+            sum += (v - top).exp();
+        }
+        i += 1;
+    }
+    sum
+}
+
+#[target_feature(enable = "avx2,fma,f16c")]
+unsafe fn log_norm_f32_avx2(
+    logits: *const f32,
+    n: usize,
+    skip_idx: usize,
+    cutoff_delta: f32,
+) -> f32 {
+    let split = skip_idx.min(n);
+    let mut top = max_slice_avx2(logits, split, f32::NEG_INFINITY);
+    if split < n {
+        top = max_slice_avx2(logits.add(split + 1), n - split - 1, top);
+    }
+    let cutoff = top - cutoff_delta;
+    let mut sum = sum_exp_cutoff_avx2(logits, split, top, cutoff);
+    if split < n {
+        sum += sum_exp_cutoff_avx2(logits.add(split + 1), n - split - 1, top, cutoff);
+    }
+    top + sum.ln()
+}
+
 static AVX2_OPS: KernelOps = KernelOps {
     name: "avx2+fma+f16c",
     quantize_row_q8: quantize_row_q8_avx2,
@@ -1078,6 +1228,9 @@ static AVX2_OPS: KernelOps = KernelOps {
     f32_to_scaled_fp16: f32_to_scaled_fp16_row_avx2,
     canon_conv_add: canon_conv_add_avx2,
     matvec_f32: matvec_f32_avx2,
+    swiglu_f32: swiglu_f32_avx2,
+    softmax_inplace: softmax_inplace_avx2,
+    log_norm_f32: log_norm_f32_avx2,
 };
 
 pub(crate) fn avx2_kernels() -> &'static KernelOps {

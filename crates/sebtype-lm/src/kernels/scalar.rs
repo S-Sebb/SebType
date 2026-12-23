@@ -226,6 +226,67 @@ unsafe fn matvec_f32_scalar(w: *const f32, x: *const f32, y: *mut f32, rows: usi
     }
 }
 
+unsafe fn swiglu_f32_scalar(gate: *const f32, up: *const f32, out: *mut f32, n: usize) {
+    for i in 0..n {
+        let g = *gate.add(i);
+        *out.add(i) = (g / (1.0 + (-g).exp())) * *up.add(i);
+    }
+}
+
+unsafe fn softmax_inplace_scalar(scores: *mut f32, n: usize, max_score: f32) {
+    let mut sum_exp = 0.0f32;
+    for i in 0..n {
+        let w = (*scores.add(i) - max_score).exp();
+        *scores.add(i) = w;
+        sum_exp += w;
+    }
+    let inv_sum = 1.0 / sum_exp;
+    for i in 0..n {
+        *scores.add(i) *= inv_sum;
+    }
+}
+
+unsafe fn log_norm_f32_scalar(
+    logits: *const f32,
+    n: usize,
+    skip_idx: usize,
+    cutoff_delta: f32,
+) -> f32 {
+    let split = skip_idx.min(n);
+    let mut top = f32::NEG_INFINITY;
+    for i in 0..split {
+        let v = *logits.add(i);
+        if v > top {
+            top = v;
+        }
+    }
+    if split < n {
+        for i in (split + 1)..n {
+            let v = *logits.add(i);
+            if v > top {
+                top = v;
+            }
+        }
+    }
+    let cutoff = top - cutoff_delta;
+    let mut sum = 0.0f32;
+    for i in 0..split {
+        let v = *logits.add(i);
+        if v > cutoff {
+            sum += (v - top).exp();
+        }
+    }
+    if split < n {
+        for i in (split + 1)..n {
+            let v = *logits.add(i);
+            if v > cutoff {
+                sum += (v - top).exp();
+            }
+        }
+    }
+    top + sum.ln()
+}
+
 static SCALAR_OPS: KernelOps = KernelOps {
     name: "scalar",
     quantize_row_q8: quantize_row_q8_scalar,
@@ -240,6 +301,9 @@ static SCALAR_OPS: KernelOps = KernelOps {
     f32_to_scaled_fp16: f32_to_scaled_fp16_row_scalar,
     canon_conv_add: canon_conv_add_scalar,
     matvec_f32: matvec_f32_scalar,
+    swiglu_f32: swiglu_f32_scalar,
+    softmax_inplace: softmax_inplace_scalar,
+    log_norm_f32: log_norm_f32_scalar,
 };
 
 pub(crate) fn scalar_kernels() -> &'static KernelOps {
