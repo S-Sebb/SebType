@@ -644,7 +644,10 @@ fn multi_word_fuzzy_off_and_compound_protection() {
         if touch {
             assert!(not_in_top_3(&zwhh, "作为很好"));
         } else {
-            assert!(rank_of(&zwhh, "作为很好").is_none_or(|r| r >= 2), "{zwhh:?}");
+            assert!(
+                rank_of(&zwhh, "作为很好").is_none_or(|r| r >= 2),
+                "{zwhh:?}"
+            );
         }
 
         let msx = query_eng(&mut *eng, "", "maisuanxiang", 12);
