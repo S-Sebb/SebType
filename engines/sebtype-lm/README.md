@@ -1,14 +1,12 @@
-# SebType's models and `sebtype-rt` inference runtime
+# SebType's `.sblm` models
 
-- `rt/`: `sebtype-rt`, SebType's zero-external-dependency C++20/SIMD inference runtime (Apache-2.0, #789, #790)
-  with runtime-dispatched AVX2+FMA+F16C, ARMv8.2-A+dotprod, ARM64 NEON, and portable scalar kernels, zero-copy
-  mmap loading (including direct APK slice offsets), and parent-indexed KV-tree arenas.
-- `sebtype_lm.h`, `sebtype_lm.cpp`: the English model loader on `sebtype-rt` (Apache-2.0).
-- `zh_lm.h`, `zh_lm.cpp`: the Chinese model loader on `sebtype-rt` (#259, #264, #790, Apache-2.0).
-- `ja_lm.h`, `ja_lm.cpp`: the Japanese model loader on `sebtype-rt` (#565, #790, Apache-2.0).
-- `bench/bench.sh`: how long English next words take after an empty field and after 20,000 characters, and how
-  often the next word is predicted with each context window (#359).
-- `bench/zh-keys.sh`: the Chinese model's jobs per key on a phone, timed on its big and little cores (#264).
+This directory holds the shipped `SebType-Next` `.sblm` model weights (`chinese.sblm`, `english.sblm`, and
+`japanese.sblm`). The pure-Rust zero-dependency inference runtime and language wrappers (`en_lm`, `zh_lm`,
+`ja_lm`, plus `src/bin/sblm_bench.rs`) live in [`crates/sebtype-lm/`](../../crates/sebtype-lm/), with
+runtime-dispatched AVX2+FMA+F16C, ARM64 NEON, and portable scalar kernels (`src/kernels/`), zero-copy mmap
+loading (including direct APK slice offsets), and parent-indexed KV-tree arenas. Evaluation harnesses and LM
+parity tools (`sblm_parity`, `zh_lm_test`, `ja_lm_test`, `english_core`, `zhbench`, `jabench`) live in
+[`crates/sebtype-bench/`](../../crates/sebtype-bench/).
 
 ## Shipped `SebType-Next` `.sblm` models (0.5.0, CC BY-SA 4.0)
 
@@ -32,8 +30,9 @@ Muon + WSD + final-15% `Q4_0`/`Q8_0` QAT + `avg3` checkpoint averaging, and expo
   [tools/japanese-lm/SOURCES.md](../../tools/japanese-lm/SOURCES.md).
 
 The models are committed directly so builds work offline. A new model replaces its `.sblm` file, and this
-README's size and hash, in the PR that verifies its downstream C++ harness
+README's size and hash, in the PR that verifies its downstream harness
 (`android/test/english/run.sh`, `android/test/chinese-lm/run.sh`, `android/test/japanese-lm/run.sh`).
 
-`core/src/english.cpp`, `core/src/chinese.cpp`, and `core/src/japanese_model.cpp` wrap SebType's native
-C++20 decoders with these models behind `core/`.
+[`crates/sebtype-english/`](../../crates/sebtype-english/), [`crates/sebtype-pinyin/`](../../crates/sebtype-pinyin/),
+[`crates/sebtype-wubi/`](../../crates/sebtype-wubi/), and [`crates/sebtype-japanese/`](../../crates/sebtype-japanese/)
+wrap SebType's pure-Rust decoders with these models behind [`crates/sebtype-core/`](../../crates/sebtype-core/).

@@ -1,14 +1,14 @@
 # SebType on Windows
 
-SebType's Windows input methods, 中文 and 日本語, over SebType's [core](../core) (#190). They replace
+SebType's Windows input methods, 中文 and 日本語, over SebType's pure-Rust [core](../crates/sebtype-core) (#190, #870). They replace
 Weasel and Mozc's Windows text service. The installer is [`pc/windows/setup`](../pc/windows), which also
 says what it sets up.
 
-- `sebtype-server.exe` (`src/server.cpp`): one per user and session, started at logon (or by the text
+- `sebtype-server.exe` ([`crates/sebtype-win-server`](../crates/sebtype-win-server), `src/server.rs`): one per user and session, started at logon (or by the text
   service at the first key). It hosts the core — SebType's own zero-GPL 中文 Pinyin (`zh.dict` +
   `chinese.sblm`, #564, #790), optional Wubi 86 (`wb86.dict` with Pinyin fallback and `zh_lm`, #738), and
   日本語 Kana-Kanji (`ja.dict` + `japanese.sblm`, #565, #790) engines — and every app reaches it over a named
-  pipe, `\\.\pipe\SebType.<session>.<user>` (`src/pipe.h`, `src/protocol.h`). One process means one writer
+  pipe, `\\.\pipe\SebType.<session>.<user>` (`src/pipe.rs`, `src/protocol.rs`). One process means one writer
   for learned words (`%APPDATA%\SebType\chinese`, migrated once from legacy `%APPDATA%\Rime`; and
   `%APPDATA%\SebType\japanese`, migrated once from legacy `%USERPROFILE%\AppData\LocalLow\Mozc` or `%LOCALAPPDATA%\Mozc`); the
   language is each app window's own (Windows' per-window input setting, #665), which the text service sends
@@ -19,20 +19,19 @@ says what it sets up.
   as they drop what is being typed; `/deploy`, `/sync`, `/forget:zh`, and `/forget:ja` run locally when no
   server runs, so a Setup started elevated leaves no server the apps can't reach. The server's log
   (`server.log`: starts, requests over a second, the commands' failures) is in `%TEMP%\rime.sebtype`.
-- `sebtype.dll` (`src/tip/`): the text service, one COM class with a 中文 (zh-CN) and a 日本語 (ja-JP)
-  profile. It sends each key to the server and shows its reply:
+- `sebtype.dll` and `sebtype-en.dll` ([`crates/sebtype-win-tip`](../crates/sebtype-win-tip)): the TSF text services (`sebtype-dll` for 中文 (zh-CN) and 日本語 (ja-JP) profiles, and the lightweight `sebtype-en-dll` English passthrough). `sebtype.dll` sends each key to the server and shows its reply:
   - Chinese keeps the pinyin in the candidate window's top row (or inline with the Configurator's pinyin row
-    off, #447), Japanese types inline with bunsetsu underlines (`edit.cpp`).
-  - The candidate window (`candidate_window.cpp`) has Weasel's layout and metrics, in Windows' own colours (light or dark mode, the accent, high contrast; #279)
+    off, #447), Japanese types inline with bunsetsu underlines (`src/edit.rs`).
+  - The candidate window (`src/candidate_window.rs`) has Weasel's layout and metrics, in Windows' own colours (light or dark mode, the accent, high contrast; #279)
     or SebType's Picnic with the pig at the start (#162), with the same space between the candidates and
     the pig as on Linux. `%APPDATA%\SebType\sebtype.conf` `[Candidates]` sets it (`Vertical`, `FontSize`,
     `Picnic`, `PinyinRow`); the Configurator writes it, and the window reads it each time it shows (the
     pinyin row as each word starts).
-  - The input indicator's button (`langbar.cpp`) shows SebType's keycaps (`pc/icons`, made into `.ico`
+  - The input indicator's button (`src/langbar.rs`) shows SebType's keycaps (`pc/icons`, made into `.ico`
     files by `make_icons.py`); its right-click menu is the language's one switch, and a left click
     toggles English letters.
   - A short popup names the mode after 中文's Shift tap, in Windows' display language (#205).
-  A 32-bit build of it (`x86\sebtype.dll`) serves 32-bit apps over the same pipe.
+  32-bit builds (`x86\sebtype.dll` and `x86\sebtype-en.dll`) serve 32-bit apps over the same pipe.
 
 ## Build
 
@@ -40,14 +39,17 @@ says what it sets up.
 windows/build.ps1 -Out <dir>
 ```
 
-It needs Visual Studio 2022 with C++, Python and git.
-`.github/workflows/windows-setup.yml` runs it on GitHub's Windows runner and packs the result into Setup.
-The C++ runtime is linked into each file, since the DLL loads into every app.
+It needs the Visual Studio 2022 MSVC linker, Rust/Cargo (`x86_64-pc-windows-msvc` and `i686-pc-windows-msvc`
+targets), and Python. `.github/workflows/windows-setup.yml` runs it on GitHub's Windows runner and packs the
+result into Setup. The C runtime is linked statically (`-C target-feature=+crt-static`), since the DLLs load
+into every app.
 
 ## Test
 
+`windows/build.ps1` runs `cargo test --profile ci-test --locked -p sebtype-win-server -p sebtype-win-tip`.
 `pc/windows/setup/test-tcsbackend.sh` installs Setup on TCSBackEnd and types into Notepad and a TSF text
-field with real keys (see [`pc/windows`](../pc/windows)). The core's own tests are in [`core/`](../core).
+field with real keys (see [`pc/windows`](../pc/windows)). The core crate's tests live in
+[`crates/sebtype-core`](../crates/sebtype-core).
 
 ## Licences and credits
 
