@@ -1,7 +1,7 @@
 //! Persistent threadpool with race-free all-worker barrier, Android nice +5 priority,
 //! bounded 64,000-iter lock-free spin, Dekker `SeqCst` condvar barrier, and panic-safe
 //! worker propagation (zero missed wakeups, zero deadlock on worker panic).
-//! Exact match to `engines/sebtype-lm/rt/sblm_threadpool.{h,cpp}`. Apache-2.0, SebType.
+//! Apache-2.0, SebType.
 
 use std::any::Any;
 use std::cell::{Cell, UnsafeCell};
@@ -47,6 +47,7 @@ struct Shared {
 // (before incrementing `generation` with `SeqCst`), and only read by workers between
 // observing the new `generation` (`Acquire`/`SeqCst`) and decrementing `remaining` (`SeqCst`).
 unsafe impl Sync for Shared {}
+// SAFETY: `Shared` owns no thread-affine state; all cross-thread transfers synchronize via atomics/mutex.
 unsafe impl Send for Shared {}
 
 /// Persistent threadpool (`Send`, `!Sync`). Requires `&mut self` for submission so safe callers
@@ -163,6 +164,8 @@ impl ThreadPool {
         }
 
         fn call_fn<F: Fn(usize, usize) + Sync>(ptr: *const (), begin: usize, end: usize) {
+            // SAFETY: `ptr` points to the live `F: Sync` closure on `parallel_for`'s stack frame;
+            // `WaitGuard` guarantees all workers complete before `f` is dropped or popped.
             let f = unsafe { &*(ptr as *const F) };
             f(begin, end);
         }

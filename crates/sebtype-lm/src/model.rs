@@ -1,5 +1,5 @@
-//! Zero-copy mmapped `.sblm` Model reader with strict validation and precomputed RoPE tables.
-//! Exact port of `Model` in `engines/sebtype-lm/rt/sblm_model.{h,cpp}`. Apache-2.0, SebType.
+//! Zero-copy mmapped `.sblm` model reader with strict layout validation and precomputed RoPE tables.
+//! Apache-2.0, SebType.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -493,12 +493,16 @@ impl Model {
     #[inline]
     pub(crate) fn tok_emb_ptr(&self) -> *const BlockQ8_0 {
         debug_assert!(self.tok_emb_off < self.base_slice().len());
+        // SAFETY: `parse_mapped` verified `tok_emb_off` + full `[vocab_size, d_model]` Q8_0 tensor
+        // lies in bounds of `self.backing`; `BlockQ8_0` has alignment 1.
         unsafe { self.base_ptr().add(self.tok_emb_off) as *const BlockQ8_0 }
     }
 
     #[inline]
     pub(crate) fn final_norm_ptr(&self) -> *const f32 {
         debug_assert!(self.final_norm_off < self.base_slice().len());
+        // SAFETY: `parse_mapped` verified `final_norm_off` is 4-byte aligned and `[d_model] f32`
+        // lies in bounds of `self.backing`.
         unsafe { self.base_ptr().add(self.final_norm_off) as *const f32 }
     }
 
@@ -510,12 +514,14 @@ impl Model {
     #[inline]
     pub(crate) fn f32_ptr(&self, byte_off: usize) -> *const f32 {
         debug_assert!(byte_off < self.base_slice().len() && (byte_off & 3) == 0);
+        // SAFETY: `parse_mapped` validated every stored `f32` tensor offset for alignment and bounds.
         unsafe { self.base_ptr().add(byte_off) as *const f32 }
     }
 
     #[inline]
     pub(crate) fn q4_4x8_ptr(&self, byte_off: usize) -> *const BlockQ4_0_4x8 {
         debug_assert!(byte_off < self.base_slice().len());
+        // SAFETY: `parse_mapped` validated every Q4_0_4x8 tensor offset and size; `BlockQ4_0_4x8` has alignment 1.
         unsafe { self.base_ptr().add(byte_off) as *const BlockQ4_0_4x8 }
     }
 
@@ -523,6 +529,7 @@ impl Model {
     pub(crate) fn ngram_table_q4_ptr(&self) -> *const BlockQ4_0 {
         let off = self.ngram_table_off.expect("no ngram table");
         debug_assert!(off < self.base_slice().len());
+        // SAFETY: `parse_mapped` validated `ngram_table_off` for Q4_0 buckets within `self.backing`.
         unsafe { self.base_ptr().add(off) as *const BlockQ4_0 }
     }
 
@@ -530,6 +537,7 @@ impl Model {
     pub(crate) fn ngram_table_q8_ptr(&self) -> *const BlockQ8_0 {
         let off = self.ngram_table_off.expect("no ngram table");
         debug_assert!(off < self.base_slice().len());
+        // SAFETY: `parse_mapped` validated `ngram_table_off` for Q8_0 buckets within `self.backing`.
         unsafe { self.base_ptr().add(off) as *const BlockQ8_0 }
     }
 

@@ -1,6 +1,5 @@
 //! `.sblm` v1 binary format definitions, quantization blocks, and portable IEEE-754 FP16 conversion.
-//! Exact binary layout match to `engines/sebtype-lm/rt/sblm_format.h` and `tools/sebtype-lm/export_sblm.py`.
-//! Apache-2.0, SebType.
+//! Layout matches `tools/sebtype-lm/export_sblm.py`. Apache-2.0, SebType.
 
 pub const SBLM_MAGIC: [u8; 4] = *b"SBLM";
 pub const SBLM_VERSION: u32 = 1;

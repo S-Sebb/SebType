@@ -1,5 +1,5 @@
-// SebType core: self-contained Unicode/Latin helpers for the English engine (zero external deps).
-// Exact port of `core/src/en_unicode.h`. Apache-2.0, SebType.
+//! Self-contained Unicode and Latin character classification/case helpers for the English engine
+//! (zero external dependencies). Apache-2.0, SebType.
 
 #[derive(Clone, Copy)]
 struct Range {

@@ -1,5 +1,5 @@
-//! Char-level & SentencePiece BPE tokenizer with open-addressed FNV-1a power-of-2 flat hash table.
-//! Exact match to `engines/sebtype-lm/rt/sblm_tokenizer.{h,cpp}`. Apache-2.0, SebType.
+//! Character-level and SentencePiece BPE tokenizer with open-addressed FNV-1a power-of-2 flat hash table.
+//! Apache-2.0, SebType.
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;

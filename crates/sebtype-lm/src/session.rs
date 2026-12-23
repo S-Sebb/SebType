@@ -1,7 +1,6 @@
-//! Parent-indexed KV-tree `Session` with demand-paged `LazyArena<T>`, compact `mFreeBits`
-//! bitset allocator (`trailing_zeros()`), `trim()`, hoisted eval chain buffers, and batched
-//! multi-threaded forward execution.
-//! Exact port of `Session` in `engines/sebtype-lm/rt/sblm_model.{h,cpp}`. Apache-2.0, SebType.
+//! Parent-indexed KV-tree `Session` with demand-paged `LazyArena<T>`, compact free-bitset
+//! allocator (`trailing_zeros()`), `trim()`, hoisted eval chain buffers, and batched
+//! multi-threaded forward execution. Apache-2.0, SebType.
 
 use std::sync::Arc;
 
@@ -21,10 +20,13 @@ fn silu(x: f32) -> f32 {
     x / (1.0 + (-x).exp())
 }
 
-/// Thin Send+Sync pointer wrapper for provably disjoint parallel writes in `ThreadPool::parallel_for`.
+/// Thin `Send + Sync` pointer wrapper for provably disjoint parallel writes in
+/// `ThreadPool::parallel_for`.
 #[derive(Clone, Copy)]
 struct SyncPtr<T>(*mut T);
+// SAFETY: Callers only dereference disjoint index subranges across worker threads and join before dropping.
 unsafe impl<T> Send for SyncPtr<T> {}
+// SAFETY: Shared references only copy the raw pointer; callers partition writes into disjoint slices.
 unsafe impl<T> Sync for SyncPtr<T> {}
 impl<T> SyncPtr<T> {
     #[inline(always)]
@@ -35,7 +37,9 @@ impl<T> SyncPtr<T> {
 
 #[derive(Clone, Copy)]
 struct SyncConstPtr<T>(*const T);
+// SAFETY: Pointee is immutable for the lifetime of the scoped `parallel_for` call.
 unsafe impl<T> Send for SyncConstPtr<T> {}
+// SAFETY: Shared read-only access across worker threads is data-race free.
 unsafe impl<T> Sync for SyncConstPtr<T> {}
 impl<T> SyncConstPtr<T> {
     #[inline(always)]
@@ -427,6 +431,8 @@ impl Session {
         let is_q4 = self.model.ngram_is_q4();
         let cat_ptr = self.ngram_cat.as_mut_ptr();
 
+        // SAFETY: `cat_ptr` has `3 * nd` floats; `bucket <= mask < ngram_buckets`; table pointers
+        // were bounds-validated in `Model::parse_mapped`.
         let lookup_row = |active: bool, bucket: u64, out: *mut f32| unsafe {
             if !active {
                 std::ptr::write_bytes(out, 0, nd);
@@ -439,6 +445,8 @@ impl Session {
             }
         };
 
+        // SAFETY: `ngram_cat` has `3 * nd` floats, `ngram_proj_buf` and `ngram_norm_buf` have `d`
+        // floats, `dst` points to `d` floats of `self.x`, and model pointers match `[d, 3 * nd]` / `[d]`.
         unsafe {
             lookup_row(m2, h2, cat_ptr);
             lookup_row(m3, h3, cat_ptr.add(nd));
@@ -470,6 +478,8 @@ impl Session {
         let cos_row = model.rope_cos(pos);
         let sin_row = model.rope_sin(pos);
         let half = head_dim / 2;
+        // SAFETY: `vec` points to `n_heads * head_dim` valid `f32`s (`head_dim` is even), and
+        // `cos_row`/`sin_row` each have length `head_dim / 2`.
         unsafe {
             for h in 0..n_heads {
                 let vh = vec.add(h * head_dim);
@@ -599,7 +609,10 @@ impl Session {
         for (m, item) in items.iter().enumerate() {
             let c = item.cell;
             let tok = self.cells[c as usize].token as usize;
+            // SAFETY: `self.x.len() >= count * d`, `tok < vocab_size`, and `tok_emb_ptr` has
+            // `vocab_size * nb_d` validated Q8_0 blocks.
             let xm = unsafe { self.x.as_mut_ptr().add(m * d) };
+            // SAFETY: `tok * nb_d + nb_d <= vocab_size * nb_d` and `xm` has `d = nb_d * 32` floats.
             unsafe {
                 (kernels.dequant_q8_0_row)(tok_emb_ptr.add(tok * nb_d), xm, nb_d);
             }
@@ -622,6 +635,9 @@ impl Session {
             // 2a. Optional Canon depthwise causal Conv1d(k=4): x = x + conv(x)
             if use_conv {
                 let canon_w = self.model.f32_ptr(lw.canon.unwrap());
+                // SAFETY: `canon_cache` has `n_layers * max_cells * d` elements, `canon_scale` has
+                // `n_layers * max_cells` elements, `canon_w` has `4 * d` floats, and every cell
+                // index (`item.cell`, `p1`, `p2`, `p3`) was validated `< max_cells`.
                 unsafe {
                     let layer_canon = self.canon_cache.as_mut_ptr().add(l * canon_layer_stride);
                     let layer_scale = self.canon_scale.as_mut_ptr().add(l * self.max_cells);
@@ -664,6 +680,7 @@ impl Session {
 
             // 2b. Pre-attention RMSNorm + quantize activations once for Q/K/V
             let norm1_ptr = self.model.f32_ptr(lw.norm1);
+            // SAFETY: `self.x`, `self.norm_buf`, and `self.act_q8` are sized for `count` rows of `d`/`nb_d`.
             unsafe {
                 for m in 0..count {
                     let xm = self.x.as_ptr().add(m * d);
@@ -685,6 +702,8 @@ impl Session {
                 let q_ptr = SyncPtr(self.q.as_mut_ptr());
                 let k_ptr = SyncPtr(self.k.as_mut_ptr());
                 let v_ptr = SyncPtr(self.v.as_mut_ptr());
+                // SAFETY: Worker partitions `[b0, b1)` are disjoint across output row groups of Q/K/V,
+                // so writes into `q_ptr`, `k_ptr`, and `v_ptr` never alias; weight/act pointers are read-only.
                 batch_guard.parallel_for(total_g, 8, move |b0, b1| unsafe {
                     if b0 < g_q {
                         (kernels.gemm_q4_0_4x8)(wq.get(), act.get(), q_ptr.get(), b0, b1.min(g_q), d, nb_d, count);
@@ -717,20 +736,26 @@ impl Session {
             }
 
             // 2c. QK-Norm + Interleaved RoPE + store K/V into FP16 arena
+            // SAFETY: `k_cache` and `v_cache` hold `n_layers * max_cells * kv_dim` elements and `l < n_layers`.
             let layer_k = unsafe { self.k_cache.as_mut_ptr().add(l * kv_layer_stride) };
+            // SAFETY: Same bounds as `layer_k` for `v_cache`.
             let layer_v = unsafe { self.v_cache.as_mut_ptr().add(l * kv_layer_stride) };
             let q_norm_ptr = lw.q_norm.map(|o| self.model.f32_ptr(o));
             let k_norm_ptr = lw.k_norm.map(|o| self.model.f32_ptr(o));
             for (m, item) in items.iter().enumerate() {
                 let c = item.cell as usize;
                 let pos = self.cells[c].pos as usize;
+                // SAFETY: `q`, `k`, and `v` are sized for `count * d` / `count * kv_dim`.
                 let qm = unsafe { self.q.as_mut_ptr().add(m * d) };
+                // SAFETY: `m < count` and `self.k.len() >= count * kv_dim`.
                 let km = unsafe { self.k.as_mut_ptr().add(m * kv_dim) };
+                // SAFETY: `m < count` and `self.v.len() >= count * kv_dim`.
                 let vm = unsafe { self.v.as_ptr().add(m * kv_dim) };
 
                 if use_qk_norm {
                     let qn = q_norm_ptr.unwrap();
                     let kn = k_norm_ptr.unwrap();
+                    // SAFETY: `n_h * h_dim == d`, `n_kv * h_dim == kv_dim`, and `qn`/`kn` have `h_dim` floats.
                     unsafe {
                         for hi in 0..n_h {
                             let qh = qm.add(hi * h_dim);
@@ -745,6 +770,7 @@ impl Session {
                 Self::apply_rope(&self.model, qm, n_h, h_dim, pos);
                 Self::apply_rope(&self.model, km, n_kv, h_dim, pos);
 
+                // SAFETY: `c < max_cells`, so `layer_k`/`layer_v` at `c * kv_dim` have `kv_dim` slots.
                 unsafe {
                     (kernels.f32_to_fp16)(km, layer_k.add(c * kv_dim), kv_dim);
                     (kernels.f32_to_fp16)(vm, layer_v.add(c * kv_dim), kv_dim);
@@ -762,6 +788,8 @@ impl Session {
                 let scores_ptr = SyncPtr(self.attn_scores.as_mut_ptr());
                 let out_ptr = SyncPtr(self.attn_out.as_mut_ptr());
 
+                // SAFETY: Each `idx` in `[idx0, idx1)` owns a unique `(m, hi)` head slice in
+                // `attn_scores` and `attn_out`; all ancestor cell indices in `chain_buf` were validated `< max_cells`.
                 batch_guard.parallel_for(total_heads, 4, move |idx0, idx1| unsafe {
                     for idx in idx0..idx1 {
                         let m = idx / n_h;
@@ -802,6 +830,7 @@ impl Session {
             }
 
             // 2e. Output projection + residual
+            // SAFETY: `attn_out` has `count * d` floats and `act_q8` has `count * max_nb` blocks.
             unsafe {
                 for m in 0..count {
                     (kernels.quantize_row_q8)(
@@ -815,6 +844,7 @@ impl Session {
                 let wo = SyncConstPtr(self.model.q4_4x8_ptr(lw.wo));
                 let act = SyncConstPtr(self.act_q8.as_ptr());
                 let tmp_ptr = SyncPtr(self.tmp.as_mut_ptr());
+                // SAFETY: Disjoint 4-row groups `[g0, g1)` write disjoint rows into `self.tmp`.
                 batch_guard.parallel_for(d / 4, 8, move |g0, g1| unsafe {
                     (kernels.gemm_q4_0_4x8)(wo.get(), act.get(), tmp_ptr.get(), g0, g1, d, nb_d, count);
                 });
@@ -825,6 +855,7 @@ impl Session {
 
             // 2f. Pre-FFN RMSNorm + SwiGLU + residual
             let norm2_ptr = self.model.f32_ptr(lw.norm2);
+            // SAFETY: `x`, `norm_buf`, and `act_q8` are sized for `count` rows of `d` / `nb_d`.
             unsafe {
                 for m in 0..count {
                     let xm = self.x.as_ptr().add(m * d);
@@ -841,6 +872,7 @@ impl Session {
                 let act = SyncConstPtr(self.act_q8.as_ptr());
                 let gate_ptr = SyncPtr(self.gate.as_mut_ptr());
                 let up_ptr = SyncPtr(self.up.as_mut_ptr());
+                // SAFETY: Disjoint partitions `[b0, b1)` write disjoint rows of `gate` and `up`.
                 batch_guard.parallel_for(2 * g_f, 8, move |b0, b1| unsafe {
                     if b0 < g_f {
                         (kernels.gemm_q4_0_4x8)(w_gate.get(), act.get(), gate_ptr.get(), b0, b1.min(g_f), f, nb_d, count);
@@ -860,6 +892,7 @@ impl Session {
                 });
             }
 
+            // SAFETY: `gate`, `up`, and `norm_buf` have at least `count * f` floats; `act_q8` has `count * max_nb` blocks.
             unsafe {
                 for m in 0..count {
                     let gm = self.gate.as_ptr().add(m * f);
@@ -875,6 +908,7 @@ impl Session {
                 let w_down = SyncConstPtr(self.model.q4_4x8_ptr(lw.w_down));
                 let act = SyncConstPtr(self.act_q8.as_ptr());
                 let tmp_ptr = SyncPtr(self.tmp.as_mut_ptr());
+                // SAFETY: Disjoint 4-row groups `[g0, g1)` write disjoint rows into `self.tmp`.
                 batch_guard.parallel_for(d / 4, 8, move |g0, g1| unsafe {
                     (kernels.gemm_q4_0_4x8)(w_down.get(), act.get(), tmp_ptr.get(), g0, g1, d, nb_f, count);
                 });
@@ -887,6 +921,7 @@ impl Session {
         // 3. Final RMSNorm + tied LM head (ONLY for items requesting logits!)
         let mut n_logits = 0usize;
         let final_norm_ptr = self.model.final_norm_ptr();
+        // SAFETY: `n_logits <= count`; `x`, `norm_buf`, and `act_q8` are sized for `count` rows.
         unsafe {
             for (m, item) in items.iter().enumerate() {
                 if !item.need_logits {
@@ -905,6 +940,7 @@ impl Session {
             let tok_emb = SyncConstPtr(tok_emb_ptr);
             let act = SyncConstPtr(self.act_q8.as_ptr());
             let out_ptr = SyncPtr(logits_out.as_mut_ptr());
+            // SAFETY: Disjoint vocab ranges `[r0, r1)` write disjoint rows in `logits_out[..n_logits * v]`.
             batch_guard.parallel_for(v, 64, move |r0, r1| unsafe {
                 (kernels.gemm_q8_0)(tok_emb.get(), act.get(), out_ptr.get(), r0, r1, v, nb_d, n_logits);
             });

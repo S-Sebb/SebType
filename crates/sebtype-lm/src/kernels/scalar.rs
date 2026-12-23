@@ -1,4 +1,11 @@
-//! Portable scalar reference kernels. Exact match to `engines/sebtype-lm/rt/kernels_scalar.cpp`.
+//! Portable scalar reference kernels for `sebtype-lm`.
+//!
+//! # Safety Contract
+//! All `unsafe fn` kernels in this module are dispatched exclusively through [`KernelOps`], whose
+//! callers (`KernelOps` safe wrappers and `Session::eval_batch`) guarantee valid input/output
+//! pointer ranges matching the documented dimensions. Buffers are non-overlapping except that
+//! `rms_norm` explicitly supports in-place execution (`out == x`, used by QK-Norm in
+//! `Session::eval_batch`).
 //! Apache-2.0, SebType.
 
 use crate::format::{
@@ -235,6 +242,6 @@ static SCALAR_OPS: KernelOps = KernelOps {
     matvec_f32: matvec_f32_scalar,
 };
 
-pub fn scalar_kernels() -> &'static KernelOps {
+pub(crate) fn scalar_kernels() -> &'static KernelOps {
     &SCALAR_OPS
 }

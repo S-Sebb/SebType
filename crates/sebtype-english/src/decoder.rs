@@ -1,5 +1,5 @@
-// SebType core: native Rust English spatial autocorrect, completion, and T9 decoder.
-// Exact port of `core/src/en_decoder.{h,cpp}`. Apache-2.0, SebType.
+//! Native Rust English spatial autocorrect, completion, and 9-key (T9) decoder.
+//! Apache-2.0, SebType.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, VecDeque};

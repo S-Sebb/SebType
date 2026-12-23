@@ -1,5 +1,11 @@
 //! x86-64 AVX2 + FMA + F16C kernels, runtime-dispatched via `is_x86_feature_detected!`.
-//! Exact port of `engines/sebtype-lm/rt/kernels_avx2.cpp`. Apache-2.0, SebType.
+//!
+//! # Safety Contract
+//! All `unsafe fn` kernels in this module require AVX2 + FMA + F16C (enforced by
+//! [`crate::kernels::detect_kernels`]) and valid, properly sized input/output buffers guaranteed
+//! by [`KernelOps`] and `Session::eval_batch`. Buffers are non-overlapping except that `rms_norm`
+//! explicitly supports in-place execution (`out == x`, used by QK-Norm in `Session::eval_batch`).
+//! Apache-2.0, SebType.
 
 use std::arch::x86_64::*;
 
@@ -842,6 +848,6 @@ static AVX2_OPS: KernelOps = KernelOps {
     matvec_f32: matvec_f32_avx2,
 };
 
-pub fn avx2_kernels() -> &'static KernelOps {
+pub(crate) fn avx2_kernels() -> &'static KernelOps {
     &AVX2_OPS
 }

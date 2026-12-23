@@ -1,5 +1,5 @@
-// SebType core: mmapped English binary lexicon (`en_US.dict`) and in-memory user trie.
-// Exact port of `core/src/en_dict.{h,cpp}`. Apache-2.0, SebType.
+//! Memory-mapped English binary lexicon (`en_US.dict`) and in-memory user trie.
+//! Apache-2.0, SebType.
 
 use std::path::Path;
 

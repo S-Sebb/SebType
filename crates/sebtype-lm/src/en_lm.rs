@@ -1,6 +1,6 @@
-//! SebType's English model (`EnglishLm`) on `sebtype-lm` runtime: next words, candidate scoring,
-//! and keyboard autocorrection ranking (`ranked_words`, `decide`, `rank`).
-//! Exact port of `engines/sebtype-lm/sebtype_lm.{h,cpp}`. Apache-2.0, SebType.
+//! SebType's English language model (`EnglishLm`) on the `sebtype-lm` runtime:
+//! next-word prediction, candidate scoring, and keyboard autocorrection ranking
+//! (`ranked_words`, `decide`, `rank`). Apache-2.0, SebType.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -916,10 +916,7 @@ impl EnglishLm {
         let mut out: Vec<Word> = Vec::new();
         for mut w in words {
             if w.word == "i" || w.word.starts_with("i'") {
-                // SAFETY: first byte is ASCII 'i'.
-                unsafe {
-                    w.word.as_bytes_mut()[0] = b'I';
-                }
+                w.word[..1].make_ascii_uppercase();
             }
             if shouted {
                 w.word = w.word.bytes().map(|b| b.to_ascii_uppercase() as char).collect();
@@ -960,13 +957,11 @@ impl EnglishLm {
             } else {
                 w.to_string()
             };
-            if first && capital && !s.is_empty() {
-                let b0 = s.as_bytes()[0];
-                if b0.is_ascii_lowercase() {
-                    unsafe {
-                        s.as_bytes_mut()[0] = b0.to_ascii_uppercase();
-                    }
-                }
+            if first
+                && capital
+                && s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            {
+                s[..1].make_ascii_uppercase();
             }
             s
         };

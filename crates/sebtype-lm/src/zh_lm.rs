@@ -1,5 +1,4 @@
-//! SebType's Chinese model (`ZhLm`) on `sebtype-lm` runtime.
-//! Exact port of `engines/sebtype-lm/zh_lm.{h,cpp}` including all #873 optimizations.
+//! SebType's Chinese language model (`ZhLm`) on the `sebtype-lm` runtime.
 //! Apache-2.0, SebType.
 
 use std::cmp::Ordering;
