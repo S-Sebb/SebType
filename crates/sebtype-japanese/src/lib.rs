@@ -1,5 +1,6 @@
-// SebType core: 日本語 Kana-Kanji engine and Japanese LM wrapper crate (`ja.dict`, `RomajiBuffer`,
-// `JaStore`, `JaLattice`, `JapaneseEngine`, `with_japanese_model`). Zero external deps. Apache-2.0, SebType.
+//! SebType Japanese Kana-Kanji engine and neural LM wrapper crate (`ja.dict`, `RomajiBuffer`,
+//! `JaStore`, `JaLattice`, `JapaneseEngine`, `with_japanese_model`). Zero external dependencies.
+//! Apache-2.0, SebType.
 
 pub mod dict;
 pub mod engine;

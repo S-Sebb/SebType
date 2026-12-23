@@ -1,5 +1,5 @@
-// SebType core: English engine crate (`en_US.dict`, spatial/T9 decoder, learning store, and EnglishEngine).
-// Zero external dependencies. Apache-2.0, SebType.
+//! SebType English input engine crate (`en_US.dict`, spatial/T9 decoder, learning store, and
+//! [`EnglishEngine`]). Zero external dependencies. Apache-2.0, SebType.
 
 pub mod decoder;
 pub mod dict;

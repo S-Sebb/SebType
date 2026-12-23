@@ -30,9 +30,9 @@ impl Zeroable for f32 {}
 mod unix {
     use std::ffi::{c_int, c_void};
 
-    pub const PROT_READ: c_int = 1;
-    pub const PROT_WRITE: c_int = 2;
-    pub const MAP_PRIVATE: c_int = 0x02;
+    pub(super) const PROT_READ: c_int = 1;
+    pub(super) const PROT_WRITE: c_int = 2;
+    pub(super) const MAP_PRIVATE: c_int = 0x02;
 
     #[cfg(any(
         target_os = "macos",
@@ -41,7 +41,7 @@ mod unix {
         target_os = "openbsd",
         target_os = "netbsd"
     ))]
-    pub const MAP_ANONYMOUS: c_int = 0x1000;
+    pub(super) const MAP_ANONYMOUS: c_int = 0x1000;
     #[cfg(not(any(
         target_os = "macos",
         target_os = "ios",
@@ -49,16 +49,16 @@ mod unix {
         target_os = "openbsd",
         target_os = "netbsd"
     )))]
-    pub const MAP_ANONYMOUS: c_int = 0x20;
+    pub(super) const MAP_ANONYMOUS: c_int = 0x20;
 
-    pub const MADV_DONTNEED: c_int = 4;
-    pub const MAP_FAILED: *mut c_void = !0usize as *mut c_void;
+    pub(super) const MADV_DONTNEED: c_int = 4;
+    pub(super) const MAP_FAILED: *mut c_void = !0usize as *mut c_void;
 
     // Matches standard C `off_t` width (anonymous mmap always passes offset 0).
-    pub type OffT = isize;
+    pub(super) type OffT = isize;
 
     extern "C" {
-        pub fn mmap(
+        pub(super) fn mmap(
             addr: *mut c_void,
             length: usize,
             prot: c_int,
@@ -66,14 +66,14 @@ mod unix {
             fd: c_int,
             offset: OffT,
         ) -> *mut c_void;
-        pub fn munmap(addr: *mut c_void, length: usize) -> c_int;
-        pub fn madvise(addr: *mut c_void, length: usize, advice: c_int) -> c_int;
+        pub(super) fn munmap(addr: *mut c_void, length: usize) -> c_int;
+        pub(super) fn madvise(addr: *mut c_void, length: usize, advice: c_int) -> c_int;
         #[cfg(target_os = "android")]
         fn setpriority(which: c_int, who: u32, prio: c_int) -> c_int;
     }
 
     #[cfg(target_os = "android")]
-    pub fn set_worker_nice() {
+    pub(super) fn set_worker_nice() {
         const PRIO_PROCESS: c_int = 0;
         // SAFETY: `setpriority(PRIO_PROCESS, 0, 5)` adjusts the calling thread's niceness on
         // Android/Linux without touching memory.

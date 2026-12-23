@@ -1,6 +1,6 @@
 //! sblm-bench: realistic sebtype-zh-keys + raw M=24 tree / M=6 nextWords benchmark for Rust `sebtype-lm`.
-//! Reports p50 / p95 latencies across 1T/2T/4T AND exact RSS breakdown (VmRSS / RssAnon / RssFile)
-//! matching `engines/sebtype-lm/rt/sblm_bench.cpp`. Apache-2.0, SebType.
+//! Reports p50 / p95 latencies across 1T/2T/4T and RSS breakdown (`VmRSS` / `RssAnon` / `RssFile`).
+//! Apache-2.0, SebType.
 //!
 //!   sblm-bench MODEL.sblm [THREADS_CSV=1,2,4 [ROUNDS=3]]
 

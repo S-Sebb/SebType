@@ -1,5 +1,9 @@
-//! ARM64 NEON (ARMv8.0-A baseline) and ARMv8.2-A+dotprod kernels.
-//! Exact port of `engines/sebtype-lm/rt/kernels_neon.cpp` and `kernels_neon_dotprod.cpp`.
+//! ARM64 NEON (ARMv8.0-A baseline) and ARMv8.2-A+dotprod (`sdot`) kernels.
+//!
+//! # Safety Contract
+//! Baseline kernels require AArch64 NEON (mandatory on `aarch64`); `*_dotprod` kernels require
+//! ARMv8.2-A `dotprod` (enforced by [`crate::kernels::detect_kernels`]). All kernels rely on
+//! valid, properly sized input/output buffers guaranteed by [`KernelOps`] and `Session::eval_batch`.
 //! Apache-2.0, SebType.
 
 use std::arch::aarch64::*;
@@ -751,10 +755,10 @@ static NEON_DOTPROD_OPS: KernelOps = KernelOps {
     matvec_f32: matvec_f32_neon,
 };
 
-pub fn neon_kernels() -> &'static KernelOps {
+pub(crate) fn neon_kernels() -> &'static KernelOps {
     &NEON_OPS
 }
 
-pub fn neon_dotprod_kernels() -> &'static KernelOps {
+pub(crate) fn neon_dotprod_kernels() -> &'static KernelOps {
     &NEON_DOTPROD_OPS
 }

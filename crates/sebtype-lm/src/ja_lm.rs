@@ -1,5 +1,4 @@
-//! SebType's Japanese model (`JaLm`) on `sebtype-lm` runtime.
-//! Exact port of `engines/sebtype-lm/ja_lm.{h,cpp}` including all #873 optimizations.
+//! SebType's Japanese language model (`JaLm`) on the `sebtype-lm` runtime.
 //! Apache-2.0, SebType.
 
 use std::cmp::Ordering;

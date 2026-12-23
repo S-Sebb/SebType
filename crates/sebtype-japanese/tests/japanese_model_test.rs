@@ -1,5 +1,5 @@
-// Unit & integration tests for with_japanese_model (ported from core/test/japanese_model_test.cpp).
-// Verified against real engines/sebtype-lm/japanese.sblm and data/japanese/ja.dict. Apache-2.0, SebType.
+//! Unit and integration tests for `with_japanese_model`, verified against real
+//! `engines/sebtype-lm/japanese.sblm` and `data/japanese/ja.dict`. Apache-2.0, SebType.
 
 mod common;
 
@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sebtype_core::{
     modifier, Candidate, Engine, Field, Key, Lang, Preedit, RecentContext, Segment, Settings,
@@ -1324,6 +1324,17 @@ fn pc_hybrid_digit_selection_paging_and_async_conversion_catch_up() {
         assert_eq!(eng.take_commit(), all_kan[6].text);
     }
 
+    let wait_until_idle = |eng: &mut dyn Engine, timeout: Duration| {
+        let deadline = Instant::now() + timeout;
+        while eng.updating() {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for background LM worker to settle"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+    };
+
     // B. Async PC wrapper: pressing '1' or KP_1 catches up on in-flight LM rerank
     for pick_key in [b'1' as u32, K_KP1] {
         let jp = JapanesePaths {
@@ -1338,8 +1349,8 @@ fn pc_hybrid_digit_selection_paging_and_async_conversion_catch_up() {
         };
         let mp = JapaneseModelPaths {
             model: ja_model_path(),
-            threads: 1,
-            rank_delay: Duration::from_millis(40),
+            threads: 2,
+            rank_delay: Duration::from_millis(30),
             synchronous: false,
             require_model: true,
             next_words: false,
@@ -1350,9 +1361,14 @@ fn pc_hybrid_digit_selection_paging_and_async_conversion_catch_up() {
         assert!(eng.available());
         eng.apply_settings(&Settings::default(), false);
 
+        // Let the async context KV-cache prime finish before starting conversion so slow
+        // 2-vCPU CI runners do not burn LIST_WAIT waiting behind an unprimed context prefill.
         eng.set_context("ラーメンを食べるときに使う", "", false);
+        wait_until_idle(eng.as_mut(), Duration::from_secs(15));
+
         type_ascii(eng.as_mut(), "hashi");
         eng.key(&Key::press(K_SPACE, 0));
+        assert!(eng.updating(), "conversion LM rerank should still be in flight");
         eng.key(&Key::press(pick_key, 0));
         assert!(!eng.composing());
         assert_eq!(eng.take_commit(), "箸");
@@ -1360,6 +1376,8 @@ fn pc_hybrid_digit_selection_paging_and_async_conversion_catch_up() {
 
     // C. Mouse select() commits visible candidate without reordering underneath click
     for wait_for_worker in [false, true] {
+        let ready_pair = Arc::new((Mutex::new(0usize), Condvar::new()));
+        let ready_cb = Arc::clone(&ready_pair);
         let jp = JapanesePaths {
             dict_file: dict_str.clone(),
             user_dir: td
@@ -1376,7 +1394,7 @@ fn pc_hybrid_digit_selection_paging_and_async_conversion_catch_up() {
         };
         let mp = JapaneseModelPaths {
             model: ja_model_path(),
-            threads: 1,
+            threads: 2,
             rank_delay: Duration::from_millis(100),
             synchronous: false,
             require_model: true,
@@ -1384,18 +1402,34 @@ fn pc_hybrid_digit_selection_paging_and_async_conversion_catch_up() {
             field_text: false,
             ..Default::default()
         };
-        let mut eng = with_japanese_model(make_japanese(&jp), mp, None);
+        let mut eng = with_japanese_model(
+            make_japanese(&jp),
+            mp,
+            Some(Arc::new(move || {
+                let (lock, cv) = &*ready_cb;
+                let mut count = lock.lock().unwrap();
+                *count += 1;
+                cv.notify_all();
+            })),
+        );
         assert!(eng.available());
         eng.apply_settings(&Settings::default(), false);
 
         eng.set_context("ラーメンを食べるときに使う", "", false);
+        wait_until_idle(eng.as_mut(), Duration::from_secs(15));
+
         type_ascii(eng.as_mut(), "hashi");
         eng.key(&Key::press(K_SPACE, 0));
         let visible = eng.page();
         assert!(!visible.is_empty());
         assert_eq!(visible.items[0].text, "橋");
         if wait_for_worker {
-            thread::sleep(Duration::from_millis(200));
+            let (lock, cv) = &*ready_pair;
+            let guard = lock.lock().unwrap();
+            let (_g, res) = cv
+                .wait_timeout_while(guard, Duration::from_secs(15), |c| *c < 1)
+                .unwrap();
+            assert!(!res.timed_out(), "timed out waiting for late LM rerank ready callback");
         }
         eng.select(0);
         assert!(!eng.composing());

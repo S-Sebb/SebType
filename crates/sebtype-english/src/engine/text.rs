@@ -1,0 +1,437 @@
+//! Text, casing, apostrophe, punctuation, abbreviation, email-domain, and default layout helpers
+//! for the English engine. Apache-2.0, SebType.
+
+use std::cmp::Ordering;
+
+use sebtype_core::{KeyRect, Layout};
+
+use crate::decoder::DecoderWord;
+use crate::dict::MAX_WORD_LENGTH;
+use crate::store::NgramContext;
+use crate::unicode::{
+    has_camel_transition, is_latin_letter, is_unicode_letter, is_unicode_mark, is_unicode_number,
+    to_lower_latin, to_upper_latin, utf8_decode, utf8_encode,
+};
+
+/// Common mail domains suggested after `"@"`, ordered by frequency.
+pub(super) const EMAIL_DOMAINS: &[&str] = &[
+    "gmail.com",
+    "outlook.com",
+    "hotmail.com",
+    "yahoo.com",
+    "icloud.com",
+    "proton.me",
+    "qq.com",
+    "163.com",
+    "126.com",
+    "foxmail.com",
+    "live.com",
+    "aol.com",
+    "gmx.com",
+    "mail.com",
+    "protonmail.com",
+];
+
+const ABBREVIATIONS: &[&str] = &[
+    "abbr", "abbrev", "adm", "al", "approx", "apr", "assn", "aug", "ave", "avg", "bldg", "blvd",
+    "capt", "cf", "ch", "cit", "cmdr", "co", "cont", "corp", "cpl", "dec", "dept", "dr", "eds",
+    "eg", "eq", "esp", "esq", "etc", "excl", "ext", "feb", "fig", "fri", "gov", "govt", "ibid",
+    "ie", "inc", "incl", "intl", "jr", "jul", "ln", "lt", "ltd", "maj", "messrs", "misc", "mlle",
+    "mme", "mr", "mrs", "ms", "mt", "mx", "natl", "no", "nos", "nov", "oct", "p", "pp", "prof",
+    "rd", "sect", "sep", "sept", "sgt", "sq", "sr", "st", "ste", "supt", "tel", "thur", "thurs",
+    "tue", "tues", "univ", "v", "viz", "vol", "vols", "vs",
+];
+
+#[inline]
+pub(super) fn desc_f32(a: f32, b: f32) -> Ordering {
+    match (a.is_nan(), b.is_nan()) {
+        (true, true) => Ordering::Equal,
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        (false, false) => b.total_cmp(&a),
+    }
+}
+
+#[inline]
+pub(super) fn ascii_apostrophe(c: u32) -> u32 {
+    if c == 0x2019 {
+        b'\'' as u32
+    } else {
+        c
+    }
+}
+
+pub(super) fn ascii_apostrophes_vec(cps: &[u32]) -> Vec<u32> {
+    cps.iter().map(|&c| ascii_apostrophe(c)).collect()
+}
+
+pub(super) fn ascii_apostrophes_str(s: &str) -> String {
+    let cps = ascii_apostrophes_vec(&utf8_decode(s));
+    utf8_encode(&cps)
+}
+
+pub(super) fn curly_apostrophes(s: &str) -> String {
+    let mut cps = utf8_decode(s);
+    for c in &mut cps {
+        if *c == b'\'' as u32 {
+            *c = 0x2019;
+        }
+    }
+    utf8_encode(&cps)
+}
+
+#[inline]
+pub(super) fn is_letter(c: u32) -> bool {
+    is_latin_letter(c)
+}
+
+#[inline]
+pub(super) fn lower_case(c: u32) -> u32 {
+    to_lower_latin(c)
+}
+
+#[inline]
+pub(super) fn upper_case(c: u32) -> u32 {
+    to_upper_latin(c)
+}
+
+#[inline]
+pub(super) fn key_char(sym: u32) -> u32 {
+    if sym >= 0x100_0000 {
+        sym - 0x100_0000 // X11 Unicode keysyms
+    } else if (0x20..0x100).contains(&sym) && sym != 0x7f {
+        sym
+    } else {
+        0
+    }
+}
+
+/// Separators that end a word and trigger autocorrect on space/punctuation.
+#[inline]
+pub(super) fn is_separator(c: u32) -> bool {
+    matches!(
+        c,
+        0x20 | 0x2e | 0x2c | 0x3b | 0x3a | 0x21 | 0x3f | 0x29 | 0x5d | 0x7d | 0x22
+    )
+}
+
+/// Punctuation that joins the preceding word when typed right after picking a candidate.
+#[inline]
+pub(super) fn joins_word(c: u32) -> bool {
+    matches!(c, 0x2e | 0x2c | 0x3b | 0x3a | 0x21 | 0x3f)
+}
+
+/// Whether the phantom space taken by an autocorrect revert should be restored before `c`.
+pub(super) fn space_before_after_revert(c: u32) -> bool {
+    if ascii_apostrophe(c) == b'\'' as u32 {
+        return false;
+    }
+    !matches!(
+        c,
+        0x09 | 0x0a
+            | 0x20
+            | 0x00a0
+            | 0x28
+            | 0x29
+            | 0x5b
+            | 0x5d
+            | 0x7b
+            | 0x7d
+            | 0x2a
+            | 0x26
+            | 0x3c
+            | 0x3e
+            | 0x2b
+            | 0x3d
+            | 0x7c
+            | 0x2e
+            | 0x2c
+            | 0x3b
+            | 0x3a
+            | 0x21
+            | 0x3f
+            | 0x2f
+            | 0x5f
+            | 0x22
+            | 0x2d
+            | 0x23
+            | 0x24
+            | 0x60
+            | 0x5c
+            | 0x25
+            | 0x00bf
+            | 0x00a1
+            | 0x2014
+            | 0x2013
+            | 0x201e
+            | 0x201c
+            | 0x201d
+            | 0x00ab
+            | 0x00bb
+            | 0x2039
+            | 0x203a
+            | 0x2026
+            | 0x061f
+            | 0x060c
+            | 0x061b
+            | 0x7e
+            | 0x00a9
+            | 0x00ae
+            | 0x00b0
+            | 0x2122
+    )
+}
+
+#[inline]
+pub(super) fn keeps_phantom_space(c: u32) -> bool {
+    matches!(c, 0x2e | 0x2c | 0x3b | 0x3a | 0x21 | 0x3f | 0x29 | 0x5d | 0x7d)
+}
+
+/// Whether `text` (before the cursor) ends inside a double quote or after a digit, where a double
+/// quote receives no phantom space.
+pub(super) fn inside_quote_or_after_digit(text: &str) -> bool {
+    let cps = utf8_decode(text);
+    let Some(&last) = cps.last() else {
+        return false;
+    };
+    if (b'0' as u32..=b'9' as u32).contains(&last) {
+        return true;
+    }
+    let is_space = |c: u32| {
+        (0x09..=0x0d).contains(&c)
+            || (0x1c..=0x20).contains(&c)
+            || c == 0x1680
+            || (0x2000..=0x2006).contains(&c)
+            || (0x2008..=0x200a).contains(&c)
+            || c == 0x2028
+            || c == 0x2029
+            || c == 0x205f
+            || c == 0x3000
+    };
+    let mut prev = 0u32;
+    let mut quotes = 0i32;
+    for &c in cps.iter().rev() {
+        if c == b'"' as u32 {
+            quotes += 1;
+            if is_space(prev) {
+                return false; // closing quote
+            }
+        } else if c == b'\n' as u32 {
+            break;
+        }
+        if is_space(c) && prev == b'"' as u32 {
+            return true; // opening quote
+        }
+        if is_unicode_letter(c) && prev == b'"' as u32 {
+            return false; // closing quote
+        }
+        prev = c;
+    }
+    quotes % 2 == 1
+}
+
+/// Whether `cps` (two or more codepoints) are all capitals (`DONT`, `I'LL`; not `I`, `42`, or lowercase).
+pub(super) fn in_capitals(cps: &[u32]) -> bool {
+    cps.len() > 1
+        && cps.iter().all(|&c| c == upper_case(c))
+        && cps.iter().any(|&c| c != lower_case(c))
+}
+
+#[inline]
+pub(super) fn is_camel_case(cps: &[u32]) -> bool {
+    has_camel_transition(cps)
+}
+
+pub(super) fn with_case(word: &str, typed: &[u32]) -> String {
+    if typed.is_empty() || typed[0] == lower_case(typed[0]) {
+        return word.to_owned();
+    }
+    let all_caps = in_capitals(typed);
+    let mut cps = utf8_decode(word);
+    // Preserve internal capitals (e.g. `iPhone`, `SebType`) unless typed in ALL CAPS.
+    if !all_caps && cps.len() > 1 && cps[1..].iter().any(|&c| c != lower_case(c)) {
+        return word.to_owned();
+    }
+    for (i, c) in cps.iter_mut().enumerate() {
+        if all_caps || i == 0 {
+            *c = upper_case(*c);
+        } else {
+            break;
+        }
+    }
+    utf8_encode(&cps)
+}
+
+pub(super) fn lower_case_word(w: &str) -> String {
+    let mut out = String::with_capacity(w.len());
+    for ch in w.chars() {
+        if let Some(lc) = char::from_u32(lower_case(ch as u32)) {
+            out.push(lc);
+        }
+    }
+    out
+}
+
+/// Keeps the best `capacity` words by score, then shorter codepoint length, then lexicographically;
+/// deduplicates by spelling while retaining the higher score.
+pub(super) fn add_result(results: &mut Vec<DecoderWord>, w: DecoderWord, capacity: usize) {
+    let before = |a: &DecoderWord, b: &DecoderWord| -> Ordering {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| a.word.chars().count().cmp(&b.word.chars().count()))
+            .then_with(|| a.word.cmp(&b.word))
+    };
+    if let Some(pos) = results.iter().position(|e| e.word == w.word) {
+        if before(&w, &results[pos]) == Ordering::Less {
+            results.remove(pos);
+        } else {
+            return;
+        }
+    }
+    let at = results.partition_point(|e| before(e, &w) == Ordering::Less);
+    if results.len() < capacity {
+        results.insert(at, w);
+        return;
+    }
+    if at == results.len() {
+        return;
+    }
+    results.insert(at, w);
+    results.pop();
+}
+
+/// Whether the period at `dot_pos` in `text` belongs to an ellipsis (`"..."`) or a non-sentence-ending
+/// abbreviation (`"etc."`, `"vs."`, `"e.g."`, `"Mr."`) rather than ending a sentence.
+pub(super) fn is_non_sentence_period(text: &str, dot_pos: usize) -> bool {
+    let bytes = text.as_bytes();
+    if dot_pos >= bytes.len() || bytes[dot_pos] != b'.' {
+        return false;
+    }
+    let from = dot_pos.saturating_sub(32);
+    let mut aligned = from;
+    while aligned < dot_pos && !text.is_char_boundary(aligned) {
+        aligned += 1;
+    }
+    let cps = utf8_decode(&text[aligned..dot_pos]);
+    let mut start = cps.len();
+    while start > 0 && is_unicode_letter(cps[start - 1]) {
+        start -= 1;
+    }
+    // Ellipsis ("...") or multi-period abbreviation / domain ("e.g.", "i.e.", "U.S.", "Ph.D.")
+    if start > 0 && cps[start - 1] == b'.' as u32 {
+        return true;
+    }
+    if start == cps.len() {
+        return false;
+    }
+    if start > 0 {
+        let prev = cps[start - 1];
+        if is_unicode_number(prev) || prev == b'_' as u32 || is_unicode_mark(prev) {
+            return false;
+        }
+        if (prev == b'\'' as u32 || prev == 0x2019 || prev == b'-' as u32)
+            && ((start > 1
+                && (is_unicode_letter(cps[start - 2]) || is_unicode_number(cps[start - 2])))
+                || (start == 1 && aligned > 0))
+        {
+            return false;
+        }
+    } else if aligned > 0 {
+        return false;
+    }
+    let mut word = String::with_capacity(cps.len() - start);
+    for &cp in &cps[start..] {
+        if (b'A' as u32..=b'Z' as u32).contains(&cp) {
+            word.push((cp as u8 + 32) as char);
+        } else if (b'a' as u32..=b'z' as u32).contains(&cp) {
+            word.push(cp as u8 as char);
+        } else {
+            return false;
+        }
+    }
+    ABBREVIATIONS.binary_search(&word.as_str()).is_ok()
+}
+
+/// Up to two words before the cursor in the last line of `context`, nearest first.
+pub(super) fn ngram_context(context: &str) -> NgramContext {
+    let line = match context.rfind('\n') {
+        Some(nl) => &context[nl + 1..],
+        None => context,
+    };
+    let words: Vec<&str> = line
+        .split(|c| c == ' ' || c == '\t')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let mut ctx = NgramContext::default();
+    for i in 0..2 {
+        let Some(at) = words.len().checked_sub(1 + i) else {
+            if i == 0 {
+                ctx.bos = true;
+            }
+            break;
+        };
+        let w = words[at];
+        let last = *w.as_bytes().last().unwrap();
+        if last == b'!' || last == b'?' || (last == b'.' && !is_non_sentence_period(w, w.len() - 1))
+        {
+            if i == 0 {
+                ctx.bos = true;
+            }
+            break;
+        }
+        if !last.is_ascii_alphanumeric() && last != b'\'' {
+            break;
+        }
+        if w.chars().count() > MAX_WORD_LENGTH {
+            break;
+        }
+        ctx.prev[i] = w.to_owned();
+        ctx.count = i + 1;
+    }
+    ctx
+}
+
+/// Default 1080×640 px QWERTY layout (108×160 px keys, with comma, space, and period on the bottom
+/// row) used until the frontend sends its own geometry.
+pub fn default_layout() -> Layout {
+    let mut keys = Vec::with_capacity(29);
+    let rows = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
+    let indent = [0, 54, 162];
+    for (r, row) in rows.iter().enumerate() {
+        for (i, ch) in row.bytes().enumerate() {
+            keys.push(KeyRect {
+                code: ch as u32,
+                x: indent[r] + (i as i32) * 108,
+                y: (r as i32) * 160,
+                width: 108,
+                height: 160,
+            });
+        }
+    }
+    keys.push(KeyRect {
+        code: b',' as u32,
+        x: 162,
+        y: 480,
+        width: 108,
+        height: 160,
+    });
+    keys.push(KeyRect {
+        code: b' ' as u32,
+        x: 270,
+        y: 480,
+        width: 540,
+        height: 160,
+    });
+    keys.push(KeyRect {
+        code: b'.' as u32,
+        x: 810,
+        y: 480,
+        width: 108,
+        height: 160,
+    });
+    Layout {
+        width: 1080,
+        height: 640,
+        keys,
+    }
+}

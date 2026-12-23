@@ -1,8 +1,8 @@
-//! SIMD kernel dispatch interface (`KernelOps`), scalar reference, AVX2+FMA+F16C, and ARM64 NEON/dotprod.
-//! Exact match to `engines/sebtype-lm/rt/sblm_kernels.h`.
+//! SIMD kernel dispatch interface (`KernelOps`), portable scalar reference, x86-64 AVX2+FMA+F16C,
+//! and ARM64 NEON / dotprod implementations.
 //!
-//! `KernelOps` fields are crate-private so safe external callers cannot construct forged function
-//! pointers or bypass runtime CPU feature detection (`detect_kernels()` / `scalar_kernels()`).
+//! `KernelOps` fields are crate-private so external callers cannot forge function pointers or
+//! bypass runtime CPU feature detection (`detect_kernels()` / `scalar_kernels()`).
 //! Apache-2.0, SebType.
 
 pub(crate) mod scalar;
@@ -77,6 +77,8 @@ impl KernelOps {
         assert_eq!(x.len() % QUANT_GROUP, 0);
         let nb = x.len() / QUANT_GROUP;
         assert!(out.len() >= nb);
+        // SAFETY: `x` has `nb * QUANT_GROUP` floats, `out` has at least `nb` slots, and `self` was
+        // constructed via `detect_kernels()` / `scalar_kernels()` for the current CPU features.
         unsafe { (self.quantize_row_q8)(x.as_ptr(), out.as_mut_ptr(), x.len()) };
     }
 
@@ -96,6 +98,8 @@ impl KernelOps {
         assert!(g_end.checked_mul(nb).is_some_and(|n| w.len() >= n));
         assert!(m_count.checked_mul(nb).is_some_and(|n| x.len() >= n));
         assert!(m_count.checked_mul(total_rows).is_some_and(|n| y.len() >= n));
+        // SAFETY: Slice lengths satisfy all `w`, `x`, and `y` bounds asserted above, and `self`
+        // matches the detected CPU feature set.
         unsafe {
             (self.gemm_q4_0_4x8)(
                 w.as_ptr(),
@@ -125,6 +129,8 @@ impl KernelOps {
         assert!(r_end.checked_mul(nb).is_some_and(|n| w.len() >= n));
         assert!(m_count.checked_mul(nb).is_some_and(|n| x.len() >= n));
         assert!(m_count.checked_mul(total_rows).is_some_and(|n| y.len() >= n));
+        // SAFETY: Slice lengths satisfy all `w`, `x`, and `y` bounds asserted above, and `self`
+        // matches the detected CPU feature set.
         unsafe {
             (self.gemm_q8_0)(
                 w.as_ptr(),
@@ -141,41 +147,48 @@ impl KernelOps {
 
     pub fn dequant_q8_0_row(&self, w: &[BlockQ8_0], out: &mut [f32]) {
         assert!(w.len().checked_mul(QUANT_GROUP).is_some_and(|n| out.len() >= n));
+        // SAFETY: `out` has at least `w.len() * QUANT_GROUP` elements and CPU features are verified.
         unsafe { (self.dequant_q8_0_row)(w.as_ptr(), out.as_mut_ptr(), w.len()) };
     }
 
     pub fn dequant_q4_0_row(&self, w: &[BlockQ4_0], out: &mut [f32]) {
         assert!(w.len().checked_mul(QUANT_GROUP).is_some_and(|n| out.len() >= n));
+        // SAFETY: `out` has at least `w.len() * QUANT_GROUP` elements and CPU features are verified.
         unsafe { (self.dequant_q4_0_row)(w.as_ptr(), out.as_mut_ptr(), w.len()) };
     }
 
     pub fn rms_norm(&self, x: &[f32], weight: &[f32], out: &mut [f32], eps: f32) {
         let n = x.len();
         assert!(weight.len() >= n && out.len() >= n);
+        // SAFETY: `x`, `weight`, and `out` all have at least `n` elements and CPU features are verified.
         unsafe { (self.rms_norm)(x.as_ptr(), weight.as_ptr(), out.as_mut_ptr(), n, eps) };
     }
 
     pub fn dot_f32_f16(&self, a: &[f32], b: &[u16]) -> f32 {
         let n = a.len();
         assert!(b.len() >= n);
+        // SAFETY: `a` and `b` both have at least `n` elements and CPU features are verified.
         unsafe { (self.dot_f32_f16)(a.as_ptr(), b.as_ptr(), n) }
     }
 
     pub fn axpy_f32_f16(&self, out: &mut [f32], v: &[u16], scale: f32) {
         let n = out.len();
         assert!(v.len() >= n);
+        // SAFETY: `out` and `v` both have at least `n` elements and CPU features are verified.
         unsafe { (self.axpy_f32_f16)(out.as_mut_ptr(), v.as_ptr(), scale, n) };
     }
 
     pub fn f32_to_fp16(&self, src: &[f32], dst: &mut [u16]) {
         let n = src.len();
         assert!(dst.len() >= n);
+        // SAFETY: `src` and `dst` both have at least `n` elements and CPU features are verified.
         unsafe { (self.f32_to_fp16)(src.as_ptr(), dst.as_mut_ptr(), n) };
     }
 
     pub fn f32_to_scaled_fp16(&self, src: &[f32], dst: &mut [u16]) -> f32 {
         let n = src.len();
         assert!(dst.len() >= n);
+        // SAFETY: `src` and `dst` both have at least `n` elements and CPU features are verified.
         unsafe { (self.f32_to_scaled_fp16)(src.as_ptr(), dst.as_mut_ptr(), n) }
     }
 
@@ -214,6 +227,8 @@ impl KernelOps {
             }
             None => (std::ptr::null(), 1.0),
         };
+        // SAFETY: `xm`, `w0..w3`, and every non-null history tap (`p1..p3`) have at least `n`
+        // elements, and `self` matches the detected CPU feature set.
         unsafe {
             (self.canon_conv_add)(
                 xm.as_mut_ptr(),
@@ -236,6 +251,7 @@ impl KernelOps {
         let rows = y.len();
         let cols = x.len();
         assert!(rows.checked_mul(cols).is_some_and(|n| w.len() >= n));
+        // SAFETY: `w` has at least `rows * cols` floats, `x` has `cols`, and `y` has `rows`.
         unsafe { (self.matvec_f32)(w.as_ptr(), x.as_ptr(), y.as_mut_ptr(), rows, cols) };
     }
 }

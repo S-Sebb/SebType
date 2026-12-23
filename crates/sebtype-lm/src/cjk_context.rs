@@ -1,6 +1,5 @@
 //! Shared CJK multi-line context normalization, anchored hysteresis windowing, and whole-character
-//! token clamping for `zh_lm` and `ja_lm` (#815).
-//! Exact port of `engines/sebtype-lm/cjk_context.h`. Apache-2.0, SebType.
+//! token clamping for `zh_lm` and `ja_lm`. Apache-2.0, SebType.
 
 #[inline]
 pub fn next_codepoint_bytes(s: &[u8], pos: &mut usize) -> u32 {
@@ -140,8 +139,8 @@ pub fn utf8_char_offsets(s: &str) -> Vec<usize> {
     offsets
 }
 
-/// Exact equivalent of C++ `haystack.rfind(needle, max_start)`: finds the largest byte index
-/// `at <= max_start` where `haystack[at..at + needle.len()] == needle`.
+/// Finds the largest byte index `at <= max_start` where
+/// `haystack[at..at + needle.len()] == needle`.
 pub(crate) fn rfind_at_most(haystack: &[u8], needle: &[u8], max_start: usize) -> Option<usize> {
     if needle.is_empty() || needle.len() > haystack.len() {
         return None;
