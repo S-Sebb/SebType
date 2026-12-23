@@ -36,6 +36,7 @@ SEBTYPE_CACHE=$CACHE/sebtype
 # sebtype-wubi, sebtype-japanese, sebtype-lm; zero third-party crates) with 中文 zh.dict / wb86.dict +
 # chinese.sblm (#495, #564, #738, #790) and 日本語 ja.dict + japanese.sblm (#565).
 SEBTYPE_SOURCES=(VERSION Cargo.toml Cargo.lock linux pc/icons pc/linux/setup-ime.sh pc/configurator
+  crates/sebtype-android-test/Cargo.toml crates/sebtype-android-test/src
   crates/sebtype-bench/Cargo.toml crates/sebtype-bench/src
   crates/sebtype-core/Cargo.toml crates/sebtype-core/src
   crates/sebtype-data/Cargo.toml crates/sebtype-data/src

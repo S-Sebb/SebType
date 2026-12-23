@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/sebtype-android-test",
     "crates/sebtype-bench",
     "crates/sebtype-core",
     "crates/sebtype-data",

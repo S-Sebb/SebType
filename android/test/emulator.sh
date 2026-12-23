@@ -47,6 +47,18 @@ check() { # name, command...; timeout T seconds (default 180); only if SEBTYPE_C
 [[ -x $adb ]] || { echo "preflight: adb missing in $sdk"; exit 1; }
 apk=$(android/build.sh release 2> "$out/build.log" | tail -1)
 [[ -f $apk ]] || { echo "preflight: release build failed, see $out/build.log"; exit 1; }
+if ! command -v cargo >/dev/null 2>&1; then
+  if [[ ! -x $SEBTYPE_ANDROID_RUST/bin/cargo ]]; then
+    tools/android-tools.sh --rust-only > "$out/rust-tools.log" 2>&1 ||
+      { echo "preflight: rust toolchain install failed, see $out/rust-tools.log"; exit 1; }
+  fi
+  export PATH="$SEBTYPE_ANDROID_RUST/bin:$PATH"
+fi
+CARGO_BUILD_JOBS="$BUILD_JOBS" cargo build --profile ci-test --locked -p sebtype-android-test > "$out/android-test-build.log" 2>&1 ||
+  { echo "preflight: sebtype-android-test build failed, see $out/android-test-build.log"; exit 1; }
+android_test=${CARGO_TARGET_DIR:-target}/ci-test/sebtype-android-test
+[[ $android_test == /* ]] || android_test=$PWD/$android_test
+[[ -x $android_test ]] || { echo "preflight: sebtype-android-test binary missing at $android_test"; exit 1; }
 # update-from-futo-app installs the release over MAIN_APK, so it must be the later version.
 if [[ -n ${MAIN_APK:-} ]]; then
   code() { "$bt/aapt2" dump badging "$1" | grep -o "versionCode='[0-9]*'" | tr -dc 0-9; }
@@ -178,11 +190,11 @@ device_suite() {
       "$adb" -s "$serial" shell ime enable "$ime" >/dev/null
       "$adb" -s "$serial" install -r "$field_apk" >/dev/null
     fi
-    # chinese.py appends its own result lines; this line only records whether it ran to the end. Its ~100
-    # checks take about 75 minutes (check-times.txt, #524); the update from MAIN_APK (the FUTO-based app
+    # sebtype-android-test chinese appends its own result lines; this line only records whether it ran to the end.
+    # Its ~100 checks take about 75 minutes (check-times.txt, #524); the update from MAIN_APK (the FUTO-based app
     # learning first) adds about a quarter of an hour.
     PATH=$(dirname "$adb"):$PATH T=$([[ -n ${MAIN_APK:-} ]] && echo 7200 || echo 5400) check chinese-run \
-      python3 -I android/test/chinese.py "$serial" "$apk" "$bumped" "$field_apk" "$results" "$out" ${MAIN_APK:+"$MAIN_APK"}
+      "$android_test" chinese "$serial" "$apk" "$bumped" "$field_apk" "$results" "$out" ${MAIN_APK:+"$MAIN_APK"}
     # Every settings screen opens and SebType's own options take effect (#41); appends its own lines.
     # Its checks take about 90 minutes on a busy yanglab16 emulator (settings-check-times.txt, #546).
     PATH=$(dirname "$adb"):$PATH T=7200 check settings-run python3 -I android/test/settings.py "$serial" "$results" "$out"
@@ -191,7 +203,7 @@ device_suite() {
   fi
 }
 export -f result check set_locale device_checks device_suite
-export adb apk futo_apk field_apk locale_dex results pkg ime
+export adb apk futo_apk field_apk locale_dex results pkg ime android_test
 # The lock's queue goes by expected minutes: a full run about 165, chinese-run alone 80, MAIN_APK 15 more.
 minutes=50
 if [[ -z $SEBTYPE_CHECKS ]]; then minutes=165; elif [[ ",$SEBTYPE_CHECKS," == *,chinese-run,* ]]; then minutes=80; fi
