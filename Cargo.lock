@@ -4046,6 +4046,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sebtype-android-test"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "png",
+ "regex",
+ "serde_json",
+]
+
+[[package]]
 name = "sebtype-bench"
 version = "0.1.0"
 dependencies = [
