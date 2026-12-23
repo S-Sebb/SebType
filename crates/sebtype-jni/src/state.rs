@@ -84,9 +84,11 @@ pub(crate) fn lock_state() -> MutexGuard<'static, BridgeState> {
 }
 
 pub(crate) fn hw_model_threads() -> usize {
+    // Cap at 3 threads: on 4+4 big.LITTLE clusters, 4T leaves no cluster core free
+    // for UI/RenderThread and triggers barrier convoying.
     thread::available_parallelism()
         .map_or(1, |n| n.get())
-        .clamp(1, 4)
+        .clamp(1, 3)
 }
 
 pub(crate) fn make_engine(paths: &Arc<Mutex<EnginePaths>>, lang: Lang) -> Option<Box<dyn Engine>> {
