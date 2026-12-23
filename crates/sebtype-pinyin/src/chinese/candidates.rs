@@ -544,9 +544,11 @@ impl Chinese {
                     break;
                 }
                 let cands = rime.candidates(TEACH_CANDIDATES);
+                // Iterate in reverse so `max_by_key` (which returns the last tie) picks the first longest match.
                 let best = cands
                     .iter()
                     .enumerate()
+                    .rev()
                     .filter(|(_, c)| !c.text.is_empty() && left.starts_with(&c.text))
                     .max_by_key(|(_, c)| c.text.len())
                     .map(|(i, c)| (i as i32, c.text.len()));

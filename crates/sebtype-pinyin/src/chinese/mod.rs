@@ -470,7 +470,7 @@ impl Engine for Chinese {
             .highlighted();
         self.shown
             .iter()
-            .position(|it| it.rime == Some(h))
+            .position(|it| it.rime.unwrap_or(-1) == h)
             .map_or(h, |i| i as i32)
     }
 
