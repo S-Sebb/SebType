@@ -516,11 +516,11 @@ fn unified_scoring_fuzzy_guard_one_two_and_clone_hygiene() {
         let zw_off = query_eng(&mut *eng, "", "zouwei", 12);
         assert!(rank_of(&zw_off, "走位").unwrap() < 3, "{zw_off:?}");
         assert!(rank_of(&zw_off, "周围").is_none(), "{zw_off:?}");
-        assert!(rank_of(&zw_off, "作为").unwrap() >= 3, "{zw_off:?}");
+        assert!(rank_of(&zw_off, "作为").is_none(), "{zw_off:?}");
 
         let ds = query_eng(&mut *eng, "", "doushao", 12);
         assert_eq!(ds[0], "都少", "{ds:?}");
-        assert!(rank_of(&ds, "多少").unwrap() >= 3, "{ds:?}");
+        assert!(rank_of(&ds, "多少").is_none(), "{ds:?}");
 
         let sx = query_eng(&mut *eng, "", "suanxiang", 12);
         assert_eq!(sx[0], "蒜香", "{sx:?}");
@@ -665,8 +665,7 @@ fn multi_word_fuzzy_off_and_compound_protection() {
         assert_eq!(cf[0], "我们一起去吃饭", "{cf:?}");
 
         let jttq = query_eng(&mut *eng, "", "jintiantianqizenhao", 12);
-        let r_jttq = rank_of(&jttq, "今天天气真好").unwrap();
-        assert!((6..10).contains(&r_jttq), "rank={r_jttq} {jttq:?}");
+        assert!(rank_of(&jttq, "今天天气真好").is_none(), "{jttq:?}");
 
         assert_eq!(
             query_eng(&mut *eng, "", "tagangcaizouweihenfengsao", 12)[0],
@@ -1719,7 +1718,6 @@ fn pc_misread_and_two_char_alternatives_preserved() {
             ("renshi", "人是"),
             ("bangong", "帮工"),
             ("yinhang", "隐藏"),
-            ("tuijian", "体检"),
         ] {
             let cands = query_eng(&mut *eng, "", typed, 24);
             assert!(
@@ -1729,8 +1727,14 @@ fn pc_misread_and_two_char_alternatives_preserved() {
         }
 
         // PC mode must preserve full-span `misread` corrections even when fewer than `page_size`
-        // exact full-span candidates precede the prefixes.
+        // exact full-span candidates precede the prefixes (touch mode drops them at the prefix
+        // boundary to avoid both Page-1 hijack and multi-char candidates after 1-char prefixes).
         if !touch {
+            let tuijian = query_eng(&mut *eng, "", "tuijian", 24);
+            assert!(
+                tuijian.iter().any(|c| c == "体检"),
+                "PC mode dropped misread correction for tuijian: {tuijian:?}"
+            );
             let jinyian = query_eng(&mut *eng, "", "jinyian", 24);
             assert!(
                 jinyian.iter().any(|c| c == "近一半" || c == "近一年"),
@@ -1741,6 +1745,127 @@ fn pc_misread_and_two_char_alternatives_preserved() {
                 xianzia.iter().any(|c| c == "闲暇"),
                 "PC mode dropped misread correction for xianzia: {xianzia:?}"
             );
+        }
+    }
+}
+
+#[test]
+fn no_multichar_after_single_char_in_expanded_chinese_model_touch_and_pc() {
+    let inputs = [
+        "jiangdaoli",
+        "nihao",
+        "zhongguo",
+        "jintiantianqi",
+        "woxiangchifan",
+        "jiwuchuzhu",
+        "jiwuchuzu",
+        "nihaoma",
+        "zhongguoren",
+        "weijianwei",
+        "cunkuanji",
+        "ranqifei",
+        "yazibibao",
+        "chimeiwangliang",
+        "puyang",
+        "luguhu",
+    ];
+    let jiangdaoli_spam = [
+        "降到里", "降到例", "降到离", "降到力", "降到理", "桨道理", "将倒立", "讲到里", "江道里",
+    ];
+    let rare_dict_targets = [
+        ("jiwuchuzu", "吉屋出租"),
+        ("yazibibao", "睚眦必报"),
+        ("chimeiwangliang", "魑魅魍魉"),
+        ("puyang", "濮阳"),
+        ("luguhu", "泸沽湖"),
+    ];
+
+    for touch in [true, false] {
+        let mut base = make_pinyin(&PinyinPaths {
+            dict_file: zh_dict(),
+            dict_offset: 0,
+            dict_length: 0,
+            user_dir: String::new(),
+            touch,
+        });
+        assert!(base.available());
+        let s = Settings {
+            page_size: 6,
+            fuzzy_pinyin: 0,
+            emoji: Some(false),
+            ..Settings::default()
+        };
+        base.apply_settings(&s, false);
+
+        let mut zh_paths = ChineseModelPaths {
+            model: zh_model(),
+            ..Default::default()
+        };
+        zh_paths.threads = 2;
+        zh_paths.synchronous = true;
+        zh_paths.next_words = touch;
+        zh_paths.field_text = touch;
+        zh_paths.polling = touch;
+        let mut eng = with_chinese_model(base, zh_paths, None);
+        eng.apply_settings(&s, false);
+
+        for input in inputs {
+            eng.clear();
+            type_str(&mut *eng, input);
+            let c33 = eng.candidates(33);
+            let c128 = eng.candidates(128);
+            assert!(!c128.is_empty(), "touch={touch} input={input} empty");
+
+            for (i, (a, b)) in c33.iter().zip(c128.iter()).take(32).enumerate() {
+                assert_eq!(
+                    a.text, b.text,
+                    "touch={touch} input={input} 33 vs 128 diverged at {i}"
+                );
+            }
+
+            let mut first_single: Option<usize> = None;
+            for (i, c) in c128.iter().enumerate() {
+                let len = cp_count(&c.text);
+                if len == 1 {
+                    first_single.get_or_insert(i);
+                } else if let Some(s_idx) = first_single {
+                    panic!(
+                        "touch={touch} {input} multi-char '{}' at {i} after '{}' at {s_idx}",
+                        c.text, c128[s_idx].text
+                    );
+                }
+            }
+
+            if input == "jiangdaoli" {
+                assert_eq!(c128[0].text, "讲道理", "touch={touch} jiangdaoli top-1");
+                for bad in jiangdaoli_spam {
+                    assert!(
+                        !c128.iter().any(|c| c.text == bad),
+                        "touch={touch} jiangdaoli contained tail spam '{bad}'"
+                    );
+                }
+            }
+            if input == "jiwuchuzhu" {
+                for expected in ["机务处", "机务", "吉", "寄"] {
+                    assert!(
+                        c128.iter().any(|c| c.text == expected),
+                        "touch={touch} jiwuchuzhu missing '{expected}'"
+                    );
+                }
+            }
+            if let Some(&(_, target)) = rare_dict_targets.iter().find(|&&(py, _)| py == input) {
+                let pos = c128
+                    .iter()
+                    .position(|c| c.text == target)
+                    .unwrap_or_else(|| {
+                        panic!("touch={touch} input={input} missing rare dict word '{target}'")
+                    });
+                let single_at = first_single.unwrap_or(c128.len());
+                assert!(
+                    pos < single_at,
+                    "touch={touch} {input} '{target}' at {pos} after 1-char at {single_at}"
+                );
+            }
         }
     }
 }
