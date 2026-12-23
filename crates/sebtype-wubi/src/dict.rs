@@ -1,4 +1,4 @@
-// SebType core: mmapped binary Wubi 86 lexicon reader (wb86.dict, SBWB v1). Apache-2.0, SebType.
+//! Zero-copy memory-mapped binary Wubi 86 lexicon reader (`wb86.dict`, `SBWB` v1).
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -18,6 +18,7 @@ const WB_ENTRY_SIZE: usize = 12;
 const REV_HEADER_SIZE: usize = 16;
 const WB_REV_ENTRY_SIZE: usize = 16;
 
+/// Returns `true` if `cp` is a CJK Unified Ideograph supported by Wubi 86.
 pub fn is_han(cp: char) -> bool {
     let c = cp as u32;
     (0x3400..=0x4dbf).contains(&c)
@@ -26,32 +27,35 @@ pub fn is_han(cp: char) -> bool {
         || (0x20000..=0x3134f).contains(&c)
 }
 
+/// Returns `true` if `s` is non-empty and every character satisfies [`is_han`].
 pub fn is_all_han(s: &str) -> bool {
     !s.is_empty() && s.chars().all(is_han)
 }
 
+/// Returns `true` if `code` is a valid 1..=4 letter Wubi 86 root code (`'a'..='y'`).
 pub fn is_valid_wubi_code(code: &str) -> bool {
     let bytes = code.as_bytes();
-    !bytes.is_empty() && bytes.len() <= 4 && bytes.iter().all(|&b| (b'a'..=b'y').contains(&b))
+    (1..=4).contains(&bytes.len()) && bytes.iter().all(|b| (b'a'..=b'y').contains(b))
 }
 
+/// Returns `true` if `pattern` is a valid 1..=4 letter Wubi 86 pattern (`'a'..='z'`, where `'z'` is wildcard).
 pub fn is_valid_wubi_pattern(pattern: &str) -> bool {
     let bytes = pattern.as_bytes();
-    !bytes.is_empty() && bytes.len() <= 4 && bytes.iter().all(|&b| (b'a'..=b'z').contains(&b))
+    (1..=4).contains(&bytes.len()) && bytes.iter().all(|b| (b'a'..=b'z').contains(b))
 }
 
-/// Packs a 1..4 char `'a'..='y'` Wubi 86 code into 20 bits preserving ASCII sort order; returns 0 if invalid.
+/// Packs a 1..=4 char `'a'..='y'` Wubi 86 code into 20 bits preserving ASCII sort order.
+/// Returns `0` if `code` is invalid.
 pub fn pack_code(code: &str) -> u32 {
     if !is_valid_wubi_code(code) {
         return 0;
     }
-    let mut key = 0u32;
-    for (i, &b) in code.as_bytes().iter().enumerate() {
-        key |= ((b - b'a' + 1) as u32) << ((3 - i) * 5);
-    }
-    key
+    code.bytes()
+        .enumerate()
+        .fold(0u32, |key, (i, b)| key | (((b - b'a' + 1) as u32) << ((3 - i) * 5)))
 }
 
+/// Returns the character length (`0..=4`) of a packed 20-bit Wubi key.
 pub const fn code_length(key: u32) -> u8 {
     if key == 0 {
         0
@@ -66,6 +70,7 @@ pub const fn code_length(key: u32) -> u8 {
     }
 }
 
+/// Unpacks a 20-bit Wubi code key back to its lowercase `'a'..='y'` ASCII representation.
 pub fn unpack_code(key: u32) -> String {
     let mut out = String::with_capacity(4);
     for i in 0..4 {
@@ -80,11 +85,11 @@ pub fn unpack_code(key: u32) -> String {
     out
 }
 
+/// Computes IEEE 802.3 CRC-32 over `data`.
 pub fn crc32(data: &[u8]) -> u32 {
     static TABLE: OnceLock<[u32; 256]> = OnceLock::new();
     let table = TABLE.get_or_init(|| {
-        let mut t = [0u32; 256];
-        for (i, slot) in t.iter_mut().enumerate() {
+        std::array::from_fn(|i| {
             let mut c = i as u32;
             for _ in 0..8 {
                 c = if (c & 1) != 0 {
@@ -93,15 +98,13 @@ pub fn crc32(data: &[u8]) -> u32 {
                     c >> 1
                 };
             }
-            *slot = c;
-        }
-        t
+            c
+        })
     });
-    let mut c = 0xffff_ffffu32;
-    for &b in data {
-        c = table[((c ^ b as u32) & 0xff) as usize] ^ (c >> 8);
-    }
-    c ^ 0xffff_ffffu32
+    let crc = data.iter().fold(0xffff_ffffu32, |c, &b| {
+        table[((c ^ b as u32) & 0xff) as usize] ^ (c >> 8)
+    });
+    crc ^ 0xffff_ffffu32
 }
 
 #[inline]
@@ -117,6 +120,21 @@ fn read_u16_le(buf: &[u8], off: usize) -> u16 {
 #[inline]
 fn read_u32_le(buf: &[u8], off: usize) -> u32 {
     u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+}
+
+/// Binary-search partition point over an index range `start..end`, returning the first index
+/// for which `pred` returns `false`.
+#[inline]
+fn partition_point_u32(mut lo: u32, mut hi: u32, mut pred: impl FnMut(u32) -> bool) -> u32 {
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if pred(mid) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
 }
 
 fn prefix_max_key(prefix: &str) -> u32 {
@@ -159,6 +177,7 @@ struct WbRevEntryRaw {
     text_len: u8,
 }
 
+/// Memory-mapped binary Wubi 86 dictionary (`SBWB` v1 format).
 #[derive(Default)]
 pub struct WubiDict {
     backing: Option<MappedFile>,
@@ -248,10 +267,7 @@ impl WubiDict {
 
     fn parse_mapped(&mut self, base: &[u8]) -> Option<()> {
         let size = base.len();
-        if size < HEADER_SIZE {
-            return None;
-        }
-        if &base[0..4] != b"SBWB" {
+        if size < HEADER_SIZE || &base[0..4] != b"SBWB" {
             return None;
         }
         let version = read_u32_le(base, 4);
@@ -284,48 +300,42 @@ impl WubiDict {
             None
         };
 
-        // 1. ENTR (required)
+        // 1. ENTR (required): sorted Wubi entries and UTF-8 string pool.
         let (entr_off, entr_size) = find_section(b"ENTR")?;
         if entr_size < ENTRY_HEADER_SIZE {
             return None;
         }
-        {
-            let entry_count = read_u32_le(base, entr_off);
-            let str_pool_bytes = read_u32_le(base, entr_off + 4);
-            let mut off = ENTRY_HEADER_SIZE;
-            let ent_bytes = (entry_count as usize).checked_mul(WB_ENTRY_SIZE)?;
-            if !span_fits(off, ent_bytes, entr_size) {
+        let entry_count = read_u32_le(base, entr_off);
+        let str_pool_bytes = read_u32_le(base, entr_off + 4);
+        let ent_bytes = (entry_count as usize).checked_mul(WB_ENTRY_SIZE)?;
+        if !span_fits(ENTRY_HEADER_SIZE, ent_bytes, entr_size) {
+            return None;
+        }
+        let entries_abs = entr_off + ENTRY_HEADER_SIZE;
+        let pool_rel = ENTRY_HEADER_SIZE + ent_bytes;
+        if !span_fits(pool_rel, str_pool_bytes as usize, entr_size) {
+            return None;
+        }
+        let str_pool_abs = entr_off + pool_rel;
+
+        let mut prev_key = 0u32;
+        for i in 0..entry_count as usize {
+            let eo = entries_abs + i * WB_ENTRY_SIZE;
+            let code_key = read_u32_le(base, eo);
+            let text_off = read_u32_le(base, eo + 4) as usize;
+            let text_len = base[eo + 10] as usize;
+            if code_key < prev_key || !span_fits(text_off, text_len, str_pool_bytes as usize) {
                 return None;
             }
-            let entries_abs = entr_off + off;
-            off += ent_bytes;
-            if !span_fits(off, str_pool_bytes as usize, entr_size) {
-                return None;
-            }
-            let str_pool_abs = entr_off + off;
-
-            let mut prev_key = 0u32;
-            for i in 0..entry_count as usize {
-                let eo = entries_abs + i * WB_ENTRY_SIZE;
-                let code_key = read_u32_le(base, eo);
-                let text_off = read_u32_le(base, eo + 4) as usize;
-                let text_len = base[eo + 10] as usize;
-                if code_key < prev_key {
-                    return None;
-                }
-                prev_key = code_key;
-                if !span_fits(text_off, text_len, str_pool_bytes as usize) {
-                    return None;
-                }
-            }
-
-            self.entries_off = entries_abs;
-            self.entry_count = entry_count;
-            self.str_pool_off = str_pool_abs;
-            self.str_pool_bytes = str_pool_bytes;
+            prev_key = code_key;
         }
 
-        // 2. REVX (optional, recommended)
+        self.entries_off = entries_abs;
+        self.entry_count = entry_count;
+        self.str_pool_off = str_pool_abs;
+        self.str_pool_bytes = str_pool_bytes;
+
+        // 2. REVX (optional): reverse text -> short/full code table.
         if let Some((rev_sec_off, rev_sec_size)) = find_section(b"REVX") {
             if rev_sec_size >= REV_HEADER_SIZE {
                 let count = read_u32_le(base, rev_sec_off);
@@ -347,7 +357,7 @@ impl WubiDict {
             }
         }
 
-        // 3. CONV (optional OpenCC s2t/t2s)
+        // 3. CONV (optional): embedded OpenCC S<->T conversion table.
         if let Some((conv_sec_off, conv_sec_size)) = find_section(b"CONV") {
             if conv_sec_size >= CONV_HEADER_SIZE {
                 self.conv = ConvTable::parse(base, conv_sec_off, conv_sec_size)?;
@@ -394,58 +404,64 @@ impl WubiDict {
         if !self.valid || self.entry_count == 0 || lo_key > hi_key {
             return (0, 0);
         }
-        // lower_bound for lo_key
-        let mut lo = 0u32;
-        let mut hi = self.entry_count;
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if self.entry_at(mid).code_key < lo_key {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        let it_lo = lo;
-        // upper_bound for hi_key starting at it_lo
-        let mut lo2 = it_lo;
-        let mut hi2 = self.entry_count;
-        while lo2 < hi2 {
-            let mid = lo2 + (hi2 - lo2) / 2;
-            if self.entry_at(mid).code_key <= hi_key {
-                lo2 = mid + 1;
-            } else {
-                hi2 = mid;
-            }
-        }
-        (it_lo, lo2)
+        let it_lo = partition_point_u32(0, self.entry_count, |mid| {
+            self.entry_at(mid).code_key < lo_key
+        });
+        let it_hi = partition_point_u32(it_lo, self.entry_count, |mid| {
+            self.entry_at(mid).code_key <= hi_key
+        });
+        (it_lo, it_hi)
     }
 
-    /// Exact matches for a 1..4 char `'a'..='y'` Wubi code, preserving table priority order.
+    fn push_dedup_matches<'a>(
+        &'a self,
+        pool: &[(u32, u16, u8)],
+        max_results: usize,
+        seen_text: &mut HashSet<&'a str>,
+        out: &mut Vec<LookupMatch<'a>>,
+    ) {
+        for &(idx, _, _) in pool {
+            if out.len() >= max_results {
+                break;
+            }
+            let e = self.entry_at(idx);
+            let text = self.pool_str(e.text_off, e.text_len);
+            if seen_text.insert(text) {
+                out.push(LookupMatch {
+                    text,
+                    code_key: e.code_key,
+                    freq: e.freq,
+                    flags: e.flags,
+                });
+            }
+        }
+    }
+
+    /// Exact matches for a 1..=4 char `'a'..='y'` Wubi code, preserving table priority order.
     pub fn lookup_exact(&self, code: &str, max_results: usize) -> Vec<LookupMatch<'_>> {
-        let mut out = Vec::new();
         if !self.valid || max_results == 0 {
-            return out;
+            return Vec::new();
         }
         let key = pack_code(code);
         if key == 0 {
-            return out;
+            return Vec::new();
         }
         let (lo, hi) = self.code_key_range(key, key);
         let n = ((hi - lo) as usize).min(max_results);
-        out.reserve(n);
-        for i in lo..lo + n as u32 {
-            let e = self.entry_at(i);
-            out.push(LookupMatch {
-                text: self.pool_str(e.text_off, e.text_len),
-                code_key: e.code_key,
-                freq: e.freq,
-                flags: e.flags,
-            });
-        }
-        out
+        (lo..lo + n as u32)
+            .map(|i| {
+                let e = self.entry_at(i);
+                LookupMatch {
+                    text: self.pool_str(e.text_off, e.text_len),
+                    code_key: e.code_key,
+                    freq: e.freq,
+                    flags: e.flags,
+                }
+            })
+            .collect()
     }
 
-    /// Count of exact matches for a 1..4 char `'a'..='y'` Wubi code (`O(log N)`).
+    /// Count of exact matches for a 1..=4 char `'a'..='y'` Wubi code (`O(log N)`).
     pub fn exact_count(&self, code: &str) -> usize {
         if !self.valid {
             return 0;
@@ -458,33 +474,33 @@ impl WubiDict {
         (hi - lo) as usize
     }
 
-    /// Prefix completions for a 1..3 char `'a'..='y'` prefix (entries strictly longer than prefix),
+    /// Prefix completions for a 1..=3 char `'a'..='y'` prefix (entries strictly longer than prefix),
     /// sorted by frequency descending, then shorter code, then table order.
     pub fn lookup_prefix(&self, prefix: &str, max_results: usize) -> Vec<LookupMatch<'_>> {
-        let mut out = Vec::new();
         if !self.valid
             || max_results == 0
             || prefix.is_empty()
             || prefix.len() >= 4
             || !is_valid_wubi_code(prefix)
         {
-            return out;
+            return Vec::new();
         }
         let exact_key = pack_code(prefix);
         let max_key = prefix_max_key(prefix);
         if exact_key == 0 || exact_key >= max_key {
-            return out;
+            return Vec::new();
         }
         let (lo, hi) = self.code_key_range(exact_key + 1, max_key);
         if lo >= hi {
-            return out;
+            return Vec::new();
         }
 
-        let mut pool: Vec<(u32, u16, u8)> = Vec::with_capacity((hi - lo) as usize);
-        for i in lo..hi {
-            let e = self.entry_at(i);
-            pool.push((i, e.freq, code_length(e.code_key)));
-        }
+        let mut pool: Vec<(u32, u16, u8)> = (lo..hi)
+            .map(|i| {
+                let e = self.entry_at(i);
+                (i, e.freq, code_length(e.code_key))
+            })
+            .collect();
         pool.sort_unstable_by(|a, b| {
             b.1.cmp(&a.1)
                 .then_with(|| a.2.cmp(&b.2))
@@ -492,49 +508,28 @@ impl WubiDict {
         });
 
         let cap = pool.len().min(max_results);
-        out.reserve(cap);
-        let mut seen_text: HashSet<&str> = HashSet::with_capacity(cap);
-        for (idx, _, _) in pool {
-            let e = self.entry_at(idx);
-            let text = self.pool_str(e.text_off, e.text_len);
-            if !seen_text.insert(text) {
-                continue;
-            }
-            out.push(LookupMatch {
-                text,
-                code_key: e.code_key,
-                freq: e.freq,
-                flags: e.flags,
-            });
-            if out.len() >= max_results {
-                break;
-            }
-        }
+        let mut out = Vec::with_capacity(cap);
+        let mut seen_text = HashSet::with_capacity(cap);
+        self.push_dedup_matches(&pool, max_results, &mut seen_text, &mut out);
         out
     }
 
-    /// Wildcard lookup for a 1..4 char `'a'..='z'` pattern containing `'z'`.
+    /// Wildcard lookup for a 1..=4 char `'a'..='z'` pattern containing `'z'`.
     pub fn lookup_wildcard(&self, pattern: &str, max_results: usize) -> Vec<LookupMatch<'_>> {
-        let mut out = Vec::new();
         if !self.valid || max_results == 0 || !is_valid_wubi_pattern(pattern) {
-            return out;
+            return Vec::new();
         }
         let pbytes = pattern.as_bytes();
-        let mut fixed_prefix = 0usize;
-        while fixed_prefix < pbytes.len() && pbytes[fixed_prefix] != b'z' {
-            fixed_prefix += 1;
-        }
+        let fixed_prefix = pbytes.iter().take_while(|&&b| b != b'z').count();
 
         let (scan_lo, scan_hi) = if fixed_prefix > 0 {
             let pfx = &pattern[..fixed_prefix];
-            let lo_key = pack_code(pfx);
-            let hi_key = prefix_max_key(pfx);
-            self.code_key_range(lo_key, hi_key)
+            self.code_key_range(pack_code(pfx), prefix_max_key(pfx))
         } else {
             (0, self.entry_count)
         };
         if scan_lo >= scan_hi {
-            return out;
+            return Vec::new();
         }
 
         let mut fixed_mask = 0u32;
@@ -553,27 +548,15 @@ impl WubiDict {
                 fixed_val |= ((b - b'a' + 1) as u32) << shift;
             }
         }
-        let mut after_mask = 0u32;
-        for i in pat_len..4 {
-            after_mask |= 0x1fu32 << (((3 - i) * 5) as u32);
-        }
+        let after_mask = (pat_len..4).fold(0u32, |m, i| m | (0x1fu32 << (((3 - i) * 5) as u32)));
+        let active_wild = &wild_masks[..wild_count];
 
         let mut exact_matches: Vec<(u32, u16, u8)> = Vec::new();
         let mut longer_matches: Vec<(u32, u16, u8)> = Vec::new();
         for i in scan_lo..scan_hi {
             let e = self.entry_at(i);
             let k = e.code_key;
-            if (k & fixed_mask) != fixed_val {
-                continue;
-            }
-            let mut wild_ok = true;
-            for &wm in &wild_masks[..wild_count] {
-                if (k & wm) == 0 {
-                    wild_ok = false;
-                    break;
-                }
-            }
-            if !wild_ok {
+            if (k & fixed_mask) != fixed_val || active_wild.iter().any(|&wm| (k & wm) == 0) {
                 continue;
             }
             if (k & after_mask) == 0 {
@@ -590,63 +573,26 @@ impl WubiDict {
         };
         exact_matches.sort_unstable_by(cmp);
         let cap = max_results.min(exact_matches.len() + longer_matches.len());
-        out.reserve(cap);
-        let mut seen_text: HashSet<&str> = HashSet::with_capacity(cap);
-        for (idx, _, _) in exact_matches {
-            let e = self.entry_at(idx);
-            let text = self.pool_str(e.text_off, e.text_len);
-            if !seen_text.insert(text) {
-                continue;
-            }
-            out.push(LookupMatch {
-                text,
-                code_key: e.code_key,
-                freq: e.freq,
-                flags: e.flags,
-            });
-            if out.len() >= max_results {
-                break;
-            }
-        }
+        let mut out = Vec::with_capacity(cap);
+        let mut seen_text = HashSet::with_capacity(cap);
+        self.push_dedup_matches(&exact_matches, max_results, &mut seen_text, &mut out);
         if out.len() < max_results && !longer_matches.is_empty() {
             longer_matches.sort_unstable_by(cmp);
-            for (idx, _, _) in longer_matches {
-                let e = self.entry_at(idx);
-                let text = self.pool_str(e.text_off, e.text_len);
-                if !seen_text.insert(text) {
-                    continue;
-                }
-                out.push(LookupMatch {
-                    text,
-                    code_key: e.code_key,
-                    freq: e.freq,
-                    flags: e.flags,
-                });
-                if out.len() >= max_results {
-                    break;
-                }
-            }
+            self.push_dedup_matches(&longer_matches, max_results, &mut seen_text, &mut out);
         }
         out
     }
 
-    /// `O(log N)` reverse lookup from UTF-8 text -> shortest & fullest Wubi 86 codes.
+    /// `O(log N)` reverse lookup from UTF-8 text to shortest and fullest Wubi 86 codes.
     pub fn lookup_reverse(&self, text: &str) -> Option<ReverseCode> {
         if !self.valid || self.rev_count == 0 || text.is_empty() {
             return None;
         }
-        let mut lo = 0u32;
-        let mut hi = self.rev_count;
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
+        let target = text.as_bytes();
+        let lo = partition_point_u32(0, self.rev_count, |mid| {
             let r = self.rev_at(mid);
-            let cur = self.pool_str(r.text_off, r.text_len);
-            if cur.as_bytes() < text.as_bytes() {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
+            self.pool_str(r.text_off, r.text_len).as_bytes() < target
+        });
         if lo < self.rev_count {
             let r = self.rev_at(lo);
             if self.pool_str(r.text_off, r.text_len) == text {
@@ -660,62 +606,58 @@ impl WubiDict {
     }
 
     /// Standard Wubi 86 phrase auto-encoder from single-char full codes:
-    /// 1 char: `fullCode`; 2 chars: `AaAbBaBb`; 3 chars: `AaBaCaCb`; 4+ chars: `AaBaCaZa`.
+    /// - 1 char: `full_code`
+    /// - 2 chars: `AaAbBaBb`
+    /// - 3 chars: `AaBaCaCb`
+    /// - 4+ chars: `AaBaCaZa`
     pub fn encode_phrase(&self, utf8_text: &str) -> String {
         if !self.valid || utf8_text.is_empty() {
             return String::new();
         }
         let cps: Vec<char> = utf8_text.chars().collect();
-        if cps.is_empty() {
-            return String::new();
-        }
-        if cps.len() == 1 {
-            return self
+        let char_full = |cp: char| -> Option<String> {
+            let mut buf = [0u8; 4];
+            self.lookup_reverse(cp.encode_utf8(&mut buf))
+                .map(|r| r.full_code)
+                .filter(|c| !c.is_empty())
+        };
+        match cps.as_slice() {
+            [] => String::new(),
+            [_] => self
                 .lookup_reverse(utf8_text)
                 .map(|r| r.full_code)
-                .unwrap_or_default();
-        }
-        let char_full = |cp: char| -> String {
-            let mut buf = [0u8; 4];
-            let s = cp.encode_utf8(&mut buf);
-            self.lookup_reverse(s)
-                .map(|r| r.full_code)
-                .unwrap_or_default()
-        };
-        if cps.len() == 2 {
-            let c0 = char_full(cps[0]);
-            let c1 = char_full(cps[1]);
-            if c0.len() < 2 || c1.len() < 2 {
-                return String::new();
+                .unwrap_or_default(),
+            [c0, c1] => {
+                let (Some(k0), Some(k1)) = (char_full(*c0), char_full(*c1)) else {
+                    return String::new();
+                };
+                if k0.len() < 2 || k1.len() < 2 {
+                    return String::new();
+                }
+                format!("{}{}", &k0[..2], &k1[..2])
             }
-            return format!("{}{}", &c0[..2], &c1[..2]);
-        }
-        if cps.len() == 3 {
-            let c0 = char_full(cps[0]);
-            let c1 = char_full(cps[1]);
-            let c2 = char_full(cps[2]);
-            if c0.is_empty() || c1.is_empty() || c2.len() < 2 {
-                return String::new();
+            [c0, c1, c2] => {
+                let (Some(k0), Some(k1), Some(k2)) = (char_full(*c0), char_full(*c1), char_full(*c2))
+                else {
+                    return String::new();
+                };
+                if k2.len() < 2 {
+                    return String::new();
+                }
+                format!("{}{}{}", &k0[..1], &k1[..1], &k2[..2])
             }
-            let mut code = String::with_capacity(4);
-            code.push(c0.as_bytes()[0] as char);
-            code.push(c1.as_bytes()[0] as char);
-            code.push_str(&c2[..2]);
-            return code;
+            [c0, c1, c2, .., c_last] => {
+                let (Some(k0), Some(k1), Some(k2), Some(kl)) = (
+                    char_full(*c0),
+                    char_full(*c1),
+                    char_full(*c2),
+                    char_full(*c_last),
+                ) else {
+                    return String::new();
+                };
+                format!("{}{}{}{}", &k0[..1], &k1[..1], &k2[..1], &kl[..1])
+            }
         }
-        let c0 = char_full(cps[0]);
-        let c1 = char_full(cps[1]);
-        let c2 = char_full(cps[2]);
-        let c_last = char_full(*cps.last().unwrap());
-        if c0.is_empty() || c1.is_empty() || c2.is_empty() || c_last.is_empty() {
-            return String::new();
-        }
-        let mut code = String::with_capacity(4);
-        code.push(c0.as_bytes()[0] as char);
-        code.push(c1.as_bytes()[0] as char);
-        code.push(c2.as_bytes()[0] as char);
-        code.push(c_last.as_bytes()[0] as char);
-        code
     }
 
     pub fn to_traditional(&self, s: &str) -> String {

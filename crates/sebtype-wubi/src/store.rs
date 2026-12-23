@@ -1,4 +1,4 @@
-// SebType core: Wubi 86 user learning store, My words integration, and CRDT sync merge. Apache-2.0, SebType.
+//! Wubi 86 user learning store, shared "My words" integration, and multi-device CRDT sync merge.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -14,7 +14,7 @@ use crate::dict::{is_all_han, is_valid_wubi_code, is_valid_wubi_pattern, WubiDic
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LearnedEntry {
-    /// 1..4 char `'a'..='y'` Wubi 86 code.
+    /// 1..=4 char `'a'..='y'` Wubi 86 code.
     pub code: String,
     /// Simplified UTF-8 text.
     pub text: String,
@@ -30,7 +30,7 @@ pub struct UserMatch {
     pub commits: i32,
     pub last_time: i64,
     pub weight: i32,
-    /// True for learned words and My words.
+    /// `true` for learned words and My words.
     pub learned: bool,
     pub my_word: bool,
 }
@@ -45,20 +45,20 @@ struct CustomEntry {
 
 const LOCK_NAME: &str = "wb86_learned.lock";
 
-fn merge_entry_into(dst: &mut BTreeMap<(String, String), LearnedEntry>, e: LearnedEntry) {
-    let key = (e.code.clone(), e.text.clone());
+fn merge_entry_into(dst: &mut BTreeMap<(String, String), LearnedEntry>, entry: LearnedEntry) {
+    let key = (entry.code.clone(), entry.text.clone());
     match dst.get_mut(&key) {
         None => {
-            dst.insert(key, e);
+            dst.insert(key, entry);
         }
         Some(cur) => {
-            if e.last_time > cur.last_time {
-                *cur = e;
-            } else if e.last_time == cur.last_time {
-                if e.deleted && !cur.deleted {
-                    *cur = e;
-                } else if e.deleted == cur.deleted && e.commits > cur.commits {
-                    cur.commits = e.commits;
+            if entry.last_time > cur.last_time {
+                *cur = entry;
+            } else if entry.last_time == cur.last_time {
+                if entry.deleted && !cur.deleted {
+                    *cur = entry;
+                } else if entry.deleted == cur.deleted && entry.commits > cur.commits {
+                    cur.commits = entry.commits;
                 }
             }
         }
@@ -68,15 +68,7 @@ fn merge_entry_into(dst: &mut BTreeMap<(String, String), LearnedEntry>, e: Learn
 fn wildcard_matches(code: &str, pattern: &str) -> bool {
     let cb = code.as_bytes();
     let pb = pattern.as_bytes();
-    if cb.len() < pb.len() {
-        return false;
-    }
-    for i in 0..pb.len() {
-        if pb[i] != b'z' && cb[i] != pb[i] {
-            return false;
-        }
-    }
-    true
+    cb.len() >= pb.len() && pb.iter().zip(cb.iter()).all(|(&p, &c)| p == b'z' || p == c)
 }
 
 fn sort_matches(v: &mut [UserMatch]) {
@@ -96,6 +88,19 @@ fn sort_matches(v: &mut [UserMatch]) {
     });
 }
 
+/// Iterates over complete `'\n'`-terminated lines in `content`, ignoring any trailing
+/// unterminated fragment (crash-safe against torn WAL appends).
+fn complete_lines(content: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut rest = content;
+    std::iter::from_fn(move || {
+        let nl = rest.iter().position(|&b| b == b'\n')?;
+        let raw = &rest[..nl];
+        rest = &rest[nl + 1..];
+        Some(raw.strip_suffix(b"\r").unwrap_or(raw))
+    })
+}
+
+/// Persistent Wubi 86 user learning store with WAL compaction and multi-device CRDT merge.
 #[derive(Default)]
 pub struct WubiStore {
     user_dir: String,
@@ -124,7 +129,12 @@ impl WubiStore {
         Self::default()
     }
 
-    pub fn init(&mut self, user_dir: impl Into<String>, dict: Option<&WubiDict>, clock: Option<StoreClock>) {
+    pub fn init(
+        &mut self,
+        user_dir: impl Into<String>,
+        dict: Option<&WubiDict>,
+        clock: Option<StoreClock>,
+    ) {
         self.user_dir = user_dir.into();
         self.clock = clock;
         self.reload(dict);
@@ -142,77 +152,58 @@ impl WubiStore {
         Self::parse_learned_tsv_bytes(content.as_bytes())
     }
 
+    /// Parses newline-terminated TSV learned rows, skipping truncated tails, invalid UTF-8,
+    /// comments, and malformed integer columns.
     pub fn parse_learned_tsv_bytes(content: &[u8]) -> Vec<LearnedEntry> {
-        let mut out = Vec::new();
-        let mut pos = 0usize;
-        while pos < content.len() {
-            let Some(rel_nl) = content[pos..].iter().position(|&b| b == b'\n') else {
-                break; // ignore truncated trailing line without newline
-            };
-            let nl = pos + rel_nl;
-            let mut raw_line = &content[pos..nl];
-            pos = nl + 1;
-            if let Some(stripped) = raw_line.strip_suffix(b"\r") {
-                raw_line = stripped;
-            }
-            if raw_line.is_empty() || raw_line[0] == b'#' {
-                continue;
-            }
-            let Ok(line) = std::str::from_utf8(raw_line) else {
-                continue;
-            };
-            let mut parts = line.split('\t');
-            let (Some(p0), Some(p1), Some(p2), Some(p3), Some(p4), None) = (
-                parts.next(),
-                parts.next(),
-                parts.next(),
-                parts.next(),
-                parts.next(),
-                parts.next(),
-            ) else {
-                continue;
-            };
-            let code = trim_ascii_ws(p0);
-            let text = p1;
-            if !is_valid_wubi_code(code) || text.is_empty() {
-                continue;
-            }
-            let Some(commits) = parse_i64_strict(p2) else {
-                continue;
-            };
-            let Some(last_time) = parse_i64_strict(p3) else {
-                continue;
-            };
-            let Some(del) = parse_i64_strict(p4) else {
-                continue;
-            };
-            out.push(LearnedEntry {
-                code: code.to_owned(),
-                text: text.to_owned(),
-                commits: commits.clamp(0, i32::MAX as i64) as i32,
-                last_time,
-                deleted: del != 0,
-            });
-        }
-        out
+        complete_lines(content)
+            .filter(|raw| !raw.is_empty() && raw[0] != b'#')
+            .filter_map(|raw| std::str::from_utf8(raw).ok())
+            .filter_map(|line| {
+                let mut parts = line.split('\t');
+                let (Some(p0), Some(p1), Some(p2), Some(p3), Some(p4), None) = (
+                    parts.next(),
+                    parts.next(),
+                    parts.next(),
+                    parts.next(),
+                    parts.next(),
+                    parts.next(),
+                ) else {
+                    return None;
+                };
+                let code = trim_ascii_ws(p0);
+                if !is_valid_wubi_code(code) || p1.is_empty() {
+                    return None;
+                }
+                let commits = parse_i64_strict(p2)?;
+                let last_time = parse_i64_strict(p3)?;
+                let del = parse_i64_strict(p4)?;
+                Some(LearnedEntry {
+                    code: code.to_owned(),
+                    text: p1.to_owned(),
+                    commits: commits.clamp(0, i32::MAX as i64) as i32,
+                    last_time,
+                    deleted: del != 0,
+                })
+            })
+            .collect()
     }
 
     pub fn format_learned_tsv(entries: &[LearnedEntry]) -> String {
+        use std::fmt::Write as _;
         let mut sorted: Vec<&LearnedEntry> = entries.iter().collect();
         sorted.sort_by(|a, b| a.code.cmp(&b.code).then_with(|| a.text.cmp(&b.text)));
         let mut out = String::with_capacity(Self::HEADER.len() + sorted.len() * 48);
         out.push_str(Self::HEADER);
         for e in sorted {
-            out.push_str(&e.code);
-            out.push('\t');
-            out.push_str(&e.text);
-            out.push('\t');
-            out.push_str(&e.commits.to_string());
-            out.push('\t');
-            out.push_str(&e.last_time.to_string());
-            out.push('\t');
-            out.push(if e.deleted { '1' } else { '0' });
-            out.push('\n');
+            let _ = writeln!(
+                out,
+                "{}\t{}\t{}\t{}\t{}",
+                e.code,
+                e.text,
+                e.commits,
+                e.last_time,
+                u8::from(e.deleted)
+            );
         }
         out
     }
@@ -245,8 +236,8 @@ impl WubiStore {
         let lock_res = ProfileLock::acquire(&self.user_dir, LOCK_NAME);
         let lock_ok = lock_res.is_ok();
 
-        // 1. Forgotten watermarks: read into a local result first so a transient I/O error
-        //    preserves existing in-memory watermarks instead of reviving forgotten entries.
+        // 1. Forgotten watermarks: preserve existing in-memory watermarks on transient read error
+        //    so forgotten entries cannot be revived.
         let forg_res = read_file_bytes(&dir.join("wb86_learned.forgotten"));
         match &forg_res {
             Ok(Some(forg_data)) if !forg_data.is_empty() => {
@@ -258,7 +249,7 @@ impl WubiStore {
             Err(_) => {}
         }
 
-        // 2. Own wb86_learned.tsv + WAL replay
+        // 2. Own wb86_learned.tsv + WAL replay.
         let tsv_res = read_file_bytes(&dir.join("wb86_learned.tsv"));
         if let Ok(Some(tsv_data)) = &tsv_res {
             for e in Self::parse_learned_tsv_bytes(tsv_data) {
@@ -278,7 +269,7 @@ impl WubiStore {
         }
         drop(lock_res);
 
-        // 3. Synced devices' wb86_learned.txt (follows symlinked device dirs, matching C++ fs::is_directory)
+        // 3. Synced devices' wb86_learned.txt (follows symlinked device directories).
         let sync_root = dir.join("sync");
         if let Ok(entries) = fs::read_dir(&sync_root) {
             for ent in entries.flatten() {
@@ -291,14 +282,16 @@ impl WubiStore {
                 }
                 if let Ok(Some(wb_txt)) = read_file_bytes(&ent.path().join("wb86_learned.txt")) {
                     if !wb_txt.is_empty() {
-                        let parsed = Self::parse_learned_tsv_bytes(&wb_txt);
-                        self.synced.entry(dev).or_default().extend(parsed);
+                        self.synced
+                            .entry(dev)
+                            .or_default()
+                            .extend(Self::parse_learned_tsv_bytes(&wb_txt));
                     }
                 }
             }
         }
 
-        // 4. Shared My words (zh_my_words.tsv, auto-encoded to Wubi 86)
+        // 4. Shared My words (`zh_my_words.tsv`, auto-encoded to Wubi 86).
         self.load_shared_zh_my_words(dict);
 
         self.rebuild_index();
@@ -327,19 +320,14 @@ impl WubiStore {
                 continue;
             };
             let word = trim_ascii_ws(p0);
-            if word.is_empty() {
+            if word.is_empty() || !is_all_han(word) {
                 continue;
             }
-            let mut weight = 1000i64;
-            if let Some((_, p2)) = rest.split_once('\t') {
-                if let Some(parsed) = parse_i64_strict(trim_ascii_ws(p2)) {
-                    weight = parsed;
-                }
-            }
-            // Derive canonical Wubi 86 code for Han phrases; never treat Pinyin column as Wubi code.
-            if !is_all_han(word) {
-                continue;
-            }
+            let weight = rest
+                .split_once('\t')
+                .and_then(|(_, p2)| parse_i64_strict(trim_ascii_ws(p2)))
+                .unwrap_or(1000);
+            // Derive canonical Wubi 86 code for Han phrases; never treat the Pinyin column as Wubi.
             let code = dict.encode_phrase(word);
             if !is_valid_wubi_code(&code) {
                 continue;
@@ -373,17 +361,12 @@ impl WubiStore {
                 .push(ce.clone());
         }
 
-        let mut all_codes: HashSet<String> =
-            HashSet::with_capacity(self.own.len() + self.synced_by_code.len() + self.custom_by_code.len());
-        for (code, _) in self.own.keys() {
-            all_codes.insert(code.clone());
-        }
-        for code in self.synced_by_code.keys() {
-            all_codes.insert(code.clone());
-        }
-        for code in self.custom_by_code.keys() {
-            all_codes.insert(code.clone());
-        }
+        let mut all_codes: HashSet<String> = HashSet::with_capacity(
+            self.own.len() + self.synced_by_code.len() + self.custom_by_code.len(),
+        );
+        all_codes.extend(self.own.keys().map(|(c, _)| c.clone()));
+        all_codes.extend(self.synced_by_code.keys().cloned());
+        all_codes.extend(self.custom_by_code.keys().cloned());
 
         for code in all_codes {
             self.update_code_index(&code);
@@ -425,10 +408,13 @@ impl WubiStore {
                 if !valid_time(e.last_time) {
                     continue;
                 }
-                if let Some(&ft) = self.forgotten.devices.get(dev) {
-                    if e.last_time <= ft {
-                        continue;
-                    }
+                if self
+                    .forgotten
+                    .devices
+                    .get(dev)
+                    .is_some_and(|&ft| e.last_time <= ft)
+                {
+                    continue;
                 }
                 let rec = merged
                     .entry(e.text.clone())
@@ -479,10 +465,8 @@ impl WubiStore {
                     if ce.my_word {
                         existing.my_word = true;
                         existing.learned = true;
-                        existing.weight = existing.weight.max(ce.weight);
-                    } else {
-                        existing.weight = existing.weight.max(ce.weight);
                     }
+                    existing.weight = existing.weight.max(ce.weight);
                 } else {
                     matches.push(UserMatch {
                         text: ce.text.clone(),
@@ -519,7 +503,7 @@ impl WubiStore {
             e.text,
             e.commits,
             e.last_time,
-            if e.deleted { '1' } else { '0' }
+            u8::from(e.deleted)
         );
         if append_wal_line(&wal, &line).is_ok() {
             self.wal_writes += 1;
@@ -556,14 +540,12 @@ impl WubiStore {
             return;
         };
 
-        if let Some(forg_data) = forg_opt {
-            if !forg_data.is_empty() {
-                let disk_forg = Self::parse_forgotten_bytes(&forg_data);
-                self.forgotten.here = self.forgotten.here.max(disk_forg.here);
-                for (dev, t) in disk_forg.devices {
-                    let cur = self.forgotten.devices.entry(dev).or_insert(0);
-                    *cur = (*cur).max(t);
-                }
+        if let Some(forg_data) = forg_opt.filter(|d| !d.is_empty()) {
+            let disk_forg = Self::parse_forgotten_bytes(&forg_data);
+            self.forgotten.here = self.forgotten.here.max(disk_forg.here);
+            for (dev, t) in disk_forg.devices {
+                let cur = self.forgotten.devices.entry(dev).or_insert(0);
+                *cur = (*cur).max(t);
             }
         }
 
@@ -571,12 +553,11 @@ impl WubiStore {
         let mut purged_stale = false;
         let here = self.forgotten.here;
         self.own.retain(|_, e| {
-            if e.last_time <= here {
+            let keep = e.last_time > here;
+            if !keep {
                 purged_stale = true;
-                false
-            } else {
-                true
             }
+            keep
         });
 
         let mut merged_from_disk = false;
@@ -586,14 +567,11 @@ impl WubiStore {
                     continue;
                 }
                 let key = (e.code.clone(), e.text.clone());
-                let needs = match self.own.get(&key) {
-                    None => true,
-                    Some(cur) => {
-                        e.last_time > cur.last_time
-                            || (e.last_time == cur.last_time
-                                && (e.deleted != cur.deleted || e.commits > cur.commits))
-                    }
-                };
+                let needs = self.own.get(&key).is_none_or(|cur| {
+                    e.last_time > cur.last_time
+                        || (e.last_time == cur.last_time
+                            && (e.deleted != cur.deleted || e.commits > cur.commits))
+                });
                 if needs {
                     merge_entry_into(&mut self.own, e);
                     merged_from_disk = true;
@@ -607,15 +585,8 @@ impl WubiStore {
             merge_disk(Self::parse_learned_tsv_bytes(&wal_data));
         }
 
-        let mut live = Vec::with_capacity(self.own.len());
-        let mut tombstones = Vec::new();
-        for e in self.own.values() {
-            if e.deleted {
-                tombstones.push(e.clone());
-            } else {
-                live.push(e.clone());
-            }
-        }
+        let (mut tombstones, mut live): (Vec<LearnedEntry>, Vec<LearnedEntry>) =
+            self.own.values().cloned().partition(|e| e.deleted);
         if live.len() > Self::MAX_LEARNED {
             live.sort_by(|a, b| {
                 b.last_time
@@ -624,18 +595,18 @@ impl WubiStore {
             });
             live.truncate(Self::MAX_LEARNED);
             self.own.clear();
-            for e in &live {
-                self.own.insert((e.code.clone(), e.text.clone()), e.clone());
-            }
-            for e in &tombstones {
+            for e in live.iter().chain(tombstones.iter()) {
                 self.own.insert((e.code.clone(), e.text.clone()), e.clone());
             }
         }
-        let mut all = Vec::with_capacity(live.len() + tombstones.len());
-        all.extend(live);
-        all.extend(tombstones);
+        live.append(&mut tombstones);
 
-        if atomic_write_str(&dir.join("wb86_learned.tsv"), &Self::format_learned_tsv(&all)).is_ok() {
+        if atomic_write_str(
+            &dir.join("wb86_learned.tsv"),
+            &Self::format_learned_tsv(&live),
+        )
+        .is_ok()
+        {
             let _ = fs::remove_file(dir.join("wb86_learned.wal"));
             self.wal_writes = 0;
         }
@@ -682,7 +653,9 @@ impl WubiStore {
                 stamp = e.last_time.saturating_add(1);
             }
         }
-        if self.forgotten.here > 0 && self.forgotten.here < max_stamp && stamp <= self.forgotten.here
+        if self.forgotten.here > 0
+            && self.forgotten.here < max_stamp
+            && stamp <= self.forgotten.here
         {
             stamp = self.forgotten.here.saturating_add(1);
         }
@@ -728,8 +701,8 @@ impl WubiStore {
         if !is_valid_wubi_code(code) || simplified_text.is_empty() {
             return false;
         }
-        let matches = self.lookup_exact(code);
-        let found = matches
+        let found = self
+            .lookup_exact(code)
             .iter()
             .any(|m| m.text == simplified_text && m.learned && !m.my_word);
         if !found {
@@ -738,33 +711,35 @@ impl WubiStore {
 
         let now = self.now_sec();
         let max_stamp = now.saturating_add(Self::MAX_FUTURE_SKEW);
-        let mut max_accepted_time = 0i64;
-        if let Some(list) = self.synced_by_code.get(code) {
-            for (dev, se) in list {
-                if se.text != simplified_text || se.deleted {
-                    continue;
-                }
-                if se.last_time < Self::EARLIEST_TIME || se.last_time > max_stamp {
-                    continue;
-                }
-                if let Some(&ft) = self.forgotten.devices.get(dev) {
-                    if se.last_time <= ft {
-                        continue;
-                    }
-                }
-                max_accepted_time = max_accepted_time.max(se.last_time);
-            }
-        }
+        let max_accepted_time = self
+            .synced_by_code
+            .get(code)
+            .into_iter()
+            .flatten()
+            .filter(|(dev, se)| {
+                se.text == simplified_text
+                    && !se.deleted
+                    && se.last_time >= Self::EARLIEST_TIME
+                    && se.last_time <= max_stamp
+                    && !self
+                        .forgotten
+                        .devices
+                        .get(dev)
+                        .is_some_and(|&ft| se.last_time <= ft)
+            })
+            .map(|(_, se)| se.last_time)
+            .max()
+            .unwrap_or(0);
 
         let key = (code.to_owned(), simplified_text.to_owned());
         let prev_last = self
             .own
             .get(&key)
             .map_or(0, |e| e.last_time.min(max_stamp));
-        let mut stamp = now
-            .max(prev_last.saturating_add(1))
-            .max(max_accepted_time);
-        if self.forgotten.here > 0 && self.forgotten.here < max_stamp && stamp <= self.forgotten.here
+        let mut stamp = now.max(prev_last.saturating_add(1)).max(max_accepted_time);
+        if self.forgotten.here > 0
+            && self.forgotten.here < max_stamp
+            && stamp <= self.forgotten.here
         {
             stamp = self.forgotten.here.saturating_add(1);
         }
@@ -792,12 +767,12 @@ impl WubiStore {
         };
         let now = self.now_sec();
         let max_valid_time = now.saturating_add(Self::MAX_FUTURE_SKEW);
-        let mut max_own_time = now;
-        for e in self.own.values() {
-            if e.last_time <= max_valid_time {
-                max_own_time = max_own_time.max(e.last_time);
-            }
-        }
+        let mut max_own_time = self
+            .own
+            .values()
+            .filter(|e| e.last_time <= max_valid_time)
+            .map(|e| e.last_time)
+            .fold(now, i64::max);
 
         if !self.user_dir.is_empty() {
             let dir = PathBuf::from(&self.user_dir);
@@ -828,17 +803,12 @@ impl WubiStore {
                     }
                 }
             }
-            if let Ok(Some(tsv_data)) = tsv_res {
-                for e in Self::parse_learned_tsv_bytes(&tsv_data) {
-                    if e.last_time <= max_valid_time {
-                        max_own_time = max_own_time.max(e.last_time);
-                    }
-                }
-            }
-            if let Ok(Some(wal_data)) = wal_res {
-                for e in Self::parse_learned_tsv_bytes(&wal_data) {
-                    if e.last_time <= max_valid_time {
-                        max_own_time = max_own_time.max(e.last_time);
+            for bytes_opt in [tsv_res.ok().flatten(), wal_res.ok().flatten()] {
+                if let Some(data) = bytes_opt {
+                    for e in Self::parse_learned_tsv_bytes(&data) {
+                        if e.last_time <= max_valid_time {
+                            max_own_time = max_own_time.max(e.last_time);
+                        }
                     }
                 }
             }
@@ -859,16 +829,14 @@ impl WubiStore {
 
         if !self.user_dir.is_empty() {
             let dir = PathBuf::from(&self.user_dir);
-            let mut remove_file = |p: PathBuf| {
+            for name in ["wb86_learned.tsv", "wb86_learned.tsv.tmp", "wb86_learned.wal"] {
+                let p = dir.join(name);
                 if let Err(err) = fs::remove_file(&p) {
                     if err.kind() != std::io::ErrorKind::NotFound && self.forget_error.is_empty() {
                         self.forget_error = format!("remove {}: {err}", p.display());
                     }
                 }
-            };
-            remove_file(dir.join("wb86_learned.tsv"));
-            remove_file(dir.join("wb86_learned.tsv.tmp"));
-            remove_file(dir.join("wb86_learned.wal"));
+            }
             if atomic_write_str(
                 &dir.join("wb86_learned.forgotten"),
                 &Self::format_forgotten(&self.forgotten),
@@ -887,30 +855,30 @@ impl WubiStore {
     }
 
     pub fn lookup_prefix(&self, prefix: &str, max_results: usize) -> Vec<UserMatch> {
-        let mut out = Vec::new();
         if prefix.is_empty() || prefix.len() >= 4 || max_results == 0 {
-            return out;
+            return Vec::new();
         }
-        for (code, matches) in &self.by_code {
-            if code.len() > prefix.len() && code.starts_with(prefix) {
-                out.extend(matches.iter().cloned());
-            }
-        }
+        let mut out: Vec<UserMatch> = self
+            .by_code
+            .iter()
+            .filter(|(code, _)| code.len() > prefix.len() && code.starts_with(prefix))
+            .flat_map(|(_, matches)| matches.iter().cloned())
+            .collect();
         sort_matches(&mut out);
         out.truncate(max_results);
         out
     }
 
     pub fn lookup_wildcard(&self, pattern: &str, max_results: usize) -> Vec<UserMatch> {
-        let mut out = Vec::new();
         if !is_valid_wubi_pattern(pattern) || max_results == 0 {
-            return out;
+            return Vec::new();
         }
-        for (code, matches) in &self.by_code {
-            if wildcard_matches(code, pattern) {
-                out.extend(matches.iter().cloned());
-            }
-        }
+        let mut out: Vec<UserMatch> = self
+            .by_code
+            .iter()
+            .filter(|(code, _)| wildcard_matches(code, pattern))
+            .flat_map(|(_, matches)| matches.iter().cloned())
+            .collect();
         sort_matches(&mut out);
         out.truncate(max_results);
         out

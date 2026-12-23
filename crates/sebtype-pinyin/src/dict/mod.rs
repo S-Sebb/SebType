@@ -1,29 +1,19 @@
-// SebType core: mmapped binary Chinese lexicon reader (zh.dict, SBZH v1). Apache-2.0, SebType.
+//! Zero-copy memory-mapped binary Chinese lexicon reader (`zh.dict`, `SBZH` v1).
+
+mod format;
 
 use std::path::Path;
 use std::sync::OnceLock;
 
 use sebtype_core::mmap::MappedFile;
-use sebtype_core::opencc::{ConvTable, CONV_HEADER_SIZE};
+
+use self::format::{
+    parse_mapped, read_i16_le, read_u16_le, read_u32_le, DictLayout, ABBR_ENTRY_SIZE,
+    EMOJ_ENTRY_SIZE, HEADER_SIZE, LATN_ENTRY_SIZE, SYL_ENTRY_SIZE, TRIE_NODE_SIZE, WORD_META_SIZE,
+};
 
 /// Special marker for direct single-posting leaves in Trie `edge_target[]`.
 pub const TRIE_LEAF_BIT: u32 = 0x8000_0000;
-
-const HEADER_SIZE: usize = 24;
-const SECTION_DESC_SIZE: usize = 16;
-const SYL_ENTRY_SIZE: usize = 12;
-const CHAR_HEADER_SIZE: usize = 16;
-const WORD_HEADER_SIZE: usize = 16;
-const WORD_META_SIZE: usize = 8;
-const TRIE_HEADER_SIZE: usize = 16;
-const TRIE_NODE_SIZE: usize = 12;
-const ABBR_HEADER_SIZE: usize = 16;
-const ABBR_ENTRY_SIZE: usize = 12;
-const BIGR_HEADER_SIZE: usize = 16;
-const EMOJ_HEADER_SIZE: usize = 16;
-const EMOJ_ENTRY_SIZE: usize = 12;
-const LATN_HEADER_SIZE: usize = 16;
-const LATN_ENTRY_SIZE: usize = 16;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SylEntry {
@@ -53,8 +43,7 @@ pub fn posting_reading_penalty(packed: u32) -> f32 {
 
 #[inline]
 pub fn pack_abbr_key(inits: &[u8]) -> u32 {
-    let len = inits.len();
-    let mut key = (len as u32) << 25;
+    let mut key = (inits.len() as u32) << 25;
     for (i, &init) in inits.iter().take(5).enumerate() {
         key |= ((init & 0x1f) as u32) << (20 - i * 5);
     }
@@ -69,7 +58,7 @@ pub const fn is_han(cp: char) -> bool {
         || (c >= 0x20000 && c <= 0x3134f)
 }
 
-/// Initial IDs (1..=26): a,b,c,ch,d,e,f,g,h,j,k,l,m,n,o,p,q,r,s,sh,t,w,x,y,z,zh.
+/// Initial IDs (`1..=26`): `a, b, c, ch, d, e, f, g, h, j, k, l, m, n, o, p, q, r, s, sh, t, w, x, y, z, zh`.
 pub fn initial_id_of(s: &str) -> u8 {
     let b = s.as_bytes();
     if b.is_empty() {
@@ -139,12 +128,11 @@ pub fn to_nine_key_digits(s: &str) -> String {
     out
 }
 
-/// Compute IEEE CRC-32 (shared with unit tests that build in-memory `zh.dict` fixtures).
+/// Computes IEEE 802.3 CRC-32 over `data` (shared with unit tests building in-memory `zh.dict` fixtures).
 pub fn crc32(data: &[u8]) -> u32 {
     static TABLE: OnceLock<[u32; 256]> = OnceLock::new();
     let table = TABLE.get_or_init(|| {
-        let mut t = [0u32; 256];
-        for (i, slot) in t.iter_mut().enumerate() {
+        std::array::from_fn(|i| {
             let mut c = i as u32;
             for _ in 0..8 {
                 c = if (c & 1) != 0 {
@@ -153,35 +141,39 @@ pub fn crc32(data: &[u8]) -> u32 {
                     c >> 1
                 };
             }
-            *slot = c;
-        }
-        t
+            c
+        })
     });
-    let mut c = 0xffff_ffffu32;
-    for &b in data {
-        c = table[((c ^ b as u32) & 0xff) as usize] ^ (c >> 8);
+    let crc = data.iter().fold(0xffff_ffffu32, |c, &b| {
+        table[((c ^ b as u32) & 0xff) as usize] ^ (c >> 8)
+    });
+    crc ^ 0xffff_ffffu32
+}
+
+#[inline]
+fn partition_point_usize(mut lo: usize, mut hi: usize, mut pred: impl FnMut(usize) -> bool) -> usize {
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if pred(mid) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
     }
-    c ^ 0xffff_ffffu32
+    lo
 }
 
 #[inline]
-fn span_fits(offset: usize, bytes: usize, total: usize) -> bool {
-    offset <= total && bytes <= total - offset
-}
-
-#[inline]
-fn read_u16_le(buf: &[u8], off: usize) -> u16 {
-    u16::from_le_bytes([buf[off], buf[off + 1]])
-}
-
-#[inline]
-fn read_i16_le(buf: &[u8], off: usize) -> i16 {
-    i16::from_le_bytes([buf[off], buf[off + 1]])
-}
-
-#[inline]
-fn read_u32_le(buf: &[u8], off: usize) -> u32 {
-    u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+fn partition_point_u32(mut lo: u32, mut hi: u32, mut pred: impl FnMut(u32) -> bool) -> u32 {
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if pred(mid) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
 }
 
 fn normalize_syllable_alias(s: &str) -> String {
@@ -209,73 +201,7 @@ fn normalize_syllable_alias(s: &str) -> String {
     String::from_utf8(norm).unwrap_or_default()
 }
 
-#[derive(Clone, Copy, Default)]
-struct SectionDesc {
-    offset: usize,
-    size: usize,
-    count: u32,
-}
-
-#[derive(Default)]
-struct DictLayout {
-    valid: bool,
-
-    // SYLB
-    syl_off: usize,
-    syl_count: u32,
-
-    // CHAR
-    char_cps_off: usize,
-    char_read_offs_off: usize,
-    char_read_syls_off: usize,
-    char_count: u32,
-    char_read_count: u32,
-
-    // WORD
-    words_off: usize,
-    word_chars_off: usize,
-    word_count: u32,
-    word_total_chars: u32,
-
-    // TRIE
-    trie_nodes_off: usize,
-    trie_edge_target_off: usize,
-    trie_edge_syl_off: usize,
-    trie_node_count: u32,
-    trie_edge_count: u32,
-
-    // POST
-    postings_off: usize,
-    posting_count: u32,
-
-    // ABBR
-    abbr_entries_off: usize,
-    abbr_words_off: usize,
-    abbr_count: u32,
-    abbr_word_count: u32,
-
-    // BIGR
-    bigr_offsets_off: usize,
-    bigr_entries_off: usize,
-    bigr_word_count: u32,
-    bigr_count: u32,
-
-    // CONV
-    conv: ConvTable,
-
-    // EMOJ
-    emoj_entries_off: usize,
-    emoj_pool_off: usize,
-    emoj_count: u32,
-    emoj_pool_bytes: u32,
-
-    // LATN
-    latn_entries_off: usize,
-    latn_pool_off: usize,
-    latn_count: u32,
-    latn_pool_bytes: u32,
-}
-
+/// Memory-mapped binary Chinese Pinyin lexicon (`zh.dict`, `SBZH` v1).
 #[derive(Default)]
 pub struct PinyinDict {
     mapping: Option<MappedFile>,
@@ -299,7 +225,7 @@ impl PinyinDict {
         else {
             return false;
         };
-        let Some(layout) = Self::parse_mapped(mapping.as_slice()) else {
+        let Some(layout) = parse_mapped(mapping.as_slice()) else {
             return false;
         };
         self.mapping = Some(mapping);
@@ -312,7 +238,7 @@ impl PinyinDict {
         if bytes.len() < HEADER_SIZE {
             return false;
         }
-        let Some(layout) = Self::parse_mapped(&bytes) else {
+        let Some(layout) = parse_mapped(&bytes) else {
             return false;
         };
         self.mapping = Some(MappedFile::from_vec(bytes));
@@ -345,271 +271,6 @@ impl PinyinDict {
         }
         let expected = read_u32_le(data, 16);
         crc32(&data[HEADER_SIZE..]) == expected
-    }
-
-    fn parse_mapped(base: &[u8]) -> Option<DictLayout> {
-        let size = base.len();
-        if size < HEADER_SIZE {
-            return None;
-        }
-        if &base[0..4] != b"SBZH" {
-            return None;
-        }
-        let version = read_u32_le(base, 4);
-        let file_size = read_u32_le(base, 12) as usize;
-        let section_count = read_u32_le(base, 20);
-        if version != 1 || file_size != size || section_count == 0 || section_count > 32 {
-            return None;
-        }
-        let dir_bytes = (section_count as usize).checked_mul(SECTION_DESC_SIZE)?;
-        if !span_fits(HEADER_SIZE, dir_bytes, size) {
-            return None;
-        }
-
-        let find_section = |tag: &[u8; 4]| -> Option<SectionDesc> {
-            for i in 0..section_count as usize {
-                let off = HEADER_SIZE + i * SECTION_DESC_SIZE;
-                if &base[off..off + 4] == tag {
-                    let s_off = read_u32_le(base, off + 4) as usize;
-                    let s_size = read_u32_le(base, off + 8) as usize;
-                    let s_count = read_u32_le(base, off + 12);
-                    if (s_off % 8) != 0 || !span_fits(s_off, s_size, size) {
-                        return None;
-                    }
-                    return Some(SectionDesc {
-                        offset: s_off,
-                        size: s_size,
-                        count: s_count,
-                    });
-                }
-            }
-            None
-        };
-
-        let mut layout = DictLayout::default();
-
-        // 1. SYLB (required)
-        let sec = find_section(b"SYLB")?;
-        if sec.count < 2
-            || sec.count > 1024
-            || (sec.count as usize).checked_mul(SYL_ENTRY_SIZE)? > sec.size
-        {
-            return None;
-        }
-        layout.syl_off = sec.offset;
-        layout.syl_count = sec.count;
-        for i in 0..sec.count as usize {
-            let len = base[sec.offset + i * SYL_ENTRY_SIZE + 8];
-            if len > 7 {
-                return None;
-            }
-        }
-
-        // 2. CHAR (required)
-        let sec = find_section(b"CHAR")?;
-        if sec.size < CHAR_HEADER_SIZE {
-            return None;
-        }
-        {
-            let char_count = read_u32_le(base, sec.offset);
-            let reading_count = read_u32_le(base, sec.offset + 4);
-            if char_count > 65535 {
-                return None;
-            }
-            let mut off = CHAR_HEADER_SIZE;
-            let cps_bytes = (char_count as usize).checked_mul(4)?;
-            let roff_bytes = (char_count as usize + 1).checked_mul(4)?;
-            let rsyl_bytes = (reading_count as usize).checked_mul(2)?;
-            if !span_fits(off, cps_bytes, sec.size) {
-                return None;
-            }
-            layout.char_cps_off = sec.offset + off;
-            off += cps_bytes;
-            if !span_fits(off, roff_bytes, sec.size) {
-                return None;
-            }
-            layout.char_read_offs_off = sec.offset + off;
-            off += roff_bytes;
-            if !span_fits(off, rsyl_bytes, sec.size) {
-                return None;
-            }
-            layout.char_read_syls_off = sec.offset + off;
-            layout.char_count = char_count;
-            layout.char_read_count = reading_count;
-            let last_read_off =
-                read_u32_le(base, layout.char_read_offs_off + (char_count as usize) * 4);
-            if last_read_off > reading_count {
-                return None;
-            }
-        }
-
-        // 3. WORD (required)
-        let sec = find_section(b"WORD")?;
-        if sec.size < WORD_HEADER_SIZE {
-            return None;
-        }
-        {
-            let word_count = read_u32_le(base, sec.offset);
-            let total_chars = read_u32_le(base, sec.offset + 4);
-            let mut off = WORD_HEADER_SIZE;
-            let meta_bytes = (word_count as usize).checked_mul(WORD_META_SIZE)?;
-            let ch_bytes = (total_chars as usize).checked_mul(2)?;
-            if !span_fits(off, meta_bytes, sec.size) {
-                return None;
-            }
-            layout.words_off = sec.offset + off;
-            off += meta_bytes;
-            if !span_fits(off, ch_bytes, sec.size) {
-                return None;
-            }
-            layout.word_chars_off = sec.offset + off;
-            layout.word_count = word_count;
-            layout.word_total_chars = total_chars;
-        }
-
-        // 4. TRIE (required)
-        let sec = find_section(b"TRIE")?;
-        if sec.size < TRIE_HEADER_SIZE {
-            return None;
-        }
-        {
-            let node_count = read_u32_le(base, sec.offset);
-            let edge_count = read_u32_le(base, sec.offset + 4);
-            let mut off = TRIE_HEADER_SIZE;
-            let node_bytes = (node_count as usize).checked_mul(TRIE_NODE_SIZE)?;
-            let tgt_bytes = (edge_count as usize).checked_mul(4)?;
-            let syl_bytes = (edge_count as usize).checked_mul(2)?;
-            if node_count == 0 || !span_fits(off, node_bytes, sec.size) {
-                return None;
-            }
-            layout.trie_nodes_off = sec.offset + off;
-            off += node_bytes;
-            if !span_fits(off, tgt_bytes, sec.size) {
-                return None;
-            }
-            layout.trie_edge_target_off = sec.offset + off;
-            off += tgt_bytes;
-            if !span_fits(off, syl_bytes, sec.size) {
-                return None;
-            }
-            layout.trie_edge_syl_off = sec.offset + off;
-            layout.trie_node_count = node_count;
-            layout.trie_edge_count = edge_count;
-        }
-
-        // 5. POST (required)
-        let sec = find_section(b"POST")?;
-        if (sec.count as usize).checked_mul(4)? > sec.size {
-            return None;
-        }
-        layout.postings_off = sec.offset;
-        layout.posting_count = sec.count;
-
-        // 6. ABBR (optional)
-        if let Some(sec) = find_section(b"ABBR") {
-            if sec.size >= ABBR_HEADER_SIZE {
-                let key_count = read_u32_le(base, sec.offset);
-                let word_ref_count = read_u32_le(base, sec.offset + 4);
-                let mut off = ABBR_HEADER_SIZE;
-                let ent_bytes = (key_count as usize).checked_mul(ABBR_ENTRY_SIZE)?;
-                let wid_bytes = (word_ref_count as usize).checked_mul(4)?;
-                if !span_fits(off, ent_bytes, sec.size) {
-                    return None;
-                }
-                layout.abbr_entries_off = sec.offset + off;
-                off += ent_bytes;
-                if !span_fits(off, wid_bytes, sec.size) {
-                    return None;
-                }
-                layout.abbr_words_off = sec.offset + off;
-                layout.abbr_count = key_count;
-                layout.abbr_word_count = word_ref_count;
-            }
-        }
-
-        // 7. BIGR (optional)
-        if let Some(sec) = find_section(b"BIGR") {
-            if sec.size >= BIGR_HEADER_SIZE {
-                let word_count = read_u32_le(base, sec.offset);
-                let bigram_count = read_u32_le(base, sec.offset + 4);
-                if bigram_count > 0 && word_count > 0 {
-                    if word_count > (1u32 << 20) {
-                        return None;
-                    }
-                    let mut off = BIGR_HEADER_SIZE;
-                    let off_bytes = (word_count as usize + 1).checked_mul(4)?;
-                    let ent_bytes = (bigram_count as usize).checked_mul(4)?;
-                    if !span_fits(off, off_bytes, sec.size) {
-                        return None;
-                    }
-                    layout.bigr_offsets_off = sec.offset + off;
-                    off += off_bytes;
-                    if !span_fits(off, ent_bytes, sec.size) {
-                        return None;
-                    }
-                    layout.bigr_entries_off = sec.offset + off;
-                    layout.bigr_word_count = word_count;
-                    layout.bigr_count = bigram_count;
-                    let last_bigr =
-                        read_u32_le(base, layout.bigr_offsets_off + (word_count as usize) * 4);
-                    if last_bigr > bigram_count {
-                        return None;
-                    }
-                }
-            }
-        }
-
-        // 8. CONV (optional)
-        if let Some(sec) = find_section(b"CONV") {
-            if sec.size >= CONV_HEADER_SIZE {
-                layout.conv = ConvTable::parse(base, sec.offset, sec.size)?;
-            }
-        }
-
-        // 9. EMOJ (optional)
-        if let Some(sec) = find_section(b"EMOJ") {
-            if sec.size >= EMOJ_HEADER_SIZE {
-                let entry_count = read_u32_le(base, sec.offset);
-                let string_pool_bytes = read_u32_le(base, sec.offset + 4);
-                let mut off = EMOJ_HEADER_SIZE;
-                let ent_bytes = (entry_count as usize).checked_mul(EMOJ_ENTRY_SIZE)?;
-                if !span_fits(off, ent_bytes, sec.size) {
-                    return None;
-                }
-                layout.emoj_entries_off = sec.offset + off;
-                off += ent_bytes;
-                if !span_fits(off, string_pool_bytes as usize, sec.size) {
-                    return None;
-                }
-                layout.emoj_pool_off = sec.offset + off;
-                layout.emoj_count = entry_count;
-                layout.emoj_pool_bytes = string_pool_bytes;
-            }
-        }
-
-        // 10. LATN (optional)
-        if let Some(sec) = find_section(b"LATN") {
-            if sec.size >= LATN_HEADER_SIZE {
-                let entry_count = read_u32_le(base, sec.offset);
-                let string_pool_bytes = read_u32_le(base, sec.offset + 4);
-                let mut off = LATN_HEADER_SIZE;
-                let ent_bytes = (entry_count as usize).checked_mul(LATN_ENTRY_SIZE)?;
-                if !span_fits(off, ent_bytes, sec.size) {
-                    return None;
-                }
-                layout.latn_entries_off = sec.offset + off;
-                off += ent_bytes;
-                if !span_fits(off, string_pool_bytes as usize, sec.size) {
-                    return None;
-                }
-                layout.latn_pool_off = sec.offset + off;
-                layout.latn_count = entry_count;
-                layout.latn_pool_bytes = string_pool_bytes;
-            }
-        }
-
-        layout.valid = true;
-        Some(layout)
     }
 
     // --- SYLB ---
@@ -663,16 +324,9 @@ impl PinyinDict {
         }
         let norm = normalize_syllable_alias(s);
         let norm_b = norm.as_bytes();
-        let mut lo = 1u32;
-        let mut hi = self.layout.syl_count;
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if self.syllable_bytes(mid) < norm_b {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
+        let lo = partition_point_u32(1, self.layout.syl_count, |mid| {
+            self.syllable_bytes(mid) < norm_b
+        });
         if lo < self.layout.syl_count && self.syllable_bytes(lo) == norm_b {
             lo as u16
         } else {
@@ -680,7 +334,7 @@ impl PinyinDict {
         }
     }
 
-    /// Returns contiguous `[lo, hi]` inclusive range of SyllableIds starting with `prefix` (or `(1, 0)` if empty).
+    /// Returns contiguous `[lo, hi]` inclusive range of syllable IDs starting with `prefix` (or `(1, 0)` if empty).
     pub fn syllable_prefix_range(&self, prefix: &str) -> (u16, u16) {
         if !self.valid() || prefix.is_empty() || prefix.len() > 7 {
             return (1, 0);
@@ -690,39 +344,24 @@ impl PinyinDict {
         if norm_b.is_empty() {
             return (1, 0);
         }
-        let mut lo = 1u32;
-        let mut hi = self.layout.syl_count;
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if self.syllable_bytes(mid) < norm_b {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        let start = lo;
+        let start = partition_point_u32(1, self.layout.syl_count, |mid| {
+            self.syllable_bytes(mid) < norm_b
+        });
         let mut upper = norm_b.to_vec();
-        if let Some(last) = upper.last_mut() {
-            if let Some(next) = last.checked_add(1) {
-                *last = next;
-                lo = start;
-                hi = self.layout.syl_count;
-                while lo < hi {
-                    let mid = lo + (hi - lo) / 2;
-                    if self.syllable_bytes(mid) < upper.as_slice() {
-                        lo = mid + 1;
-                    } else {
-                        hi = mid;
-                    }
-                }
-            } else {
-                lo = self.layout.syl_count;
-            }
-        }
-        if start >= lo {
+        let end = match upper.last_mut().and_then(|last| {
+            let next = last.checked_add(1)?;
+            *last = next;
+            Some(())
+        }) {
+            Some(()) => partition_point_u32(start, self.layout.syl_count, |mid| {
+                self.syllable_bytes(mid) < upper.as_slice()
+            }),
+            None => self.layout.syl_count,
+        };
+        if start >= end {
             (1, 0)
         } else {
-            (start as u16, (lo - 1) as u16)
+            (start as u16, (end - 1) as u16)
         }
     }
 
@@ -737,21 +376,8 @@ impl PinyinDict {
         if !self.valid() || count == 0 {
             return None;
         }
-        let mut lo = 0usize;
-        let mut hi = count;
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if self.char_cp_at(mid) < cp {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        if lo < count && self.char_cp_at(lo) == cp {
-            Some(lo)
-        } else {
-            None
-        }
+        let lo = partition_point_usize(0, count, |mid| self.char_cp_at(mid) < cp);
+        (lo < count && self.char_cp_at(lo) == cp).then_some(lo)
     }
 
     pub fn char_reading_ids(&self, cp: char) -> Vec<u16> {
@@ -764,22 +390,17 @@ impl PinyinDict {
         if from > to || to > self.layout.char_read_count {
             return Vec::new();
         }
-        let len = (to - from) as usize;
-        let mut out = Vec::with_capacity(len);
-        for i in from as usize..to as usize {
-            out.push(read_u16_le(data, self.layout.char_read_syls_off + i * 2));
-        }
-        out
+        (from as usize..to as usize)
+            .map(|i| read_u16_le(data, self.layout.char_read_syls_off + i * 2))
+            .collect()
     }
 
     pub fn char_readings(&self, cp: char) -> Vec<String> {
-        let mut out = Vec::new();
-        for sid in self.char_reading_ids(cp) {
-            if sid > 0 && (sid as u32) < self.layout.syl_count {
-                out.push(self.syllable_text(sid).to_owned());
-            }
-        }
-        out
+        self.char_reading_ids(cp)
+            .into_iter()
+            .filter(|&sid| sid > 0 && (sid as u32) < self.layout.syl_count)
+            .map(|sid| self.syllable_text(sid).to_owned())
+            .collect()
     }
 
     pub fn char_codepoint(&self, char_id: u16) -> u32 {
@@ -848,6 +469,10 @@ impl PinyinDict {
     /// Exact surface lookup for a 1..=4 Han codepoint word via CHAR readings + SYLB trie.
     /// Returns `u32::MAX` if absent.
     pub fn find_word_id(&self, cps: &[char]) -> u32 {
+        self.find_word_id_opt(cps).unwrap_or(u32::MAX)
+    }
+
+    fn find_word_id_opt(&self, cps: &[char]) -> Option<u32> {
         if !self.valid()
             || cps.is_empty()
             || cps.len() > 4
@@ -855,23 +480,21 @@ impl PinyinDict {
             || self.layout.word_count == 0
             || self.layout.trie_node_count == 0
         {
-            return u32::MAX;
+            return None;
         }
         let len = cps.len();
         let mut char_ids = [0u16; 4];
         let mut reading_ranges = [(0u32, 0u32); 4];
         let data = self.data();
-        for i in 0..len {
-            let Some(idx) = self.find_char_index(cps[i] as u32) else {
-                return u32::MAX;
-            };
+        for (i, &cp) in cps.iter().enumerate() {
+            let idx = self.find_char_index(cp as u32)?;
             if idx > 0xffff {
-                return u32::MAX;
+                return None;
             }
             let from = read_u32_le(data, self.layout.char_read_offs_off + idx * 4);
             let to = read_u32_le(data, self.layout.char_read_offs_off + (idx + 1) * 4);
             if from >= to || to > self.layout.char_read_count {
-                return u32::MAX;
+                return None;
             }
             char_ids[i] = idx as u16;
             reading_ranges[i] = (from, to);
@@ -880,34 +503,33 @@ impl PinyinDict {
         const MAX_DFS_STEPS: i32 = 64;
         let mut steps = 0i32;
 
-        #[allow(clippy::too_many_arguments)]
         fn dfs(
             dict: &PinyinDict,
-            char_ids: &[u16; 4],
-            reading_ranges: &[(u32, u32); 4],
-            len: usize,
+            char_ids: &[u16],
+            reading_ranges: &[(u32, u32)],
             node_idx: u32,
             depth: usize,
             steps: &mut i32,
-        ) -> u32 {
+        ) -> Option<u32> {
             if *steps >= MAX_DFS_STEPS {
-                return u32::MAX;
+                return None;
             }
             let (from, to) = reading_ranges[depth];
             let data = dict.data();
+            let len = char_ids.len();
             for r_i in from as usize..to as usize {
                 *steps += 1;
                 if *steps > MAX_DFS_STEPS {
-                    return u32::MAX;
+                    return None;
                 }
                 let sid = read_u16_le(data, dict.layout.char_read_syls_off + r_i * 2);
                 let Some(target) = dict.trie_step(node_idx, sid) else {
                     continue;
                 };
                 if depth + 1 == len {
-                    let mut found = u32::MAX;
+                    let mut found = None;
                     dict.for_each_posting(target, |packed| {
-                        if found != u32::MAX {
+                        if found.is_some() {
                             return;
                         }
                         let wid = posting_word_id(packed);
@@ -920,31 +542,30 @@ impl PinyinDict {
                         {
                             return;
                         }
-                        for (k, &cid) in char_ids.iter().enumerate().take(len) {
-                            let wcid = read_u16_le(
+                        let matches = char_ids.iter().enumerate().all(|(k, &cid)| {
+                            read_u16_le(
                                 data,
                                 dict.layout.word_chars_off + ((char_off as usize) + k) * 2,
-                            );
-                            if wcid != cid {
-                                return;
-                            }
+                            ) == cid
+                        });
+                        if matches {
+                            found = Some(wid);
                         }
-                        found = wid;
                     });
-                    if found != u32::MAX {
+                    if found.is_some() {
                         return found;
                     }
                 } else if (target & TRIE_LEAF_BIT) == 0 {
-                    let wid = dfs(dict, char_ids, reading_ranges, len, target, depth + 1, steps);
-                    if wid != u32::MAX {
-                        return wid;
+                    if let Some(wid) = dfs(dict, char_ids, reading_ranges, target, depth + 1, steps)
+                    {
+                        return Some(wid);
                     }
                 }
             }
-            u32::MAX
+            None
         }
 
-        dfs(self, &char_ids, &reading_ranges, len, 0, 0, &mut steps)
+        dfs(self, &char_ids[..len], &reading_ranges[..len], 0, 0, &mut steps)
     }
 
     /// Resolves the longest matching trailing 1..=4 Han-character word in `simplified_context`
@@ -953,15 +574,13 @@ impl PinyinDict {
         if !self.valid() || simplified_context.is_empty() || self.layout.bigr_count == 0 {
             return u32::MAX;
         }
-        // Slice up to the last 32 bytes cleanly at a UTF-8 char boundary (4 Han chars <= 16 bytes).
         let mut start = simplified_context.len().saturating_sub(32);
         while start < simplified_context.len() && !simplified_context.is_char_boundary(start) {
             start += 1;
         }
-        let tail = &simplified_context[start..];
         let mut trailing = ['\0'; 4];
         let mut count = 0usize;
-        for ch in tail.chars().rev() {
+        for ch in simplified_context[start..].chars().rev() {
             if !is_han(ch) || count >= 4 {
                 break;
             }
@@ -974,8 +593,7 @@ impl PinyinDict {
         trailing[..count].reverse();
 
         for len in (1..=count).rev() {
-            let wid = self.find_word_id(&trailing[count - len..count]);
-            if wid != u32::MAX {
+            if let Some(wid) = self.find_word_id_opt(&trailing[count - len..count]) {
                 if self.has_bigrams(wid) {
                     return wid;
                 }
@@ -1020,20 +638,11 @@ impl PinyinDict {
             return None;
         }
         let data = self.data();
-        let mut lo = 0usize;
-        let mut hi = child_count;
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            let cur = read_u16_le(data, self.layout.trie_edge_syl_off + (child_start + mid) * 2);
-            if cur < syl_id {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        if lo < child_count
-            && read_u16_le(data, self.layout.trie_edge_syl_off + (child_start + lo) * 2) == syl_id
-        {
+        let syl_off = self.layout.trie_edge_syl_off;
+        let lo = partition_point_usize(0, child_count, |mid| {
+            read_u16_le(data, syl_off + (child_start + mid) * 2) < syl_id
+        });
+        if lo < child_count && read_u16_le(data, syl_off + (child_start + lo) * 2) == syl_id {
             Some(read_u32_le(
                 data,
                 self.layout.trie_edge_target_off + (child_start + lo) * 4,
@@ -1044,7 +653,13 @@ impl PinyinDict {
     }
 
     /// Iterates all children of internal `node_idx` whose `syl_id` is in `[lo_syl, hi_syl]`.
-    pub fn trie_range<F: FnMut(u16, u32)>(&self, node_idx: u32, lo_syl: u16, hi_syl: u16, mut f: F) {
+    pub fn trie_range<F: FnMut(u16, u32)>(
+        &self,
+        node_idx: u32,
+        lo_syl: u16,
+        hi_syl: u16,
+        mut f: F,
+    ) {
         if !self.valid() || node_idx >= self.layout.trie_node_count || lo_syl > hi_syl {
             return;
         }
@@ -1055,19 +670,12 @@ impl PinyinDict {
             return;
         }
         let data = self.data();
-        let mut lo = 0usize;
-        let mut hi = child_count;
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            let cur = read_u16_le(data, self.layout.trie_edge_syl_off + (child_start + mid) * 2);
-            if cur < lo_syl {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
+        let syl_off = self.layout.trie_edge_syl_off;
+        let lo = partition_point_usize(0, child_count, |mid| {
+            read_u16_le(data, syl_off + (child_start + mid) * 2) < lo_syl
+        });
         for i in lo..child_count {
-            let cur = read_u16_le(data, self.layout.trie_edge_syl_off + (child_start + i) * 2);
+            let cur = read_u16_le(data, syl_off + (child_start + i) * 2);
             if cur > hi_syl {
                 break;
             }
@@ -1087,10 +695,11 @@ impl PinyinDict {
         }
         if (target & TRIE_LEAF_BIT) != 0 {
             let pidx = (target & !TRIE_LEAF_BIT) as usize;
-            if pidx >= self.layout.posting_count as usize {
-                return (0, 0);
-            }
-            return (pidx, 1);
+            return if pidx < self.layout.posting_count as usize {
+                (pidx, 1)
+            } else {
+                (0, 0)
+            };
         }
         if target >= self.layout.trie_node_count {
             return (0, 0);
@@ -1121,11 +730,9 @@ impl PinyinDict {
     pub fn postings_for(&self, target: u32) -> Vec<u32> {
         let (start, count) = self.postings_range(target);
         let data = self.data();
-        let mut out = Vec::with_capacity(count);
-        for i in start..start + count {
-            out.push(read_u32_le(data, self.layout.postings_off + i * 4));
-        }
-        out
+        (start..start + count)
+            .map(|i| read_u32_le(data, self.layout.postings_off + i * 4))
+            .collect()
     }
 
     // --- ABBR ---
@@ -1136,17 +743,9 @@ impl PinyinDict {
         }
         let data = self.data();
         let count = self.layout.abbr_count as usize;
-        let mut lo = 0usize;
-        let mut hi = count;
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            let k = read_u32_le(data, self.layout.abbr_entries_off + mid * ABBR_ENTRY_SIZE);
-            if k < abbr_key {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
+        let lo = partition_point_usize(0, count, |mid| {
+            read_u32_le(data, self.layout.abbr_entries_off + mid * ABBR_ENTRY_SIZE) < abbr_key
+        });
         if lo >= count {
             return (0, 0);
         }
@@ -1170,11 +769,9 @@ impl PinyinDict {
     pub fn abbr_lookup(&self, abbr_key: u32) -> Vec<u32> {
         let (start, count) = self.abbr_lookup_range(abbr_key);
         let data = self.data();
-        let mut out = Vec::with_capacity(count);
-        for i in start..start + count {
-            out.push(read_u32_le(data, self.layout.abbr_words_off + i * 4));
-        }
-        out
+        (start..start + count)
+            .map(|i| read_u32_le(data, self.layout.abbr_words_off + i * 4))
+            .collect()
     }
 
     // --- BIGR ---
@@ -1217,18 +814,10 @@ impl PinyinDict {
         if from >= to || to > self.layout.bigr_count {
             return None;
         }
-        let mut lo = from;
-        let mut hi = to;
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
+        let lo = partition_point_u32(from, to, |mid| {
             let entry = read_u32_le(data, self.layout.bigr_entries_off + (mid as usize) * 4);
-            let wid = entry & 0x000f_ffff;
-            if wid < next_word_id {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
+            (entry & 0x000f_ffff) < next_word_id
+        });
         if lo < to {
             let entry = read_u32_le(data, self.layout.bigr_entries_off + (lo as usize) * 4);
             if (entry & 0x000f_ffff) == next_word_id {
@@ -1257,33 +846,27 @@ impl PinyinDict {
     // --- EMOJ ---
 
     pub fn lookup_emoji(&self, han_word: &str) -> Vec<String> {
-        let mut out = Vec::new();
         if !self.valid() || self.layout.emoj_count == 0 || han_word.is_empty() {
-            return out;
+            return Vec::new();
         }
         let data = self.data();
         let pool_off = self.layout.emoj_pool_off;
         let pool_bytes = self.layout.emoj_pool_bytes as usize;
         let key = han_word.as_bytes();
         let count = self.layout.emoj_count as usize;
-        let mut lo = 0usize;
-        let mut hi = count;
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
+        let mut corrupt = false;
+        let lo = partition_point_usize(0, count, |mid| {
             let off = self.layout.emoj_entries_off + mid * EMOJ_ENTRY_SIZE;
             let key_off = read_u32_le(data, off) as usize;
             let key_len = read_u16_le(data, off + 8) as usize;
             if key_off + key_len > pool_bytes {
-                return out;
+                corrupt = true;
+                return false;
             }
-            if &data[pool_off + key_off..pool_off + key_off + key_len] < key {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        if lo >= count {
-            return out;
+            &data[pool_off + key_off..pool_off + key_off + key_len] < key
+        });
+        if corrupt || lo >= count {
+            return Vec::new();
         }
         let off = self.layout.emoj_entries_off + lo * EMOJ_ENTRY_SIZE;
         let key_off = read_u32_le(data, off) as usize;
@@ -1291,50 +874,45 @@ impl PinyinDict {
         let key_len = read_u16_le(data, off + 8) as usize;
         let val_len = read_u16_le(data, off + 10) as usize;
         if key_off + key_len > pool_bytes || val_off + val_len > pool_bytes {
-            return out;
+            return Vec::new();
         }
         if &data[pool_off + key_off..pool_off + key_off + key_len] != key {
-            return out;
+            return Vec::new();
         }
-        let val = &data[pool_off + val_off..pool_off + val_off + val_len];
-        for part in val.split(|&b| b == 0x1f) {
-            if !part.is_empty() {
-                if let Ok(s) = std::str::from_utf8(part) {
-                    out.push(s.to_owned());
-                }
-            }
-        }
-        out
+        data[pool_off + val_off..pool_off + val_off + val_len]
+            .split(|&b| b == 0x1f)
+            .filter(|part| !part.is_empty())
+            .filter_map(|part| std::str::from_utf8(part).ok())
+            .map(str::to_owned)
+            .collect()
     }
 
     // --- LATN ---
 
     pub fn lookup_latin(&self, lower_ascii: &str) -> Vec<LatinMatch<'_>> {
-        let mut out = Vec::new();
         if !self.valid() || self.layout.latn_count == 0 || lower_ascii.is_empty() {
-            return out;
+            return Vec::new();
         }
         let data = self.data();
         let pool_off = self.layout.latn_pool_off;
         let pool_bytes = self.layout.latn_pool_bytes as usize;
         let key = lower_ascii.as_bytes();
         let count = self.layout.latn_count as usize;
-        let mut lo = 0usize;
-        let mut hi = count;
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
+        let mut corrupt = false;
+        let lo = partition_point_usize(0, count, |mid| {
             let off = self.layout.latn_entries_off + mid * LATN_ENTRY_SIZE;
             let key_off = read_u32_le(data, off) as usize;
             let key_len = read_u16_le(data, off + 8) as usize;
             if key_off + key_len > pool_bytes {
-                return out;
+                corrupt = true;
+                return false;
             }
-            if &data[pool_off + key_off..pool_off + key_off + key_len] < key {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
+            &data[pool_off + key_off..pool_off + key_off + key_len] < key
+        });
+        if corrupt {
+            return Vec::new();
         }
+        let mut out = Vec::new();
         for i in lo..count {
             let off = self.layout.latn_entries_off + i * LATN_ENTRY_SIZE;
             let key_off = read_u32_le(data, off) as usize;

@@ -1,20 +1,24 @@
-// SebType core: 中文 Pinyin Engine implementation (`make_pinyin`). Pure Rust std, zero external deps. Apache-2.0, SebType.
+//! Chinese Pinyin input engine implementation ([`PinyinEngine`] and [`make_pinyin`]).
+
+mod datetime;
+mod punct;
 
 use std::collections::HashSet;
 use std::mem;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use sebtype_core::{
     keysym, modifier, Candidate, Engine, Field, Key, Keys, Preedit, RecentContext, Segment,
     Settings,
 };
 
+use self::datetime::date_time_candidates;
+use self::punct::PunctuationState;
 use crate::dict::{is_han, PinyinDict};
 use crate::lattice::{DecodedCandidate, LockedSyllable, NineKeySidebarEntry, PinyinLattice};
 use crate::store::UserStore;
 
-/// Configuration for creating a `PinyinEngine`.
+/// Configuration for creating a [`PinyinEngine`].
 #[derive(Clone, Debug, Default)]
 pub struct PinyinPaths {
     /// Path to `zh.dict` (or APK path when `dict_length > 0`).
@@ -29,13 +33,13 @@ pub struct PinyinPaths {
     pub touch: bool,
 }
 
-fn digit_of(sym: u32) -> i32 {
+fn digit_of(sym: u32) -> Option<u8> {
     if (b'0' as u32..=b'9' as u32).contains(&sym) {
-        (sym - b'0' as u32) as i32
+        Some((sym - b'0' as u32) as u8)
     } else if (keysym::KP_0..=keysym::KP_9).contains(&sym) {
-        (sym - keysym::KP_0) as i32
+        Some((sym - keysym::KP_0) as u8)
     } else {
-        -1
+        None
     }
 }
 
@@ -44,281 +48,16 @@ fn is_committing_punct(sym: u32) -> bool {
         return false;
     }
     let c = sym as u8;
-    if c.is_ascii_alphanumeric() {
-        return false;
-    }
-    !matches!(c, b'\'' | b'-' | b'=' | b'[' | b']')
-}
-
-fn zh_num(n: i32) -> String {
-    const DIGITS: [&str; 10] = ["〇", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
-    if n < 10 {
-        return DIGITS[n.clamp(0, 9) as usize].to_owned();
-    }
-    if n < 20 {
-        let mut out = "十".to_owned();
-        if n % 10 != 0 {
-            out.push_str(DIGITS[(n % 10) as usize]);
-        }
-        return out;
-    }
-    let mut out = format!("{}十", DIGITS[(n / 10).clamp(0, 9) as usize]);
-    if n % 10 != 0 {
-        out.push_str(DIGITS[(n % 10) as usize]);
-    }
-    out
-}
-
-fn zh_year(year: i32) -> String {
-    const DIGITS: [&str; 10] = ["〇", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
-    let mut out = String::new();
-    for b in year.to_string().bytes() {
-        if b.is_ascii_digit() {
-            out.push_str(DIGITS[(b - b'0') as usize]);
-        }
-    }
-    out
-}
-
-fn ordinal_suffix(day: i32) -> &'static str {
-    if (11..=13).contains(&day) {
-        return "th";
-    }
-    match day % 10 {
-        1 => "st",
-        2 => "nd",
-        3 => "rd",
-        _ => "th",
-    }
-}
-
-struct CalendarTime {
-    epoch: i64,
-    year: i32,
-    month: i32, // 1..=12
-    day: i32,   // 1..=31
-    hour: i32,  // 0..=23
-    min: i32,   // 0..=59
-    sec: i32,   // 0..=59
-    wday: i32,  // 0=Sun..=6=Sat
-}
-
-fn utc_calendar_from_epoch(epoch: i64) -> Option<CalendarTime> {
-    if epoch < 0 {
-        return None;
-    }
-    let days = epoch.div_euclid(86_400);
-    let rem = epoch.rem_euclid(86_400);
-    let hour = (rem / 3600) as i32;
-    let min = ((rem % 3600) / 60) as i32;
-    let sec = (rem % 60) as i32;
-    let wday = (days + 4).rem_euclid(7) as i32;
-
-    // Howard Hinnant civil_from_days algorithm
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let mut year = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = (doy - (153 * mp + 2) / 5 + 1) as i32;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 } as i32;
-    if month <= 2 {
-        year += 1;
-    }
-    if !(1970..=9999).contains(&year) {
-        return None;
-    }
-    Some(CalendarTime {
-        epoch,
-        year: year as i32,
-        month,
-        day,
-        hour,
-        min,
-        sec,
-        wday,
-    })
-}
-
-fn current_local_calendar() -> CalendarTime {
-    let epoch = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-
-    #[cfg(unix)]
-    {
-        use std::ffi::c_int;
-        #[cfg(target_pointer_width = "64")]
-        type TimeT = i64;
-        #[cfg(target_pointer_width = "32")]
-        type TimeT = i32;
-
-        #[repr(C)]
-        struct Tm {
-            tm_sec: c_int,
-            tm_min: c_int,
-            tm_hour: c_int,
-            tm_mday: c_int,
-            tm_mon: c_int,
-            tm_year: c_int,
-            tm_wday: c_int,
-            tm_yday: c_int,
-            tm_isdst: c_int,
-            _pad: [usize; 4],
-        }
-
-        extern "C" {
-            fn localtime_r(timep: *const TimeT, result: *mut Tm) -> *mut Tm;
-        }
-
-        let t = epoch as TimeT;
-        let mut lt = std::mem::MaybeUninit::<Tm>::zeroed();
-        let ptr = unsafe { localtime_r(&t, lt.as_mut_ptr()) };
-        if !ptr.is_null() {
-            let lt = unsafe { lt.assume_init() };
-            return CalendarTime {
-                epoch,
-                year: lt.tm_year + 1900,
-                month: lt.tm_mon + 1,
-                day: lt.tm_mday,
-                hour: lt.tm_hour,
-                min: lt.tm_min,
-                sec: lt.tm_sec,
-                wday: lt.tm_wday.clamp(0, 6),
-            };
-        }
-    }
-
-    #[cfg(windows)]
-    {
-        #[repr(C)]
-        struct SystemTimeWin {
-            year: u16,
-            month: u16,
-            day_of_week: u16,
-            day: u16,
-            hour: u16,
-            minute: u16,
-            second: u16,
-            milliseconds: u16,
-        }
-        extern "system" {
-            fn GetLocalTime(lp_system_time: *mut SystemTimeWin);
-        }
-        let mut st = std::mem::MaybeUninit::<SystemTimeWin>::zeroed();
-        unsafe { GetLocalTime(st.as_mut_ptr()) };
-        let st = unsafe { st.assume_init() };
-        return CalendarTime {
-            epoch,
-            year: st.year as i32,
-            month: st.month as i32,
-            day: st.day as i32,
-            hour: st.hour as i32,
-            min: st.minute as i32,
-            sec: st.second as i32,
-            wday: (st.day_of_week as i32).clamp(0, 6),
-        };
-    }
-
-    #[cfg(not(windows))]
-    {
-        utc_calendar_from_epoch(epoch).unwrap_or(CalendarTime {
-            epoch,
-            year: 1970,
-            month: 1,
-            day: 1,
-            hour: 0,
-            min: 0,
-            sec: 0,
-            wday: 4,
-        })
-    }
-}
-
-fn date_time_candidates(code: &str) -> Vec<String> {
-    if !matches!(code, "rq" | "sj" | "xq" | "dt" | "ts" | "rqzh" | "rqen") {
-        return Vec::new();
-    }
-    let cal = std::env::var("SEBTYPE_PINYIN_FIXED_TIME")
-        .ok()
-        .and_then(|v| {
-            if v.is_empty() || v.starts_with('+') {
-                return None;
-            }
-            v.parse::<i64>().ok()
-        })
-        .and_then(utc_calendar_from_epoch)
-        .unwrap_or_else(current_local_calendar);
-
-    let y = cal.year;
-    let mo = cal.month;
-    let d = cal.day;
-    let h = cal.hour;
-    let m = cal.min;
-    let s = cal.sec;
-    let w = cal.wday.clamp(0, 6) as usize;
-
-    match code {
-        "rq" => vec![
-            format!("{y:04}-{mo:02}-{d:02}"),
-            format!("{y:04}年{mo}月{d}日"),
-            format!("{y:04}/{mo:02}/{d:02}"),
-            format!("{y:04}.{mo:02}.{d:02}"),
-        ],
-        "sj" => vec![format!("{h:02}:{m:02}"), format!("{h:02}:{m:02}:{s:02}")],
-        "xq" => {
-            const DAYS: [&str; 7] = ["日", "一", "二", "三", "四", "五", "六"];
-            vec![
-                format!("星期{}", DAYS[w]),
-                format!("礼拜{}", DAYS[w]),
-                format!("周{}", DAYS[w]),
-            ]
-        }
-        "dt" => vec![
-            format!("{y:04}-{mo:02}-{d:02} {h:02}:{m:02}:{s:02}"),
-            format!("{y:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}"),
-            format!("{y:04}{mo:02}{d:02}{h:02}{m:02}{s:02}"),
-        ],
-        "ts" => vec![cal.epoch.to_string()],
-        "rqzh" => vec![
-            format!("{}年{}月{}日", zh_year(y), zh_num(mo), zh_num(d)),
-            format!("{y:04}年{mo}月{d}日"),
-        ],
-        "rqen" => {
-            const MONTHS: [&str; 12] = [
-                "January",
-                "February",
-                "March",
-                "April",
-                "May",
-                "June",
-                "July",
-                "August",
-                "September",
-                "October",
-                "November",
-                "December",
-            ];
-            let mon = MONTHS[(mo - 1).clamp(0, 11) as usize];
-            vec![
-                format!("{mon} {d}{}, {y:04}", ordinal_suffix(d)),
-                format!("{d} {mon} {y:04}"),
-            ]
-        }
-        _ => Vec::new(),
-    }
+    !c.is_ascii_alphanumeric() && !matches!(c, b'\'' | b'-' | b'=' | b'[' | b']')
 }
 
 struct LockedSpan {
-    _raw_start: usize,
     raw_end: usize,
     simplified_text: String,
     canonical_code: String,
 }
 
+/// Interactive Chinese Pinyin input engine (QWERTY full/abbr + 9-key T9 + learning + OpenCC).
 pub struct PinyinEngine {
     dict: Arc<PinyinDict>,
     lattice: PinyinLattice,
@@ -335,10 +74,7 @@ pub struct PinyinEngine {
     keys: Keys,
     page_size: i32,
 
-    double_quote_open: bool,
-    single_quote_open: bool,
-    last_committed_digit: bool,
-    last_digit_sep: u8,
+    punct: PunctuationState,
 
     raw_input: String,
     locked: Vec<LockedSpan>,
@@ -381,10 +117,7 @@ impl PinyinEngine {
             learning: true,
             keys: Keys::Letters,
             page_size: 6,
-            double_quote_open: false,
-            single_quote_open: false,
-            last_committed_digit: false,
-            last_digit_sep: 0,
+            punct: PunctuationState::default(),
             raw_input: String::new(),
             locked: Vec::new(),
             locked_syls: Vec::new(),
@@ -412,12 +145,7 @@ impl PinyinEngine {
     }
 
     fn active_input_view(&self) -> &str {
-        let st = self.active_start();
-        if st <= self.raw_input.len() {
-            &self.raw_input[st..]
-        } else {
-            ""
-        }
+        self.raw_input.get(self.active_start()..).unwrap_or("")
     }
 
     fn trim_locked_syls_after(&mut self, pos: usize) {
@@ -475,14 +203,11 @@ impl PinyinEngine {
     }
 
     fn ensure_candidates(&mut self, want: i32) {
-        if !self.composing() || want <= 0 {
+        if !self.composing() || want <= 0 || self.cands_built_for >= want {
             return;
         }
-        if self.cands_built_for >= want {
-            return;
-        }
-        // Floor at 42 so Chinese::changed() (preedit + scored + contextual homophone fetch) and Android/PC's
-        // initial 32+1 candidate window (plus up to 9 deferred model items) share a single lattice decode per keystroke.
+        // Floor at 42 so Chinese::changed() and the initial 32+1 candidate window (plus deferred
+        // model items) share a single lattice decode per keystroke.
         let target = want.max((self.page_size * 2).max(42));
         let prev_word_id = self.resolve_prev_word_id();
         if self.is_nine_key_session() {
@@ -535,11 +260,7 @@ impl PinyinEngine {
         if self.locked.is_empty() {
             let dt = date_time_candidates(&active);
             if !dt.is_empty() {
-                let insert_base = if !self.cands.is_empty() && self.cands[0].exact_full {
-                    1
-                } else {
-                    0
-                };
+                let insert_base = usize::from(self.cands.first().is_some_and(|c| c.exact_full));
                 let mut at = insert_base.min(self.cands.len());
                 for s in dt {
                     self.cands.insert(
@@ -577,10 +298,11 @@ impl PinyinEngine {
         if !self.composing() {
             return p;
         }
-        let mut locked_text = String::new();
-        for sp in &self.locked {
-            locked_text.push_str(&sp.simplified_text);
-        }
+        let mut locked_text: String = self
+            .locked
+            .iter()
+            .map(|sp| sp.simplified_text.as_str())
+            .collect();
         if self.traditional && !locked_text.is_empty() {
             locked_text = self.dict.to_traditional(&locked_text);
         }
@@ -594,17 +316,17 @@ impl PinyinEngine {
         if !active.is_empty() {
             let want = if index >= 0 { index + 1 } else { 1 };
             self.ensure_candidates(want);
-            if index >= 0
-                && (index as usize) < self.cands.len()
-                && !self.cands[index as usize].preedit.is_empty()
-                && self.cands[index as usize].raw_end == active.len()
-            {
-                shown = self.cands[index as usize].preedit.clone();
-            } else if !self.cands.is_empty()
-                && !self.cands[0].preedit.is_empty()
-                && self.cands[0].raw_end == active.len()
-            {
-                shown = self.cands[0].preedit.clone();
+            let picked = usize::try_from(index)
+                .ok()
+                .and_then(|i| self.cands.get(i))
+                .filter(|c| !c.preedit.is_empty() && c.raw_end == active.len())
+                .or_else(|| {
+                    self.cands
+                        .first()
+                        .filter(|c| !c.preedit.is_empty() && c.raw_end == active.len())
+                });
+            if let Some(c) = picked {
+                shown = c.preedit.clone();
             }
             if self.is_nine_key_session()
                 && active.ends_with('\'')
@@ -618,37 +340,28 @@ impl PinyinEngine {
 
         if self.cursor_pos >= self.raw_input.len() {
             p.cursor = 0;
-        } else if self.is_nine_key_session() {
-            let target_raw = self.cursor_pos.saturating_sub(self.active_start());
-            let target_digits = active
-                .bytes()
-                .take(target_raw)
-                .filter(|&b| b != b'\'')
-                .count();
-            let sb = shown.as_bytes();
-            let mut raw_seen = 0usize;
-            let mut pre_off = 0usize;
-            while pre_off < sb.len() && raw_seen < target_digits {
-                if sb[pre_off] == b' ' || sb[pre_off] == b'\'' {
-                    pre_off += 1;
-                    continue;
-                }
-                pre_off += 1;
-                raw_seen += 1;
-            }
-            p.cursor = (locked_text.len() + pre_off) as i32;
         } else {
             let target_raw = self.cursor_pos.saturating_sub(self.active_start());
-            let sb = shown.as_bytes();
-            let mut raw_seen = 0usize;
+            let nine_key = self.is_nine_key_session();
+            let target_units = if nine_key {
+                active
+                    .bytes()
+                    .take(target_raw)
+                    .filter(|&b| b != b'\'')
+                    .count()
+            } else {
+                target_raw
+            };
+            let mut seen_units = 0usize;
             let mut pre_off = 0usize;
-            while pre_off < sb.len() && raw_seen < target_raw {
-                if sb[pre_off] == b' ' {
-                    pre_off += 1;
-                    continue;
+            for &b in shown.as_bytes() {
+                if seen_units >= target_units {
+                    break;
                 }
                 pre_off += 1;
-                raw_seen += 1;
+                if b != b' ' && (!nine_key || b != b'\'') {
+                    seen_units += 1;
+                }
             }
             p.cursor = (locked_text.len() + pre_off) as i32;
         }
@@ -657,19 +370,20 @@ impl PinyinEngine {
 
     fn select_character(&mut self, first: bool) {
         self.ensure_candidates(self.highlighted + 1);
-        if self.highlighted < 0 || (self.highlighted as usize) >= self.cands.len() {
+        let Some(cand) = usize::try_from(self.highlighted)
+            .ok()
+            .and_then(|i| self.cands.get(i))
+        else {
             return;
-        }
-        let mut prefix_simp = String::new();
-        for sp in &self.locked {
-            prefix_simp.push_str(&sp.simplified_text);
-        }
-        let cand_text = self.cands[self.highlighted as usize].text.clone();
-        if let Some(ch) = if first {
-            cand_text.chars().next()
-        } else {
-            cand_text.chars().next_back()
-        } {
+        };
+        let prefix_simp: String = self
+            .locked
+            .iter()
+            .map(|sp| sp.simplified_text.as_str())
+            .collect();
+        let cand_text = cand.text.clone();
+        let pick_char = |s: &str| if first { s.chars().next() } else { s.chars().next_back() };
+        if let Some(ch) = pick_char(&cand_text) {
             let mut ctx_add = prefix_simp.clone();
             ctx_add.push(ch);
             self.append_context(&ctx_add);
@@ -684,11 +398,7 @@ impl PinyinEngine {
         } else {
             cand_text
         };
-        let Some(ch) = (if first {
-            text.chars().next()
-        } else {
-            text.chars().next_back()
-        }) else {
+        let Some(ch) = pick_char(&text) else {
             return;
         };
         self.commit.push_str(&prefix);
@@ -709,18 +419,20 @@ impl PinyinEngine {
         }
         self.ensure_candidates(1);
         let mut stops = vec![min_pos];
-        if !self.cands.is_empty() && !self.cands[0].preedit.is_empty() {
+        if let Some(first) = self.cands.first().filter(|c| !c.preedit.is_empty()) {
             let mut cur = min_pos;
             let raw_b = self.raw_input.as_bytes();
-            for tok in self.cands[0].preedit.split(|c| c == ' ' || c == '\'') {
-                if !tok.is_empty() {
-                    cur = max_pos.min(cur + tok.len());
-                    while cur < max_pos && raw_b[cur] == b'\'' {
-                        cur += 1;
-                    }
-                    if cur > *stops.last().unwrap() {
-                        stops.push(cur);
-                    }
+            for tok in first
+                .preedit
+                .split(|c| c == ' ' || c == '\'')
+                .filter(|t| !t.is_empty())
+            {
+                cur = max_pos.min(cur + tok.len());
+                while cur < max_pos && raw_b[cur] == b'\'' {
+                    cur += 1;
+                }
+                if cur > *stops.last().unwrap() {
+                    stops.push(cur);
                 }
             }
         }
@@ -728,80 +440,22 @@ impl PinyinEngine {
             stops.push(max_pos);
         }
         if right {
-            for p in stops {
-                if p > self.cursor_pos {
-                    self.cursor_pos = p;
-                    return;
-                }
+            if let Some(p) = stops.into_iter().find(|&p| p > self.cursor_pos) {
+                self.cursor_pos = p;
             }
-        } else {
-            for p in stops.into_iter().rev() {
-                if p < self.cursor_pos {
-                    self.cursor_pos = p;
-                    return;
-                }
-            }
+        } else if let Some(p) = stops.into_iter().rev().find(|&p| p < self.cursor_pos) {
+            self.cursor_pos = p;
         }
     }
 
     fn handle_punctuation(&mut self, ch: u8) -> bool {
-        if !self.full_width_punct {
-            self.last_committed_digit = false;
-            self.last_digit_sep = 0;
+        let Some(out) = self.punct.map(ch, self.full_width_punct) else {
             return false;
-        }
-        if matches!(ch, b',' | b'.' | b':') {
-            if self.last_committed_digit {
-                self.commit.push(ch as char);
-                self.last_committed_digit = false;
-                self.last_digit_sep = ch;
-                return true;
-            }
-            if self.last_digit_sep == ch {
-                self.last_digit_sep = 0;
-                self.commit.push_str(match ch {
-                    b',' => "，",
-                    b'.' => "。",
-                    _ => "：",
-                });
-                return true;
-            }
-        }
-        self.last_committed_digit = false;
-        self.last_digit_sep = 0;
-
-        let punct = match ch {
-            b',' => "，",
-            b'.' => "。",
-            b';' => "；",
-            b':' => "：",
-            b'?' => "？",
-            b'!' => "！",
-            b'(' => "（",
-            b')' => "）",
-            b'<' => "《",
-            b'>' => "》",
-            b'[' => "【",
-            b']' => "】",
-            b'\\' => "、",
-            b'^' => "……",
-            b'_' => "——",
-            b'$' => "￥",
-            b'~' => "～",
-            b'"' => {
-                let q = if self.double_quote_open { "”" } else { "“" };
-                self.double_quote_open = !self.double_quote_open;
-                q
-            }
-            b'\'' => {
-                let q = if self.single_quote_open { "’" } else { "‘" };
-                self.single_quote_open = !self.single_quote_open;
-                q
-            }
-            _ => return false,
         };
-        self.commit.push_str(punct);
-        self.append_context(punct);
+        self.commit.push_str(out.text);
+        if out.append_context {
+            self.append_context(out.text);
+        }
         true
     }
 }
@@ -817,20 +471,17 @@ impl Engine for PinyinEngine {
                 if !self.caps_lock && next_caps {
                     self.latin_before_caps = self.latin;
                 }
-                let mut restore = false;
-                if self.caps_lock && !next_caps {
-                    restore = self.latin_before_caps;
-                    self.latin_before_caps = false;
-                }
+                let restore = if self.caps_lock && !next_caps {
+                    mem::take(&mut self.latin_before_caps)
+                } else {
+                    false
+                };
                 self.caps_lock = next_caps;
-                self.set_latin(if next_caps { true } else { restore });
+                self.set_latin(next_caps || restore);
             }
             return false;
         }
-        if self.plain || !self.dict.valid() {
-            return false;
-        }
-        if self.latin {
+        if self.plain || !self.dict.valid() || self.latin {
             return false;
         }
         if (k.mods & modifier::LOCK) != 0 {
@@ -850,11 +501,14 @@ impl Engine for PinyinEngine {
             return false;
         }
 
-        // Ctrl+Delete: delete/tombstone highlighted learned candidate while composing
+        // Ctrl+Delete: tombstone highlighted learned candidate while composing.
         if has_ctrl && k.sym == keysym::DELETE && self.composing() {
             self.ensure_candidates(self.highlighted + 1);
-            if self.highlighted >= 0 && (self.highlighted as usize) < self.cands.len() {
-                let c = self.cands[self.highlighted as usize].clone();
+            if let Some(c) = usize::try_from(self.highlighted)
+                .ok()
+                .and_then(|i| self.cands.get(i))
+                .cloned()
+            {
                 if c.learned && !c.canonical_code.is_empty() {
                     self.store.remove_learned(&c.canonical_code, &c.text);
                     self.invalidate();
@@ -862,7 +516,7 @@ impl Engine for PinyinEngine {
             }
             return true;
         }
-        // Ctrl+BackSpace: clear entire composition
+        // Ctrl+BackSpace: clear entire composition.
         if has_ctrl && k.sym == keysym::BACK_SPACE && self.composing() {
             self.clear();
             return true;
@@ -871,35 +525,34 @@ impl Engine for PinyinEngine {
             return false;
         }
 
-        // 9-key (T9 / 九宫格) digit keys 2..=9 and syllable separator key 1 (#739)
+        // 9-key (T9 / 九宫格) digit keys 2..=9 and syllable separator key 1.
         if self.keys == Keys::NineKey && !has_shift {
-            let d = digit_of(k.sym);
-            if (2..=9).contains(&d) {
-                if self.composing() && !self.is_nine_key_session() {
-                    let h = self.highlighted;
-                    self.select_at(h);
-                    if self.composing() {
-                        self.flush();
+            if let Some(d) = digit_of(k.sym) {
+                if (2..=9).contains(&d) {
+                    if self.composing() && !self.is_nine_key_session() {
+                        let h = self.highlighted;
+                        self.select_at(h);
+                        if self.composing() {
+                            self.flush();
+                        }
                     }
+                    self.punct.reset_digit_separator();
+                    self.trim_locked_syls_after(self.cursor_pos);
+                    self.raw_input.insert(self.cursor_pos, (b'0' + d) as char);
+                    self.cursor_pos += 1;
+                    self.highlighted = 0;
+                    self.invalidate();
+                    return true;
+                } else if d == 1 && self.composing() && self.is_nine_key_session() {
+                    self.insert_nine_key_separator();
+                    return true;
+                } else if d == 0 && self.composing() && self.is_nine_key_session() {
+                    return true;
                 }
-                self.last_committed_digit = false;
-                self.last_digit_sep = 0;
-                self.trim_locked_syls_after(self.cursor_pos);
-                self.raw_input
-                    .insert(self.cursor_pos, (b'0' + d as u8) as char);
-                self.cursor_pos += 1;
-                self.highlighted = 0;
-                self.invalidate();
-                return true;
-            } else if d == 1 && self.composing() && self.is_nine_key_session() {
-                self.insert_nine_key_separator();
-                return true;
-            } else if d == 0 && self.composing() && self.is_nine_key_session() {
-                return true;
             }
         }
 
-        // Lowercase pinyin letters (a-z)
+        // Lowercase pinyin letters (a-z).
         if !has_shift && (b'a' as u32..=b'z' as u32).contains(&k.sym) {
             if self.composing() && self.is_nine_key_session() {
                 let h = self.highlighted;
@@ -908,8 +561,7 @@ impl Engine for PinyinEngine {
                     self.flush();
                 }
             }
-            self.last_committed_digit = false;
-            self.last_digit_sep = 0;
+            self.punct.reset_digit_separator();
             self.raw_input.insert(self.cursor_pos, k.sym as u8 as char);
             self.cursor_pos += 1;
             self.highlighted = 0;
@@ -917,7 +569,7 @@ impl Engine for PinyinEngine {
             return true;
         }
 
-        // Syllable separator apostrophe while composing
+        // Syllable separator apostrophe while composing.
         if k.sym == b'\'' as u32 && self.composing() {
             if self.is_nine_key_session() {
                 self.insert_nine_key_separator();
@@ -932,32 +584,33 @@ impl Engine for PinyinEngine {
             return true;
         }
 
-        // Editing & navigation keys while composing
+        // Editing & navigation keys while composing.
         if self.composing() {
             if k.sym == keysym::SPACE {
                 let h = self.highlighted;
                 self.select_at(h);
                 return true;
             }
-            let d = digit_of(k.sym);
-            if !self.is_nine_key_session() && (0..=9).contains(&d) {
-                let slot = if d == 0 { 9 } else { d - 1 };
-                if slot < self.page_size {
-                    let page_start = self.highlighted / self.page_size * self.page_size;
-                    let idx = page_start + slot;
-                    self.ensure_candidates(idx + 1);
-                    if (idx as usize) < self.cands.len() {
-                        self.select_at(idx);
+            if !self.is_nine_key_session() {
+                if let Some(d) = digit_of(k.sym) {
+                    let slot = if d == 0 { 9 } else { (d - 1) as i32 };
+                    if slot < self.page_size {
+                        let page_start = self.highlighted / self.page_size * self.page_size;
+                        let idx = page_start + slot;
+                        self.ensure_candidates(idx + 1);
+                        if (idx as usize) < self.cands.len() {
+                            self.select_at(idx);
+                        }
                     }
                     return true;
                 }
-                return true;
             }
             if k.sym == keysym::RETURN || k.sym == keysym::KP_ENTER {
-                let mut out = String::new();
-                for sp in &self.locked {
-                    out.push_str(&sp.simplified_text);
-                }
+                let mut out: String = self
+                    .locked
+                    .iter()
+                    .map(|sp| sp.simplified_text.as_str())
+                    .collect();
                 if self.traditional && !out.is_empty() {
                     out = self.dict.to_traditional(&out);
                 }
@@ -965,24 +618,15 @@ impl Engine for PinyinEngine {
                 if self.is_nine_key_session() {
                     if !active.is_empty() {
                         self.ensure_candidates(1);
-                        let shown = if !self.cands.is_empty()
-                            && !self.cands[0].preedit.is_empty()
-                            && self.cands[0].raw_end == active.len()
-                        {
-                            self.cands[0].preedit.clone()
-                        } else {
-                            active.clone()
-                        };
+                        let shown = self
+                            .cands
+                            .first()
+                            .filter(|c| !c.preedit.is_empty() && c.raw_end == active.len())
+                            .map_or_else(|| active.clone(), |c| c.preedit.clone());
                         let ab = active.as_bytes();
                         let mut clean = String::with_capacity(shown.len());
-                        let mut ai = 0usize;
-                        while ai < ab.len() && ab[ai] == b'\'' {
-                            ai += 1;
-                        }
-                        for c in shown.chars() {
-                            if c == ' ' || c == '\'' {
-                                continue;
-                            }
+                        let mut ai = ab.iter().take_while(|&&b| b == b'\'').count();
+                        for c in shown.chars().filter(|&c| c != ' ' && c != '\'') {
                             clean.push(c);
                             if ai < ab.len() {
                                 ai += 1;
@@ -1001,8 +645,7 @@ impl Engine for PinyinEngine {
                 }
                 self.commit.push_str(&out);
                 self.append_context(&out);
-                self.last_committed_digit = false;
-                self.last_digit_sep = 0;
+                self.punct.reset_digit_separator();
                 self.clear();
                 return true;
             }
@@ -1011,8 +654,7 @@ impl Engine for PinyinEngine {
                 return true;
             }
             if k.sym == keysym::BACK_SPACE {
-                if !self.locked_syls.is_empty() {
-                    let last = self.locked_syls.last().unwrap();
+                if let Some(last) = self.locked_syls.last() {
                     if self.cursor_pos > last.next_pos {
                         self.raw_input.remove(self.cursor_pos - 1);
                         self.cursor_pos -= 1;
@@ -1096,17 +738,15 @@ impl Engine for PinyinEngine {
                 if self.composing() {
                     self.flush();
                 }
-                self.last_committed_digit = false;
-                self.last_digit_sep = 0;
+                self.punct.reset_digit_separator();
                 return false;
             }
             return false;
         }
 
-        // Not composing
-        if digit_of(k.sym) >= 0 {
-            self.last_committed_digit = true;
-            self.last_digit_sep = 0;
+        // Not composing.
+        if digit_of(k.sym).is_some() {
+            self.punct.mark_digit_committed();
             self.context_before.clear();
             return false;
         }
@@ -1114,8 +754,7 @@ impl Engine for PinyinEngine {
             if self.handle_punctuation(k.sym as u8) {
                 return true;
             }
-            self.last_committed_digit = false;
-            self.last_digit_sep = 0;
+            self.punct.reset_digit_separator();
             self.context_before.clear();
             return false;
         }
@@ -1133,8 +772,7 @@ impl Engine for PinyinEngine {
         ) {
             self.context_before.clear();
         }
-        self.last_committed_digit = false;
-        self.last_digit_sep = 0;
+        self.punct.reset_digit_separator();
         false
     }
 
@@ -1170,15 +808,16 @@ impl Engine for PinyinEngine {
         if !self.composing() {
             return;
         }
-        let mut out = String::new();
-        for sp in &self.locked {
-            out.push_str(&sp.simplified_text);
-        }
+        let mut out: String = self
+            .locked
+            .iter()
+            .map(|sp| sp.simplified_text.as_str())
+            .collect();
         let active = self.active_input_view().to_owned();
         if !active.is_empty() {
             self.ensure_candidates(1);
-            if !self.cands.is_empty() {
-                out.push_str(&self.cands[0].text);
+            if let Some(first) = self.cands.first() {
+                out.push_str(&first.text);
             } else {
                 out.push_str(&active);
             }
@@ -1233,16 +872,14 @@ impl Engine for PinyinEngine {
             return;
         }
         self.ensure_candidates(index + 1);
-        if (index as usize) >= self.cands.len() {
+        let Some(cand) = self.cands.get(index as usize).cloned() else {
             return;
-        }
-        let cand = self.cands[index as usize].clone();
+        };
         let active_st = self.active_start();
         let new_end = active_st + cand.raw_end;
 
         if new_end < self.raw_input.len() {
             self.locked.push(LockedSpan {
-                _raw_start: active_st,
                 raw_end: new_end,
                 simplified_text: cand.text,
                 canonical_code: cand.canonical_code,
@@ -1268,7 +905,7 @@ impl Engine for PinyinEngine {
             return;
         }
 
-        // Full composition commit
+        // Full composition commit.
         let mut full_simp = String::new();
         let mut full_code = String::new();
         for sp in &self.locked {
@@ -1301,13 +938,9 @@ impl Engine for PinyinEngine {
                     }
                     count += 1;
                 }
-                if count < min_chars {
-                    return;
+                if count >= min_chars && learned_spans.insert((code.to_owned(), text.to_owned())) {
+                    store.learn(code, text, true);
                 }
-                if !learned_spans.insert((code.to_owned(), text.to_owned())) {
-                    return;
-                }
-                store.learn(code, text, true);
             };
             learn_han(&mut self.store, &full_code, &full_simp, 1);
             if !self.locked.is_empty() {
@@ -1329,8 +962,7 @@ impl Engine for PinyinEngine {
         };
         self.commit.push_str(&committed);
         self.append_context(&full_simp);
-        self.last_committed_digit = false;
-        self.last_digit_sep = 0;
+        self.punct.reset_digit_separator();
         self.clear();
     }
 
@@ -1349,12 +981,12 @@ impl Engine for PinyinEngine {
             return Vec::new();
         }
         self.ensure_candidates(max);
-        let n = (max as usize).min(self.cands.len());
-        let mut out = Vec::with_capacity(n);
-        for i in 0..n {
-            out.push(self.to_public_candidate(&self.cands[i], i == 0));
-        }
-        out
+        self.cands
+            .iter()
+            .take(max as usize)
+            .enumerate()
+            .map(|(i, c)| self.to_public_candidate(c, i == 0))
+            .collect()
     }
 
     fn latin(&mut self) -> bool {
@@ -1370,8 +1002,7 @@ impl Engine for PinyinEngine {
             self.context_before.clear();
         }
         self.latin = on;
-        self.last_committed_digit = false;
-        self.last_digit_sep = 0;
+        self.punct.reset_digit_separator();
     }
 
     fn shift_tap_switches(&mut self, sym: u32) -> bool {
@@ -1408,10 +1039,7 @@ impl Engine for PinyinEngine {
     }
 
     fn learn(&mut self, code: &str, text: &str) {
-        if !self.dict.valid() || code.is_empty() || text.is_empty() {
-            return;
-        }
-        if !text.chars().all(is_han) {
+        if !self.dict.valid() || code.is_empty() || text.is_empty() || !text.chars().all(is_han) {
             return;
         }
         self.store.learn(code, text, self.learning);
@@ -1443,8 +1071,7 @@ impl Engine for PinyinEngine {
     }
 
     fn reset_digit_separator(&mut self) {
-        self.last_committed_digit = false;
-        self.last_digit_sep = 0;
+        self.punct.reset_digit_separator();
     }
 
     fn set_context(&mut self, before: &str, _after: &str, _selection: bool) {
@@ -1516,13 +1143,9 @@ impl Engine for PinyinEngine {
             return;
         }
         let min_pos = self.active_start();
-        if chars < 0 {
-            self.cursor_pos = min_pos;
-        } else {
-            self.cursor_pos = min_pos
-                .saturating_add(chars as usize)
-                .clamp(min_pos, self.raw_input.len());
-        }
+        self.cursor_pos = usize::try_from(chars)
+            .map_or(min_pos, |c| min_pos.saturating_add(c))
+            .clamp(min_pos, self.raw_input.len());
     }
 
     fn apply_settings(&mut self, s: &Settings, learning: bool) {
@@ -1589,6 +1212,7 @@ impl Engine for PinyinEngine {
     }
 }
 
+/// Constructs a boxed [`PinyinEngine`] ready for use as a [`sebtype_core::Engine`].
 pub fn make_pinyin(paths: &PinyinPaths) -> Box<dyn Engine> {
     Box::new(PinyinEngine::new(paths))
 }

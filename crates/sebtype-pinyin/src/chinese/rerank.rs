@@ -1,0 +1,958 @@
+//! Neural LM scoring, beam generation, plain-LM promotion, fuzzy/edit guards, and clone deferral.
+
+use std::collections::HashMap;
+use std::sync::atomic::Ordering as AtomicOrdering;
+
+use sebtype_core::Candidate;
+use sebtype_lm::zh_lm::ZhLm;
+
+use super::readings::Readings;
+use super::types::{
+    desc_f32, han, ChineseRankDump, DumpFixCandidate, DumpGenCandidate, Item, Job, MatchResult,
+    Shared, WorkerConfig, ALONE_OWN_PENALTY, ALONE_RANK_WEIGHT, BEAM,
+    DISABLED_DOUBLE_FUZZY_CLAUSE_EXTRA, DISABLED_FUZZY_CLAUSE_PENALTY,
+    DISABLED_FUZZY_LONG_RESCUE_COND_GAP, DISABLED_FUZZY_LONG_RESCUE_PLAIN_GAP,
+    DISABLED_FUZZY_RESCUE_COND_GAP, DISABLED_FUZZY_RESCUE_PLAIN_GAP, EDIT_COND_FLOOR,
+    EDIT_COND_GAP, EDIT_COND_PER_CHAR, EDIT_EXACT_PLAIN_PER_CHAR, EDIT_WEAK_PLAIN_GAIN,
+    EXTRA_TAIL_MAX_RANK, FIX_FLOOR, LM_DOUBLE_FUZZY_CLAUSE_EXTRA, LM_EDIT_PENALTY,
+    LM_FUZZY_CLAUSE_PENALTY, LM_FUZZY_PENALTY, OWN_PLAIN_WEIGHT, OWN_RANK, PLAIN_TOP,
+    PLAIN_WEIGHT, RANK_WEIGHT, REAL_WORD_GEN_PLAIN_MARGIN, REAL_WORD_GEN_PLAIN_PER_CHAR,
+    SENTENCE_CLONE_COND_MARGIN, SENTENCE_CLONE_LM_MARGIN, SENTENCE_CLONE_PLAIN_MARGIN,
+    SENTENCE_CLONE_PLAIN_PER_CHAR, SENTENCE_CLONE_SECONDARY_COND_MARGIN,
+    SENTENCE_CLONE_SECONDARY_PLAIN_PER_CHAR, SESSION_BOOST, SYNTHETIC_SENTENCE_PENALTY,
+    TWO_EDIT_COND_GAP, TYPOS, WORD_TOP_CLONE_SCORE_MARGIN,
+};
+use super::worker::make_own;
+
+struct ScoredItem {
+    item: Item,
+    cond: f32,
+    score: f32,
+    is_real_word: bool,
+    is_fix: bool,
+    is_extra_tail: bool,
+    matched: MatchResult,
+    plain: Option<f32>,
+    plain_applied: bool,
+}
+
+impl ScoredItem {
+    #[inline]
+    fn is_own_gen(&self) -> bool {
+        self.item.rime.is_none() && !self.is_fix
+    }
+
+    #[inline]
+    fn plain_weight(&self) -> f32 {
+        if self.is_own_gen() {
+            OWN_PLAIN_WEIGHT
+        } else {
+            PLAIN_WEIGHT
+        }
+    }
+
+    #[inline]
+    fn combined_score(&self) -> f32 {
+        match self.plain {
+            Some(ps) if !self.plain_applied => self.score + self.plain_weight() * ps,
+            _ => self.score,
+        }
+    }
+
+    #[inline]
+    fn apply_plain_now(&mut self) {
+        if !self.plain_applied {
+            if let Some(ps) = self.plain {
+                self.score += self.plain_weight() * ps;
+                self.plain_applied = true;
+            }
+        }
+    }
+}
+
+/// Stable partition of `order`: non-misread indices first, misread indices second.
+fn stable_partition_clean(order: &mut Vec<usize>, pool: &[ScoredItem]) -> usize {
+    let mut clean = Vec::with_capacity(order.len());
+    let mut dirty = Vec::new();
+    for &idx in order.iter() {
+        if !pool[idx].item.misread {
+            clean.push(idx);
+        } else {
+            dirty.push(idx);
+        }
+    }
+    let cnt = clean.len();
+    clean.extend(dirty);
+    *order = clean;
+    cnt
+}
+
+fn prefix2(s: &str) -> &str {
+    let mut it = s.char_indices();
+    let _ = it.next();
+    let _ = it.next();
+    match it.next() {
+        Some((byte_idx, _)) => &s[..byte_idx],
+        None => "",
+    }
+}
+
+fn stem_except_last(s: &str) -> &str {
+    if s.chars().count() < 4 {
+        return "";
+    }
+    match s.char_indices().next_back() {
+        Some((byte_idx, _)) => &s[..byte_idx],
+        None => "",
+    }
+}
+
+fn rank_nine_key_job<F1: Fn(&str) -> String>(
+    model: &mut ZhLm,
+    job: &Job,
+    context: &str,
+    t2s: &F1,
+) -> Result<Vec<Item>, String> {
+    let texts: Vec<String> = job
+        .rime
+        .iter()
+        .map(|t| if job.traditional { t2s(t) } else { t.clone() })
+        .collect();
+    if texts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let alone = !context.chars().any(han);
+    if alone && job.word {
+        return Ok(Vec::new());
+    }
+    let mut score = model.plain(context, &texts)?;
+    let has_real_word = job.rime_sentence.iter().any(|&s| !s);
+    let plain_weight = if alone { PLAIN_WEIGHT } else { 0.75 };
+    let mut items = Vec::with_capacity(texts.len());
+    for i in 0..texts.len() {
+        let mut sc = plain_weight * score[i] - RANK_WEIGHT * (job.rime_index[i] as f32).ln_1p();
+        if has_real_word && job.rime_sentence.get(i).copied().unwrap_or(false) {
+            sc -= SYNTHETIC_SENTENCE_PENALTY;
+        }
+        score[i] = sc;
+        items.push(Item {
+            candidate: Candidate::new(job.rime[i].clone()),
+            rime: Some(job.rime_index[i]),
+            simplified: texts[i].clone(),
+            misread: false,
+            after_page1: false,
+            deferred: false,
+            page_end: false,
+            code: String::new(),
+        });
+    }
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by(|&a, &b| desc_f32(score[a], score[b]));
+    Ok(order.into_iter().map(|i| items[i].clone()).collect())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
+    model: &mut ZhLm,
+    readings: &mut Readings,
+    shared: &Shared,
+    cfg: &WorkerConfig,
+    job: &Job,
+    context: &str,
+    raw_letters: &str,
+    model_letters: &str,
+    canon_syls: &[String],
+    t2s: &F1,
+    s2t: &F2,
+    mut dump: Option<&mut ChineseRankDump>,
+    mut plain_cache: Option<&mut HashMap<String, f32>>,
+) -> Result<Vec<Item>, String> {
+    if job.nine_key {
+        return rank_nine_key_job(model, job, context, t2s);
+    }
+
+    let spell_syls = if canon_syls.is_empty() {
+        &job.syllables
+    } else {
+        canon_syls
+    };
+    let all_full_syls =
+        !spell_syls.is_empty() && spell_syls.iter().all(|s| readings.syllables.contains(s));
+    let all_spellable = !spell_syls.is_empty()
+        && spell_syls
+            .iter()
+            .all(|s| readings.syllables.contains(s) || readings.is_syllable_prefix(s));
+    let guard_misread = (job.word && all_spellable) || (job.has_whole_word && all_full_syls);
+
+    let mut texts: Vec<String> = job
+        .rime
+        .iter()
+        .map(|t| if job.traditional { t2s(t) } else { t.clone() })
+        .collect();
+    let rime_count = texts.len();
+
+    let mut fix_simp = String::new();
+    let mut fix_match = MatchResult::default();
+    let mut fix_text_idx: Option<usize> = None;
+    let mut fix_dup_rime_idx: Option<usize> = None;
+    if !job.fix.is_empty() {
+        fix_simp = if job.traditional {
+            t2s(&job.fix)
+        } else {
+            job.fix.clone()
+        };
+        fix_match = readings.match_text(&fix_simp, raw_letters, job.fuzzy_mask, all_full_syls);
+        if let Some(d) = dump.as_deref_mut() {
+            d.fix = Some(DumpFixCandidate {
+                text: job.fix.clone(),
+                simplified: fix_simp.clone(),
+                edits: fix_match.edits,
+                leaves_out: fix_match.edits > TYPOS,
+                scored: false,
+                cond: 0.0,
+                plain: 0.0,
+            });
+        }
+        if fix_match.edits <= TYPOS {
+            fix_dup_rime_idx = texts[..rime_count].iter().position(|t| *t == fix_simp);
+            if fix_dup_rime_idx.is_none() {
+                fix_text_idx = Some(texts.len());
+                texts.push(fix_simp.clone());
+            }
+        }
+    }
+
+    let session_weight_of = |simp: &str| -> f32 {
+        job.session_weights.get(simp).copied().unwrap_or(0.0)
+    };
+
+    let mut session_injected: Vec<(usize, String, f32, MatchResult)> = Vec::new();
+    for (simp, w) in &job.session_inject {
+        if texts.iter().any(|t| t == simp) {
+            continue;
+        }
+        let m = readings.match_text(simp, raw_letters, job.fuzzy_mask, all_full_syls);
+        if m.edits > 0 {
+            continue;
+        }
+        let idx = texts.len();
+        texts.push(simp.clone());
+        session_injected.push((idx, simp.clone(), *w, m));
+    }
+
+    let raw_score = if texts.is_empty() {
+        Vec::new()
+    } else {
+        model.score(context, model_letters, &texts)?
+    };
+    if shared.rev_now.load(AtomicOrdering::SeqCst) != job.rev {
+        return Ok(Vec::new());
+    }
+
+    let alone = !context.chars().any(han);
+    let pure_synth = job.rime_sentence.first().copied().unwrap_or(false);
+    let alone_word = alone && !pure_synth;
+    let rank_weight = if alone_word {
+        ALONE_RANK_WEIGHT
+    } else {
+        RANK_WEIGHT
+    };
+    let own_penalty = if alone_word {
+        ALONE_OWN_PENALTY
+    } else {
+        RANK_WEIGHT * OWN_RANK.ln_1p()
+    };
+    let gen_own_penalty = if alone && pure_synth && all_full_syls {
+        ALONE_OWN_PENALTY
+    } else {
+        own_penalty
+    };
+    let fix_penalty = RANK_WEIGHT * OWN_RANK.ln_1p();
+
+    let mismatch_penalty = |m: &MatchResult| -> f32 {
+        let mut p = 0.0f32;
+        if guard_misread {
+            p += LM_FUZZY_PENALTY * (m.enabled_fuzzy as f32);
+        } else {
+            p += LM_FUZZY_CLAUSE_PENALTY * (m.enabled_fuzzy as f32);
+            p += LM_DOUBLE_FUZZY_CLAUSE_EXTRA * (m.double_fuzzy as f32);
+            p += DISABLED_FUZZY_CLAUSE_PENALTY * (m.disabled_fuzzy as f32);
+            p += DISABLED_DOUBLE_FUZZY_CLAUSE_EXTRA * (m.disabled_double_fuzzy as f32);
+        }
+        if all_full_syls && (m.edits + m.cut_short) > 0 {
+            p += LM_EDIT_PENALTY * ((m.edits + m.cut_short) as f32);
+        }
+        p
+    };
+
+    let mut pool: Vec<ScoredItem> = Vec::new();
+    let base_offset = job.rime_index.first().copied().unwrap_or(0);
+    let mut prev_eff: i32 = -1;
+    for i in 0..rime_count {
+        let real_word = !job.rime_sentence.get(i).copied().unwrap_or(true);
+        let extra_tail = job.rime_extra.get(i).copied().unwrap_or(false);
+        let eff_rank = if pure_synth {
+            i as i32
+        } else if extra_tail {
+            job.rime_index[i].min((prev_eff + 1).max(i as i32 + base_offset))
+        } else {
+            job.rime_index[i]
+        };
+        prev_eff = eff_rank;
+        let m = readings.match_text(&texts[i], raw_letters, job.fuzzy_mask, all_full_syls);
+        let c = raw_score[i];
+        let mut sc = c - rank_weight * (eff_rank as f32).ln_1p() - mismatch_penalty(&m);
+        if job.has_whole_word && !real_word {
+            sc -= SYNTHETIC_SENTENCE_PENALTY;
+        }
+        let sw = session_weight_of(&texts[i]);
+        if sw > 0.0 {
+            sc += SESSION_BOOST * sw;
+        }
+        pool.push(ScoredItem {
+            item: Item {
+                candidate: Candidate::new(job.rime[i].clone()),
+                rime: Some(job.rime_index[i]),
+                simplified: texts[i].clone(),
+                misread: false,
+                after_page1: false,
+                deferred: false,
+                page_end: false,
+                code: String::new(),
+            },
+            cond: c,
+            score: sc,
+            is_real_word: real_word,
+            is_fix: false,
+            is_extra_tail: extra_tail,
+            matched: m,
+            plain: None,
+            plain_applied: false,
+        });
+    }
+
+    let mut fix_item_idx: Option<usize> = None;
+    if let Some(fti) = fix_text_idx.filter(|&i| i < raw_score.len()) {
+        let c = raw_score[fti];
+        if let Some(fx) = dump.as_deref_mut().and_then(|d| d.fix.as_mut()) {
+            fx.cond = c;
+            fx.scored = true;
+        }
+        let misread = guard_misread && !readings.spell(&fix_simp, spell_syls, job.fuzzy_mask);
+        fix_item_idx = Some(pool.len());
+        let mut it = make_own(&fix_simp, job.traditional, s2t);
+        it.misread = misread;
+        let mut fix_sc = c - fix_penalty - mismatch_penalty(&fix_match);
+        let sw = session_weight_of(&fix_simp);
+        if sw > 0.0 {
+            fix_sc += SESSION_BOOST * sw;
+        }
+        pool.push(ScoredItem {
+            item: it,
+            cond: c,
+            score: fix_sc,
+            is_real_word: false,
+            is_fix: true,
+            is_extra_tail: false,
+            matched: fix_match,
+            plain: None,
+            plain_applied: false,
+        });
+    } else if let Some(fdi) = fix_dup_rime_idx.filter(|&i| i < raw_score.len()) {
+        if let Some(fx) = dump.as_deref_mut().and_then(|d| d.fix.as_mut()) {
+            fx.cond = raw_score[fdi];
+            fx.scored = true;
+        }
+    }
+
+    for (t_idx, simp, sw, m) in session_injected {
+        if let Some(&c) = raw_score.get(t_idx) {
+            pool.push(ScoredItem {
+                item: make_own(&simp, job.traditional, s2t),
+                cond: c,
+                score: c + SESSION_BOOST * sw - mismatch_penalty(&m),
+                is_real_word: false,
+                is_fix: false,
+                is_extra_tail: false,
+                matched: m,
+                plain: None,
+                plain_applied: false,
+            });
+        }
+    }
+
+    let beam = if cfg.beam > 0 {
+        cfg.beam
+    } else if cfg.beam < 0 {
+        0
+    } else {
+        BEAM
+    };
+    let skip_gen = beam == 0
+        || (cfg.max_gen_syllables > 0 && (job.syllables.len() as i32) > cfg.max_gen_syllables);
+    let generated = if skip_gen {
+        Vec::new()
+    } else {
+        model.generate(context, model_letters, beam as usize, model_letters.len())?
+    };
+    if shared.rev_now.load(AtomicOrdering::SeqCst) != job.rev {
+        return Ok(Vec::new());
+    }
+
+    for (gi, g) in generated.iter().enumerate() {
+        let dup = pool.iter().any(|s| s.item.simplified == g.text);
+        let m = readings.match_text(&g.text, raw_letters, job.fuzzy_mask, all_full_syls);
+        let misread = guard_misread && !readings.spell(&g.text, spell_syls, job.fuzzy_mask);
+        if let Some(d) = dump.as_deref_mut() {
+            d.generated.push(DumpGenCandidate {
+                index: gi as i32,
+                text: if job.traditional {
+                    s2t(&g.text)
+                } else {
+                    g.text.clone()
+                },
+                simplified: g.text.clone(),
+                cond: g.log_prob,
+                plain: 0.0,
+                edits: m.edits,
+                leaves_out: m.edits > TYPOS,
+                misread,
+            });
+        }
+        if dup || m.edits > TYPOS {
+            continue;
+        }
+        let mut it = make_own(&g.text, job.traditional, s2t);
+        it.misread = misread;
+        let mut sc = g.log_prob - gen_own_penalty - mismatch_penalty(&m);
+        if job.has_whole_word && all_full_syls && m.edits == 0 && m.cut_short == 0 {
+            sc -= SYNTHETIC_SENTENCE_PENALTY;
+        }
+        let sw = session_weight_of(&g.text);
+        if sw > 0.0 {
+            sc += SESSION_BOOST * sw;
+        }
+        pool.push(ScoredItem {
+            item: it,
+            cond: g.log_prob,
+            score: sc,
+            is_real_word: false,
+            is_fix: false,
+            is_extra_tail: false,
+            matched: m,
+            plain: None,
+            plain_applied: false,
+        });
+    }
+
+    let mut order: Vec<usize> = (0..pool.len()).collect();
+    order.sort_by(|&a, &b| desc_f32(pool[a].score, pool[b].score));
+    let mut clean_count = stable_partition_clean(&mut order, &pool);
+
+    let active_count = if clean_count > 0 {
+        clean_count
+    } else {
+        order.len()
+    };
+    let head_count = active_count.min(PLAIN_TOP);
+    let check_clones = !job.nine_key && job.syllables.len() >= 3 && active_count > 1;
+
+    // Plain LM scoring and head promotion.
+    let mut plain_idx: Vec<usize> = Vec::new();
+    let mut best: Vec<String> = Vec::new();
+    let mut queue_plain = |idx: usize| -> bool {
+        if !plain_idx.contains(&idx) {
+            plain_idx.push(idx);
+            best.push(pool[idx].item.simplified.clone());
+            true
+        } else {
+            false
+        }
+    };
+    for &idx in order.iter().take(head_count) {
+        queue_plain(idx);
+    }
+    let fix_extra_plain = fix_item_idx
+        .filter(|&fi| !pool[fi].item.misread)
+        .is_some_and(&mut queue_plain);
+    for &idx in order.iter().take(active_count).skip(head_count) {
+        if check_clones || pool[idx].is_real_word {
+            queue_plain(idx);
+        }
+    }
+    if shared.rev_now.load(AtomicOrdering::SeqCst) != job.rev {
+        return Ok(Vec::new());
+    }
+    let plain = if best.is_empty() {
+        Vec::new()
+    } else {
+        model.plain(context, &best)?
+    };
+    if shared.rev_now.load(AtomicOrdering::SeqCst) != job.rev {
+        return Ok(Vec::new());
+    }
+
+    for (j, &ps) in plain.iter().enumerate() {
+        let idx = plain_idx[j];
+        let apply_plain = j < head_count || (fix_extra_plain && Some(idx) == fix_item_idx);
+        if apply_plain {
+            pool[idx].score += pool[idx].plain_weight() * ps;
+            pool[idx].plain_applied = true;
+        }
+        if !ps.is_finite() {
+            continue;
+        }
+        if let Some(cache) = plain_cache.as_deref_mut() {
+            cache
+                .entry(pool[idx].item.simplified.clone())
+                .or_insert(ps);
+        }
+        pool[idx].plain = Some(ps);
+    }
+    if let Some(fx) = dump
+        .as_deref_mut()
+        .and_then(|d| d.fix.as_mut())
+        .filter(|fx| fx.scored)
+    {
+        if let Some(ps) = fix_item_idx.and_then(|fi| pool[fi].plain) {
+            fx.plain = ps;
+        } else if let Some(ps) = fix_dup_rime_idx.and_then(|fdi| pool[fdi].plain) {
+            fx.plain = ps;
+        }
+    }
+
+    order[..head_count].sort_by(|&a, &b| desc_f32(pool[a].score, pool[b].score));
+    promote_tail_candidates(&mut pool, &mut order, head_count, active_count, check_clones);
+
+    // Apply typo-fix floor / page-end placement.
+    if let Some(f_idx) = fix_item_idx.filter(|&fi| !pool[fi].item.misread && !order.is_empty()) {
+        let top_score = pool[order[0]].score;
+        if fix_extra_plain {
+            if let Some(pos) = order.iter().position(|&x| x == f_idx) {
+                if pool[f_idx].score > pool[order[head_count - 1]].score {
+                    order.remove(pos);
+                    let ins = order[..head_count]
+                        .iter()
+                        .position(|&x| pool[x].score < pool[f_idx].score)
+                        .unwrap_or(head_count);
+                    order.insert(ins, f_idx);
+                } else if pool[f_idx].score >= top_score - FIX_FLOOR {
+                    pool[f_idx].item.page_end = true;
+                } else {
+                    order.remove(pos);
+                    clean_count = clean_count.saturating_sub(1);
+                }
+            }
+        } else if order[0] != f_idx && pool[f_idx].score < top_score - FIX_FLOOR {
+            if let Some(pos) = order.iter().position(|&x| x == f_idx) {
+                order.remove(pos);
+                clean_count = clean_count.saturating_sub(1);
+            }
+        }
+    }
+
+    // Real-word vs unvouched 0-edit LM beam generation guard (3+ full syllables).
+    if all_full_syls
+        && !job.nine_key
+        && job.has_whole_word
+        && job.syllables.len() >= 3
+        && clean_count > 0
+        && !order.is_empty()
+    {
+        guard_real_word_vs_generated(&mut pool, &mut order, clean_count);
+    }
+
+    // Demote low-confidence edited/cut-short LM/fix candidates on coherent exact multi-word inputs.
+    if all_full_syls && !guard_misread && clean_count > 0 {
+        demote_low_confidence_edits(&mut pool, &mut order, &mut clean_count, job.fix_sentence);
+    }
+
+    // Demote disabled-fuzzy LM/fix generations right after page 1 under fuzzy OFF.
+    if all_full_syls
+        && !guard_misread
+        && job.syllables.len() >= 2
+        && clean_count > 0
+        && !order.is_empty()
+    {
+        demote_disabled_fuzzy(&mut pool, &mut order, &mut clean_count, job.syllables.len());
+    }
+
+    // Clone deferral on 3+ syllable inputs.
+    if check_clones && order.first().is_some_and(|&top| !pool[top].item.misread) {
+        defer_dominated_clones(&mut pool, &order);
+    }
+
+    let mut out: Vec<Item> = Vec::with_capacity(order.len());
+    for (pos, &i) in order.iter().enumerate() {
+        if pool[i].is_extra_tail && pos >= EXTRA_TAIL_MAX_RANK {
+            continue;
+        }
+        if guard_misread && clean_count > 0 && pool[i].item.misread {
+            let wrong_length = pool[i].item.simplified.chars().count() != spell_syls.len();
+            if wrong_length || pool[i].matched.disabled_fuzzy > 0 {
+                continue;
+            }
+        }
+        out.push(pool[i].item.clone());
+    }
+
+    if let Some(d) = dump {
+        d.ranked = true;
+        d.alone = alone;
+        d.word = job.word;
+        d.syllables = job.syllables.len() as i32;
+        d.letters = raw_letters.len() as i32;
+        d.page_size = job.page_size;
+        d.score_count = job.score_count;
+        d.beam = beam;
+        d.max_gen_syllables = cfg.max_gen_syllables;
+        d.traditional = job.traditional;
+        d.rime = job.dump_rime.clone();
+        if job.traditional {
+            for r in &mut d.rime {
+                r.simplified = t2s(&r.text);
+            }
+        }
+        for (i, &idx) in job.rime_index.iter().enumerate() {
+            if idx >= 0 && (idx as usize) < d.rime.len() && i < raw_score.len() {
+                d.rime[idx as usize].scored = true;
+                d.rime[idx as usize].cond = raw_score[i];
+            }
+        }
+    }
+
+    Ok(out)
+}
+
+fn promote_tail_candidates(
+    pool: &mut [ScoredItem],
+    order: &mut Vec<usize>,
+    head_count: usize,
+    active_count: usize,
+    check_clones: bool,
+) {
+    if active_count <= head_count {
+        return;
+    }
+    if check_clones {
+        order[head_count..active_count]
+            .sort_by(|&a, &b| desc_f32(pool[a].combined_score(), pool[b].combined_score()));
+    }
+    let promote_into_head = |pool: &mut [ScoredItem], order: &mut Vec<usize>, pos: usize| {
+        let r_idx = order[pos];
+        let comb = pool[r_idx].combined_score();
+        if comb > pool[order[head_count - 1]].score {
+            pool[r_idx].score = comb;
+            pool[r_idx].plain_applied = true;
+            order.remove(pos);
+            let mut ins = 0usize;
+            while ins < head_count && pool[order[ins]].score >= pool[r_idx].score {
+                ins += 1;
+            }
+            order.insert(ins, r_idx);
+        }
+    };
+    for pos in head_count..active_count {
+        let r_idx = order[pos];
+        if pool[r_idx].is_real_word && pool[r_idx].plain.is_some() {
+            promote_into_head(pool, order, pos);
+        }
+    }
+    if check_clones {
+        let head_has_rime = order[..head_count]
+            .iter()
+            .any(|&idx| pool[idx].item.rime.is_some());
+        if !head_has_rime {
+            if let Some(pos) = (head_count..active_count).find(|&pos| {
+                let r_idx = order[pos];
+                pool[r_idx].item.rime.is_some() && pool[r_idx].plain.is_some()
+            }) {
+                promote_into_head(pool, order, pos);
+            }
+        }
+    }
+}
+
+fn guard_real_word_vs_generated(pool: &mut [ScoredItem], order: &mut [usize], clean_count: usize) {
+    let n_clean = clean_count.min(order.len());
+    let mut best_real: Option<(usize, f32)> = None;
+    let mut best_real_plain = f32::NEG_INFINITY;
+    for &idx in order.iter().take(n_clean) {
+        let s = &pool[idx];
+        if s.is_real_word && !s.item.misread && s.matched.is_exact() {
+            let comb = s.combined_score();
+            if best_real.is_none_or(|(_, bc)| comb > bc) {
+                best_real = Some((idx, comb));
+            }
+            if let Some(ps) = s.plain {
+                best_real_plain = best_real_plain.max(ps);
+            }
+        }
+    }
+    let Some((best_real_idx, best_real_comb)) = best_real else {
+        return;
+    };
+    if pool[best_real_idx].plain.is_none() {
+        return;
+    }
+    let mut adjusted = false;
+    for (pos, &idx) in order.iter().enumerate().take(n_clean) {
+        let s = &mut pool[idx];
+        if !s.is_own_gen() || s.item.misread || !s.matched.is_exact_or_enabled_fuzzy() {
+            continue;
+        }
+        let chars = s.item.simplified.chars().count().max(1) as f32;
+        let clearly_fluent = s.plain.is_some_and(|ps| {
+            best_real_plain.is_finite()
+                && (ps - best_real_plain >= REAL_WORD_GEN_PLAIN_MARGIN)
+                && (ps / chars >= REAL_WORD_GEN_PLAIN_PER_CHAR)
+        });
+        if !clearly_fluent && s.combined_score() >= best_real_comb {
+            s.apply_plain_now();
+            s.score = best_real_comb - 0.01 * ((pos + 1) as f32);
+            adjusted = true;
+        }
+    }
+    if adjusted {
+        for &idx in order.iter().take(n_clean) {
+            pool[idx].apply_plain_now();
+        }
+        order[..n_clean].sort_by(|&a, &b| desc_f32(pool[a].score, pool[b].score));
+    }
+}
+
+fn demote_low_confidence_edits(
+    pool: &mut [ScoredItem],
+    order: &mut Vec<usize>,
+    clean_count: &mut usize,
+    fix_sentence: bool,
+) {
+    let mut best_exact_cond = f32::NEG_INFINITY;
+    let mut best_exact_cond_per_char = f32::NEG_INFINITY;
+    let mut best_exact_plain = f32::NEG_INFINITY;
+    let mut best_exact_plain_per_char = f32::NEG_INFINITY;
+    for &i in order.iter() {
+        let s = &pool[i];
+        if !s.item.misread && s.matched.is_exact_or_enabled_fuzzy() {
+            best_exact_cond = best_exact_cond.max(s.cond);
+            let chars = s.item.simplified.chars().count().max(1) as f32;
+            best_exact_cond_per_char = best_exact_cond_per_char.max(s.cond / chars);
+            if let Some(ps) = s.plain {
+                best_exact_plain = best_exact_plain.max(ps);
+                best_exact_plain_per_char = best_exact_plain_per_char.max(ps / chars);
+            }
+        }
+    }
+    if !(best_exact_cond.is_finite()
+        && (best_exact_plain_per_char > EDIT_EXACT_PLAIN_PER_CHAR
+            || best_exact_cond_per_char > -1.2))
+    {
+        return;
+    }
+    let mut demoted_any = false;
+    for &i in order.iter() {
+        let s = &mut pool[i];
+        if s.item.rime.is_some()
+            || s.item.misread
+            || s.is_real_word
+            || (s.is_fix && !fix_sentence)
+        {
+            continue;
+        }
+        let real_edits = s.matched.edits;
+        if real_edits + s.matched.cut_short <= 0 {
+            continue;
+        }
+        let chars = s.item.simplified.chars().count().max(1) as f32;
+        let gap = s.cond - best_exact_cond;
+        let plain_gain = match (s.plain, best_exact_plain.is_finite()) {
+            (Some(ps), true) => Some(ps - best_exact_plain),
+            _ => None,
+        };
+        let low_conf = (real_edits <= 1
+            && gap < EDIT_COND_GAP
+            && ((s.cond < EDIT_COND_FLOOR && (s.cond / chars) < EDIT_COND_PER_CHAR)
+                || plain_gain.is_some_and(|pg| pg < EDIT_WEAK_PLAIN_GAIN)))
+            || (real_edits >= 2 && gap < TWO_EDIT_COND_GAP);
+        if low_conf {
+            s.item.misread = true;
+            s.item.page_end = false;
+            demoted_any = true;
+        }
+    }
+    if demoted_any {
+        *clean_count = stable_partition_clean(order, pool);
+    }
+}
+
+fn demote_disabled_fuzzy(
+    pool: &mut [ScoredItem],
+    order: &mut Vec<usize>,
+    clean_count: &mut usize,
+    syl_count: usize,
+) {
+    let mut top_exact_pos: Option<usize> = None;
+    let mut best_exact_cond = f32::NEG_INFINITY;
+    let mut best_exact_plain = f32::NEG_INFINITY;
+    for (pos, &idx) in order.iter().enumerate() {
+        let s = &pool[idx];
+        if !s.item.misread && s.matched.is_exact_or_enabled_fuzzy() {
+            top_exact_pos.get_or_insert(pos);
+            best_exact_cond = best_exact_cond.max(s.cond);
+            if let Some(ps) = s.plain {
+                best_exact_plain = best_exact_plain.max(ps);
+            }
+        }
+    }
+    let Some(exact_pos) = top_exact_pos else {
+        return;
+    };
+    let need_cond = if syl_count >= 7 {
+        DISABLED_FUZZY_LONG_RESCUE_COND_GAP
+    } else {
+        DISABLED_FUZZY_RESCUE_COND_GAP
+    };
+    let need_plain = if syl_count >= 7 {
+        DISABLED_FUZZY_LONG_RESCUE_PLAIN_GAP
+    } else {
+        DISABLED_FUZZY_RESCUE_PLAIN_GAP
+    };
+    let mut demoted_fuzzy = false;
+    for (pos, &idx) in order.iter().enumerate() {
+        let s = &mut pool[idx];
+        if s.item.rime.is_none() && !s.item.misread && s.matched.disabled_fuzzy > 0 {
+            let rescue_garbled = pos < exact_pos
+                && (s.cond - best_exact_cond >= need_cond)
+                && s.plain.is_some_and(|ps| {
+                    best_exact_plain.is_finite() && (ps - best_exact_plain >= need_plain)
+                });
+            if !rescue_garbled {
+                s.item.misread = true;
+                s.item.after_page1 = true;
+                s.item.page_end = false;
+                demoted_fuzzy = true;
+            }
+        }
+    }
+    if demoted_fuzzy {
+        *clean_count = stable_partition_clean(order, pool);
+    }
+}
+
+fn defer_dominated_clones(pool: &mut [ScoredItem], order: &[usize]) {
+    let top = order[0];
+    let Some(top_plain) = pool[top].plain else {
+        return;
+    };
+    let best_cond = pool[top].cond;
+    let best_score = pool[top].combined_score();
+    let top_is_word = pool[top].is_real_word;
+    let top_is_fuzzy = pool[top].matched.enabled_fuzzy > 0;
+    let mut kept_exact_under_fuzzy = false;
+
+    let mut kept_prefix2: HashMap<String, i32> = HashMap::new();
+    let mut kept_own_prefix2: HashMap<String, i32> = HashMap::new();
+    let mut kept_stem: HashMap<String, i32> = HashMap::new();
+
+    let p0 = prefix2(&pool[top].item.simplified).to_owned();
+    if !p0.is_empty() {
+        kept_prefix2.insert(p0.clone(), 1);
+        if pool[top].is_own_gen() {
+            kept_own_prefix2.insert(p0, 1);
+        }
+    }
+    let st0 = stem_except_last(&pool[top].item.simplified).to_owned();
+    if !st0.is_empty() {
+        kept_stem.insert(st0, 1);
+    }
+
+    for &idx in order.iter().skip(1) {
+        let Some(cur_plain) = pool[idx].plain else {
+            continue;
+        };
+        if pool[idx].item.misread || pool[idx].is_real_word {
+            continue;
+        }
+        let is_exact = pool[idx].matched.is_exact();
+        let is_own_gen = pool[idx].is_own_gen();
+        let p = prefix2(&pool[idx].item.simplified).to_owned();
+        let st_s = stem_except_last(&pool[idx].item.simplified).to_owned();
+
+        if top_is_fuzzy && is_exact && !kept_exact_under_fuzzy {
+            kept_exact_under_fuzzy = true;
+            if !p.is_empty() {
+                *kept_prefix2.entry(p.clone()).or_insert(0) += 1;
+                if is_own_gen {
+                    *kept_own_prefix2.entry(p).or_insert(0) += 1;
+                }
+            }
+            if !st_s.is_empty() {
+                *kept_stem.entry(st_s).or_insert(0) += 1;
+            }
+            continue;
+        }
+
+        let cond_gap = best_cond - pool[idx].cond;
+        let plain_gap = top_plain - cur_plain;
+        let lm_gap = cond_gap + PLAIN_WEIGHT * plain_gap;
+        let score_gap = best_score - pool[idx].combined_score();
+        let chars = pool[idx].item.simplified.chars().count().max(1) as f32;
+        let plain_per_char = cur_plain / chars;
+        let is_rime_zero = pool[idx].item.rime == Some(0);
+
+        let defer_composed = ((cond_gap >= SENTENCE_CLONE_COND_MARGIN
+            && plain_gap >= SENTENCE_CLONE_PLAIN_MARGIN
+            && lm_gap >= SENTENCE_CLONE_LM_MARGIN
+            && plain_per_char
+                <= if is_rime_zero {
+                    -6.5
+                } else {
+                    SENTENCE_CLONE_PLAIN_PER_CHAR
+                })
+            && (!is_rime_zero || score_gap >= SENTENCE_CLONE_LM_MARGIN))
+            || (!is_rime_zero
+                && cond_gap >= SENTENCE_CLONE_SECONDARY_COND_MARGIN
+                && plain_per_char <= SENTENCE_CLONE_SECONDARY_PLAIN_PER_CHAR);
+        let defer_word_top = top_is_word
+            && score_gap >= WORD_TOP_CLONE_SCORE_MARGIN
+            && plain_per_char <= SENTENCE_CLONE_PLAIN_PER_CHAR;
+
+        let kp = kept_prefix2.get(&p).copied().unwrap_or(0);
+        let kop = kept_own_prefix2.get(&p).copied().unwrap_or(0);
+        let ks = kept_stem.get(&st_s).copied().unwrap_or(0);
+
+        let defer_own_clone = is_own_gen
+            && !p.is_empty()
+            && ((score_gap >= 0.5
+                && plain_gap >= 0.0
+                && ((kop >= 1 && plain_per_char <= -5.2) || (kp >= 1 && plain_per_char <= -5.6)))
+                || (score_gap >= 1.0
+                    && ((kp >= 1 && plain_per_char <= -6.2)
+                        || (plain_gap >= 4.0 && plain_per_char <= -5.8)))
+                || (!st_s.is_empty()
+                    && ks >= 1
+                    && plain_per_char <= -4.2
+                    && plain_gap >= -1.5
+                    && (chars >= 6.0 || cond_gap >= 1.0)));
+        let defer_fuzzy_clone = !is_own_gen
+            && !is_rime_zero
+            && pool[idx].matched.enabled_fuzzy > 0
+            && score_gap >= 0.5
+            && ((!st_s.is_empty() && ks >= 1 && plain_per_char <= -5.2 && plain_gap >= 0.0)
+                || (!p.is_empty() && kp >= 1 && plain_gap >= 3.0 && plain_per_char <= -5.6));
+
+        if defer_composed || defer_word_top || defer_own_clone || defer_fuzzy_clone {
+            pool[idx].item.deferred = true;
+        } else {
+            if !p.is_empty() {
+                *kept_prefix2.entry(p.clone()).or_insert(0) += 1;
+                if is_own_gen {
+                    *kept_own_prefix2.entry(p).or_insert(0) += 1;
+                }
+            }
+            if !st_s.is_empty() {
+                *kept_stem.entry(st_s).or_insert(0) += 1;
+            }
+        }
+    }
+}

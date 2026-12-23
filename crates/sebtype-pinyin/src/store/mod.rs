@@ -1,4 +1,6 @@
-// SebType core: Chinese user learning store, My words, imported word lists, and CRDT sync merge. Apache-2.0, SebType.
+//! Chinese user learning store, My words, imported word lists, and CRDT sync merge.
+
+mod tsv;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -6,13 +8,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sebtype_core::storage::{
-    append_wal_line, atomic_write_str, has_control_char, now_sec, parse_i64_strict,
-    read_file_bytes, trim_ascii_ws as trim_ws, ProfileLock, EARLIEST_VALID_TIMESTAMP,
-    MAX_FUTURE_SKEW_SECS,
+    append_wal_line, atomic_write_str, has_control_char, now_sec, read_file_bytes, ProfileLock,
+    EARLIEST_VALID_TIMESTAMP, MAX_FUTURE_SKEW_SECS,
 };
 pub use sebtype_core::storage::{ForgottenState, StoreClock};
 
-use crate::dict::{initial_id_of, pack_abbr_key, to_nine_key_digits, PinyinDict};
+use self::tsv::{abbr_key_of_code, load_custom_tsv, sort_matches, split_spaces, CustomEntry};
+use crate::dict::{to_nine_key_digits, PinyinDict};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LearnedEntry {
@@ -32,64 +34,14 @@ pub struct UserMatch {
     pub commits: i32,
     pub last_time: i64,
     pub weight: i32,
-    /// True for learned words and My words (pins at rank 0 per #510).
+    /// `true` for learned words and My words (pins at rank 0).
     pub learned: bool,
     pub my_word: bool,
 }
 
-#[derive(Clone, Debug)]
-struct CustomEntry {
-    code: String,
-    compact: String,
-    text: String,
-    weight: i32,
-    my_word: bool,
-}
-
 const LOCK_NAME: &str = "zh_learned.lock";
 
-fn split_spaces(s: &str) -> Vec<String> {
-    s.split(|c| c == ' ' || c == '\'')
-        .filter(|tok| !tok.is_empty())
-        .map(str::to_owned)
-        .collect()
-}
-
-fn strip_spaces(s: &str) -> String {
-    s.chars().filter(|&c| c != ' ' && c != '\'').collect()
-}
-
-fn abbr_key_of_code(space_code: &str) -> u32 {
-    let parts = split_spaces(space_code);
-    if parts.len() < 2 || parts.len() > 4 {
-        return 0;
-    }
-    let mut inits = [0u8; 4];
-    for (i, part) in parts.iter().enumerate() {
-        inits[i] = initial_id_of(part);
-        if inits[i] == 0 {
-            return 0;
-        }
-    }
-    pack_abbr_key(&inits[..parts.len()])
-}
-
-fn sort_matches(v: &mut [UserMatch]) {
-    v.sort_by(|a, b| {
-        b.my_word.cmp(&a.my_word).then_with(|| {
-            if a.my_word {
-                b.weight.cmp(&a.weight).then_with(|| a.text.cmp(&b.text))
-            } else {
-                b.learned
-                    .cmp(&a.learned)
-                    .then_with(|| b.last_time.cmp(&a.last_time))
-                    .then_with(|| b.commits.cmp(&a.commits))
-                    .then_with(|| a.text.cmp(&b.text))
-            }
-        })
-    });
-}
-
+/// Persistent Pinyin user dictionary with WAL compaction, My words, and multi-device CRDT merge.
 #[derive(Default)]
 pub struct UserStore {
     user_dir: String,
@@ -101,7 +53,7 @@ pub struct UserStore {
     own: BTreeMap<(String, String), LearnedEntry>,
     /// Other devices' synced entries: `device_id -> entries` (for forget watermarks).
     synced: BTreeMap<String, Vec<LearnedEntry>>,
-    /// Synced entries indexed by code for O(1) incremental CRDT updates on learn/delete.
+    /// Synced entries indexed by code for `O(1)` incremental CRDT updates on learn/delete.
     synced_by_code: HashMap<String, Vec<(String, LearnedEntry)>>,
     forgotten: ForgottenState,
     wal_writes: i32,
@@ -159,58 +111,7 @@ impl UserStore {
     /// Raw byte-oriented TSV parser: ignores truncated trailing lines without `'\n'`, skips invalid UTF-8 rows,
     /// rejects extra TSV columns and leading `'+'`, so corrupt WAL tails never erase learned words.
     pub fn parse_learned_tsv_bytes(content: &[u8]) -> Vec<LearnedEntry> {
-        let mut out = Vec::new();
-        let mut pos = 0usize;
-        while pos < content.len() {
-            let Some(rel_nl) = content[pos..].iter().position(|&b| b == b'\n') else {
-                break; // ignore truncated trailing line without newline
-            };
-            let nl = pos + rel_nl;
-            let mut raw_line = &content[pos..nl];
-            pos = nl + 1;
-            if let Some(stripped) = raw_line.strip_suffix(b"\r") {
-                raw_line = stripped;
-            }
-            if raw_line.is_empty() || raw_line[0] == b'#' {
-                continue;
-            }
-            let Ok(line) = std::str::from_utf8(raw_line) else {
-                continue;
-            };
-            let mut parts = line.split('\t');
-            let (Some(p0), Some(p1), Some(p2), Some(p3), Some(p4), None) = (
-                parts.next(),
-                parts.next(),
-                parts.next(),
-                parts.next(),
-                parts.next(),
-                parts.next(),
-            ) else {
-                continue;
-            };
-            let code = trim_ws(p0);
-            let text = p1;
-            if code.is_empty() || text.is_empty() {
-                continue;
-            }
-            let Some(commits) = parse_i64_strict(p2) else {
-                continue;
-            };
-            let Some(last_time) = parse_i64_strict(p3) else {
-                continue;
-            };
-            let Some(del) = parse_i64_strict(p4) else {
-                continue;
-            };
-            out.push(LearnedEntry {
-                code: code.to_owned(),
-                text: text.to_owned(),
-                commits: commits.clamp(0, i32::MAX as i64) as i32,
-                last_time,
-                deleted: del != 0,
-            });
-        }
-        out
+        tsv::parse_learned_tsv_bytes(content)
     }
 
     pub fn parse_rime_userdb_txt(content: &str) -> Vec<LearnedEntry> {
@@ -218,80 +119,11 @@ impl UserStore {
     }
 
     pub fn parse_rime_userdb_txt_bytes(content: &[u8]) -> Vec<LearnedEntry> {
-        let mut out = Vec::new();
-        let mut pos = 0usize;
-        while pos < content.len() {
-            let (raw_line, next_pos) = match content[pos..].iter().position(|&b| b == b'\n') {
-                Some(rel) => (&content[pos..pos + rel], pos + rel + 1),
-                None => (&content[pos..], content.len()),
-            };
-            pos = next_pos;
-            let raw_line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
-            if raw_line.is_empty() || raw_line[0] == b'#' || raw_line[0] == 0x01 {
-                continue;
-            }
-            let Ok(line) = std::str::from_utf8(raw_line) else {
-                continue;
-            };
-            let Some((p0, rest)) = line.split_once('\t') else {
-                continue;
-            };
-            let Some((p1, meta)) = rest.split_once('\t') else {
-                continue;
-            };
-            let code = trim_ws(p0);
-            let text = p1;
-            if code.is_empty() || text.is_empty() {
-                continue;
-            }
-            let mut c = 0i64;
-            let mut t = 0i64;
-            for kv in meta.split(' ') {
-                let kv = kv.trim_end_matches('\r');
-                if let Some(v) = kv.strip_prefix("c=") {
-                    if let Some(parsed) = parse_i64_strict(v) {
-                        c = parsed;
-                    }
-                } else if let Some(v) = kv.strip_prefix("t=") {
-                    if let Some(parsed) = parse_i64_strict(v) {
-                        t = parsed;
-                    }
-                }
-            }
-            let norm_time = if t >= Self::EARLIEST_TIME {
-                t
-            } else {
-                Self::EARLIEST_TIME.saturating_add(t.max(1))
-            };
-            out.push(LearnedEntry {
-                code: code.to_owned(),
-                text: text.to_owned(),
-                commits: c.clamp(0, i32::MAX as i64) as i32,
-                last_time: norm_time,
-                deleted: c <= 0,
-            });
-        }
-        out
+        tsv::parse_rime_userdb_txt_bytes(content, Self::EARLIEST_TIME)
     }
 
     pub fn format_learned_tsv(entries: &[LearnedEntry]) -> String {
-        let mut sorted: Vec<&LearnedEntry> = entries.iter().collect();
-        sorted.sort_by(|a, b| a.code.cmp(&b.code).then_with(|| a.text.cmp(&b.text)));
-        let mut out = String::with_capacity(Self::HEADER.len() + sorted.len() * 48);
-        out.push_str(Self::HEADER);
-        for e in sorted {
-            out.push_str(&e.code);
-            out.push('\t');
-            out.push_str(&e.text);
-            out.push('\t');
-            out.push_str(&e.commits.to_string());
-            out.push('\t');
-            out.push_str(&e.last_time.to_string());
-            out.push('\t');
-            out.push(if e.deleted { '1' } else { '0' });
-            out.push('\n');
-        }
-        out
+        tsv::format_learned_tsv(entries)
     }
 
     pub fn parse_forgotten(content: &str) -> ForgottenState {
@@ -352,20 +184,18 @@ impl UserStore {
             }
         }
         if parts.len() != cps.len() {
-            let mut joined = String::new();
-            for p in &parts {
-                let sid = dict.find_syllable(p);
-                let tok = if sid != 0 {
-                    dict.syllable_text(sid)
-                } else {
-                    p.as_str()
-                };
-                if !joined.is_empty() {
-                    joined.push(' ');
-                }
-                joined.push_str(tok);
-            }
-            return joined;
+            return parts
+                .iter()
+                .map(|p| {
+                    let sid = dict.find_syllable(p);
+                    if sid != 0 {
+                        dict.syllable_text(sid)
+                    } else {
+                        p.as_str()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
         }
         let mut out = String::new();
         for (i, part) in parts.iter().enumerate() {
@@ -376,12 +206,12 @@ impl UserStore {
             if sid != 0 && (exact_for_char || tok.len() > 1 || readings.is_empty()) {
                 tok = dict.syllable_text(sid).to_owned();
             } else if !readings.is_empty() {
-                for rsid in readings {
-                    let rtxt = dict.syllable_text(rsid);
-                    if rtxt.starts_with(&tok) {
-                        tok = rtxt.to_owned();
-                        break;
-                    }
+                if let Some(matched) = readings
+                    .into_iter()
+                    .map(|rsid| dict.syllable_text(rsid))
+                    .find(|rtxt| rtxt.starts_with(&tok))
+                {
+                    tok = matched.to_owned();
                 }
             }
             if !out.is_empty() {
@@ -415,7 +245,7 @@ impl UserStore {
         let lock_ok = lock_res.is_ok();
         let now = self.now_sec();
 
-        // 1. Forgotten watermarks: preserve existing in-memory watermarks on transient I/O read errors,
+        // 1. Forgotten watermarks: preserve existing in-memory watermarks on transient read errors,
         //    and sanitize poisoned timestamps past the future-skew limit.
         let forg_res = read_file_bytes(&dir.join("zh_learned.forgotten"));
         match &forg_res {
@@ -429,16 +259,13 @@ impl UserStore {
         }
         self.sanitize_forgotten(now);
 
-        // 2. Own zh_learned.tsv + zh_learned.wal (replay WAL strictly in chronological append order)
+        // 2. Own zh_learned.tsv + zh_learned.wal (replay WAL strictly in chronological append order).
         let tsv_res = read_file_bytes(&dir.join("zh_learned.tsv"));
         match &tsv_res {
             Ok(Some(tsv_data)) => {
                 for e in Self::parse_learned_tsv_bytes(tsv_data) {
                     let key = (e.code.clone(), e.text.clone());
-                    let replace = match self.own.get(&key) {
-                        None => true,
-                        Some(cur) => e.last_time >= cur.last_time,
-                    };
+                    let replace = self.own.get(&key).is_none_or(|cur| e.last_time >= cur.last_time);
                     if replace {
                         self.own.insert(key, e);
                     }
@@ -462,7 +289,7 @@ impl UserStore {
         }
         drop(lock_res);
 
-        // 3. Other devices' sync/<other>/zh_learned.txt and legacy rime_ice.userdb.txt
+        // 3. Other devices' sync/<other>/zh_learned.txt and legacy rime_ice.userdb.txt.
         let sync_root = dir.join("sync");
         if let Ok(entries) = fs::read_dir(&sync_root) {
             for ent in entries.flatten() {
@@ -488,116 +315,23 @@ impl UserStore {
             }
         }
 
-        // 4. My words & imported word lists
-        self.load_my_words();
-        self.load_user_words();
+        // 4. My words & imported word lists.
+        self.my_words = load_custom_tsv(
+            &dir.join("zh_my_words.tsv"),
+            self.dict.as_deref(),
+            1000,
+            true,
+            false,
+        );
+        self.user_words = load_custom_tsv(
+            &dir.join("zh_user_words.tsv"),
+            self.dict.as_deref(),
+            100,
+            false,
+            true,
+        );
 
         self.rebuild_index();
-    }
-
-    fn load_my_words(&mut self) {
-        if self.user_dir.is_empty() {
-            return;
-        }
-        let Ok(Some(content)) = read_file_bytes(&Path::new(&self.user_dir).join("zh_my_words.tsv"))
-        else {
-            return;
-        };
-        for raw_line in content.split(|&b| b == b'\n') {
-            let raw_line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
-            if raw_line.is_empty() || raw_line[0] == b'#' {
-                continue;
-            }
-            let Ok(line) = std::str::from_utf8(raw_line) else {
-                continue;
-            };
-            let Some((p0, rest)) = line.split_once('\t') else {
-                continue;
-            };
-            let (p1, p2_opt) = match rest.split_once('\t') {
-                Some((c, w)) => (c, Some(w)),
-                None => (rest, None),
-            };
-            let word = trim_ws(p0);
-            let code = trim_ws(p1);
-            if word.is_empty() || code.is_empty() {
-                continue;
-            }
-            let mut weight = 1000i64;
-            if let Some(p2) = p2_opt {
-                if let Some(parsed) = parse_i64_strict(trim_ws(p2)) {
-                    weight = parsed;
-                }
-            }
-            let canonical = Self::resolve_canonical_code(self.dict.as_deref(), code, word);
-            self.my_words.push(CustomEntry {
-                code: if canonical.is_empty() {
-                    code.to_owned()
-                } else {
-                    canonical
-                },
-                compact: strip_spaces(code),
-                text: word.to_owned(),
-                weight: weight.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
-                my_word: true,
-            });
-        }
-    }
-
-    fn load_user_words(&mut self) {
-        if self.user_dir.is_empty() {
-            return;
-        }
-        let Ok(Some(content)) =
-            read_file_bytes(&Path::new(&self.user_dir).join("zh_user_words.tsv"))
-        else {
-            return;
-        };
-        let mut slice = content.as_slice();
-        if slice.starts_with(b"---") {
-            if let Some(dots) = slice.windows(5).position(|w| w == b"\n...\n") {
-                slice = &slice[dots + 5..];
-            }
-        }
-        for raw_line in slice.split(|&b| b == b'\n') {
-            let raw_line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
-            if raw_line.is_empty() || raw_line[0] == b'#' {
-                continue;
-            }
-            let Ok(line) = std::str::from_utf8(raw_line) else {
-                continue;
-            };
-            let Some((p0, rest)) = line.split_once('\t') else {
-                continue;
-            };
-            let (p1, p2_opt) = match rest.split_once('\t') {
-                Some((c, w)) => (c, Some(w)),
-                None => (rest, None),
-            };
-            let word = trim_ws(p0);
-            let code = trim_ws(p1);
-            if word.is_empty() || code.is_empty() {
-                continue;
-            }
-            let mut weight = 100i64;
-            if let Some(p2) = p2_opt {
-                if let Some(parsed) = parse_i64_strict(trim_ws(p2)) {
-                    weight = parsed;
-                }
-            }
-            let canonical = Self::resolve_canonical_code(self.dict.as_deref(), code, word);
-            self.user_words.push(CustomEntry {
-                code: if canonical.is_empty() {
-                    code.to_owned()
-                } else {
-                    canonical
-                },
-                compact: strip_spaces(code),
-                text: word.to_owned(),
-                weight: weight.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
-                my_word: false,
-            });
-        }
     }
 
     fn rebuild_index(&mut self) {
@@ -617,7 +351,7 @@ impl UserStore {
                     .push((dev.clone(), e.clone()));
             }
         }
-        for ce in &self.my_words {
+        for ce in self.my_words.iter().chain(self.user_words.iter()) {
             self.custom_by_code
                 .entry(ce.code.clone())
                 .or_default()
@@ -628,31 +362,8 @@ impl UserStore {
                 commits: 0,
                 last_time: 0,
                 weight: ce.weight,
-                learned: true,
-                my_word: true,
-            };
-            self.by_compact
-                .entry(ce.compact.clone())
-                .or_default()
-                .push(m.clone());
-            let nk = to_nine_key_digits(&ce.compact);
-            if !nk.is_empty() {
-                self.by_nine_key_compact.entry(nk).or_default().push(m);
-            }
-        }
-        for ce in &self.user_words {
-            self.custom_by_code
-                .entry(ce.code.clone())
-                .or_default()
-                .push(ce.clone());
-            let m = UserMatch {
-                text: ce.text.clone(),
-                code: ce.code.clone(),
-                commits: 0,
-                last_time: 0,
-                weight: ce.weight,
-                learned: false,
-                my_word: false,
+                learned: ce.my_word,
+                my_word: ce.my_word,
             };
             self.by_compact
                 .entry(ce.compact.clone())
@@ -667,15 +378,9 @@ impl UserStore {
         let mut all_codes: HashSet<String> = HashSet::with_capacity(
             self.own.len() + self.synced_by_code.len() + self.custom_by_code.len(),
         );
-        for (code, _) in self.own.keys() {
-            all_codes.insert(code.clone());
-        }
-        for code in self.synced_by_code.keys() {
-            all_codes.insert(code.clone());
-        }
-        for code in self.custom_by_code.keys() {
-            all_codes.insert(code.clone());
-        }
+        all_codes.extend(self.own.keys().map(|(c, _)| c.clone()));
+        all_codes.extend(self.synced_by_code.keys().cloned());
+        all_codes.extend(self.custom_by_code.keys().cloned());
 
         for code in all_codes {
             self.update_code_index(&code);
@@ -751,18 +456,13 @@ impl UserStore {
                     max_alive = max_alive.max(r.last_time);
                 }
             }
-            if max_del > 0 && max_del >= max_alive {
+            if (max_del > 0 && max_del >= max_alive) || max_alive == 0 {
                 continue;
             }
-            if max_alive == 0 {
-                continue;
-            }
-            let mut total_commits = 0i64;
-            for r in sources.values() {
-                if !r.deleted && r.commits > 0 && r.last_time > max_del {
-                    total_commits = total_commits.saturating_add(r.commits as i64);
-                }
-            }
+            let total_commits: i64 = sources
+                .values()
+                .filter(|r| !r.deleted && r.commits > 0 && r.last_time > max_del)
+                .fold(0i64, |acc, r| acc.saturating_add(r.commits as i64));
             if total_commits <= 0 {
                 continue;
             }
@@ -795,20 +495,10 @@ impl UserStore {
             self.by_code.remove(code);
         } else {
             self.by_code.insert(code.to_owned(), matches.clone());
-            let mut pos = 0usize;
-            while pos < code.len() {
-                match code[pos..].find(' ') {
-                    Some(rel) => {
-                        let sp = pos + rel;
-                        self.code_prefixes.insert(code[..sp].to_owned());
-                        pos = sp + 1;
-                    }
-                    None => {
-                        self.code_prefixes.insert(code.to_owned());
-                        break;
-                    }
-                }
+            for (sp, _) in code.match_indices(' ') {
+                self.code_prefixes.insert(code[..sp].to_owned());
             }
+            self.code_prefixes.insert(code.to_owned());
         }
 
         let ak = abbr_key_of_code(code);
@@ -838,7 +528,7 @@ impl UserStore {
             e.text,
             e.commits,
             e.last_time,
-            if e.deleted { '1' } else { '0' }
+            u8::from(e.deleted)
         );
         let _ = append_wal_line(&wal_path, &line);
         self.wal_writes += 1;
@@ -880,16 +570,13 @@ impl UserStore {
                     continue;
                 }
                 let key = (e.code.clone(), e.text.clone());
-                let take = match self.own.get(&key) {
-                    None => true,
-                    Some(cur) => {
-                        e.last_time > cur.last_time
-                            || (e.last_time == cur.last_time
-                                && !cur.deleted
-                                && !e.deleted
-                                && e.commits > cur.commits)
-                    }
-                };
+                let take = self.own.get(&key).is_none_or(|cur| {
+                    e.last_time > cur.last_time
+                        || (e.last_time == cur.last_time
+                            && !cur.deleted
+                            && !e.deleted
+                            && e.commits > cur.commits)
+                });
                 if take {
                     merged_codes.insert(e.code.clone());
                     self.own.insert(key, e);
@@ -903,7 +590,7 @@ impl UserStore {
             merge_disk_entries(Self::parse_learned_tsv_bytes(&wal_data));
         }
 
-        // Prune to MAX_LEARNED most recent entries (preferring to keep tombstones over oldest regular entries)
+        // Prune to MAX_LEARNED most recent entries (preferring to keep tombstones over oldest regular entries).
         if self.own.len() > Self::MAX_LEARNED {
             let mut order: Vec<(bool, i64, (String, String))> = self
                 .own
@@ -954,8 +641,7 @@ impl UserStore {
             entry.commits = 0;
         }
         entry.commits = entry.commits.saturating_add(1);
-        let prev_valid = entry.last_time <= max_stamp;
-        let prev_floor = if prev_valid {
+        let prev_floor = if entry.last_time <= max_stamp {
             if was_deleted {
                 entry.last_time.saturating_add(1)
             } else {
@@ -979,10 +665,11 @@ impl UserStore {
     }
 
     pub fn remove_learned(&mut self, raw_code: &str, simplified_text: &str) -> bool {
-        if raw_code.is_empty() || simplified_text.is_empty() {
-            return false;
-        }
-        if has_control_char(raw_code) || has_control_char(simplified_text) {
+        if raw_code.is_empty()
+            || simplified_text.is_empty()
+            || has_control_char(raw_code)
+            || has_control_char(simplified_text)
+        {
             return false;
         }
         let code = Self::resolve_canonical_code(self.dict.as_deref(), raw_code, simplified_text);
@@ -1006,8 +693,7 @@ impl UserStore {
         entry.code = code.clone();
         entry.text = simplified_text.to_owned();
         entry.commits = 0;
-        let prev_valid = entry.last_time <= max_stamp;
-        let mut stamp = if prev_valid {
+        let mut stamp = if entry.last_time <= max_stamp {
             now.max(entry.last_time)
         } else {
             now
@@ -1048,9 +734,9 @@ impl UserStore {
             }
         };
 
-        // Merge any external watermarks on disk (e.g. written by Configurator from bridge/on-disk snapshots)
-        // under the profile lock so a second forget() before reload() never clobbers future-timestamp watermarks.
-        // Bail out before modifying/deleting local files if reading .forgotten, TSV, or WAL fails with a non-NotFound error.
+        // Merge any external watermarks on disk under the profile lock so a second forget()
+        // before reload() never clobbers future-timestamp watermarks. Bail out before touching
+        // local files if reading .forgotten, TSV, or WAL fails with a non-NotFound error.
         let mut disk_read_failed = false;
         if !self.user_dir.is_empty() {
             let dir = PathBuf::from(&self.user_dir);
