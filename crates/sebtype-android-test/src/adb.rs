@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 pub enum Error {
     Fail(String),
     Skip(String),
+    /// SebType started, crashed, or hung where it should have come up: not a Fail, so no retry hides it.
+    Fault(String),
 }
 
 impl Error {
@@ -20,12 +22,16 @@ impl Error {
     pub fn skip(msg: impl Into<String>) -> Self {
         Self::Skip(msg.into())
     }
+
+    pub fn fault(msg: impl Into<String>) -> Self {
+        Self::Fault(msg.into())
+    }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Fail(msg) | Self::Skip(msg) => f.write_str(msg),
+            Self::Fail(msg) | Self::Skip(msg) | Self::Fault(msg) => f.write_str(msg),
         }
     }
 }
@@ -34,13 +40,13 @@ impl std::error::Error for Error {}
 
 impl From<io::Error> for Error {
     fn from(e: io::Error) -> Self {
-        Self::Fail(e.to_string())
+        Self::Fault(e.to_string())
     }
 }
 
 impl From<serde_json::Error> for Error {
     fn from(e: serde_json::Error) -> Self {
-        Self::Fail(e.to_string())
+        Self::Fault(e.to_string())
     }
 }
 
@@ -75,6 +81,17 @@ where
             )));
         }
         thread::sleep(interval);
+    }
+}
+
+/// Minimal ADB execution interface allowing unit tests to inject a fake device cleanly.
+pub trait AdbRunner {
+    fn run(&self, args: &[&str], timeout: Duration, check: bool) -> Result<String>;
+}
+
+impl AdbRunner for Adb {
+    fn run(&self, args: &[&str], timeout: Duration, check: bool) -> Result<String> {
+        Adb::run(self, args, timeout, check)
     }
 }
 
@@ -123,14 +140,33 @@ impl Adb {
     }
 
     fn exec_raw(&self, args: &[&str], timeout: Duration) -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
-        let mut child = Command::new(&self.adb_bin)
-            .arg("-s")
-            .arg(&self.serial)
-            .args(args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| Error::fail(format!("failed to spawn {}: {e}", self.adb_bin.display())))?;
+        let mut child = {
+            let mut attempts = 0usize;
+            loop {
+                match Command::new(&self.adb_bin)
+                    .arg("-s")
+                    .arg(&self.serial)
+                    .args(args)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                {
+                    Ok(c) => break c,
+                    Err(e)
+                        if e.kind() == io::ErrorKind::ExecutableFileBusy && attempts < 10 =>
+                    {
+                        attempts += 1;
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => {
+                        return Err(Error::fault(format!(
+                            "failed to spawn {}: {e}",
+                            self.adb_bin.display()
+                        )));
+                    }
+                }
+            }
+        };
 
         let mut stdout_pipe = child.stdout.take().expect("piped stdout");
         let mut stderr_pipe = child.stderr.take().expect("piped stderr");
@@ -154,7 +190,7 @@ impl Adb {
                     if Instant::now() >= deadline {
                         let _ = child.kill();
                         let _ = child.wait();
-                        return Err(Error::fail(format!(
+                        return Err(Error::fault(format!(
                             "adb {} timed out after {}s",
                             args.join(" "),
                             timeout.as_secs()
@@ -165,7 +201,7 @@ impl Adb {
                 Err(e) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(Error::fail(format!("adb wait failed: {e}")));
+                    return Err(Error::fault(format!("adb wait failed: {e}")));
                 }
             }
         };
@@ -185,7 +221,7 @@ impl Adb {
             } else {
                 out_text.trim()
             };
-            return Err(Error::fail(format!(
+            return Err(Error::fault(format!(
                 "adb {} failed: {detail}",
                 args.join(" ")
             )));
@@ -216,7 +252,7 @@ impl Adb {
             } else {
                 stdout.trim()
             };
-            return Err(Error::fail(format!(
+            return Err(Error::fault(format!(
                 "adb {} failed: {detail}",
                 args.join(" ")
             )));
@@ -300,6 +336,11 @@ impl Adb {
         self.run_bytes(&["exec-out", "screencap", "-p"], Duration::from_secs(60), false)
     }
 
+    /// Captures the raw uncompressed framebuffer via `adb exec-out screencap`.
+    pub fn screencap_raw(&self) -> Result<Vec<u8>> {
+        self.run_bytes(&["exec-out", "screencap"], Duration::from_secs(60), true)
+    }
+
     pub fn screencap_pull(&self, local: &Path) -> Result<()> {
         self.shell(&["screencap -p /sdcard/sebtype-shot.png"])?;
         self.pull("/sdcard/sebtype-shot.png", local)?;
@@ -370,6 +411,6 @@ impl Adb {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| Error::fail(format!("failed to spawn {}: {e}", self.adb_bin.display())))
+            .map_err(|e| Error::fault(format!("failed to spawn {}: {e}", self.adb_bin.display())))
     }
 }

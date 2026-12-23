@@ -3,6 +3,7 @@ use std::io::{BufReader, BufWriter, Cursor};
 use std::path::Path;
 
 use crate::adb::{Error, Result};
+use crate::ui::Bounds;
 
 /// In-memory 8-bit RGBA image.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -338,4 +339,86 @@ pub fn crop_from_top_and_scale(
     };
     let (nw, nh) = scaled_dimensions(cropped.width, cropped.height, max_dim, extra_scale, round_dims);
     cropped.resize_lanczos(nw, nh)
+}
+
+/// Computes the share of sampled pixels (stride 12) in a raw Android `screencap` buffer (or inside
+/// `box_rect`) whose L1 RGB distance to any target colour is at most 12 (covering RGB_565 rounding).
+///
+/// Validates both 12-byte (legacy) and 16-byte (Android 10+ with colorspace) headers and ensures
+/// an RGBA/RGBX 32-bit pixel format (`1` or `2`) with an exact, untruncated pixel payload.
+pub fn raw_screencap_colour_share(
+    raw: &[u8],
+    box_rect: Option<Bounds>,
+    colours: &[[u8; 3]],
+) -> Result<f64> {
+    if raw.len() < 12 {
+        return Err(Error::fail(format!(
+            "raw screencap too short ({} bytes, need at least 12-byte header)",
+            raw.len()
+        )));
+    }
+    let w = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
+    let h = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]) as usize;
+    let format = u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]);
+    // Android PIXEL_FORMAT_RGBA_8888 (1) and PIXEL_FORMAT_RGBX_8888 (2) are both 4-byte RGBx.
+    if format != 1 && format != 2 {
+        return Err(Error::fail(format!(
+            "unsupported raw screencap pixel format: {format} (expected RGBA_8888=1 or RGBX_8888=2)"
+        )));
+    }
+    let pixel_bytes = w
+        .checked_mul(h)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| Error::fail(format!("screencap dimensions overflow: {w}x{h}")))?;
+    if w == 0 || h == 0 {
+        return Err(Error::fail(format!("invalid raw screencap dimensions: {w}x{h}")));
+    }
+    let header_len = match raw.len().checked_sub(pixel_bytes) {
+        Some(12) => 12,
+        Some(16) => 16,
+        _ => {
+            return Err(Error::fail(format!(
+                "raw screencap size mismatch: {} bytes for {w}x{h} (expected {} or {})",
+                raw.len(),
+                pixel_bytes + 12,
+                pixel_bytes + 16
+            )));
+        }
+    };
+    let pixels = &raw[header_len..];
+    let (x1, y1, x2, y2) = match box_rect {
+        Some(b) => (
+            b.left.max(0) as usize,
+            b.top.max(0) as usize,
+            (b.right.max(0) as usize).min(w),
+            (b.bottom.max(0) as usize).min(h),
+        ),
+        None => (0, 0, w, h),
+    };
+    let mut near = 0usize;
+    let mut total = 0usize;
+    let mut y = y1;
+    while y < y2 {
+        let mut x = x1;
+        while x < x2 {
+            let idx = (y * w + x) * 4;
+            let r = pixels[idx] as i32;
+            let g = pixels[idx + 1] as i32;
+            let b = pixels[idx + 2] as i32;
+            total += 1;
+            if colours.iter().any(|&[pr, pg, pb]| {
+                (r - pr as i32).abs() + (g - pg as i32).abs() + (b - pb as i32).abs() <= 12
+            }) {
+                near += 1;
+            }
+            x += 12;
+        }
+        y += 12;
+    }
+    if total == 0 {
+        return Err(Error::fail(format!(
+            "empty sampling box ({x1},{y1})..({x2},{y2}) on {w}x{h} screencap"
+        )));
+    }
+    Ok(near as f64 / total as f64)
 }

@@ -60,6 +60,11 @@ pub struct UiNode {
     pub checkable: bool,
     pub checked: bool,
     pub enabled: bool,
+    pub selected: bool,
+    /// Index of the enclosing `<node>` in the pre-order `Vec<UiNode>`, if any.
+    pub parent: Option<usize>,
+    /// Exclusive end index in the pre-order `Vec<UiNode>` for this node's subtree (0 for synthetic nodes).
+    pub subtree_end: usize,
 }
 
 impl UiNode {
@@ -93,6 +98,9 @@ impl UiNode {
             checkable: false,
             checked: false,
             enabled: true,
+            selected: false,
+            parent: None,
+            subtree_end: 0,
         }
     }
 }
@@ -109,7 +117,7 @@ pub fn unescape_xml(input: &str) -> Result<String> {
         let after = &rest[amp + 1..];
         let semi = after
             .find(';')
-            .ok_or_else(|| Error::fail(format!("unterminated XML entity in {input:?}")))?;
+            .ok_or_else(|| Error::fault(format!("unterminated XML entity in {input:?}")))?;
         let entity = &after[..semi];
         match entity {
             "amp" => out.push('&'),
@@ -123,13 +131,13 @@ pub fn unescape_xml(input: &str) -> Result<String> {
                 } else {
                     entity[1..].parse::<u32>()
                 }
-                .map_err(|_| Error::fail(format!("invalid numeric XML entity &{entity};")))?;
+                .map_err(|_| Error::fault(format!("invalid numeric XML entity &{entity};")))?;
                 let ch = char::from_u32(code)
-                    .ok_or_else(|| Error::fail(format!("invalid Unicode code point {code} in XML entity")))?;
+                    .ok_or_else(|| Error::fault(format!("invalid Unicode code point {code} in XML entity")))?;
                 out.push(ch);
             }
             _ => {
-                return Err(Error::fail(format!("unknown XML entity &{entity};")));
+                return Err(Error::fault(format!("unknown XML entity &{entity};")));
             }
         }
         rest = &after[semi + 1..];
@@ -146,12 +154,12 @@ pub fn unescape_xml(input: &str) -> Result<String> {
 pub fn parse_uiautomator_xml(raw: &str) -> Result<Vec<UiNode>> {
     let start = raw
         .find('<')
-        .ok_or_else(|| Error::fail("uiautomator XML has no '<' root tag"))?;
+        .ok_or_else(|| Error::fault("uiautomator XML has no '<' root tag"))?;
     let bytes = &raw.as_bytes()[start..];
     let s = &raw[start..];
     let len = bytes.len();
     let mut i = 0usize;
-    let mut stack: Vec<String> = Vec::new();
+    let mut stack: Vec<(String, Option<usize>)> = Vec::new();
     let mut nodes: Vec<UiNode> = Vec::new();
     let mut saw_root = false;
 
@@ -161,14 +169,14 @@ pub fn parse_uiautomator_xml(raw: &str) -> Result<Vec<UiNode>> {
             continue;
         }
         if i + 1 >= len {
-            return Err(Error::fail("truncated '<' in XML"));
+            return Err(Error::fault("truncated '<' in XML"));
         }
 
         // XML declaration / processing instruction: <? ... ?>
         if bytes[i + 1] == b'?' {
             let end = s[i + 2..]
                 .find("?>")
-                .ok_or_else(|| Error::fail("unterminated processing instruction in XML"))?;
+                .ok_or_else(|| Error::fault("unterminated processing instruction in XML"))?;
             i = i + 2 + end + 2;
             continue;
         }
@@ -178,20 +186,20 @@ pub fn parse_uiautomator_xml(raw: &str) -> Result<Vec<UiNode>> {
             if s[i..].starts_with("<!--") {
                 let end = s[i + 4..]
                     .find("-->")
-                    .ok_or_else(|| Error::fail("unterminated comment in XML"))?;
+                    .ok_or_else(|| Error::fault("unterminated comment in XML"))?;
                 i = i + 4 + end + 3;
                 continue;
             }
             if s[i..].starts_with("<![CDATA[") {
                 let end = s[i + 9..]
                     .find("]]>")
-                    .ok_or_else(|| Error::fail("unterminated CDATA in XML"))?;
+                    .ok_or_else(|| Error::fault("unterminated CDATA in XML"))?;
                 i = i + 9 + end + 3;
                 continue;
             }
             let end = s[i + 2..]
                 .find('>')
-                .ok_or_else(|| Error::fail("unterminated declaration in XML"))?;
+                .ok_or_else(|| Error::fault("unterminated declaration in XML"))?;
             i = i + 2 + end + 1;
             continue;
         }
@@ -208,18 +216,22 @@ pub fn parse_uiautomator_xml(raw: &str) -> Result<Vec<UiNode>> {
                 i += 1;
             }
             if i >= len || bytes[i] != b'>' {
-                return Err(Error::fail(format!("malformed closing tag </{close_name}")));
+                return Err(Error::fault(format!("malformed closing tag </{close_name}")));
             }
             i += 1;
             match stack.pop() {
-                Some(open_name) if open_name == close_name => {}
-                Some(open_name) => {
-                    return Err(Error::fail(format!(
+                Some((open_name, node_idx)) if open_name == close_name => {
+                    if let Some(idx) = node_idx {
+                        nodes[idx].subtree_end = nodes.len();
+                    }
+                }
+                Some((open_name, _)) => {
+                    return Err(Error::fault(format!(
                         "mismatched XML tags: <{open_name}> closed by </{close_name}>"
                     )));
                 }
                 None => {
-                    return Err(Error::fail(format!(
+                    return Err(Error::fault(format!(
                         "unexpected closing XML tag </{close_name}>"
                     )));
                 }
@@ -239,11 +251,12 @@ pub fn parse_uiautomator_xml(raw: &str) -> Result<Vec<UiNode>> {
         }
         let tag_name = &s[name_start..i];
         if tag_name.is_empty() {
-            return Err(Error::fail("empty XML tag name"));
+            return Err(Error::fault("empty XML tag name"));
         }
         saw_root = true;
 
         let is_node = tag_name == "node";
+        let parent_node = stack.iter().rev().find_map(|(_, idx)| *idx);
         let mut node = if is_node {
             Some(UiNode {
                 text: String::new(),
@@ -256,6 +269,9 @@ pub fn parse_uiautomator_xml(raw: &str) -> Result<Vec<UiNode>> {
                 checkable: false,
                 checked: false,
                 enabled: false,
+                selected: false,
+                parent: parent_node,
+                subtree_end: 0,
             })
         } else {
             None
@@ -267,7 +283,7 @@ pub fn parse_uiautomator_xml(raw: &str) -> Result<Vec<UiNode>> {
                 i += 1;
             }
             if i >= len {
-                return Err(Error::fail(format!("unterminated XML tag <{tag_name}")));
+                return Err(Error::fault(format!("unterminated XML tag <{tag_name}")));
             }
             if bytes[i] == b'>' {
                 self_closing = false;
@@ -276,7 +292,7 @@ pub fn parse_uiautomator_xml(raw: &str) -> Result<Vec<UiNode>> {
             }
             if bytes[i] == b'/' {
                 if i + 1 >= len || bytes[i + 1] != b'>' {
-                    return Err(Error::fail(format!("malformed self-closing tag <{tag_name}")));
+                    return Err(Error::fault(format!("malformed self-closing tag <{tag_name}")));
                 }
                 self_closing = true;
                 i += 2;
@@ -295,13 +311,13 @@ pub fn parse_uiautomator_xml(raw: &str) -> Result<Vec<UiNode>> {
             }
             let attr_name = &s[attr_start..i];
             if attr_name.is_empty() {
-                return Err(Error::fail(format!("empty attribute name in <{tag_name}>")));
+                return Err(Error::fault(format!("empty attribute name in <{tag_name}>")));
             }
             while i < len && bytes[i].is_ascii_whitespace() {
                 i += 1;
             }
             if i >= len || bytes[i] != b'=' {
-                return Err(Error::fail(format!(
+                return Err(Error::fault(format!(
                     "expected '=' after attribute {attr_name} in <{tag_name}>"
                 )));
             }
@@ -310,7 +326,7 @@ pub fn parse_uiautomator_xml(raw: &str) -> Result<Vec<UiNode>> {
                 i += 1;
             }
             if i >= len || (bytes[i] != b'"' && bytes[i] != b'\'') {
-                return Err(Error::fail(format!(
+                return Err(Error::fault(format!(
                     "expected quoted value for attribute {attr_name} in <{tag_name}>"
                 )));
             }
@@ -321,7 +337,7 @@ pub fn parse_uiautomator_xml(raw: &str) -> Result<Vec<UiNode>> {
                 i += 1;
             }
             if i >= len {
-                return Err(Error::fail(format!(
+                return Err(Error::fault(format!(
                     "unterminated attribute value for {attr_name} in <{tag_name}>"
                 )));
             }
@@ -340,27 +356,72 @@ pub fn parse_uiautomator_xml(raw: &str) -> Result<Vec<UiNode>> {
                     "checkable" => n.checkable = raw_val == "true",
                     "checked" => n.checked = raw_val == "true",
                     "enabled" => n.enabled = raw_val == "true",
+                    "selected" => n.selected = raw_val == "true",
                     _ => {}
                 }
             }
         }
 
-        if let Some(n) = node {
+        let pushed_idx = if let Some(mut n) = node {
+            let idx = nodes.len();
+            if self_closing {
+                n.subtree_end = idx + 1;
+            }
             nodes.push(n);
-        }
+            Some(idx)
+        } else {
+            None
+        };
         if !self_closing {
-            stack.push(tag_name.to_string());
+            stack.push((tag_name.to_string(), pushed_idx));
         }
     }
 
     if !saw_root {
-        return Err(Error::fail("uiautomator XML had no root element"));
+        return Err(Error::fault("uiautomator XML had no root element"));
     }
-    if let Some(unclosed) = stack.last() {
-        return Err(Error::fail(format!("unclosed XML tag <{unclosed}>")));
+    if let Some((unclosed, _)) = stack.last() {
+        return Err(Error::fault(format!("unclosed XML tag <{unclosed}>")));
     }
 
     Ok(nodes)
+}
+
+/// Checks whether a `checkable` node whose own label or any descendant's label starts with one of
+/// `texts` is currently `checked`.
+pub fn is_checked_in_subtree(nodes: &[UiNode], texts: &[&str]) -> Option<bool> {
+    for (idx, n) in nodes.iter().enumerate() {
+        if !n.checkable {
+            continue;
+        }
+        let end = n.subtree_end.max(idx + 1).min(nodes.len());
+        let matches = nodes[idx..end]
+            .iter()
+            .any(|c| texts.iter().any(|t| c.label().starts_with(t)));
+        if matches {
+            return Some(n.checked);
+        }
+    }
+    None
+}
+
+/// Finds the first node whose label matches any string in `texts`, then walks up its parent chain
+/// to the nearest `clickable` ancestor and returns its `Bounds`.
+pub fn clickable_ancestor_bounds(nodes: &[UiNode], texts: &[&str]) -> Option<Bounds> {
+    for (idx, n) in nodes.iter().enumerate() {
+        if texts.contains(&n.label()) {
+            let mut cur = idx;
+            while !nodes[cur].clickable {
+                if let Some(p) = nodes[cur].parent {
+                    cur = p;
+                } else {
+                    break;
+                }
+            }
+            return nodes[cur].bounds;
+        }
+    }
+    None
 }
 
 /// Finds the first node whose label matches any string in `labels`.

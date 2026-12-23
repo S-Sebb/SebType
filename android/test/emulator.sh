@@ -6,12 +6,12 @@
 # over itself and recovery from a broken install, the 简/繁 menu switch (#36); then Japanese's あ ⇄ ア
 # mode chip (#38); with MAIN_APK (the FUTO-based app's last release), last an update from it that keeps
 # SebType the keyboard in use and the words learned in all three languages (update-from-futo-app, #254, #262);
-# then every settings screen and SebType's own options (android/test/settings.py, #41),
+# then every settings screen and SebType's own options (`sebtype-android-test settings`, #41),
 # incognito (#31), sync with a local sync-server (#12, #14), importing personal data (#11), and clipboard
 # history in a settings backup only when ticked (#34).
 # It uninstalls SebType first, so its data is lost.
 # SEBTYPE_CHECKS=a,b runs only the checks whose names start with a or b, plus what they need: the build, the
-# install, the locale and settings.py's offline tests (settings-helpers) always, and chinese.py's earlier checks
+# install, the locale and settings' offline recovery tests (settings-helpers) always, and chinese's earlier checks
 # they depend on; SEBTYPE_CHECKS=chinese-run runs all of chinese.py. A PR runs the checks for what it changed; a
 # release runs them all. PERF_RUN=1 adds the timing checks (settings-smooth-scrolling),
 # which only the final performance run uses (#54, Decisions #2 2026-11-11).
@@ -137,8 +137,8 @@ check licence-texts bash -c 'files=$(unzip -Z1 "$1")
   [[ -z $missing ]] || { echo "named in credits.tsv, not in the APK: $missing"; exit 1; }
   echo "$(wc -l <<<"$named") licence texts, all in the APK"' _ "$apk"
 
-# settings.py's recovery when Android doesn't restart a force-stopped SebType (#352), against a made-up adb.
-check settings-helpers python3 -I android/test/test_settings.py
+# Settings' recovery when Android doesn't restart a force-stopped SebType (#352), against a fake adb.
+check settings-helpers env CARGO_BUILD_JOBS="$BUILD_JOBS" cargo test --profile ci-test --locked -p sebtype-android-test -- settings_helpers
 
 # The device steps hold one emulator's lock from the install to the last check, so no other run
 # reinstalls SebType in between. They leave both keyboards installed for the manual typing check.
@@ -197,7 +197,7 @@ device_suite() {
       "$android_test" chinese "$serial" "$apk" "$bumped" "$field_apk" "$results" "$out" ${MAIN_APK:+"$MAIN_APK"}
     # Every settings screen opens and SebType's own options take effect (#41); appends its own lines.
     # Its checks take about 90 minutes on a busy yanglab16 emulator (settings-check-times.txt, #546).
-    PATH=$(dirname "$adb"):$PATH T=7200 check settings-run python3 -I android/test/settings.py "$serial" "$results" "$out"
+    PATH=$(dirname "$adb"):$PATH T=7200 check settings-run "$android_test" settings "$serial" "$results" "$out"
   else
     result SKIP chinese "needs install-beside-futo and bumped-apk"
   fi
