@@ -37,15 +37,20 @@ for run in run1 run2; do
 done
 
 s1=$out/english/run1/summary.json s2=$out/english/run2/summary.json
+score_bin=${CARGO_TARGET_DIR:-target}/release/sebtype-score
+if [[ ! -x $score_bin ]]; then
+  PATH="$HOME/.cargo/bin:${SEBTYPE_ANDROID_RUST:+$SEBTYPE_ANDROID_RUST/bin:}$PATH" \
+    cargo build --release --locked -q -p sebtype-bench --bin sebtype-score
+fi
 if [[ -s $s1 && -s $s2 ]]; then
-  if python3 -I $here/score.py --compare "$s1" "$s2" > "$out/english/compare.txt"; then
+  if "$score_bin" en-score --compare "$s1" "$s2" > "$out/english/compare.txt"; then
     result PASS reproducible "every row's results and quality numbers equal (latency not compared)"
   else
     result FAIL reproducible "$(head -1 "$out/english/compare.txt")"
   fi
-  python3 -I $here/score.py --table "$s1" "$s2" $here/today.json > "$out/english/table.md" &&
+  "$score_bin" en-score --table "$s1" "$s2" $here/today.json > "$out/english/table.md" &&
     result PASS table "$out/english/table.md" || result FAIL table
-  python3 -I $here/score.py --bar "$s1" $here/today.json > "$out/english/bar.txt" &&
+  "$score_bin" en-score --bar "$s1" $here/today.json > "$out/english/bar.txt" &&
     result PASS bar "$out/english/bar.txt" || result FAIL bar "$(grep -c ^FAIL "$out/english/bar.txt") rows miss, $out/english/bar.txt"
 else
   result FAIL reproducible "a run has no summary"

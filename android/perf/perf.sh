@@ -48,6 +48,15 @@ export tp=$SCRATCH/cache/trace_processor_shell-v59.1
 export keys_sql=$PWD/android/perf/keys.sql opens_sql=$PWD/android/perf/opens.sql jobs_sql=$PWD/android/perf/jobs.sql
 results=$out/results.txt
 
+perf_tool() {
+  local bin=${CARGO_TARGET_DIR:-$PWD/target}/release/sebtype-perf
+  if [[ ! -x $bin ]]; then
+    PATH="$HOME/.cargo/bin:${SEBTYPE_ANDROID_RUST:+$SEBTYPE_ANDROID_RUST/bin:}$PATH" \
+      cargo build --release --locked -q -p sebtype-bench --bin sebtype-perf >&2
+  fi
+  "$bin" "$@"
+}
+
 result() { echo "$1 $2${3:+: $3}" | tee -a "$results"; }
 # A check runs one phase of this script with a timeout. The phase prints key=value lines; a phase
 # that can't run prints "skip=<reason>" and exits 0.
@@ -175,9 +184,9 @@ query() { # trace sql-file; the SQL names SebType's process, swapped for the key
   sed -e "s/'dev\.sebb\.sebtype'/'$pkg'/g" -e "s/'ev\.sebb\.sebtype'/'${pkg: -15}'/g" "$2" > "$work/query.sql"
   "$tp" -q "$work/query.sql" "$work/$1.pftrace" 2> /dev/null | grep -v '^Query executed'
 }
-opens() { # trace kind: keyboard open times (opens.sql), summarised by opens.py
+opens() { # trace kind: keyboard open times (opens.sql), summarised by sebtype-perf opens
   query "$1" "$opens_sql" > "$work/$1.opens.csv"
-  python3 -I "$PWD/android/perf/opens.py" "$2" "$work/$1.opens.csv"
+  perf_tool opens "$2" "$work/$1.opens.csv"
 }
 typed() { # trace -> characters each test field gained (last length - starting length), one per line
   echo "select (select cast(value as int) from counter where track_id = t.id order by ts desc limit 1)
@@ -444,7 +453,7 @@ fast() { # name [--ei chars N]: fast typing (100 ms per key) with gfxinfo jank f
   local keys; keys=$(per_key_count "$name")
   (( keys == ${#text} )) || { echo "$name: the keyboard got $keys of ${#text} taps" >&2; return 1; }
   field_text > "$work/$name.text"
-  python3 -I "$PWD/android/perf/textdiff.py" "$text" "$work/$name.text" "${3:-0}" > "$work/$name.diff" ||
+  perf_tool textdiff "$text" "$work/$name.text" "${3:-0}" > "$work/$name.diff" ||
     { echo "$name: the field's text isn't what was tapped: $(head -5 "$work/$name.diff" | paste -sd ";")" >&2; return 1; }
 }
 phase_fast() { # right after 中 and 日: all three engines are loaded
@@ -694,7 +703,7 @@ reference_runs() {
     env -u SETTLE_S "${settings[@]}" COMPARE_ZH=1 COMPARE_JA=1 PERF_OUT="$out/reference-$n" "$self" --compare > "$out/reference-$n.log" 2>&1 ||
       { result FAIL reference "$ref_pkg's run $n failed, see $out/reference-$n.log"; return 1; }
   done
-  python3 -I android/perf/reference.py write "$ref" "$model" "$os" "$keyboard" "$harness" "$out"/reference-*/run ||
+  perf_tool reference write "$ref" "$model" "$os" "$keyboard" "$harness" "$out"/reference-*/run ||
     { result FAIL reference "its rows couldn't be written to $ref"; return 1; }
 }
 compare_reference() {
@@ -704,16 +713,16 @@ compare_reference() {
   model=$(sh getprop ro.product.model) os=$(sh getprop ro.build.fingerprint)
   ref=android/perf/reference/$model.tsv
   [[ -f $ref ]] || { echo "preflight: no $ref: start it with another phone's setting lines, set for this one's keyboard; the next run measures it"; return 1; }
-  mapfile -t settings < <(python3 -I android/perf/reference.py settings "$ref")
+  mapfile -t settings < <(perf_tool reference settings "$ref")
   ref_pkg=$(printf '%s\n' "${settings[@]}" | sed -n 's/^IME_PKG=//p')
   [[ -n $ref_pkg && $ref_pkg != dev.sebb.sebtype ]] || { echo "preflight: $ref names no other keyboard (setting IME_PKG)"; return 1; }
   d=$(sh dumpsys package "$ref_pkg")
   keyboard="$ref_pkg $(sed -n 's/.*versionName=//p' <<<"$d" | head -1) (versionCode $(sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' <<<"$d" | head -1))"
   [[ $keyboard != *" (versionCode )" ]] || { echo "preflight: $ref_pkg isn't installed on $model"; return 1; }
   # A reference measured with uncommitted harness changes says so
-  harness=$(git rev-parse --short HEAD)$([[ -z $(git status --porcelain -- android/perf tools/perf_reference.py ':!android/perf/reference') ]] || echo +changes)
+  harness=$(git rev-parse --short HEAD)$([[ -z $(git status --porcelain -- android/perf crates/sebtype-bench/src/perf_reference.rs crates/sebtype-bench/src/perf_tools.rs ':!android/perf/reference') ]] || echo +changes)
   rm -rf "$out"/reference-* "$out/sebtype"
-  why=$(python3 -I android/perf/reference.py stale "$ref" "$model" "$os" "$keyboard")
+  why=$(perf_tool reference stale "$ref" "$model" "$os" "$keyboard")
   if [[ -n $why || ${PERF_REFERENCE-} == 1 ]]; then
     why=${why:-PERF_REFERENCE=1}; why=${why//$'\n'/; }
     echo "measuring $ref_pkg ${REF_RUNS:-3} times first: $why"
@@ -724,7 +733,7 @@ compare_reference() {
   # The stored reference read memory after the default settle (SETTLE_S): so does SebType here
   env -u SETTLE_S IME_PKG=dev.sebb.sebtype COMPARE_ZH=1 COMPARE_JA=1 PERF_OUT="$out/sebtype" "$self" --compare > "$out/sebtype.log" 2>&1
   [[ -s $out/sebtype/results.txt ]] && tee -a "$results" < "$out/sebtype/results.txt" || result FAIL sebtype "no results, see $out/sebtype.log"
-  python3 -I android/perf/reference.py compare "$ref" "$out/sebtype/run" > "$out/compare.tsv" ||
+  perf_tool reference compare "$ref" "$out/sebtype/run" > "$out/compare.tsv" ||
     { result FAIL compare "see $out/compare.tsv"; return 1; }
   while IFS=$'\t' read -r name label s r noise verdict; do
     if [[ $name == crashes ]]; then
@@ -750,6 +759,9 @@ mkdir -p "$out"; rm -rf "$work"; mkdir -p "$work"; : > "$results"
 if [[ -n ${ANDROID_SERIAL:-} ]]; then
   [[ $("$adb" -s "$ANDROID_SERIAL" get-state 2>/dev/null) == device ]] || { echo "preflight: $ANDROID_SERIAL not connected"; exit 1; }
 fi
+PATH="$HOME/.cargo/bin:${SEBTYPE_ANDROID_RUST:+$SEBTYPE_ANDROID_RUST/bin:}$PATH" \
+  cargo build --release --locked -q -p sebtype-bench --bin sebtype-perf > "$work/perf-tool-build.log" 2>&1 ||
+  { echo "preflight: sebtype-perf doesn't build, see $work/perf-tool-build.log"; exit 1; }
 if [[ ${1:-} == --compare && -z ${IME_PKG:-} ]]; then compare_reference; exit; fi
 for x in python3 curl unzip; do command -v $x >/dev/null || { echo "preflight: $x missing"; exit 1; }; done
 if [[ ! -x $tp ]]; then # Perfetto's trace processor, pinned
@@ -798,6 +810,6 @@ T=${PERF_LOCK_MINUTES:-30}
 android/emulator.sh -P "${PERF_PRIORITY:-5}" -w 1800 -m "$T" -n "sebtype perf.sh" -- "$self" --device ||
   result FAIL device "stopped early (lock timeout, no device, a PERF_STOP app back, or install failure)"
 
-python3 -I android/perf/table.py "$work" "$results" > "$out/perf.md"
+perf_tool table "$work" "$results" > "$out/perf.md"
 cat "$out/perf.md"
 ! grep -q '^FAIL' "$results" # a SKIP (e.g. sizes without root on a phone) doesn't fail the run

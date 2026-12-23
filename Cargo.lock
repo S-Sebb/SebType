@@ -4054,6 +4054,7 @@ dependencies = [
  "sebtype-japanese",
  "sebtype-lm",
  "sebtype-pinyin",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,7 +1,16 @@
 //! Shared helpers for SebType's offline evaluation harnesses and LM parity binaries (#870).
 //! Zero external dependencies. Apache-2.0, SebType.
 
+pub mod difflib;
+pub mod en_score;
 pub mod english;
+pub mod ja_score;
+pub mod perf_reference;
+pub mod perf_tools;
+pub mod py_compat;
+pub mod zh_dict_meta;
+pub mod zh_score;
+pub mod zh_tools;
 
 use std::fs;
 use std::io::{self, BufRead, BufReader};

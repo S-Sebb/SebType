@@ -27,7 +27,7 @@ stamp_inputs() {
     for f in \
       "$ckpt" "$(dirname "$ckpt")/config.json" "$tok" \
       "$here/export.sh" "$repo/tools/sebtype-lm/export_sblm.py" "$repo/tools/sebtype-lm/sebtype_next.py" \
-      "$bench" "$repo/android/test/chinese-lm/score.py" \
+      "$bench" \
       "$repo/Cargo.toml" "$repo/Cargo.lock" \
       "$repo/data/chinese/zh.dict"; do
       [[ -f $f ]] && sha256sum "$f"

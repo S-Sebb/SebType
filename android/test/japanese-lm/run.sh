@@ -46,13 +46,18 @@ done
 
 s1=$out/japanese/run1/summary.json
 s2=$out/japanese/run2/summary.json
+score_bin=${CARGO_TARGET_DIR:-target}/release/sebtype-score
+if [[ ! -x $score_bin ]]; then
+  PATH="$HOME/.cargo/bin:${SEBTYPE_ANDROID_RUST:+$SEBTYPE_ANDROID_RUST/bin:}$PATH" \
+    cargo build --release --locked -q -p sebtype-bench --bin sebtype-score
+fi
 if [[ -s $s1 && -s $s2 ]]; then
-  if python3 -I "$here/score.py" --compare "$s1" "$s2" > "$out/japanese/compare.txt"; then
+  if "$score_bin" ja-score --compare "$s1" "$s2" > "$out/japanese/compare.txt"; then
     result PASS reproducible "$(head -1 "$out/japanese/compare.txt")"
   else
     result FAIL reproducible "$(head -1 "$out/japanese/compare.txt")"
   fi
-  if python3 -I "$here/score.py" --table "$s1" "$s2" > "$out/japanese/table.md"; then
+  if "$score_bin" ja-score --table "$s1" "$s2" > "$out/japanese/table.md"; then
     result PASS table "$out/japanese/table.md"
   else
     result FAIL table "see $out/japanese/table.md"
@@ -65,8 +70,8 @@ if [[ -s $s1 && -s $s2 ]]; then
   check_bar() {
     local label=$1 cand=$2 base=$3
     local b1=0 b2=0
-    python3 -I "$here/score.py" --bar "${bar_base_args[@]}" "$s1" "$cand" "$base" > "$out/japanese/bar-$label.txt" || b1=$?
-    python3 -I "$here/score.py" --bar "${bar_base_args[@]}" "$s2" "$cand" "$base" > "$out/japanese/bar-$label-run2.txt" || b2=$?
+    "$score_bin" ja-score --bar "${bar_base_args[@]}" "$s1" "$cand" "$base" > "$out/japanese/bar-$label.txt" || b1=$?
+    "$score_bin" ja-score --bar "${bar_base_args[@]}" "$s2" "$cand" "$base" > "$out/japanese/bar-$label-run2.txt" || b2=$?
     if ((b1 == 0 && b2 == 0)); then
       result PASS "bar-$label" "$out/japanese/bar-$label.txt (run2: $out/japanese/bar-$label-run2.txt)"
     else
@@ -83,8 +88,8 @@ if [[ -s $s1 && -s $s2 ]]; then
   fi
   if [[ " ${stacks[*]} " == *" ja-core "* ]] && { [[ " ${stacks[*]} " == *" ref "* || " ${stacks[*]} " == *" mozc-pc "* || " ${stacks[*]} " == *" mozc-touch "* ]] || [[ -s $mozc_baseline ]]; }; then
     bar1=0 bar2=0
-    python3 -I "$here/score.py" --bar "${bar_base_args[@]}" "$s1" > "$out/japanese/bar.txt" || bar1=$?
-    python3 -I "$here/score.py" --bar "${bar_base_args[@]}" "$s2" > "$out/japanese/bar2.txt" || bar2=$?
+    "$score_bin" ja-score --bar "${bar_base_args[@]}" "$s1" > "$out/japanese/bar.txt" || bar1=$?
+    "$score_bin" ja-score --bar "${bar_base_args[@]}" "$s2" > "$out/japanese/bar2.txt" || bar2=$?
     if ((bar1 == 0 && bar2 == 0)); then
       result PASS bar "$out/japanese/bar.txt (run2: $out/japanese/bar2.txt)"
     else

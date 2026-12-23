@@ -71,17 +71,22 @@ for run in run1 run2; do
 done
 
 s1=$out/chinese/run1/summary.json s2=$out/chinese/run2/summary.json
+score_bin=${CARGO_TARGET_DIR:-target}/release/sebtype-score
+if [[ ! -x $score_bin ]]; then
+  PATH="$HOME/.cargo/bin:${SEBTYPE_ANDROID_RUST:+$SEBTYPE_ANDROID_RUST/bin:}$PATH" \
+    cargo build --release --locked -q -p sebtype-bench --bin sebtype-score
+fi
 if [[ -s $s1 && -s $s2 ]]; then
-  if python3 -I $here/score.py --compare "$s1" "$s2" > "$out/chinese/compare.txt"; then
+  if "$score_bin" zh-score --compare "$s1" "$s2" > "$out/chinese/compare.txt"; then
     result PASS reproducible "every item's results equal, per-key p50 and p95 within 25 %"
   else
     result FAIL reproducible "$(head -1 "$out/chinese/compare.txt")"
   fi
-  python3 -I $here/score.py --table "$s1" "$s2" > "$out/chinese/table.md" &&
+  "$score_bin" zh-score --table "$s1" "$s2" > "$out/chinese/table.md" &&
     result PASS table "$out/chinese/table.md" || result FAIL table
   bar1=0 bar2=0
-  python3 -I $here/score.py --bar "${bar_base_args[@]}" "$s1" > "$out/chinese/bar.txt" || bar1=$?
-  python3 -I $here/score.py --bar "${bar_base_args[@]}" "$s2" > "$out/chinese/bar2.txt" || bar2=$?
+  "$score_bin" zh-score --bar "${bar_base_args[@]}" "$s1" > "$out/chinese/bar.txt" || bar1=$?
+  "$score_bin" zh-score --bar "${bar_base_args[@]}" "$s2" > "$out/chinese/bar2.txt" || bar2=$?
   if ((bar1 == 0 && bar2 == 0)); then
     result PASS bar "$out/chinese/bar.txt (run2: $out/chinese/bar2.txt)"
   else

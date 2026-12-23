@@ -30,7 +30,7 @@ build=${CARGO_TARGET_DIR:-target}/release
 # SebType's own model: the committed one (engines/sebtype-lm/english.sblm), or SEBTYPE_MODEL, an .sblm file on
 # this machine (tools/english-lm).
 model=${SEBTYPE_MODEL:-engines/sebtype-lm/english.sblm}
-CARGO_BUILD_JOBS="$BUILD_JOBS" cargo build --release --locked -p sebtype-bench --bin english-core > "$out/build.log" 2>&1
+CARGO_BUILD_JOBS="$BUILD_JOBS" cargo build --release --locked -p sebtype-bench --bin english-core --bin sebtype-score > "$out/build.log" 2>&1
 
 # core is SebType's pure-Rust English engine (crates/sebtype-english + sebtype-lm on data/en-dict/en_US.dict),
 # gated by score.py --bar against today.json.
@@ -49,4 +49,4 @@ for s in "${stacks[@]}"; do
   done
 done
 printf '%s\n' "${jobs[@]}" | xargs -P "$BUILD_JOBS" -I{} sh -c '{} 2>>"$0/run.log"' "$out"
-python3 -I $here/score.py "$out" > "$out/summary.json"
+"$build/sebtype-score" en-score "$out" > "$out/summary.json"

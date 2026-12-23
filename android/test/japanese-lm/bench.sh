@@ -111,7 +111,7 @@ if ((need_ja_lm)); then
 fi
 
 build=${CARGO_TARGET_DIR:-target}/release
-CARGO_BUILD_JOBS="$BUILD_JOBS" cargo build --release --locked -p sebtype-bench --bin jabench --bin ja_lm_test >> "$out/build.log" 2>&1
+CARGO_BUILD_JOBS="$BUILD_JOBS" cargo build --release --locked -p sebtype-bench --bin jabench --bin ja_lm_test --bin sebtype-score >> "$out/build.log" 2>&1
 if ((need_ja_lm)) && [[ $(realpath -m "$ja_model") == $(realpath -m "engines/sebtype-lm/japanese.sblm") ]]; then
   "$build/ja_lm_test" "$ja_model" | tee -a "$out/test.log" >&2
 fi
@@ -203,4 +203,4 @@ printf '%s\0' "${job_args[@]}" | \
   xargs -0 -n 3 -P "${JAPANESE_JOBS:-16}" bash -c 'run_job "$3" "$4" "$5" "$0" "$1" "$2"' \
   "$out" "$build" "$work"
 
-python3 -I "$here/score.py" "$out" ${dev:+"$dev"} > "$out/summary.json"
+"$build/sebtype-score" ja-score "$out" ${dev:+"$dev"} > "$out/summary.json"
