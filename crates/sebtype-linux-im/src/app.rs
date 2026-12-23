@@ -1253,7 +1253,9 @@ impl SebTypeApp {
     }
 
     fn read_settings_from(shared: &AppSharedConfig, default_japanese: bool) -> Settings {
-        let text = fs::read_to_string(shared.settings_path()).unwrap_or_default();
+        let text = fs::read(shared.settings_path())
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
         let mut s = Settings::parse(&text);
         if s.traditional.is_none() {
             s.traditional = Some(false);

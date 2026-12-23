@@ -5,6 +5,7 @@ use sebtype_linux_im::ui::candidate_layout::{
     contrast, kde_system_palette, page_word, parse_kde_globals, picnic_palette, CandidateCell,
     CandidateConfig, CandidateLayout, UiBox,
 };
+use sebtype_linux_im::ui::candidate_renderer::RenderedBuffer;
 use sebtype_linux_im::ui::x11_popup::{
     monitor_logical_width_for_caret, parse_xft_dpi, place_popup_rect, CaretRect, MonitorRect,
 };
@@ -25,9 +26,7 @@ use sebtype_linux_im::ffi::cairo_pango as cp;
 #[cfg(has_system_libs)]
 use sebtype_linux_im::ui::candidate_layout::{breeze_dark_colors, breeze_light_colors};
 #[cfg(has_system_libs)]
-use sebtype_linux_im::ui::candidate_renderer::{
-    CandidateRenderer, PillState, RenderState, RenderedBuffer,
-};
+use sebtype_linux_im::ui::candidate_renderer::{CandidateRenderer, PillState, RenderState};
 
 fn assert_float_eq(a: f32, b: f32) {
     assert!((a - b).abs() < 1e-4, "expected {a} ~= {b}");
@@ -561,6 +560,33 @@ fn x11_dpi_parsing_and_monitor_clamping() {
     );
 }
 
+#[test]
+fn rendered_buffer_validates_invariants() {
+    assert!(RenderedBuffer::default().is_empty());
+    // Valid 2x2 ARGB32 buffer with exact stride (8) and padded stride (16).
+    let ok = RenderedBuffer::new(2, 2, 2, 2, 8, 1.0, vec![0u8; 16]).expect("valid buffer");
+    assert!(!ok.is_empty());
+    assert_eq!(ok.phys_width(), 2);
+    assert_eq!(ok.phys_height(), 2);
+    assert_eq!(ok.stride(), 8);
+    assert_eq!(ok.argb32().len(), 16);
+
+    assert!(RenderedBuffer::new(2, 2, 2, 2, 16, 1.0, vec![0u8; 32]).is_some());
+    // Invalid dimensions / non-finite scale.
+    assert!(RenderedBuffer::new(0, 2, 2, 2, 8, 1.0, vec![0u8; 16]).is_none());
+    assert!(RenderedBuffer::new(2, 2, -1, 2, 8, 1.0, vec![0u8; 16]).is_none());
+    assert!(RenderedBuffer::new(2, 2, 2, 0, 8, 1.0, vec![0u8; 16]).is_none());
+    assert!(RenderedBuffer::new(2, 2, 2, 2, 8, 0.0, vec![0u8; 16]).is_none());
+    assert!(RenderedBuffer::new(2, 2, 2, 2, 8, f32::NAN, vec![0u8; 16]).is_none());
+    // Stride smaller than phys_width * 4.
+    assert!(RenderedBuffer::new(2, 2, 2, 2, 4, 1.0, vec![0u8; 16]).is_none());
+    // Backing vec shorter than stride * phys_height.
+    assert!(RenderedBuffer::new(2, 2, 2, 2, 8, 1.0, vec![0u8; 15]).is_none());
+    // Overflow in phys_width * 4 or stride * phys_height.
+    assert!(RenderedBuffer::new(1, 1, i32::MAX, 1, i32::MAX, 1.0, vec![0u8; 4]).is_none());
+    assert!(RenderedBuffer::new(1, 1, 1024, i32::MAX, 4096, 1.0, vec![0u8; 4096]).is_none());
+}
+
 #[cfg(has_system_libs)]
 #[derive(Default, Copy, Clone)]
 struct Pixel {
@@ -572,16 +598,12 @@ struct Pixel {
 
 #[cfg(has_system_libs)]
 fn sample_pixel(buf: &RenderedBuffer, x: i32, y: i32) -> Pixel {
-    if x < 0 || y < 0 || x >= buf.phys_width || y >= buf.phys_height {
+    if x < 0 || y < 0 || x >= buf.phys_width() || y >= buf.phys_height() {
         return Pixel::default();
     }
-    let off = (y as usize) * (buf.stride as usize) + (x as usize) * 4;
-    let px = u32::from_ne_bytes([
-        buf.argb32[off],
-        buf.argb32[off + 1],
-        buf.argb32[off + 2],
-        buf.argb32[off + 3],
-    ]);
+    let off = (y as usize) * (buf.stride() as usize) + (x as usize) * 4;
+    let argb = buf.argb32();
+    let px = u32::from_ne_bytes([argb[off], argb[off + 1], argb[off + 2], argb[off + 3]]);
     Pixel {
         a: ((px >> 24) & 0xff) as u8,
         r: ((px >> 16) & 0xff) as u8,
@@ -650,12 +672,12 @@ fn headless_cairo_render_and_optional_preview_export() {
     let picnic_h1 = renderer.render_candidates(&zh_state, 1.0);
     assert!(!picnic_h1.is_empty());
     assert!(!renderer.last_layout().pig_box.is_empty());
-    assert!(near_rgb(sample_pixel(&picnic_h1, picnic_h1.phys_width / 2, 1), 0x5b331c, 10));
+    assert!(near_rgb(sample_pixel(&picnic_h1, picnic_h1.phys_width() / 2, 1), 0x5b331c, 10));
 
     let picnic_h2 = renderer.render_candidates(&zh_state, 2.0);
     assert!(!picnic_h2.is_empty());
-    assert_eq!(picnic_h2.phys_width, picnic_h1.logical_width * 2);
-    assert_eq!(picnic_h2.phys_height, picnic_h1.logical_height * 2);
+    assert_eq!(picnic_h2.phys_width(), picnic_h1.logical_width() * 2);
+    assert_eq!(picnic_h2.phys_height(), picnic_h1.logical_height() * 2);
 
     // 2. Picnic vertical 1x
     cfg.vertical = true;
@@ -665,8 +687,8 @@ fn headless_cairo_render_and_optional_preview_export() {
     zh_vert_state.page.items[1].comment = "nǐ hǎo".to_string();
     let picnic_v1 = renderer.render_candidates(&zh_vert_state, 1.0);
     assert!(!picnic_v1.is_empty());
-    assert!(picnic_v1.logical_height > picnic_h1.logical_height);
-    assert!(near_rgb(sample_pixel(&picnic_v1, picnic_v1.phys_width / 2, 1), 0x5b331c, 10));
+    assert!(picnic_v1.logical_height() > picnic_h1.logical_height());
+    assert!(near_rgb(sample_pixel(&picnic_v1, picnic_v1.phys_width() / 2, 1), 0x5b331c, 10));
 
     // 3. System Light & Dark 1x
     cfg.picnic = false;
@@ -680,7 +702,7 @@ fn headless_cairo_render_and_optional_preview_export() {
     renderer.set_kde_colors(breeze_dark_colors());
     let sys_dark = renderer.render_candidates(&zh_state, 1.0);
     assert!(!sys_dark.is_empty());
-    assert!(near_rgb(sample_pixel(&sys_dark, sys_dark.phys_width / 2, 4), 0x2a2e32, 15));
+    assert!(near_rgb(sample_pixel(&sys_dark, sys_dark.phys_width() / 2, 4), 0x2a2e32, 15));
 
     // 4. Picnic language pills (EN / 中 / あ / ア / zh-wait) — verify exact keycap::base border colors!
     cfg.picnic = true;
@@ -706,7 +728,7 @@ fn headless_cairo_render_and_optional_preview_export() {
         assert!(!pb.is_empty());
         assert!(renderer.last_layout().pig_box.is_empty());
         assert!(
-            near_rgb(sample_pixel(&pb, pb.phys_width / 2, 1), keycap::base(icon), 10),
+            near_rgb(sample_pixel(&pb, pb.phys_width() / 2, 1), keycap::base(icon), 10),
             "pill border color mismatch for icon {icon}"
         );
         pill_bufs.push(pb);
@@ -734,8 +756,8 @@ fn headless_cairo_render_and_optional_preview_export() {
             let mut total_w = pad;
             let mut max_h = 0;
             for i in 0..4 {
-                total_w += pill_bufs[i].phys_width + if i < 3 { gap } else { pad };
-                max_h = max_h.max(pill_bufs[i].phys_height);
+                total_w += pill_bufs[i].phys_width() + if i < 3 { gap } else { pad };
+                max_h = max_h.max(pill_bufs[i].phys_height());
             }
             let total_h = max_h + 2 * pad;
             unsafe {
@@ -746,19 +768,19 @@ fn headless_cairo_render_and_optional_preview_export() {
                 cp::cairo_set_operator(cr, cp::CAIRO_OPERATOR_OVER);
                 let mut x = pad;
                 for i in 0..4 {
-                    let mut copy = pill_bufs[i].argb32.clone();
+                    let mut copy = pill_bufs[i].argb32().to_vec();
                     let src = cp::cairo_image_surface_create_for_data(
                         copy.as_mut_ptr(),
                         cp::CAIRO_FORMAT_ARGB32,
-                        pill_bufs[i].phys_width,
-                        pill_bufs[i].phys_height,
-                        pill_bufs[i].stride,
+                        pill_bufs[i].phys_width(),
+                        pill_bufs[i].phys_height(),
+                        pill_bufs[i].stride(),
                     );
-                    let y = pad + (max_h - pill_bufs[i].phys_height) / 2;
+                    let y = pad + (max_h - pill_bufs[i].phys_height()) / 2;
                     cp::cairo_set_source_surface(cr, src, x as f64, y as f64);
                     cp::cairo_paint(cr);
                     cp::cairo_surface_destroy(src);
-                    x += pill_bufs[i].phys_width + gap;
+                    x += pill_bufs[i].phys_width() + gap;
                 }
                 cp::cairo_destroy(cr);
                 let c_out = CString::new(out_dir.join("pills-1x.png").to_string_lossy().as_ref()).unwrap();

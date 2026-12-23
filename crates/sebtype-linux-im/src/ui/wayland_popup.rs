@@ -283,13 +283,26 @@ impl WaylandPopup {
     }
 
     fn ensure_slot(shm: *mut wl_shm, slot: &mut BufferSlot, width: i32, height: i32) -> bool {
+        if width <= 0 || height <= 0 {
+            return false;
+        }
         if !slot.buffer.is_null() && slot.width == width && slot.height == height {
             return true;
         }
         Self::destroy_slot(slot);
 
-        let stride = width * 4;
-        let byte_size = (stride as usize) * (height as usize);
+        let Some(stride_usize) = (width as usize).checked_mul(4) else {
+            return false;
+        };
+        let Ok(stride) = i32::try_from(stride_usize) else {
+            return false;
+        };
+        let Some(byte_size) = stride_usize.checked_mul(height as usize) else {
+            return false;
+        };
+        let Ok(pool_size) = i32::try_from(byte_size) else {
+            return false;
+        };
         unsafe {
             let fd = libc_sys::memfd_create(
                 b"sebtype-popup\0".as_ptr() as *const c_char,
@@ -315,7 +328,7 @@ impl WaylandPopup {
                 return false;
             }
 
-            let pool = wl::wl_shm_create_pool(shm, fd, byte_size as i32);
+            let pool = wl::wl_shm_create_pool(shm, fd, pool_size);
             libc_sys::close(fd);
             if pool.is_null() {
                 libc_sys::munmap(mapped, byte_size);
@@ -385,21 +398,24 @@ impl WaylandPopup {
         if st.buffers[idx].busy.get() {
             Self::destroy_slot(&mut st.buffers[idx]);
         }
-        if !Self::ensure_slot(shm, &mut st.buffers[idx], buffer.phys_width, buffer.phys_height) {
+        if !Self::ensure_slot(
+            shm,
+            &mut st.buffers[idx],
+            buffer.phys_width(),
+            buffer.phys_height(),
+        ) {
             return false;
         }
 
-        let copy_bytes = st.buffers[idx].stride.min(buffer.stride) as usize;
+        let copy_bytes = st.buffers[idx].stride.min(buffer.stride()) as usize;
         let dst_stride = st.buffers[idx].stride as usize;
-        let src_stride = buffer.stride as usize;
+        let src_stride = buffer.stride() as usize;
+        let src_bytes = buffer.argb32();
         let dst = st.buffers[idx].data as *mut u8;
         unsafe {
-            for y in 0..(buffer.phys_height as usize) {
-                ptr::copy_nonoverlapping(
-                    buffer.argb32.as_ptr().add(y * src_stride),
-                    dst.add(y * dst_stride),
-                    copy_bytes,
-                );
+            for y in 0..(buffer.phys_height() as usize) {
+                let src_row = &src_bytes[y * src_stride..y * src_stride + copy_bytes];
+                ptr::copy_nonoverlapping(src_row.as_ptr(), dst.add(y * dst_stride), copy_bytes);
             }
         }
 
@@ -416,13 +432,19 @@ impl WaylandPopup {
             if !viewport.is_null() {
                 wl::wp_viewport_set_destination(
                     viewport,
-                    buffer.logical_width,
-                    buffer.logical_height,
+                    buffer.logical_width(),
+                    buffer.logical_height(),
                 );
             } else {
-                wl::wl_surface_set_buffer_scale(surface, (buffer.scale.round() as i32).max(1));
+                wl::wl_surface_set_buffer_scale(surface, (buffer.scale().round() as i32).max(1));
             }
-            wl::wl_surface_damage_buffer(surface, 0, 0, buffer.phys_width, buffer.phys_height);
+            wl::wl_surface_damage_buffer(
+                surface,
+                0,
+                0,
+                buffer.phys_width(),
+                buffer.phys_height(),
+            );
             wl::wl_surface_commit(surface);
             wl::wl_display_flush(display);
         }

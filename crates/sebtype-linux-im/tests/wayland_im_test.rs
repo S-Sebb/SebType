@@ -1638,6 +1638,42 @@ fn extract_surrounding_context_utf8_slicing_and_selection() {
 }
 
 #[test]
+fn mid_char_surrounding_cursor_never_panics_on_ctrl_backspace_or_delete_before() {
+    let tmp = ScopedTempDir::new();
+    let app = SebTypeApp::new(ptr::null_mut(), test_app_opts(tmp.path()));
+    let sink = MockWaylandSink::new();
+    let session = new_session(&app, &sink);
+
+    session.on_activate(true);
+    session.on_commit_state(1);
+    app.select_language(Lang::Chinese);
+
+    // Case 1: "你好" with mid-character cursor byte offset 1 + Ctrl+Backspace (press, repeat, release).
+    let k_bs = 14;
+    session.set_repeat_info(20, 400);
+    session.on_surrounding_text("你好", 1, 1);
+    session.on_key(10, k_bs, keysym::BACK_SPACE, modifier::CTRL, wayland::KEY_STATE_PRESSED, true);
+    session.on_repeat_timer_tick();
+    session.on_key(20, k_bs, keysym::BACK_SPACE, modifier::CTRL, wayland::KEY_STATE_RELEASED, true);
+
+    // Case 2: "你好" with mid-character cursor byte offset 4 (inside "好") + delete_before = 1.
+    // Cursor 4 floors to char boundary 3 (after "你"), so deleting 1 code point removes "你" (3 bytes).
+    sink.st.borrow_mut().deletes.clear();
+    session.on_surrounding_text("你好", 4, 4);
+    let mut del_upd = PanelUpdate::default();
+    del_upd.delete_before = 1;
+    session.apply_update(&del_upd);
+    assert_eq!(
+        sink.st.borrow().deletes,
+        vec![DeleteSurroundingEvent { index: -3, length: 3 }]
+    );
+
+    // Also verify utf8_delete_bytes_before floors a direct mid-char offset cleanly.
+    assert_eq!(wayland::utf8_delete_bytes_before("你好", 4, 1), 3);
+    assert_eq!(wayland::utf8_delete_bytes_before("你好", 1, 1), 0);
+}
+
+#[test]
 fn trusted_scope_rejects_wayland_unknown_and_clears_on_deactivate() {
     let tmp = ScopedTempDir::new();
     let app = SebTypeApp::new(ptr::null_mut(), test_app_opts(tmp.path()));

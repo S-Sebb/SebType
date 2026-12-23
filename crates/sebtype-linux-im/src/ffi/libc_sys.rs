@@ -1,7 +1,7 @@
 // Thin POSIX / Linux syscall FFI bindings (no libc crate dependency). Apache-2.0, SebType.
 #![allow(dead_code, non_camel_case_types)]
 
-use std::ffi::{c_char, c_int, c_long, c_short, c_uint, c_void, CStr};
+use std::ffi::{c_char, c_int, c_long, c_short, c_uint, c_ulong, c_void, CStr};
 
 pub type pid_t = i32;
 pub type off_t = i64;
@@ -79,7 +79,7 @@ extern "C" {
     pub fn read(fd: c_int, buf: *mut c_void, count: usize) -> ssize_t;
     pub fn write(fd: c_int, buf: *const c_void, count: usize) -> ssize_t;
     pub fn ftruncate(fd: c_int, length: off_t) -> c_int;
-    pub fn poll(fds: *mut pollfd, nfds: c_uint, timeout: c_int) -> c_int;
+    pub fn poll(fds: *mut pollfd, nfds: c_ulong, timeout: c_int) -> c_int;
 
     pub fn eventfd(initval: c_uint, flags: c_int) -> c_int;
     pub fn memfd_create(name: *const c_char, flags: c_uint) -> c_int;

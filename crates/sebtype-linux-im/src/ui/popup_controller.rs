@@ -327,7 +327,9 @@ impl PopupController {
 
     pub fn reload_config(&self) {
         if let Some(app) = self.app() {
-            let text = fs::read_to_string(app.settings_path()).unwrap_or_default();
+            let text = fs::read(app.settings_path())
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default();
             self.renderer.borrow_mut().set_config(CandidateConfig::parse(&text));
         }
         if self.renderer.borrow().config().vertical {

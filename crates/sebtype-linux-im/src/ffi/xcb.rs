@@ -430,7 +430,16 @@ pub struct xcb_randr_get_crtc_info_reply_t {
     pub y: i16,
     pub width: u16,
     pub height: u16,
+    pub mode: u32,
+    pub rotation: u16,
+    pub rotations: u16,
+    pub num_outputs: u16,
+    pub num_possible_outputs: u16,
 }
+
+const _: () = {
+    assert!(std::mem::size_of::<xcb_randr_get_crtc_info_reply_t>() == 32);
+};
 
 extern "C" {
     pub static mut xcb_randr_id: xcb_extension_t;

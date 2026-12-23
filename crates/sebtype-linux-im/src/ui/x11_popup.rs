@@ -584,21 +584,28 @@ pub mod live {
             let (screen, window) = {
                 let mut st = self.state.borrow_mut();
                 st.last_buffer = buffer.clone();
-                st.cur_w = buffer.phys_width;
-                st.cur_h = buffer.phys_height;
+                st.cur_w = buffer.phys_width();
+                st.cur_h = buffer.phys_height();
                 (st.screen, st.window)
             };
 
             let monitors = self.ensure_monitors();
             let (screen_w, screen_h) =
                 unsafe { ((*screen).width_in_pixels as i32, (*screen).height_in_pixels as i32) };
-            let (x, y) = place_popup_rect(caret, buffer.phys_width, buffer.phys_height, &monitors, screen_w, screen_h);
+            let (x, y) = place_popup_rect(
+                caret,
+                buffer.phys_width(),
+                buffer.phys_height(),
+                &monitors,
+                screen_w,
+                screen_h,
+            );
 
             let cfg_vals: [u32; 5] = [
                 x as u32,
                 y as u32,
-                buffer.phys_width as u32,
-                buffer.phys_height as u32,
+                buffer.phys_width() as u32,
+                buffer.phys_height() as u32,
                 xcb::XCB_STACK_MODE_ABOVE,
             ];
             unsafe {
@@ -664,31 +671,36 @@ pub mod live {
             if st.conn.is_null() || st.window == xcb::XCB_NONE || st.last_buffer.is_empty() {
                 return;
             }
-            let row_bytes = (st.last_buffer.phys_width as usize) * 4;
-            if (st.last_buffer.stride as usize) == row_bytes {
+            let phys_w = st.last_buffer.phys_width();
+            let phys_h = st.last_buffer.phys_height();
+            let stride = st.last_buffer.stride() as usize;
+            let row_bytes = (phys_w as usize) * 4;
+            let total_bytes = row_bytes * (phys_h as usize);
+            let src = st.last_buffer.argb32();
+            if stride == row_bytes {
                 unsafe {
                     xcb::xcb_put_image(
                         st.conn,
                         xcb::XCB_IMAGE_FORMAT_Z_PIXMAP,
                         st.window,
                         st.gc,
-                        st.last_buffer.phys_width as u16,
-                        st.last_buffer.phys_height as u16,
+                        phys_w as u16,
+                        phys_h as u16,
                         0,
                         0,
                         0,
                         st.depth,
-                        st.last_buffer.argb32.len() as u32,
-                        st.last_buffer.argb32.as_ptr(),
+                        total_bytes as u32,
+                        src.as_ptr(),
                     );
                 }
             } else {
-                let mut packed = vec![0u8; row_bytes * (st.last_buffer.phys_height as usize)];
-                for y in 0..(st.last_buffer.phys_height as usize) {
-                    let src_off = y * (st.last_buffer.stride as usize);
+                let mut packed = vec![0u8; total_bytes];
+                for y in 0..(phys_h as usize) {
+                    let src_off = y * stride;
                     let dst_off = y * row_bytes;
                     packed[dst_off..dst_off + row_bytes]
-                        .copy_from_slice(&st.last_buffer.argb32[src_off..src_off + row_bytes]);
+                        .copy_from_slice(&src[src_off..src_off + row_bytes]);
                 }
                 unsafe {
                     xcb::xcb_put_image(
@@ -696,8 +708,8 @@ pub mod live {
                         xcb::XCB_IMAGE_FORMAT_Z_PIXMAP,
                         st.window,
                         st.gc,
-                        st.last_buffer.phys_width as u16,
-                        st.last_buffer.phys_height as u16,
+                        phys_w as u16,
+                        phys_h as u16,
                         0,
                         0,
                         0,

@@ -28,18 +28,96 @@ use crate::ui::candidate_layout::{kde_system_palette, mix_color, picnic_palette,
 
 #[derive(Debug, Default, Clone)]
 pub struct RenderedBuffer {
-    pub logical_width: i32,
-    pub logical_height: i32,
-    pub phys_width: i32,
-    pub phys_height: i32,
-    pub stride: i32,
-    pub scale: f32,
-    pub argb32: Vec<u8>,
+    logical_width: i32,
+    logical_height: i32,
+    phys_width: i32,
+    phys_height: i32,
+    stride: i32,
+    scale: f32,
+    argb32: Vec<u8>,
 }
 
 impl RenderedBuffer {
+    pub fn new(
+        logical_width: i32,
+        logical_height: i32,
+        phys_width: i32,
+        phys_height: i32,
+        stride: i32,
+        scale: f32,
+        argb32: Vec<u8>,
+    ) -> Option<Self> {
+        if logical_width <= 0
+            || logical_height <= 0
+            || phys_width <= 0
+            || phys_height <= 0
+            || stride <= 0
+            || !scale.is_finite()
+            || scale <= 0.0
+        {
+            return None;
+        }
+        let min_stride = (phys_width as usize).checked_mul(4)?;
+        if (stride as usize) < min_stride {
+            return None;
+        }
+        let required = (stride as usize).checked_mul(phys_height as usize)?;
+        if argb32.len() < required {
+            return None;
+        }
+        Some(Self {
+            logical_width,
+            logical_height,
+            phys_width,
+            phys_height,
+            stride,
+            scale,
+            argb32,
+        })
+    }
+
+    pub fn logical_width(&self) -> i32 {
+        self.logical_width
+    }
+
+    pub fn logical_height(&self) -> i32 {
+        self.logical_height
+    }
+
+    pub fn phys_width(&self) -> i32 {
+        self.phys_width
+    }
+
+    pub fn phys_height(&self) -> i32 {
+        self.phys_height
+    }
+
+    pub fn stride(&self) -> i32 {
+        self.stride
+    }
+
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    pub fn argb32(&self) -> &[u8] {
+        &self.argb32
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.phys_width <= 0 || self.phys_height <= 0 || self.argb32.is_empty()
+        if self.phys_width <= 0 || self.phys_height <= 0 || self.stride <= 0 {
+            return true;
+        }
+        let Some(min_stride) = (self.phys_width as usize).checked_mul(4) else {
+            return true;
+        };
+        if (self.stride as usize) < min_stride {
+            return true;
+        }
+        let Some(required) = (self.stride as usize).checked_mul(self.phys_height as usize) else {
+            return true;
+        };
+        required == 0 || self.argb32.len() < required
     }
 
     #[cfg(has_system_libs)]
@@ -538,16 +616,25 @@ impl CandidateRenderer {
             let clamped_scale = scale.clamp(0.5, 4.0);
             let phys_w = ((logical_w as f64) * (clamped_scale as f64)).round().max(1.0) as i32;
             let phys_h = ((logical_h as f64) * (clamped_scale as f64)).round().max(1.0) as i32;
+            let stride = match phys_w.checked_mul(4) {
+                Some(s) => s,
+                None => return RenderedBuffer::default(),
+            };
+            let byte_len = match (stride as usize).checked_mul(phys_h as usize) {
+                Some(n) => n,
+                None => return RenderedBuffer::default(),
+            };
             self.last_layout = layout;
-            RenderedBuffer {
-                logical_width: logical_w,
-                logical_height: logical_h,
-                phys_width: phys_w,
-                phys_height: phys_h,
-                stride: phys_w * 4,
-                scale: clamped_scale,
-                argb32: vec![0u8; (phys_w * 4 * phys_h) as usize],
-            }
+            RenderedBuffer::new(
+                logical_w,
+                logical_h,
+                phys_w,
+                phys_h,
+                stride,
+                clamped_scale,
+                vec![0u8; byte_len],
+            )
+            .unwrap_or_default()
         }
     }
 
@@ -628,16 +715,25 @@ impl CandidateRenderer {
             let clamped_scale = scale.clamp(0.5, 4.0);
             let phys_w = ((logical_w as f64) * (clamped_scale as f64)).round().max(1.0) as i32;
             let phys_h = ((logical_h as f64) * (clamped_scale as f64)).round().max(1.0) as i32;
+            let stride = match phys_w.checked_mul(4) {
+                Some(s) => s,
+                None => return RenderedBuffer::default(),
+            };
+            let byte_len = match (stride as usize).checked_mul(phys_h as usize) {
+                Some(n) => n,
+                None => return RenderedBuffer::default(),
+            };
             self.last_layout = layout;
-            RenderedBuffer {
-                logical_width: logical_w,
-                logical_height: logical_h,
-                phys_width: phys_w,
-                phys_height: phys_h,
-                stride: phys_w * 4,
-                scale: clamped_scale,
-                argb32: vec![0u8; (phys_w * 4 * phys_h) as usize],
-            }
+            RenderedBuffer::new(
+                logical_w,
+                logical_h,
+                phys_w,
+                phys_h,
+                stride,
+                clamped_scale,
+                vec![0u8; byte_len],
+            )
+            .unwrap_or_default()
         }
     }
 
@@ -678,14 +774,22 @@ impl CandidateRenderer {
         let phys_h = ((logical_h as f64) * (clamped_scale as f64)).round().max(1.0) as i32;
 
         let stride = unsafe { cp::cairo_format_stride_for_width(cp::CAIRO_FORMAT_ARGB32, phys_w) };
-        let mut out = RenderedBuffer {
-            logical_width: logical_w,
-            logical_height: logical_h,
-            phys_width: phys_w,
-            phys_height: phys_h,
+        if stride <= 0 {
+            return RenderedBuffer::default();
+        }
+        let Some(byte_len) = (stride as usize).checked_mul(phys_h as usize) else {
+            return RenderedBuffer::default();
+        };
+        let Some(mut out) = RenderedBuffer::new(
+            logical_w,
+            logical_h,
+            phys_w,
+            phys_h,
             stride,
-            scale: clamped_scale,
-            argb32: vec![0u8; (stride as usize) * (phys_h as usize)],
+            clamped_scale,
+            vec![0u8; byte_len],
+        ) else {
+            return RenderedBuffer::default();
         };
 
         unsafe {

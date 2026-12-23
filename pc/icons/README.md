@@ -44,7 +44,7 @@ The build (`--check`) fails if:
 
 Linux's RPM installs every size in `/usr/share/sebtype/tray`, which the tray item sends as its pixmaps so the
 tray takes the size it draws at (#441), and the menu's icons as `sebtype-<state>` in hicolor
-(`linux/CMakeLists.txt`, see `pc/linux/README.md`). Windows packs the PNGs into multi-size `.ico` files via
+(`linux/sebtype.spec`, see `pc/linux/README.md`). Windows packs the PNGs into multi-size `.ico` files via
 `windows/make_icons.py` (including the standalone `sebtype-en.dll` EN taskbar icon). The glyphs are outlines
 from Noto Sans CJK VF (SIL Open Font License 1.1, Google) and Nunito ExtraBold
 ([OFL](../../art/fonts/OFL-Nunito.txt)).

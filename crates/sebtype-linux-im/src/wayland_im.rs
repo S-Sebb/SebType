@@ -119,6 +119,14 @@ pub mod wayland {
         ContentPolicy::default()
     }
 
+    fn floor_char_boundary(s: &str, idx: usize) -> usize {
+        let mut i = idx.min(s.len());
+        while i > 0 && !s.is_char_boundary(i) {
+            i -= 1;
+        }
+        i
+    }
+
     pub fn utf8_delete_bytes_before(
         surrounding_text: &str,
         cursor_bytes: u32,
@@ -128,7 +136,7 @@ pub mod wayland {
             return 0;
         }
         let bytes = surrounding_text.as_bytes();
-        let mut pos = (cursor_bytes as usize).min(bytes.len());
+        let mut pos = floor_char_boundary(surrounding_text, cursor_bytes as usize);
         let start = pos;
         let mut remaining = delete_code_points;
         while pos > 0 && remaining > 0 {
@@ -745,6 +753,14 @@ impl WaylandImSession {
         }
     }
 
+    fn floor_char_boundary(s: &str, idx: usize) -> usize {
+        let mut i = idx.min(s.len());
+        while i > 0 && !s.is_char_boundary(i) {
+            i -= 1;
+        }
+        i
+    }
+
     pub fn on_surrounding_text(&self, text: &str, cursor_bytes: u32, anchor_bytes: u32) {
         let mut st = self.state.borrow_mut();
         if st.policy.bypass_ime || st.policy.field == Field::Password {
@@ -756,9 +772,11 @@ impl WaylandImSession {
             st.last_context = SurroundingContext::default();
             return;
         }
+        let cursor = Self::floor_char_boundary(text, cursor_bytes as usize) as u32;
+        let anchor = Self::floor_char_boundary(text, anchor_bytes as usize) as u32;
         st.surrounding_text = text.to_string();
-        st.surrounding_cursor = cursor_bytes;
-        st.surrounding_anchor = anchor_bytes;
+        st.surrounding_cursor = cursor;
+        st.surrounding_anchor = anchor;
         st.has_surrounding = true;
     }
 
@@ -888,7 +906,8 @@ impl WaylandImSession {
                 let ctx_opt = {
                     let st = self.state.borrow();
                     if !st.surrounding_text.is_empty() {
-                        let clamped = (st.surrounding_cursor as usize).min(st.surrounding_text.len());
+                        let clamped =
+                            Self::floor_char_boundary(&st.surrounding_text, st.surrounding_cursor as usize);
                         Some((
                             st.surrounding_text[..clamped].to_string(),
                             st.surrounding_anchor != st.surrounding_cursor,
@@ -1061,7 +1080,8 @@ impl WaylandImSession {
             let ctx_opt = {
                 let st = self.state.borrow();
                 if !st.surrounding_text.is_empty() {
-                    let clamped = (st.surrounding_cursor as usize).min(st.surrounding_text.len());
+                    let clamped =
+                        Self::floor_char_boundary(&st.surrounding_text, st.surrounding_cursor as usize);
                     Some((
                         st.surrounding_text[..clamped].to_string(),
                         st.surrounding_anchor != st.surrounding_cursor,
@@ -1272,19 +1292,25 @@ impl FrontendSink for WaylandImSession {
         if u.delete_before > 0 {
             let del_bytes = {
                 let mut st = self.state.borrow_mut();
+                let clamped =
+                    Self::floor_char_boundary(&st.surrounding_text, st.surrounding_cursor as usize);
                 let del = wayland::utf8_delete_bytes_before(
                     &st.surrounding_text,
-                    st.surrounding_cursor,
+                    clamped as u32,
                     u.delete_before,
                 );
                 if del > 0 {
-                    let clamped = (st.surrounding_cursor as usize).min(st.surrounding_text.len());
-                    let start = clamped.saturating_sub(del as usize);
-                    st.surrounding_text.drain(start..clamped);
+                    let start =
+                        Self::floor_char_boundary(&st.surrounding_text, clamped.saturating_sub(del as usize));
+                    if start < clamped {
+                        st.surrounding_text.drain(start..clamped);
+                    }
                     st.surrounding_cursor = start as u32;
                     st.surrounding_anchor = start as u32;
+                    (clamped - start) as u32
+                } else {
+                    0
                 }
-                del
             };
             if del_bytes > 0 {
                 sink.send_delete_surrounding_text(-(del_bytes as i32), del_bytes);
