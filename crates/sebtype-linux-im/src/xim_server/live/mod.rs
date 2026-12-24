@@ -11,7 +11,7 @@ use std::ops::Deref;
 use std::ptr;
 use std::rc::{Rc, Weak};
 
-use sebtype_core::{is_chinese, Lang};
+use sebtype_core::is_chinese;
 
 use crate::app::{PanelUpdate, SebTypeApp};
 use crate::ffi::libc_sys;

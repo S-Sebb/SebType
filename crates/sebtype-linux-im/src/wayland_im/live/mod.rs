@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::ptr;
 use std::rc::{Rc, Weak};
 
-use sebtype_core::{is_chinese, modifier, Lang};
+use sebtype_core::{is_chinese, modifier};
 
 use crate::app::{PanelUpdate, SebTypeApp};
 use crate::ffi::libc_sys;
