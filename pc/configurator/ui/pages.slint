@@ -7,7 +7,7 @@ import { Switch, Segmented, PixelFrame, Card, Row, Divider, SectionTag, PageTitl
 export global Nav {
     in-out property <int> page;       // 0 Languages … 5 About
     in-out property <int> sub;        // 0 the group; 1 Fuzzy pinyin or Server and login, 2 中文 My words, 3 日本語 My words
-    in-out property <string> confirm-lang;  // "zh" or "ja" while Forget waits for a yes
+    in-out property <string> confirm-lang;  // "zh", "wb" or "ja" while Forget waits for a yes
     in-out property <bool> confirm-delete;  // while Delete on the server waits for a yes
 }
 
@@ -33,10 +33,13 @@ component LanguagesPage inherits Page {
     property <length> lang-row: 58px;
     property <int> dragging: -1;
     property <int> target: -1;
-    // The input method names, the same in every language (Decisions #2, #92).
-    pure function name(id: string) -> string { return id == "zh" ? "中文" : id == "ja" ? "日本語" : "English"; }
+    // The input method names, the same in every language (Decisions #2, #92, #918).
+    pure function name(id: string) -> string {
+        return id == "zh" ? "中文 (拼音)" : id == "wb" ? "中文 (五笔)" : id == "ja" ? "日本語" : "English";
+    }
     pure function detail(id: string) -> string {
-        return id == "zh" ? (State.zh-scheme == 1 ? @tr("Wubi 86 · Pinyin fallback") : @tr("Pinyin"))
+        return id == "zh" ? @tr("Pinyin")
+            : id == "wb" ? @tr("Wubi 86 · Pinyin fallback")
             : id == "ja" ? @tr("Romaji") : @tr("The US keyboard");
     }
 
@@ -102,22 +105,6 @@ component LanguagesPage inherits Page {
     SectionTag { text: "中文"; }
     Card {
         Row {
-            title: @tr("Input method");
-            detail: State.zh-scheme == 1
-                ? @tr("Wubi 86 with z wildcard and Pinyin fallback")
-                : @tr("Full and abbreviated Pinyin");
-            enabled: State.zh-available;
-            VerticalLayout { alignment: center;
-                Segmented {
-                    options: [@tr("Pinyin"), @tr("Wubi 86")];
-                    current <=> State.zh-scheme;
-                    enabled: State.zh-available;
-                    selected => { State.zh-changed(); }
-                }
-            }
-        }
-        Divider { }
-        Row {
             title: @tr("Default characters");
             detail: @tr("Ctrl+Shift+F switches at any time");
             enabled: State.zh-available;
@@ -151,9 +138,7 @@ component LanguagesPage inherits Page {
         Divider { }
         Row {
             title: @tr("Fuzzy pinyin");
-            detail: State.zh-scheme == 1
-                ? (State.fuzzy-summary == "" ? @tr("Off · Pinyin fallback only") : @tr("{} · Pinyin fallback", State.fuzzy-summary))
-                : (State.fuzzy-summary == "" ? @tr("Off") : State.fuzzy-summary);
+            detail: State.fuzzy-summary == "" ? @tr("Off") : State.fuzzy-summary;
             arrow: true;
             enabled: State.zh-available;
             clicked => { Nav.sub = 1; }
@@ -592,11 +577,20 @@ component PrivacyPage inherits Page {
     SectionTag { text: @tr("Forget learned words"); }
     Card {
         Row {
-            title: "中文";
-            detail: @tr("Deletes the words 中文 learned; your own words stay");
+            title: "中文 (拼音)";
+            detail: @tr("Deletes the words 中文 (拼音) learned; your own words stay");
             enabled: State.zh-available;
             VerticalLayout { alignment: center;
                 Button { text: @tr("Forget…"); enabled: State.zh-available; clicked => { Nav.confirm-lang = "zh"; } }
+            }
+        }
+        Divider { }
+        Row {
+            title: "中文 (五笔)";
+            detail: @tr("Deletes the words 中文 (五笔) learned; your own words stay");
+            enabled: State.zh-available;
+            VerticalLayout { alignment: center;
+                Button { text: @tr("Forget…"); enabled: State.zh-available; clicked => { Nav.confirm-lang = "wb"; } }
             }
         }
         Divider { }

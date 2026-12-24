@@ -111,9 +111,12 @@ ja.Languages=言語（Win+Space で切り替え）
 en.English=English (the US keyboard)
 zh.English=English（美式键盘）
 ja.English=English（US キーボード）
-en.Chinese=中文 Chinese (Pinyin / Wubi 86)
-zh.Chinese=中文（拼音 / 五笔86）
-ja.Chinese=中文 中国語（ピンイン / 五筆86）
+en.Chinese=中文 (拼音) Chinese (Pinyin)
+zh.Chinese=中文 (拼音)
+ja.Chinese=中文 (拼音) 中国語（ピンイン）
+en.Wubi=中文 (五笔) Chinese (Wubi 86)
+zh.Wubi=中文 (五笔)
+ja.Wubi=中文 (五笔) 中国語（五筆86）
 en.Japanese=日本語 Japanese (Romaji)
 zh.Japanese=日本語（罗马字）
 ja.Japanese=日本語（ローマ字）
@@ -149,6 +152,7 @@ ja.Kept=この PC で SebType が覚えた言葉を同期サーバーに送れ�
 [Tasks]
 Name: "en"; Description: "{cm:English}"; GroupDescription: "{cm:Languages}"
 Name: "zh"; Description: "{cm:Chinese}"; GroupDescription: "{cm:Languages}"
+Name: "wb"; Description: "{cm:Wubi}"; GroupDescription: "{cm:Languages}"; Flags: unchecked
 Name: "ja"; Description: "{cm:Japanese}"; GroupDescription: "{cm:Languages}"
 Name: "desktopicon"; Description: "{cm:Desktop}"; GroupDescription: "{cm:Shortcuts}"; Flags: unchecked
 
@@ -277,6 +281,7 @@ begin
   Result := '';
   if WizardIsTaskSelected('en') then Result := Result + ',en';
   if WizardIsTaskSelected('zh') then Result := Result + ',zh';
+  if WizardIsTaskSelected('wb') then Result := Result + ',wb';
   if WizardIsTaskSelected('ja') then Result := Result + ',ja';
   Delete(Result, 1, 1);
 end;
@@ -313,6 +318,21 @@ begin
   for I := 1 to ParamCount do
     if CompareText(ParamStr(I), '/NOUSERSTEPS') = 0 then
       Result := True;
+end;
+
+// True when the caller explicitly passed /TASKS=... or /MERGETASKS=... on Setup's command line.
+function HasExplicitTasks: Boolean;
+var
+  I: Integer;
+  P: String;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+  begin
+    P := Uppercase(ParamStr(I));
+    if (Pos('/TASKS=', P) = 1) or (Pos('/MERGETASKS=', P) = 1) then
+      Result := True;
+  end;
 end;
 
 // Runs a setup.ps1 step; on failure says so (logged only in a silent run) and makes Setup's exit code 1.
@@ -549,7 +569,13 @@ begin
   if NoUserSteps then
     Exit;
   WizardForm.StatusLabel.Caption := CustomMessage('Account');
-  Step('-User', '-User -Languages ' + Chosen, '%LOCALAPPDATA%\SebType\setup.log', True);
+  // On an upgrade without an explicit /TASKS= override, omit -Languages so setup.ps1 -User carries
+  // forward the user's Chosen languages from setup.json (preserving Wubi enabled in Configurator or
+  // migrated from Scheme=wubi86) instead of reverting to Inno's stale saved tasks.
+  if WasInstalled and not HasExplicitTasks then
+    Step('-User', '-User', '%LOCALAPPDATA%\SebType\setup.log', True)
+  else
+    Step('-User', '-User -Languages ' + Chosen, '%LOCALAPPDATA%\SebType\setup.log', True);
 end;
 function GetCustomSetupExitCode: Integer;
 begin

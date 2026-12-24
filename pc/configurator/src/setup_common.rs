@@ -1189,11 +1189,14 @@ mod win_common {
     pub const WIN_EN_CLSID: &str = "{5F3A9C1E-2B74-4D8A-9E61-7C4B8A1D3E05}";
     pub const WIN_EN_PROFILE: &str = "{9C6E4D12-7A3B-4E8F-B251-3D8C6F9E1A42}";
     pub const WIN_ZH_PROFILE: &str = "{8AA7DDAC-A4B8-4437-9C0B-8698879EC987}";
+    pub const WIN_WB_PROFILE: &str = "{3E7F2C91-8A4B-4D16-9E5A-2C8F1B6D4A73}";
     pub const WIN_JA_PROFILE: &str = "{B148FB02-C235-45D6-996C-672C783ECD48}";
     pub const WIN_EN_TIP: &str =
         "0409:{5F3A9C1E-2B74-4D8A-9E61-7C4B8A1D3E05}{9C6E4D12-7A3B-4E8F-B251-3D8C6F9E1A42}";
     pub const WIN_ZH_TIP: &str =
         "0804:{D4E5C593-4F73-475F-936C-0E29A6FE7A02}{8AA7DDAC-A4B8-4437-9C0B-8698879EC987}";
+    pub const WIN_WB_TIP: &str =
+        "0804:{D4E5C593-4F73-475F-936C-0E29A6FE7A02}{3E7F2C91-8A4B-4D16-9E5A-2C8F1B6D4A73}";
     pub const WIN_JA_TIP: &str =
         "0411:{D4E5C593-4F73-475F-936C-0E29A6FE7A02}{B148FB02-C235-45D6-996C-672C783ECD48}";
     pub const WIN_WEASEL_CLSID: &str = "{A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}";
@@ -1205,11 +1208,11 @@ mod win_common {
     pub const WIN_US_TIP: &str = "0409:00000409";
     pub const WIN_TOGGLE_NAMES: [&str; 3] = ["Hotkey", "Language Hotkey", "Layout Hotkey"];
 
-    /// Maps SebType language id (`en`, `zh`, `ja`) to Windows BCP-47 tag.
+    /// Maps SebType language id (`en`, `zh`, `wb`, `ja`) to Windows BCP-47 tag.
     pub fn win_lang_tag(id: &str) -> Option<&'static str> {
         match id {
             "en" => Some("en-US"),
-            "zh" => Some("zh-Hans-CN"),
+            "zh" | "wb" => Some("zh-Hans-CN"),
             "ja" => Some("ja"),
             _ => None,
         }
@@ -1222,10 +1225,12 @@ mod win_common {
             if tok.is_empty() {
                 continue;
             }
-            if !matches!(tok, "en" | "zh" | "ja") {
-                return Err(format!("-Languages takes en, zh and ja, not '{raw}'"));
+            if !matches!(tok, "en" | "zh" | "wb" | "ja") {
+                return Err(format!("-Languages takes en, zh, wb and ja, not '{raw}'"));
             }
-            out.push(tok.to_string());
+            if !out.iter().any(|existing| existing == tok) {
+                out.push(tok.to_string());
+            }
         }
         Ok(out)
     }
@@ -1336,6 +1341,7 @@ mod win_common {
         let strip = [
             WIN_EN_TIP,
             WIN_ZH_TIP,
+            WIN_WB_TIP,
             WIN_JA_TIP,
             WIN_WEASEL_TIP,
             WIN_MOZC_TIP,
@@ -1368,47 +1374,62 @@ mod win_common {
 
     /// Computes the target Windows language list from the current list (`now`), the pre-SebType
     /// snapshot (`saved`), and the chosen SebType languages (`want`; empty on `-Undo`).
+    /// Both `zh` (Pinyin) and `wb` (Wubi 86) share LANGID `0x0804`, so Windows requires them in
+    /// one `zh-Hans-CN` entry in their relative order from `want`.
     pub fn compute_win_target_languages(
         now: &[WinLangEntry],
         saved: &[WinLangEntry],
         want: &[String],
     ) -> Vec<WinLangEntry> {
-        let sebtype_tags: Vec<&str> = want.iter().filter_map(|w| win_lang_tag(w)).collect();
+        let mut sebtype_tags: Vec<&str> = Vec::new();
+        for w in want {
+            if let Some(tag) = win_lang_tag(w) {
+                if !sebtype_tags.contains(&tag) {
+                    sebtype_tags.push(tag);
+                }
+            }
+        }
         let en_now = now.iter().find(|l| l.tag.eq_ignore_ascii_case("en-US"));
 
-        let mut out = Vec::new();
-        for id in ["en", "zh", "ja"] {
-            if !want.iter().any(|w| w == id) {
-                continue;
+        let mut zh_tips: Vec<String> = Vec::new();
+        for id in want {
+            match id.as_str() {
+                "zh" if !zh_tips.iter().any(|t| t.eq_ignore_ascii_case(WIN_ZH_TIP)) => {
+                    zh_tips.push(WIN_ZH_TIP.into());
+                }
+                "wb" if !zh_tips.iter().any(|t| t.eq_ignore_ascii_case(WIN_WB_TIP)) => {
+                    zh_tips.push(WIN_WB_TIP.into());
+                }
+                _ => {}
             }
-            let entry = match id {
-                "en" => {
-                    let mut tips = vec![WIN_EN_TIP.to_string()];
-                    if let Some(en) = en_now {
-                        for t in &en.tips {
-                            if !t.eq_ignore_ascii_case(WIN_EN_TIP)
-                                && !t.eq_ignore_ascii_case(WIN_US_TIP)
-                            {
-                                tips.push(t.clone());
-                            }
-                        }
-                    }
-                    WinLangEntry {
-                        tag: "en-US".into(),
-                        tips,
+        }
+
+        let mut out = Vec::new();
+        if want.iter().any(|w| w == "en") {
+            let mut tips = vec![WIN_EN_TIP.to_string()];
+            if let Some(en) = en_now {
+                for t in &en.tips {
+                    if !t.eq_ignore_ascii_case(WIN_EN_TIP) && !t.eq_ignore_ascii_case(WIN_US_TIP) {
+                        tips.push(t.clone());
                     }
                 }
-                "zh" => WinLangEntry {
-                    tag: "zh-Hans-CN".into(),
-                    tips: vec![WIN_ZH_TIP.into()],
-                },
-                "ja" => WinLangEntry {
-                    tag: "ja".into(),
-                    tips: vec![WIN_JA_TIP.into()],
-                },
-                _ => unreachable!(),
-            };
-            out.push(entry);
+            }
+            out.push(WinLangEntry {
+                tag: "en-US".into(),
+                tips,
+            });
+        }
+        if !zh_tips.is_empty() {
+            out.push(WinLangEntry {
+                tag: "zh-Hans-CN".into(),
+                tips: zh_tips,
+            });
+        }
+        if want.iter().any(|w| w == "ja") {
+            out.push(WinLangEntry {
+                tag: "ja".into(),
+                tips: vec![WIN_JA_TIP.into()],
+            });
         }
 
         for l in saved {
@@ -1429,6 +1450,376 @@ mod win_common {
             }
         }
         out
+    }
+
+    /// What to delete when removing Chinese Pinyin (`"zh"`) and/or Wubi (`"wb"`) on Windows.
+    /// `%APPDATA%\SebType\chinese` (`zh_user`) is shared by both profiles and must ONLY be
+    /// removed when neither `"zh"` nor `"wb"` remains in `want`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct ChineseRemovalPlan {
+        pub remove_zh_profile: bool,
+        pub remove_wb_profile: bool,
+        pub remove_chinese_dir: bool,
+    }
+
+    pub fn plan_chinese_removal(removed: &[String], want: &[String]) -> ChineseRemovalPlan {
+        let remove_zh_profile = removed.iter().any(|r| r == "zh");
+        let remove_wb_profile = removed.iter().any(|r| r == "wb");
+        let any_removed = remove_zh_profile || remove_wb_profile;
+        let any_remaining = want.iter().any(|w| w == "zh" || w == "wb");
+        ChineseRemovalPlan {
+            remove_zh_profile,
+            remove_wb_profile,
+            remove_chinese_dir: any_removed && !any_remaining,
+        }
+    }
+
+    /// Extracts valid SebType language IDs (`en`, `zh`, `wb`, `ja`) from Inno Setup's
+    /// `Inno Setup: Selected Tasks` registry value, ignoring non-language tasks like `desktopicon`.
+    pub fn parse_inno_selected_tasks(raw: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for tok in raw.split(|c: char| c == ',' || c.is_whitespace()) {
+            if matches!(tok, "en" | "zh" | "wb" | "ja") && !out.iter().any(|e| e == tok) {
+                out.push(tok.to_string());
+            }
+        }
+        out
+    }
+
+    /// Extracts enabled SebType language IDs (`en`, `zh`, `wb`, `ja`) from Configurator's
+    /// language list in order for persisting into `%LOCALAPPDATA%\SebType\setup.json`'s `Chosen`.
+    pub fn win_chosen_from_langs(langs: &[(String, bool)]) -> Vec<String> {
+        let mut out = Vec::new();
+        for (id, on) in langs {
+            if *on
+                && matches!(id.as_str(), "en" | "zh" | "wb" | "ja")
+                && !out.iter().any(|existing| existing == id)
+            {
+                out.push(id.clone());
+            }
+        }
+        out
+    }
+
+    /// Transient handoff written by `user-prepare` and consumed by `user-apply` so both steps
+    /// always act on the exact same resolved/migrated language list.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PendingWinWant {
+        pub raw: Vec<String>,
+        pub effective: Vec<String>,
+    }
+
+    /// True when `languages` lists `WIN_ZH_TIP` under `zh-Hans-CN`.
+    pub fn has_win_zh_tip(languages: &[WinLangEntry]) -> bool {
+        languages.iter().any(|l| {
+            l.tag.eq_ignore_ascii_case("zh-Hans-CN")
+                && l.tips.iter().any(|t| t.eq_ignore_ascii_case(WIN_ZH_TIP))
+        })
+    }
+
+    /// True when `languages` already lists `WIN_WB_TIP` under `zh-Hans-CN`.
+    pub fn has_win_wb_tip(languages: &[WinLangEntry]) -> bool {
+        languages.iter().any(|l| {
+            l.tag.eq_ignore_ascii_case("zh-Hans-CN")
+                && l.tips.iter().any(|t| t.eq_ignore_ascii_case(WIN_WB_TIP))
+        })
+    }
+
+    /// Migrates requested Windows languages when upgrading a pre-#918 `Scheme=wubi86` user:
+    /// if `conf_text` has `[Chinese] Scheme=wubi86` and `want` contains `"zh"` without `"wb"`:
+    /// - if both `WIN_ZH_TIP` and `WIN_WB_TIP` are already present, keeps both (`zh` + `wb`);
+    /// - otherwise (pre-migration `WIN_ZH_TIP`, or rerun after partial failure where `WIN_WB_TIP`
+    ///   is already present without `WIN_ZH_TIP`), replaces `"zh"` with `"wb"`.
+    pub fn migrate_win_legacy_wubi_want(
+        want: &[String],
+        conf_text: &str,
+        current_languages: &[WinLangEntry],
+    ) -> (Vec<String>, bool) {
+        if !crate::conf::is_legacy_wubi(conf_text)
+            || !want.iter().any(|w| w == "zh")
+            || want.iter().any(|w| w == "wb")
+        {
+            return (want.to_vec(), false);
+        }
+        if has_win_wb_tip(current_languages) && has_win_zh_tip(current_languages) {
+            let mut merged = Vec::with_capacity(want.len() + 1);
+            for w in want {
+                merged.push(w.clone());
+                if w == "zh" {
+                    merged.push("wb".to_string());
+                }
+            }
+            return (merged, true);
+        }
+        let migrated = want
+            .iter()
+            .map(|w| {
+                if w == "zh" {
+                    "wb".to_string()
+                } else {
+                    w.clone()
+                }
+            })
+            .collect();
+        (migrated, true)
+    }
+
+    /// Resolves the effective language list for Windows Setup (`user-prepare` / `user-apply`):
+    /// - When explicit `--languages` (`explicit_want`) is non-empty, starts from `explicit_want`.
+    /// - Otherwise (standalone upgrade without `/TASKS`), carries forward `saved_chosen` from
+    ///   `setup.json`, falling back to `inno_tasks` (and finally `["en", "zh", "ja"]`).
+    /// - Then applies legacy `[Chinese] Scheme=wubi86` migration against `current_languages`.
+    pub fn resolve_win_user_want(
+        explicit_want: &[String],
+        saved_chosen: &[String],
+        inno_tasks: &[String],
+        conf_text: &str,
+        current_languages: &[WinLangEntry],
+    ) -> Vec<String> {
+        let base: Vec<String> = if !explicit_want.is_empty() {
+            explicit_want.to_vec()
+        } else if !saved_chosen.is_empty() {
+            saved_chosen.to_vec()
+        } else if !inno_tasks.is_empty() {
+            inno_tasks.to_vec()
+        } else {
+            vec!["en".into(), "zh".into(), "ja".into()]
+        };
+        migrate_win_legacy_wubi_want(&base, conf_text, current_languages).0
+    }
+
+    /// Reads SebType's four languages (`en`, `zh`, `wb`, `ja`) from Windows' `WinUserLanguageList`
+    /// (`(tag, comma_separated_tips)`), enabled ones first in Win+Space order, then disabled ones.
+    pub fn win_langs_from_list(list: &[(String, String)]) -> Vec<(String, bool)> {
+        let mut out: Vec<(String, bool)> = Vec::new();
+        let mut push_on = |id: &str| {
+            if !out.iter().any(|(i, _)| i == id) {
+                out.push((id.to_string(), true));
+            }
+        };
+        for (tag, tips) in list {
+            if tag.eq_ignore_ascii_case("en-US") {
+                push_on("en");
+            } else if tag.eq_ignore_ascii_case("zh-Hans-CN") {
+                for tip in tips.split(',').map(str::trim) {
+                    if tip.eq_ignore_ascii_case(WIN_ZH_TIP) {
+                        push_on("zh");
+                    } else if tip.eq_ignore_ascii_case(WIN_WB_TIP) {
+                        push_on("wb");
+                    }
+                }
+            } else if tag.eq_ignore_ascii_case("ja") {
+                push_on("ja");
+            }
+        }
+        for id in ["en", "zh", "wb", "ja"] {
+            if !out.iter().any(|(i, _)| i == id) {
+                out.push((id.to_string(), false));
+            }
+        }
+        out
+    }
+
+    /// Computes the updated Windows `WinUserLanguageList` for Configurator's Languages page:
+    /// groups enabled `"zh"` and `"wb"` inside ONE `zh-Hans-CN` entry in their relative order
+    /// from `langs`, preserving any non-SebType Chinese TIPs and any other Windows languages.
+    pub fn win_apply_langs(
+        list: &[(String, String)],
+        langs: &[(String, bool)],
+    ) -> Vec<(String, String)> {
+        let other_zh_tips: Vec<String> = list
+            .iter()
+            .find(|(t, _)| t.eq_ignore_ascii_case("zh-Hans-CN"))
+            .map(|(_, tips)| {
+                tips.split(',')
+                    .map(str::trim)
+                    .filter(|t| {
+                        !t.is_empty()
+                            && !t.eq_ignore_ascii_case(WIN_ZH_TIP)
+                            && !t.eq_ignore_ascii_case(WIN_WB_TIP)
+                    })
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut sebtype_zh_tips: Vec<&str> = Vec::new();
+        for (id, on) in langs {
+            if !*on {
+                continue;
+            }
+            match id.as_str() {
+                "zh" if !sebtype_zh_tips.contains(&WIN_ZH_TIP) => sebtype_zh_tips.push(WIN_ZH_TIP),
+                "wb" if !sebtype_zh_tips.contains(&WIN_WB_TIP) => sebtype_zh_tips.push(WIN_WB_TIP),
+                _ => {}
+            }
+        }
+
+        let mut out: Vec<(String, String)> = Vec::new();
+        let mut zh_emitted = false;
+        for (id, _) in langs.iter().filter(|(_, on)| *on) {
+            match id.as_str() {
+                "en" => {
+                    let tips = list
+                        .iter()
+                        .find(|(t, _)| t.eq_ignore_ascii_case("en-US"))
+                        .map(|(_, tips)| tips.clone())
+                        .unwrap_or_else(|| WIN_EN_TIP.into());
+                    out.push(("en-US".into(), tips));
+                }
+                "zh" | "wb" => {
+                    if !zh_emitted {
+                        zh_emitted = true;
+                        let mut all_tips: Vec<String> =
+                            sebtype_zh_tips.iter().map(|&s| s.to_owned()).collect();
+                        all_tips.extend(other_zh_tips.iter().cloned());
+                        out.push(("zh-Hans-CN".into(), all_tips.join(",")));
+                    }
+                }
+                "ja" => {
+                    let tips = list
+                        .iter()
+                        .find(|(t, _)| t.eq_ignore_ascii_case("ja"))
+                        .map(|(_, tips)| tips.clone())
+                        .unwrap_or_else(|| WIN_JA_TIP.into());
+                    out.push(("ja".into(), tips));
+                }
+                _ => {}
+            }
+        }
+        if !zh_emitted && !other_zh_tips.is_empty() {
+            out.push(("zh-Hans-CN".into(), other_zh_tips.join(",")));
+        }
+        for (tag, tips) in list {
+            if !tag.eq_ignore_ascii_case("en-US")
+                && !tag.eq_ignore_ascii_case("zh-Hans-CN")
+                && !tag.eq_ignore_ascii_case("ja")
+            {
+                out.push((tag.clone(), tips.clone()));
+            }
+        }
+        out
+    }
+
+    /// Ensures every chosen SebType language (`en`, `zh`, `wb`, `ja`) has its SebType TIP in
+    /// Windows' language list (grouping `zh` and `wb` in one `zh-Hans-CN` entry while preserving
+    /// non-SebType Chinese TIPs); returns `None` when nothing is missing.
+    pub fn win_with_text_service(
+        list: &[(String, String)],
+        chosen: &[String],
+    ) -> Option<Vec<(String, String)>> {
+        let mut out = list.to_vec();
+        if chosen.iter().any(|c| c == "en") {
+            match out
+                .iter_mut()
+                .find(|(t, _)| t.eq_ignore_ascii_case("en-US"))
+            {
+                Some((_, tips)) => {
+                    let has_tip = tips.split(',').any(|t| t.eq_ignore_ascii_case(WIN_EN_TIP));
+                    let has_us = tips.split(',').any(|t| t.eq_ignore_ascii_case(WIN_US_TIP));
+                    if !has_tip || has_us {
+                        let mut kept: Vec<&str> = tips
+                            .split(',')
+                            .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case(WIN_US_TIP))
+                            .collect();
+                        if !has_tip {
+                            kept.insert(0, WIN_EN_TIP);
+                        }
+                        *tips = kept.join(",");
+                    }
+                }
+                None => out.push(("en-US".into(), WIN_EN_TIP.into())),
+            }
+        }
+
+        let mut want_zh_tips: Vec<&str> = Vec::new();
+        for c in chosen {
+            match c.as_str() {
+                "zh" if !want_zh_tips.contains(&WIN_ZH_TIP) => want_zh_tips.push(WIN_ZH_TIP),
+                "wb" if !want_zh_tips.contains(&WIN_WB_TIP) => want_zh_tips.push(WIN_WB_TIP),
+                _ => {}
+            }
+        }
+        if !want_zh_tips.is_empty() {
+            match out
+                .iter_mut()
+                .find(|(t, _)| t.eq_ignore_ascii_case("zh-Hans-CN"))
+            {
+                Some((_, tips)) => {
+                    let existing: Vec<&str> = tips
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                        .collect();
+                    let any_missing = want_zh_tips
+                        .iter()
+                        .any(|tip| !existing.iter().any(|t| t.eq_ignore_ascii_case(tip)));
+                    if any_missing {
+                        let mut rebuilt: Vec<&str> = want_zh_tips;
+                        for t in &existing {
+                            if !rebuilt.iter().any(|r| r.eq_ignore_ascii_case(t)) {
+                                rebuilt.push(t);
+                            }
+                        }
+                        *tips = rebuilt.join(",");
+                    }
+                }
+                None => out.push(("zh-Hans-CN".into(), want_zh_tips.join(","))),
+            }
+        }
+
+        if chosen.iter().any(|c| c == "ja") {
+            match out.iter_mut().find(|(t, _)| t.eq_ignore_ascii_case("ja")) {
+                Some((_, tips)) => {
+                    let has_tip = tips.split(',').any(|t| t.eq_ignore_ascii_case(WIN_JA_TIP));
+                    if !has_tip {
+                        let mut kept: Vec<&str> = tips
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|t| !t.is_empty())
+                            .collect();
+                        kept.insert(0, WIN_JA_TIP);
+                        *tips = kept.join(",");
+                    }
+                }
+                None => out.push(("ja".into(), WIN_JA_TIP.into())),
+            }
+        }
+        (out != list).then_some(out)
+    }
+
+    /// Migrates a Windows `WinUserLanguageList` for a legacy `[Chinese] Scheme=wubi86` user:
+    /// if `zh-Hans-CN` has `WIN_ZH_TIP` and does not already have `WIN_WB_TIP`, replaces
+    /// `WIN_ZH_TIP` with `WIN_WB_TIP` in place while preserving all other TIPs and languages.
+    pub fn win_migrate_legacy_wubi_list(
+        list: &[(String, String)],
+    ) -> Option<Vec<(String, String)>> {
+        let mut out = list.to_vec();
+        let (_, tips) = out
+            .iter_mut()
+            .find(|(t, _)| t.eq_ignore_ascii_case("zh-Hans-CN"))?;
+        let parts: Vec<&str> = tips
+            .split(',')
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .collect();
+        let has_zh = parts.iter().any(|t| t.eq_ignore_ascii_case(WIN_ZH_TIP));
+        let has_wb = parts.iter().any(|t| t.eq_ignore_ascii_case(WIN_WB_TIP));
+        if !has_zh || has_wb {
+            return None;
+        }
+        let replaced: Vec<&str> = parts
+            .into_iter()
+            .map(|t| {
+                if t.eq_ignore_ascii_case(WIN_ZH_TIP) {
+                    WIN_WB_TIP
+                } else {
+                    t
+                }
+            })
+            .collect();
+        *tips = replaced.join(",");
+        Some(out)
     }
 
     /// Languages previously chosen that are now being removed.
@@ -1462,7 +1853,7 @@ mod win_common {
                 return (DefaultImAction::Set(prev.to_string()), None);
             }
             if let Some(cur) = current_default {
-                if [WIN_EN_TIP, WIN_ZH_TIP, WIN_JA_TIP]
+                if [WIN_EN_TIP, WIN_ZH_TIP, WIN_WB_TIP, WIN_JA_TIP]
                     .iter()
                     .any(|t| cur.eq_ignore_ascii_case(t))
                 {
@@ -1487,6 +1878,30 @@ mod win_common {
                     "user: default input method override updated to {WIN_EN_TIP}"
                 )),
             );
+        }
+        if removed.iter().any(|r| r == "zh")
+            && current_default.is_some_and(|c| c.eq_ignore_ascii_case(WIN_ZH_TIP))
+        {
+            if want.iter().any(|w| w == "wb") {
+                return (
+                    DefaultImAction::Set(WIN_WB_TIP.to_string()),
+                    Some(format!(
+                        "user: default input method override updated to {WIN_WB_TIP}"
+                    )),
+                );
+            }
+            return match saved_default.filter(|s| !s.is_empty()) {
+                Some(prev) => (DefaultImAction::Set(prev.to_string()), None),
+                None => (DefaultImAction::Clear, None),
+            };
+        }
+        if removed.iter().any(|r| r == "wb")
+            && current_default.is_some_and(|c| c.eq_ignore_ascii_case(WIN_WB_TIP))
+        {
+            return match saved_default.filter(|s| !s.is_empty()) {
+                Some(prev) => (DefaultImAction::Set(prev.to_string()), None),
+                None => (DefaultImAction::Clear, None),
+            };
         }
         (DefaultImAction::Keep, None)
     }
@@ -1561,16 +1976,18 @@ mod win_common {
         mozc_user: &Path,
         mut before_restore: impl FnMut(&str),
     ) -> io::Result<Vec<PathBuf>> {
+        let want_zh_any = want.iter().any(|w| w == "zh" || w == "wb");
+        let want_ja = want.iter().any(|w| w == "ja");
         let entries = [
-            ("zh", zh_user, "Chinese"),
-            ("zh", rime_user, "Rime"),
-            ("ja", ja_user, "Japanese"),
-            ("ja", mozc_user, "Mozc"),
+            (want_zh_any, "zh", zh_user, "Chinese"),
+            (want_zh_any, "zh", rime_user, "Rime"),
+            (want_ja, "ja", ja_user, "Japanese"),
+            (want_ja, "ja", mozc_user, "Mozc"),
         ];
         let mut restored = Vec::new();
-        for (lang, dest, name) in entries {
+        for (needed, lang, dest, name) in entries {
             let from = unsynced_dir.join(name);
-            if want.iter().any(|w| w == lang) && from.is_dir() {
+            if needed && from.is_dir() {
                 before_restore(lang);
                 fs::create_dir_all(dest)?;
                 for item in fs::read_dir(&from)? {
@@ -1962,10 +2379,11 @@ mod tests {
     #[test]
     fn windows_language_list_planner_and_default_im_actions() {
         assert_eq!(
-            parse_win_languages("en,zh,ja").unwrap(),
-            vec!["en", "zh", "ja"]
+            parse_win_languages("en,zh,wb,ja").unwrap(),
+            vec!["en", "zh", "wb", "ja"]
         );
         assert_eq!(parse_win_languages("zh ja").unwrap(), vec!["zh", "ja"]);
+        assert_eq!(parse_win_languages("wb,wb").unwrap(), vec!["wb"]);
         assert!(parse_win_languages("en,fr").is_err());
 
         let raw_snap = vec![
@@ -1975,7 +2393,7 @@ mod tests {
             },
             WinLangEntry {
                 tag: "zh-Hans-CN".into(),
-                tips: vec![WIN_ZH_TIP.into()],
+                tips: vec![WIN_ZH_TIP.into(), WIN_WB_TIP.into()],
             },
             WinLangEntry {
                 tag: "fr-FR".into(),
@@ -1996,21 +2414,345 @@ mod tests {
             )
         );
 
+        // Both zh and wb share ONE zh-Hans-CN entry in their relative order.
+        let both_zh_wb = vec!["en".into(), "zh".into(), "wb".into(), "ja".into()];
+        assert_eq!(
+            format_win_languages(&compute_win_target_languages(&raw_snap, &saved, &both_zh_wb)),
+            format!(
+                "en-US[{WIN_EN_TIP},0409:00010409] zh-Hans-CN[{WIN_ZH_TIP},{WIN_WB_TIP}] ja[{WIN_JA_TIP}] fr-FR[040C:0000040C]"
+            )
+        );
+        let both_wb_zh = vec!["en".into(), "wb".into(), "zh".into(), "ja".into()];
+        assert_eq!(
+            format_win_languages(&compute_win_target_languages(&raw_snap, &saved, &both_wb_zh)),
+            format!(
+                "en-US[{WIN_EN_TIP},0409:00010409] zh-Hans-CN[{WIN_WB_TIP},{WIN_ZH_TIP}] ja[{WIN_JA_TIP}] fr-FR[040C:0000040C]"
+            )
+        );
+        // Only Wubi enabled (no Pinyin): one zh-Hans-CN entry with WIN_WB_TIP only.
+        let wb_only = vec!["en".into(), "wb".into(), "ja".into()];
+        assert_eq!(
+            format_win_languages(&compute_win_target_languages(&raw_snap, &saved, &wb_only)),
+            format!(
+                "en-US[{WIN_EN_TIP},0409:00010409] zh-Hans-CN[{WIN_WB_TIP}] ja[{WIN_JA_TIP}] fr-FR[040C:0000040C]"
+            )
+        );
+
         // Undo puts saved list back
         let undone = compute_win_target_languages(&target, &saved, &[]);
         assert_eq!(undone, saved);
 
-        // Default IM override migration & undo
+        // Default IM override migration & undo (including WIN_WB_TIP)
         let (act, log) = compute_default_im_action(false, &want, &[], Some(WIN_US_TIP), None);
         assert_eq!(act, DefaultImAction::Set(WIN_EN_TIP.into()));
         assert!(log.is_some());
 
-        let (act, _) = compute_default_im_action(true, &[], &want, Some(WIN_EN_TIP), None);
+        let (act, _) = compute_default_im_action(true, &[], &want, Some(WIN_WB_TIP), None);
         assert_eq!(act, DefaultImAction::Clear);
 
         let (act, _) =
             compute_default_im_action(true, &[], &want, Some(WIN_EN_TIP), Some(WIN_US_TIP));
         assert_eq!(act, DefaultImAction::Set(WIN_US_TIP.into()));
+
+        // Legacy zh -> wb migration updates WIN_ZH_TIP default override to WIN_WB_TIP.
+        let (act, _) =
+            compute_default_im_action(false, &wb_only, &["zh".into()], Some(WIN_ZH_TIP), None);
+        assert_eq!(act, DefaultImAction::Set(WIN_WB_TIP.into()));
+    }
+
+    #[test]
+    fn windows_chinese_removal_plan_keeps_dir_when_one_profile_remains() {
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
+        // Removing wb while zh stays: only wb profile deleted, shared chinese dir kept.
+        assert_eq!(
+            plan_chinese_removal(&s(&["wb"]), &s(&["en", "zh", "ja"])),
+            ChineseRemovalPlan {
+                remove_zh_profile: false,
+                remove_wb_profile: true,
+                remove_chinese_dir: false,
+            }
+        );
+        // Removing zh while wb stays (including legacy migration): only zh profile deleted, shared dir kept.
+        assert_eq!(
+            plan_chinese_removal(&s(&["zh"]), &s(&["en", "wb", "ja"])),
+            ChineseRemovalPlan {
+                remove_zh_profile: true,
+                remove_wb_profile: false,
+                remove_chinese_dir: false,
+            }
+        );
+        // Removing both zh and wb: shared chinese dir removed.
+        assert_eq!(
+            plan_chinese_removal(&s(&["zh", "wb"]), &s(&["en", "ja"])),
+            ChineseRemovalPlan {
+                remove_zh_profile: true,
+                remove_wb_profile: true,
+                remove_chinese_dir: true,
+            }
+        );
+        // Uninstall when only wb was installed: shared chinese dir removed.
+        assert_eq!(
+            plan_chinese_removal(&s(&["en", "wb"]), &[]),
+            ChineseRemovalPlan {
+                remove_zh_profile: false,
+                remove_wb_profile: true,
+                remove_chinese_dir: true,
+            }
+        );
+    }
+
+    #[test]
+    fn windows_configurator_langs_apply_ready_check_and_legacy_wubi_migration() {
+        let ms_pinyin =
+            "0804:{81D4E9C9-1D3B-41BC-9E6C-4B40BF79E35E}{FA550B04-5AD7-411F-A5AC-CA038EC515D7}";
+        let list = |l: &[(&str, &str)]| -> Vec<(String, String)> {
+            l.iter()
+                .map(|(t, tips)| (t.to_string(), tips.to_string()))
+                .collect()
+        };
+        let on = |v: &[(&str, bool)]| -> Vec<(String, bool)> {
+            v.iter().map(|(i, b)| (i.to_string(), *b)).collect()
+        };
+
+        // Separate zh and wb detection inside one zh-Hans-CN entry.
+        let both = list(&[
+            ("en-US", WIN_EN_TIP),
+            (
+                "zh-Hans-CN",
+                &format!("{WIN_WB_TIP},{WIN_ZH_TIP},{ms_pinyin}"),
+            ),
+            ("ja", WIN_JA_TIP),
+        ]);
+        assert_eq!(
+            win_langs_from_list(&both),
+            on(&[("en", true), ("wb", true), ("zh", true), ("ja", true)])
+        );
+
+        // Non-SebType Chinese TIP alone leaves both zh and wb off.
+        let ms_only = list(&[
+            ("en-US", WIN_EN_TIP),
+            ("zh-Hans-CN", ms_pinyin),
+            ("ja", WIN_JA_TIP),
+        ]);
+        assert_eq!(
+            win_langs_from_list(&ms_only),
+            on(&[("en", true), ("ja", true), ("zh", false), ("wb", false)])
+        );
+
+        // Applying both zh + wb keeps ONE zh-Hans-CN entry in relative order and preserves ms_pinyin.
+        let applied = win_apply_langs(
+            &ms_only,
+            &on(&[("en", true), ("zh", true), ("wb", true), ("ja", true)]),
+        );
+        assert_eq!(
+            applied,
+            list(&[
+                ("en-US", WIN_EN_TIP),
+                (
+                    "zh-Hans-CN",
+                    &format!("{WIN_ZH_TIP},{WIN_WB_TIP},{ms_pinyin}"),
+                ),
+                ("ja", WIN_JA_TIP),
+            ])
+        );
+
+        // Reordering wb above zh reorders TIPs inside zh-Hans-CN while keeping ms_pinyin.
+        let reordered = win_apply_langs(
+            &applied,
+            &on(&[("en", true), ("wb", true), ("zh", true), ("ja", true)]),
+        );
+        assert_eq!(
+            reordered,
+            list(&[
+                ("en-US", WIN_EN_TIP),
+                (
+                    "zh-Hans-CN",
+                    &format!("{WIN_WB_TIP},{WIN_ZH_TIP},{ms_pinyin}"),
+                ),
+                ("ja", WIN_JA_TIP),
+            ])
+        );
+
+        // Dragging zh, ja, wb on Windows groups zh and wb under zh-Hans-CN, so reading the
+        // resulting list back normalizes immediately to zh, wb, ja (matching Windows order).
+        let split_drag = win_apply_langs(
+            &applied,
+            &on(&[("zh", true), ("ja", true), ("wb", true), ("en", false)]),
+        );
+        assert_eq!(
+            win_langs_from_list(&split_drag),
+            on(&[("zh", true), ("wb", true), ("ja", true), ("en", false)])
+        );
+
+        // Turning both zh and wb off preserves non-SebType Chinese TIPs (ms_pinyin),
+        // or drops zh-Hans-CN when it had only SebType TIPs.
+        let kept_ms = win_apply_langs(
+            &applied,
+            &on(&[("en", true), ("ja", true), ("zh", false), ("wb", false)]),
+        );
+        assert_eq!(
+            kept_ms,
+            list(&[
+                ("en-US", WIN_EN_TIP),
+                ("ja", WIN_JA_TIP),
+                ("zh-Hans-CN", ms_pinyin),
+            ])
+        );
+        let pure_sebtype = list(&[
+            ("en-US", WIN_EN_TIP),
+            ("zh-Hans-CN", &format!("{WIN_ZH_TIP},{WIN_WB_TIP}")),
+            ("ja", WIN_JA_TIP),
+        ]);
+        let dropped_zh = win_apply_langs(
+            &pure_sebtype,
+            &on(&[("en", true), ("ja", true), ("zh", false), ("wb", false)]),
+        );
+        assert_eq!(
+            dropped_zh,
+            list(&[("en-US", WIN_EN_TIP), ("ja", WIN_JA_TIP)])
+        );
+
+        // Ready check (`win_with_text_service`) for wb alongside zh.
+        let chosen_both = vec!["en".into(), "zh".into(), "wb".into(), "ja".into()];
+        assert_eq!(win_with_text_service(&pure_sebtype, &chosen_both), None);
+        assert_eq!(
+            win_with_text_service(&ms_only, &chosen_both),
+            Some(list(&[
+                ("en-US", WIN_EN_TIP),
+                (
+                    "zh-Hans-CN",
+                    &format!("{WIN_ZH_TIP},{WIN_WB_TIP},{ms_pinyin}"),
+                ),
+                ("ja", WIN_JA_TIP),
+            ]))
+        );
+        assert_eq!(
+            win_with_text_service(&list(&[("en-US", WIN_EN_TIP)]), &["en".into(), "wb".into()]),
+            Some(list(&[("en-US", WIN_EN_TIP), ("zh-Hans-CN", WIN_WB_TIP)]))
+        );
+
+        // Legacy Scheme=wubi86 migration on Windows list and setup want.
+        let legacy_list = list(&[
+            ("en-US", WIN_EN_TIP),
+            ("zh-Hans-CN", &format!("{WIN_ZH_TIP},{ms_pinyin}")),
+            ("ja", WIN_JA_TIP),
+        ]);
+        assert_eq!(
+            win_migrate_legacy_wubi_list(&legacy_list),
+            Some(list(&[
+                ("en-US", WIN_EN_TIP),
+                ("zh-Hans-CN", &format!("{WIN_WB_TIP},{ms_pinyin}")),
+                ("ja", WIN_JA_TIP),
+            ]))
+        );
+        // No-op if WIN_WB_TIP is already present.
+        assert_eq!(win_migrate_legacy_wubi_list(&both), None);
+
+        let snap_zh_only = vec![WinLangEntry {
+            tag: "zh-Hans-CN".into(),
+            tips: vec![WIN_ZH_TIP.into()],
+        }];
+        let (eff, migrated) = migrate_win_legacy_wubi_want(
+            &["en".into(), "zh".into(), "ja".into()],
+            "[Chinese]\nScheme=wubi86\n",
+            &snap_zh_only,
+        );
+        assert!(migrated);
+        assert_eq!(eff, vec!["en", "wb", "ja"]);
+
+        // Partial-failure rerun: Set-WinUserLanguageList already swapped WIN_ZH_TIP -> WIN_WB_TIP,
+        // while sebtype.conf still has Scheme=wubi86. Must still map zh -> wb.
+        let snap_wb_only = vec![WinLangEntry {
+            tag: "zh-Hans-CN".into(),
+            tips: vec![WIN_WB_TIP.into()],
+        }];
+        let (eff_rerun, migrated_rerun) = migrate_win_legacy_wubi_want(
+            &["en".into(), "zh".into(), "ja".into()],
+            "[Chinese]\nScheme=wubi86\n",
+            &snap_wb_only,
+        );
+        assert!(migrated_rerun);
+        assert_eq!(eff_rerun, vec!["en", "wb", "ja"]);
+
+        // When both WIN_ZH_TIP and WIN_WB_TIP are already present, migration keeps both.
+        let snap_both = vec![WinLangEntry {
+            tag: "zh-Hans-CN".into(),
+            tips: vec![WIN_ZH_TIP.into(), WIN_WB_TIP.into()],
+        }];
+        let (eff_both, migrated_both) = migrate_win_legacy_wubi_want(
+            &["en".into(), "zh".into(), "ja".into()],
+            "[Chinese]\nScheme=wubi86\n",
+            &snap_both,
+        );
+        assert!(migrated_both);
+        assert_eq!(eff_both, vec!["en", "zh", "wb", "ja"]);
+    }
+
+    #[test]
+    fn windows_upgrade_preserves_configurator_wubi_and_migrated_wubi() {
+        let s = |a: &[&str]| -> Vec<String> { a.iter().map(|x| (*x).to_string()).collect() };
+        let on = |v: &[(&str, bool)]| -> Vec<(String, bool)> {
+            v.iter().map(|(i, b)| (i.to_string(), *b)).collect()
+        };
+
+        // Inno Selected Tasks parsing ignores non-language tasks like desktopicon.
+        assert_eq!(
+            parse_inno_selected_tasks("en,zh,ja,desktopicon"),
+            s(&["en", "zh", "ja"])
+        );
+
+        // (a) User turned on Wubi in Configurator -> setup.json's Chosen records wb.
+        // A later upgrade without explicit /TASKS carries Chosen forward instead of Inno's en,zh,ja.
+        let all_on = on(&[("en", true), ("zh", true), ("wb", true), ("ja", true)]);
+        let persisted_chosen = win_chosen_from_langs(&all_on);
+        assert_eq!(persisted_chosen, s(&["en", "zh", "wb", "ja"]));
+        let upgrade_keep_wb = resolve_win_user_want(
+            &[],
+            &persisted_chosen,
+            &s(&["en", "zh", "ja"]),
+            "[Chinese]\nTraditional=false\n",
+            &[],
+        );
+        assert_eq!(upgrade_keep_wb, s(&["en", "zh", "wb", "ja"]));
+
+        // Explicit /TASKS="en,zh" still overrides and drops wb (as round2-drop-wubi expects).
+        let explicit_drop_wb = resolve_win_user_want(
+            &s(&["en", "zh"]),
+            &persisted_chosen,
+            &s(&["en", "zh", "ja"]),
+            "[Chinese]\nTraditional=false\n",
+            &[],
+        );
+        assert_eq!(explicit_drop_wb, s(&["en", "zh"]));
+
+        // (b) Legacy Scheme=wubi86 user migrates zh -> wb on first upgrade, stripping Scheme= and
+        // writing Chosen=["en", "wb", "ja"]; a later standalone upgrade (no /TASKS, stale Inno
+        // tasks en,zh,ja, Scheme= already stripped) keeps ["en", "wb", "ja"].
+        let snap_before = vec![WinLangEntry {
+            tag: "zh-Hans-CN".into(),
+            tips: vec![WIN_ZH_TIP.into()],
+        }];
+        let first_upgrade = resolve_win_user_want(
+            &[],
+            &s(&["en", "zh", "ja"]),
+            &s(&["en", "zh", "ja"]),
+            "[Chinese]\nScheme=wubi86\n",
+            &snap_before,
+        );
+        assert_eq!(first_upgrade, s(&["en", "wb", "ja"]));
+
+        let snap_after = vec![WinLangEntry {
+            tag: "zh-Hans-CN".into(),
+            tips: vec![WIN_WB_TIP.into()],
+        }];
+        let later_upgrade = resolve_win_user_want(
+            &[],
+            &first_upgrade,
+            &s(&["en", "zh", "ja"]),
+            "[Chinese]\nTraditional=false\n",
+            &snap_after,
+        );
+        assert_eq!(later_upgrade, s(&["en", "wb", "ja"]));
     }
 
     #[test]

@@ -32,6 +32,7 @@ export global SetupState {
     // Common settings, as the Configurator's Languages, Keyboard and Theme pages have them.
     in-out property <bool> lang-en: true;
     in-out property <bool> lang-zh: true;
+    in-out property <bool> lang-wb: false;
     in-out property <bool> lang-ja: true;
     in-out property <bool> traditional;
     in-out property <int> page-size: 6;
@@ -373,7 +374,7 @@ export component SetupWindow inherits Window {
                     spacing: 14px;
                     vertical-stretch: 1;
                     // One language always stays on, as on the Languages page.
-                    property <int> langs-on: (SetupState.lang-en ? 1 : 0) + (SetupState.lang-zh ? 1 : 0) + (SetupState.lang-ja ? 1 : 0);
+                    property <int> langs-on: (SetupState.lang-en ? 1 : 0) + (SetupState.lang-zh ? 1 : 0) + (SetupState.lang-wb ? 1 : 0) + (SetupState.lang-ja ? 1 : 0);
                     Card {
                         vertical-stretch: 1;
                         VerticalLayout {
@@ -398,12 +399,21 @@ export component SetupWindow inherits Window {
                             }
                             if SetupState.show-langs: Row {
                                 title: @tr("Languages");
-                                HorizontalLayout {
-                                    spacing: 12px;
-                                    alignment: end;
-                                    LangSwitch { name: "English"; checked <=> SetupState.lang-en; enabled: !SetupState.lang-en || langs-on > 1; }
-                                    LangSwitch { name: "中文"; checked <=> SetupState.lang-zh; enabled: !SetupState.lang-zh || langs-on > 1; }
-                                    LangSwitch { name: "日本語"; checked <=> SetupState.lang-ja; enabled: !SetupState.lang-ja || langs-on > 1; }
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        alignment: end;
+                                        LangSwitch { name: "English"; checked <=> SetupState.lang-en; enabled: !SetupState.lang-en || langs-on > 1; }
+                                        LangSwitch { name: "中文 (拼音)"; checked <=> SetupState.lang-zh; enabled: !SetupState.lang-zh || langs-on > 1; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        alignment: end;
+                                        LangSwitch { name: "中文 (五笔)"; checked <=> SetupState.lang-wb; enabled: !SetupState.lang-wb || langs-on > 1; }
+                                        LangSwitch { name: "日本語"; checked <=> SetupState.lang-ja; enabled: !SetupState.lang-ja || langs-on > 1; }
+                                    }
                                 }
                             }
                             if SetupState.show-langs: Divider { }

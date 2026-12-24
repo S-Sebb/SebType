@@ -333,10 +333,71 @@ fn recover_pending_ja_merge(ja_dir: &Path, bridge_mozc: &Path, pending: &Path) -
     Ok(false)
 }
 
+/// Mirrors other devices' pulled Chinese learned snapshots (`zh_learned.userdb.txt`,
+/// `rime_ice.userdb.txt`, and `wb86_learned.userdb.txt`) from `bridge/sync/<dev>/` into
+/// `zh_dir/sync/<dev>/` (`zh_learned.txt`, `rime_ice.userdb.txt`, `wb86_learned.txt`) for
+/// `PinyinStore::reload()` and `WubiStore::reload()`. Returns `true` if any file changed.
+fn mirror_chinese_pulled_snapshots(bridge: &Path, zh_dir: &Path, own_id: &str) -> io::Result<bool> {
+    let mut changed = false;
+    let Ok(devs) = fs::read_dir(bridge.join("sync")) else {
+        return Ok(false);
+    };
+    for dev in devs.flatten() {
+        let dp = dev.path();
+        if !dp.is_dir() {
+            continue;
+        }
+        let dev_name = dp
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        if dev_name.is_empty() || dev_name == own_id {
+            continue;
+        }
+        for (src_name, dst_name) in [
+            (rime::ZH_LEARNED_SYNC_FILE, rime::ZH_LEARNED_LOCAL_SYNC),
+            ("rime_ice.userdb.txt", "rime_ice.userdb.txt"),
+            (rime::WUBI_SYNC_FILE, rime::WUBI_LOCAL_SYNC),
+        ] {
+            let src = dp.join(src_name);
+            if src.is_file() {
+                if let Ok(bytes) = fs::read(&src) {
+                    let dst = zh_dir.join("sync").join(&dev_name).join(dst_name);
+                    if crate::write_file(&dst, bytes)? {
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    Ok(changed)
+}
+
+/// Exports this PC's Pinyin (`zh_learned.tsv` -> `rime_ice.userdb.txt`) and Wubi 86
+/// (`wb86_learned.tsv` -> `wb86_learned.userdb.txt`, respecting `wb86_learned.forgotten`)
+/// learned snapshots into `own_sync` for upload.
+fn export_chinese_own_snapshots(zh_dir: &Path, own_sync: &Path, own_id: &str) -> io::Result<()> {
+    let entries = rime::read_store_learned(zh_dir);
+    let snap = rime::export_learned_as_rime_userdb(own_id, &entries);
+    crate::write_file(&own_sync.join("rime_ice.userdb.txt"), snap)?;
+
+    let wb_entries = rime::read_store_wubi_learned(zh_dir)?;
+    let wb_dst = own_sync.join(rime::WUBI_SYNC_FILE);
+    if !wb_entries.is_empty()
+        || zh_dir.join(rime::WUBI_LEARNED_FORGOTTEN).is_file()
+        || wb_dst.is_file()
+    {
+        let wb_snap = rime::format_wubi_learned_tsv(&wb_entries);
+        crate::write_file(&wb_dst, wb_snap)?;
+    }
+    Ok(())
+}
+
 /// One sync on Linux and Windows: other devices' changes come down via `sync-bridge`, SebType's native
 /// Chinese (`zh_dir`) and Japanese (`ja_dir`) stores merge them and export this PC's own snapshots in
-/// the wire format compatible with v0.3.x peers (`rime_ice.userdb.txt`, `zh_my_words.userdb.txt`,
-/// `mozc_dictionary.txt`, `mozc_learned.txt`).
+/// the wire format compatible with v0.3.x+ peers (`rime_ice.userdb.txt`, `wb86_learned.userdb.txt`,
+/// `zh_my_words.userdb.txt`, `mozc_dictionary.txt`, `mozc_learned.txt`).
 fn sync_with(s: &Sync) -> Result<(), Failed> {
     let zh_dir = platform::zh_dir();
     let ja_dir = platform::ja_dir();
@@ -400,35 +461,10 @@ fn sync_with(s: &Sync) -> Result<(), Failed> {
             ja_changed = true;
         }
         rime::remove_if_present(&ja_merge_pending).map_err(|_| Failed::Offline)?;
-        // Mirror other devices' pulled Chinese snapshots into zh_dir/sync/<dev>/ for PinyinStore::reload().
-        if let Ok(devs) = fs::read_dir(bridge.join("sync")) {
-            for dev in devs.flatten() {
-                let dp = dev.path();
-                if !dp.is_dir() {
-                    continue;
-                }
-                let dev_name = dp
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string();
-                if dev_name.is_empty() || dev_name == own_id {
-                    continue;
-                }
-                let src = dp.join("rime_ice.userdb.txt");
-                if src.is_file() {
-                    if let Ok(bytes) = fs::read(&src) {
-                        let dst = zh_dir
-                            .join("sync")
-                            .join(&dev_name)
-                            .join("rime_ice.userdb.txt");
-                        if crate::write_file(&dst, bytes).map_err(|_| Failed::Offline)? {
-                            zh_changed = true;
-                        }
-                    }
-                }
-            }
-        }
+        // Mirror other devices' pulled Chinese snapshots (Pinyin and Wubi 86) into zh_dir/sync/<dev>/.
+        let mirrored_zh = mirror_chinese_pulled_snapshots(&bridge, &zh_dir, &own_id)
+            .map_err(|_| Failed::Offline)?;
+        zh_changed |= mirrored_zh;
         // Mirror other devices' pulled Japanese learned snapshots into ja_dir/mozc_learned/<dev>.txt.
         for (fname, bytes) in mozc::others_learned(&bridge_mozc) {
             let dev_name = Path::new(&fname)
@@ -460,10 +496,7 @@ fn sync_with(s: &Sync) -> Result<(), Failed> {
     words_locked(|| {
         let local_zh_words = rime::store_words(&zh_dir);
         rime::save_words(&bridge, &local_zh_words).map_err(|_| Failed::Offline)?;
-        let entries = rime::read_store_learned(&zh_dir);
-        let snap = rime::export_learned_as_rime_userdb(&own_id, &entries);
-        crate::write_file(&own_sync.join("rime_ice.userdb.txt"), snap)
-            .map_err(|_| Failed::Offline)?;
+        export_chinese_own_snapshots(&zh_dir, &own_sync, &own_id).map_err(|_| Failed::Offline)?;
 
         if ja_dir.join(mozc::JA_MY_WORDS).exists() || bridge_mozc_db.exists() {
             let local_ja_words = mozc::try_store_words(&ja_dir).map_err(|_| Failed::Offline)?;
@@ -1103,6 +1136,128 @@ mod tests {
         // Subsequent syncs must NOT overwrite the existing bridge_db with legacy data.
         assert!(!seed_bridge_mozc_db(&bridge_db, &legacy_mozc).unwrap());
         assert_eq!(mozc::words(&bridge_mozc).unwrap(), new_words);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn wubi_learned_sync_round_trip_and_forget_watermark() {
+        let d = temp("wubi-sync");
+        let server_dir = d.join("server");
+        sebtype_sync::add_user(&server_dir, "alice", "made-up-pass").unwrap();
+        let mut opts = sebtype_sync::ServerOptions::new(server_dir);
+        opts.port = 0;
+        opts.auth_fail_delay = std::time::Duration::ZERO;
+        opts.quiet = true;
+        let server = sebtype_sync::ServerHandle::start(opts).unwrap();
+        let client = sync_client::Client::new(&server.url(), "alice", "made-up-pass");
+
+        // PC A has Wubi learned words (one before and one after a forget watermark).
+        let pc_a_zh = d.join("pc-a/chinese");
+        let pc_a_bridge = d.join("pc-a/bridge");
+        fs::create_dir_all(pc_a_bridge.join("sync/pc-a")).unwrap();
+        fs::write(
+            pc_a_bridge.join("installation.yaml"),
+            "installation_id: \"pc-a\"\n",
+        )
+        .unwrap();
+        let old_entry = rime::LearnedEntry {
+            code: "aaaa".into(),
+            text: "旧五笔词".into(),
+            commits: 2,
+            last_time: rime::EARLIEST_TIME + 10,
+            deleted: false,
+        };
+        let new_entry = rime::LearnedEntry {
+            code: "ggll".into(),
+            text: "新五笔词".into(),
+            commits: 3,
+            last_time: rime::EARLIEST_TIME + 100,
+            deleted: false,
+        };
+        crate::write_file(
+            &pc_a_zh.join(rime::WUBI_LEARNED_TSV),
+            rime::format_wubi_learned_tsv(&[old_entry, new_entry.clone()]),
+        )
+        .unwrap();
+        crate::write_file(
+            &pc_a_zh.join(rime::WUBI_LEARNED_FORGOTTEN),
+            format!("{}\n", rime::EARLIEST_TIME + 50),
+        )
+        .unwrap();
+
+        export_chinese_own_snapshots(&pc_a_zh, &pc_a_bridge.join("sync/pc-a"), "pc-a").unwrap();
+        let pushed = sync_client::push_rime_dir(&client, &pc_a_bridge, None).unwrap();
+        assert!(pushed >= 2, "expected rime_ice + wb86_learned push");
+
+        // Server received wb86_learned.userdb.txt with only the post-watermark entry.
+        let uploaded = String::from_utf8(
+            client
+                .request("GET", "/v1/files/pc-a/wb86_learned.userdb.txt", None)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(uploaded.contains("新五笔词"), "{uploaded}");
+        assert!(!uploaded.contains("旧五笔词"), "{uploaded}");
+
+        // PC B pulls from the server and mirrors pc-a's wb86_learned.userdb.txt to sync/pc-a/wb86_learned.txt.
+        let pc_b_zh = d.join("pc-b/chinese");
+        let pc_b_bridge = d.join("pc-b/bridge");
+        fs::create_dir_all(pc_b_bridge.join("sync/pc-b")).unwrap();
+        fs::write(
+            pc_b_bridge.join("installation.yaml"),
+            "installation_id: \"pc-b\"\n",
+        )
+        .unwrap();
+        sync_client::pull_rime_dir(&client, &pc_b_bridge, None).unwrap();
+        assert!(mirror_chinese_pulled_snapshots(&pc_b_bridge, &pc_b_zh, "pc-b").unwrap());
+        let mirrored =
+            fs::read_to_string(pc_b_zh.join("sync/pc-a").join(rime::WUBI_LOCAL_SYNC)).unwrap();
+        assert_eq!(rime::parse_learned_tsv(&mirrored), vec![new_entry]);
+        // Second mirror with no new changes reports false (no redundant deploy).
+        assert!(!mirror_chinese_pulled_snapshots(&pc_b_bridge, &pc_b_zh, "pc-b").unwrap());
+
+        // PC B never used Wubi locally: exporting does not create an empty wb86_learned.userdb.txt.
+        export_chinese_own_snapshots(&pc_b_zh, &pc_b_bridge.join("sync/pc-b"), "pc-b").unwrap();
+        assert!(!pc_b_bridge
+            .join("sync/pc-b")
+            .join(rime::WUBI_SYNC_FILE)
+            .exists());
+
+        // After PC A forgets Wubi, exporting writes an empty wb86_learned.userdb.txt to clear server state.
+        fs::remove_file(pc_a_zh.join(rime::WUBI_LEARNED_TSV)).unwrap();
+        export_chinese_own_snapshots(&pc_a_zh, &pc_a_bridge.join("sync/pc-a"), "pc-a").unwrap();
+        sync_client::push_rime_dir(&client, &pc_a_bridge, None).unwrap();
+        let cleared = String::from_utf8(
+            client
+                .request("GET", "/v1/files/pc-a/wb86_learned.userdb.txt", None)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cleared, "# SebType wb86_learned 1\n");
+
+        // Unreadable wb86_learned.forgotten or wb86_learned.tsv aborts export instead of
+        // uploading forgotten words or overwriting an existing snapshot with empty data.
+        let bad_dir = d.join("bad-wubi/chinese");
+        let bad_sync = d.join("bad-wubi/sync");
+        fs::create_dir_all(&bad_dir).unwrap();
+        fs::create_dir_all(&bad_sync).unwrap();
+        let existing_snap = "# SebType wb86_learned 1\nggll\t保留词\t2\t1700000200\t0\n";
+        fs::write(bad_sync.join(rime::WUBI_SYNC_FILE), existing_snap).unwrap();
+        fs::write(bad_dir.join(rime::WUBI_LEARNED_FORGOTTEN), [0xff, 0xfe]).unwrap();
+        assert!(export_chinese_own_snapshots(&bad_dir, &bad_sync, "bad").is_err());
+        assert_eq!(
+            fs::read_to_string(bad_sync.join(rime::WUBI_SYNC_FILE)).unwrap(),
+            existing_snap
+        );
+        fs::remove_file(bad_dir.join(rime::WUBI_LEARNED_FORGOTTEN)).unwrap();
+        fs::write(bad_dir.join(rime::WUBI_LEARNED_TSV), [0xff, 0xfe]).unwrap();
+        assert!(export_chinese_own_snapshots(&bad_dir, &bad_sync, "bad").is_err());
+        assert_eq!(
+            fs::read_to_string(bad_sync.join(rime::WUBI_SYNC_FILE)).unwrap(),
+            existing_snap
+        );
+
+        server.shutdown();
         fs::remove_dir_all(&d).unwrap();
     }
 }

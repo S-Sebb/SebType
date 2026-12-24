@@ -765,7 +765,6 @@ mod tests {
         let c = conf::chinese(&fs::read_to_string(&conf_path).unwrap());
         assert!(c.traditional);
         assert_eq!(c.page_size, 8);
-        assert_eq!(c.scheme, rime::Scheme::Pinyin);
         assert_eq!(rime::installation_id(&zh).as_deref(), Some("pc-123"));
         assert!(zh.join("sync/phone-1/rime_ice.userdb.txt").is_file());
         // sync-bridge was seeded with own & peer 3-way merge baselines and installation_id.

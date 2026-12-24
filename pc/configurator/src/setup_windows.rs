@@ -9,11 +9,12 @@
 
 use crate::setup_common::{
     compute_default_im_action, compute_removed_languages, compute_win_target_languages,
-    filter_sebtype_tips, format_win_languages, parse_win_languages, parse_win_snapshot,
-    remove_dir_if_empty, remove_ja_words, remove_zh_words, restore_unsynced_words,
-    sync_before_removal_with, timestamp_now, update_check_task_xml, WinSetupState, WinSnapshot,
-    WinUserPlan, WIN_CLSID, WIN_EN_CLSID, WIN_EN_PROFILE, WIN_JA_PROFILE, WIN_MOZC_CLSID,
-    WIN_TOGGLE_NAMES, WIN_WEASEL_CLSID, WIN_ZH_PROFILE,
+    filter_sebtype_tips, format_win_languages, parse_inno_selected_tasks, parse_win_languages,
+    parse_win_snapshot, plan_chinese_removal, remove_dir_if_empty, remove_ja_words,
+    remove_zh_words, resolve_win_user_want, restore_unsynced_words, sync_before_removal_with,
+    timestamp_now, update_check_task_xml, win_chosen_from_langs, PendingWinWant, WinSetupState,
+    WinSnapshot, WinUserPlan, WIN_CLSID, WIN_EN_CLSID, WIN_EN_PROFILE, WIN_JA_PROFILE,
+    WIN_MOZC_CLSID, WIN_TOGGLE_NAMES, WIN_WB_PROFILE, WIN_WEASEL_CLSID, WIN_ZH_PROFILE,
 };
 use std::{
     collections::BTreeMap,
@@ -796,6 +797,74 @@ fn load_snapshot(file: &Path) -> io::Result<WinSnapshot> {
     parse_win_snapshot(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
+/// Enables SebType's per-user HKCU TSF LanguageProfile registry key for `id` (`en`, `zh`, `wb`, `ja`).
+pub(crate) fn enable_tsf_profile(id: &str) -> io::Result<()> {
+    let key = match id {
+        "en" => format!(
+            r"Software\Microsoft\CTF\TIP\{WIN_EN_CLSID}\LanguageProfile\0x00000409\{WIN_EN_PROFILE}"
+        ),
+        "zh" => format!(
+            r"Software\Microsoft\CTF\TIP\{WIN_CLSID}\LanguageProfile\0x00000804\{WIN_ZH_PROFILE}"
+        ),
+        "wb" => format!(
+            r"Software\Microsoft\CTF\TIP\{WIN_CLSID}\LanguageProfile\0x00000804\{WIN_WB_PROFILE}"
+        ),
+        "ja" => format!(
+            r"Software\Microsoft\CTF\TIP\{WIN_CLSID}\LanguageProfile\0x00000411\{WIN_JA_PROFILE}"
+        ),
+        _ => return Ok(()),
+    };
+    win32::reg_set_dword(HKEY_CURRENT_USER, &key, "Enable", 1)
+}
+
+const INNO_UNINST_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{5C1E7A52-3D8B-4F7E-9E0B-7B3B5A1C7354}_is1";
+const PENDING_WANT_FILE: &str = "pending-want.json";
+
+/// Reads Inno Setup's previously saved language tasks as a last-resort fallback when
+/// `--languages` was omitted and `setup.json` has no `Chosen` entries yet.
+fn inno_selected_tasks() -> Vec<String> {
+    win32::reg_get_string(
+        HKEY_LOCAL_MACHINE,
+        INNO_UNINST_KEY,
+        "Inno Setup: Selected Tasks",
+    )
+    .map(|raw| parse_inno_selected_tasks(&raw))
+    .unwrap_or_default()
+}
+
+/// Updates `%LOCALAPPDATA%\SebType\setup.json`'s `Chosen` array (`zh -> wb`) during legacy
+/// `Scheme=wubi86` migration outside `setup.ps1` so Ready checks and future upgrades keep `wb`.
+pub(crate) fn migrate_setup_json_zh_to_wb() -> io::Result<()> {
+    let paths = UserPaths::resolve()?;
+    let Some(mut state) = load_state(&paths.state_file)? else {
+        return Ok(());
+    };
+    if state.chosen.iter().any(|c| c == "zh") && !state.chosen.iter().any(|c| c == "wb") {
+        for c in &mut state.chosen {
+            if c == "zh" {
+                *c = "wb".to_string();
+            }
+        }
+        save_state(&paths.state_file, &state)?;
+    }
+    Ok(())
+}
+
+/// Persists Configurator's enabled languages into `%LOCALAPPDATA%\SebType\setup.json`'s `Chosen`
+/// array so future upgrades preserve Wubi and other keyboard selections.
+pub(crate) fn update_setup_json_chosen(langs: &[(String, bool)]) -> io::Result<()> {
+    let paths = UserPaths::resolve()?;
+    let Some(mut state) = load_state(&paths.state_file)? else {
+        return Ok(());
+    };
+    let next = win_chosen_from_langs(langs);
+    if state.chosen != next {
+        state.chosen = next;
+        save_state(&paths.state_file, &state)?;
+    }
+    Ok(())
+}
+
 // ============================================================================
 // Subcommand: user-save
 // ============================================================================
@@ -844,9 +913,32 @@ fn run_user_prepare(
         }
     };
 
-    let removed = compute_removed_languages(&state.chosen, want);
+    let conf_text = fs::read_to_string(&paths.conf_file).unwrap_or_default();
+    let effective_want = if undo {
+        Vec::new()
+    } else {
+        let eff = resolve_win_user_want(
+            want,
+            &state.chosen,
+            &inno_selected_tasks(),
+            &conf_text,
+            &snap.languages,
+        );
+        let pending = PendingWinWant {
+            raw: want.to_vec(),
+            effective: eff.clone(),
+        };
+        let pending_json = serde_json::to_string(&pending).map_err(|e| e.to_string())?;
+        fs::write(paths.state_dir.join(PENDING_WANT_FILE), pending_json)
+            .map_err(|e| e.to_string())?;
+        eff
+    };
+
+    let removed = compute_removed_languages(&state.chosen, &effective_want);
+    let deletes_words = removed.iter().any(|r| r == "ja")
+        || plan_chinese_removal(&removed, &effective_want).remove_chinese_dir;
     let mut unsent = false;
-    if !removed.is_empty() && paths.sync_file.is_file() {
+    if deletes_words && paths.sync_file.is_file() {
         let (is_unsent, code) = sync_before_removal_with(crate::migrate_learning, || {
             crate::sync::run(true).map(|_| ()).map_err(|_| ())
         });
@@ -858,7 +950,7 @@ fn run_user_prepare(
     // Restore any previously kept unsynced learned words for languages now being set up.
     let restored = restore_unsynced_words(
         &paths.unsynced,
-        want,
+        &effective_want,
         &paths.zh_user,
         &paths.rime_user,
         &paths.ja_user,
@@ -878,7 +970,7 @@ fn run_user_prepare(
     // Validate installed text service & dictionaries/models and decide whether /deploy migration is needed.
     let server = paths.app.join("sebtype-server.exe");
     let mut redeploy = false;
-    if want.iter().any(|w| w == "zh") {
+    if effective_want.iter().any(|w| w == "zh" || w == "wb") {
         if !server.is_file() {
             return Err("SebType's text service isn't installed next to setup.ps1".into());
         }
@@ -895,7 +987,7 @@ fn run_user_prepare(
             redeploy = true;
         }
     }
-    if want.iter().any(|w| w == "ja") {
+    if effective_want.iter().any(|w| w == "ja") {
         if !server.is_file() {
             return Err("SebType's text service isn't installed next to setup.ps1".into());
         }
@@ -913,14 +1005,15 @@ fn run_user_prepare(
         }
     }
 
-    let target_languages = compute_win_target_languages(&snap.languages, &state.languages, want);
+    let target_languages =
+        compute_win_target_languages(&snap.languages, &state.languages, &effective_want);
     let current_fmt = format_win_languages(&snap.languages);
     let target_fmt = format_win_languages(&target_languages);
     let languages_changed = current_fmt != target_fmt;
 
     let (default_im_action, default_im_log) = compute_default_im_action(
         undo,
-        want,
+        &effective_want,
         &removed,
         snap.default_input_method.as_deref(),
         state.default_input_method.as_deref(),
@@ -958,6 +1051,7 @@ fn cleanup_removed_languages(
     paths: &UserPaths,
     state: &WinSetupState,
     removed: &[String],
+    want: &[String],
     unsent: bool,
 ) -> Result<bool, String> {
     let mut kept = false;
@@ -968,7 +1062,8 @@ fn cleanup_removed_languages(
         );
         println!("user: English removed");
     }
-    if removed.iter().any(|r| r == "zh") {
+    let zh_plan = plan_chinese_removal(removed, want);
+    if zh_plan.remove_chinese_dir {
         stop_server(&paths.app);
         let (words, k) = remove_zh_words(
             state,
@@ -991,6 +1086,25 @@ fn cleanup_removed_languages(
             win32::reg_delete_tree(HKEY_CURRENT_USER, r"Software\Rime");
         }
         println!("user: Chinese removed, its learned words {words}");
+    } else {
+        if zh_plan.remove_zh_profile {
+            win32::reg_delete_tree(
+                HKEY_CURRENT_USER,
+                &format!(
+                    r"Software\Microsoft\CTF\TIP\{WIN_CLSID}\LanguageProfile\0x00000804\{WIN_ZH_PROFILE}"
+                ),
+            );
+            println!("user: Chinese (Pinyin) removed");
+        }
+        if zh_plan.remove_wb_profile {
+            win32::reg_delete_tree(
+                HKEY_CURRENT_USER,
+                &format!(
+                    r"Software\Microsoft\CTF\TIP\{WIN_CLSID}\LanguageProfile\0x00000804\{WIN_WB_PROFILE}"
+                ),
+            );
+            println!("user: Chinese (Wubi 86) removed");
+        }
     }
     if removed.iter().any(|r| r == "ja") {
         stop_server(&paths.app);
@@ -1075,31 +1189,21 @@ fn run_user_apply(want: &[String], unsent: bool, redeploy: bool) -> Result<i32, 
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "setup.json missing before user-apply".to_string())?;
 
-    // Enable SebType TSF profiles for chosen languages
-    let profiles: [(&str, String); 3] = [
-        (
-            "en",
-            format!(
-                r"Software\Microsoft\CTF\TIP\{WIN_EN_CLSID}\LanguageProfile\0x00000409\{WIN_EN_PROFILE}"
-            ),
-        ),
-        (
-            "zh",
-            format!(
-                r"Software\Microsoft\CTF\TIP\{WIN_CLSID}\LanguageProfile\0x00000804\{WIN_ZH_PROFILE}"
-            ),
-        ),
-        (
-            "ja",
-            format!(
-                r"Software\Microsoft\CTF\TIP\{WIN_CLSID}\LanguageProfile\0x00000411\{WIN_JA_PROFILE}"
-            ),
-        ),
-    ];
-    for (id, key) in &profiles {
-        if want.iter().any(|w| w == id) {
-            win32::reg_set_dword(HKEY_CURRENT_USER, key, "Enable", 1).map_err(|e| e.to_string())?;
+    let pending_file = paths.state_dir.join(PENDING_WANT_FILE);
+    let pending: Option<PendingWinWant> = fs::read_to_string(&pending_file)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok());
+    let effective_want = match pending {
+        Some(p) if p.raw == want => p.effective,
+        _ => {
+            let conf_text = fs::read_to_string(&paths.conf_file).unwrap_or_default();
+            resolve_win_user_want(want, &state.chosen, &inno_selected_tasks(), &conf_text, &[])
         }
+    };
+
+    // Enable SebType TSF profiles for chosen languages
+    for id in &effective_want {
+        enable_tsf_profile(id).map_err(|e| e.to_string())?;
     }
     win32::reg_delete_tree(
         HKEY_CURRENT_USER,
@@ -1110,8 +1214,8 @@ fn run_user_apply(want: &[String], unsent: bool, redeploy: bool) -> Result<i32, 
         &format!(r"Software\Microsoft\CTF\TIP\{WIN_MOZC_CLSID}"),
     );
 
-    let removed = compute_removed_languages(&state.chosen, want);
-    let kept = cleanup_removed_languages(&paths, &state, &removed, unsent)?;
+    let removed = compute_removed_languages(&state.chosen, &effective_want);
+    let kept = cleanup_removed_languages(&paths, &state, &removed, &effective_want, unsent)?;
 
     // Disable Alt+Shift / Ctrl+Shift language toggle hotkeys (3 = none)
     let needs_toggle = WIN_TOGGLE_NAMES.iter().any(|name| {
@@ -1173,9 +1277,20 @@ fn run_user_apply(want: &[String], unsent: bool, redeploy: bool) -> Result<i32, 
         );
     }
 
-    state.chosen = want.to_vec();
+    // Strip any legacy [Chinese] Scheme=... line once the Windows profiles are migrated.
+    let current_conf = fs::read_to_string(&paths.conf_file).unwrap_or_default();
+    if crate::conf::value(&current_conf, "Chinese", "Scheme").is_some() {
+        crate::write_file(
+            &paths.conf_file,
+            crate::conf::strip_legacy_scheme(&current_conf),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    state.chosen = effective_want.clone();
     save_state(&paths.state_file, &state).map_err(|e| e.to_string())?;
-    println!("user: done ({})", want.join(","));
+    let _ = fs::remove_file(&pending_file);
+    println!("user: done ({})", effective_want.join(","));
     Ok(if kept { 2 } else { 0 })
 }
 
@@ -1243,7 +1358,7 @@ fn run_user_undo(unsent: bool) -> Result<i32, String> {
         HKEY_CURRENT_USER,
         &format!(r"Software\Microsoft\CTF\TIP\{WIN_MOZC_CLSID}"),
     );
-    let kept = cleanup_removed_languages(&paths, &state, &state.chosen, unsent)?;
+    let kept = cleanup_removed_languages(&paths, &state, &state.chosen, &[], unsent)?;
 
     // Import backed-up registry keys and prune any TIP subkeys not present before SebType
     for f in &state.reg_backups {
@@ -1287,6 +1402,7 @@ fn run_user_undo(unsent: bool) -> Result<i32, String> {
     delete_task("SebType update check");
 
     for name in [
+        PENDING_WANT_FILE,
         "update.json",
         "updates",
         "sync.json",
