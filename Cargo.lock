@@ -4140,7 +4140,9 @@ dependencies = [
  "sebtype-core",
  "sebtype-english",
  "sebtype-japanese",
+ "sebtype-lm",
  "sebtype-pinyin",
+ "sebtype-wubi",
 ]
 
 [[package]]

@@ -13,11 +13,12 @@ tasks.register('copyEnglish', Sync) {
     from('../../engines/sebtype-lm') { include 'english.sblm' }
     into englishDir.map { it.dir('english') }
 }
-// 中文's dictionary (data/chinese/zh.dict, #564) and model (engines/sebtype-lm/chinese.sblm, #264, #790),
-// both stored uncompressed and mmapped straight from the APK with zero extraction (sebtype-rt).
+// 中文's dictionaries (data/chinese/zh.dict, #564; data/wubi/wb86.dict, #918) and model (engines/sebtype-lm/chinese.sblm, #264, #790),
+// all stored uncompressed and mmapped straight from the APK with zero extraction (sebtype-rt).
 final def chineseDir = layout.buildDirectory.dir('generated/sebtype-chinese')
 tasks.register('copyChinese', Sync) {
     from('../../data/chinese') { include 'zh.dict' }
+    from('../../data/wubi') { include 'wb86.dict' }
     from('../../engines/sebtype-lm') { include 'chinese.sblm' }
     into chineseDir.map { it.dir('chinese') }
 }
@@ -55,6 +56,11 @@ tasks.register('copyLicences', Sync) {
     from('../../data/chinese') {
         include 'LICENSE', 'SOURCE.txt'
         rename { it == 'LICENSE' ? 'Chinese-dict-LICENSE.txt' : 'Chinese-dict-SOURCE.txt' }
+    }
+    // SebType's zero-GPL Wubi 86 dictionary (data/wubi/wb86.dict, LGPL-3.0-or-later) and its source manifest
+    from('../../data/wubi') {
+        include 'LICENSE', 'SOURCE.txt'
+        rename { it == 'LICENSE' ? 'Wubi-dict-LICENSE.txt' : 'Wubi-dict-SOURCE.txt' }
     }
     // SebType's zero-GPL Japanese dictionary (data/japanese/ja.dict, CC BY-SA 4.0) and its source manifest
     from('../../data/japanese') {

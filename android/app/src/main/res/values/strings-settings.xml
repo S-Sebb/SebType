@@ -22,11 +22,14 @@
     <string name="sebtype_settings_quick_switch_subtitle">A globe tap switches between English and the last other language; hold it for the list</string>
     <string name="sebtype_settings_drag">Drag to reorder</string>
     <!-- The language rows in the globe order: the English UI adds the English name. -->
-    <string name="sebtype_settings_globe_zh">中文 Chinese</string>
+    <string name="sebtype_settings_globe_zh">中文 (拼音)</string>
+    <string name="sebtype_settings_globe_wb">中文 (五笔)</string>
     <string name="sebtype_settings_globe_ja">日本語 Japanese</string>
     <string name="sebtype_settings_zh_engine">SebType pinyin</string>
+    <string name="sebtype_settings_wb_engine">SebType Wubi 86</string>
     <string name="sebtype_settings_ja_engine">SebType romaji</string>
     <string name="sebtype_settings_layout">Keyboard layout</string>
+    <string name="sebtype_settings_layout_zh">Pinyin keyboard layout</string>
     <string name="sebtype_settings_layout_qwerty">26-key (QWERTY)</string>
     <string name="sebtype_settings_layout_9key">9-key (T9)</string>
     <string name="sebtype_settings_layout_9key_zh">9-key (九宫格)</string>
@@ -36,7 +39,7 @@
     <string name="sebtype_settings_emoji_suggestions">Emoji suggestions</string>
     <string name="sebtype_settings_my_words">My words</string>
     <string name="sebtype_settings_my_words_en">Personal dictionary</string>
-    <string name="sebtype_settings_my_words_zh">Your own words, first when you type their pinyin</string>
+    <string name="sebtype_settings_my_words_zh">Your own words, shared by Pinyin and Wubi</string>
     <string name="sebtype_settings_my_words_ja">Your own words and imported dictionaries</string>
     <string name="sebtype_settings_off">Off</string>
     <string name="sebtype_settings_zh_emoji">Emoji in candidates</string>
@@ -134,7 +137,7 @@
     <string name="setup_choose">Choose SebType</string>
     <string name="setup_common_text">Choose how SebType types. You can change all of this later in Settings.</string>
     <string name="setup_layout_en">English layout</string>
-    <string name="setup_layout_zh">中文 layout</string>
+    <string name="setup_layout_zh">中文 (拼音) layout</string>
     <string name="setup_layout_26key">26-key</string>
     <string name="setup_layout_9key">9-key</string>
     <string name="setup_traditional">Traditional Chinese</string>

@@ -1,4 +1,4 @@
-//! Chinese (Pinyin) JNI entrypoints for `dev.sebb.sebtype.core.NativeCore`.
+//! Chinese (Pinyin and Wubi 86) JNI entrypoints for `dev.sebb.sebtype.core.NativeCore`.
 
 use std::ptr;
 
@@ -40,8 +40,45 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeCore_setChineseDict(
         }
     };
     if changed {
+        st.shared.clear_zh_dict();
         if let Some(core) = st.core.as_mut() {
             core.stop(Lang::Chinese);
+            core.stop(Lang::Wubi);
+        }
+    }
+}
+
+/// Sets the Chinese Wubi 86 dictionary file and byte slice within an APK/asset container.
+///
+/// # Safety
+/// Standard JNI entrypoint called by the JVM with valid `env` and `file` handles.
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeCore_setWubiDict(
+    env: *mut JniEnv,
+    _cls: Jclass,
+    file: Jstring,
+    offset: Jlong,
+    length: Jlong,
+) {
+    // SAFETY: `env` and `file` are provided by the JVM according to JNI calling conventions.
+    let Some(f) = (unsafe { from_jstring(env, file) }) else {
+        return;
+    };
+    let mut st = lock_state();
+    let changed = {
+        let mut p = st.paths.lock().unwrap_or_else(|e| e.into_inner());
+        if p.wubi_dict.file == f && p.wubi_dict.offset == offset && p.wubi_dict.length == length {
+            false
+        } else {
+            p.wubi_dict.file = f;
+            p.wubi_dict.offset = offset;
+            p.wubi_dict.length = length;
+            true
+        }
+    };
+    if changed {
+        if let Some(core) = st.core.as_mut() {
+            core.stop(Lang::Wubi);
         }
     }
 }
@@ -79,8 +116,10 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeCore_setChineseModel(
         }
     };
     if changed {
+        st.shared.clear_zh_model();
         if let Some(core) = st.core.as_mut() {
             core.stop(Lang::Chinese);
+            core.stop(Lang::Wubi);
         }
     }
 }

@@ -10,6 +10,7 @@ use crate::chinese::{
     Java_dev_sebb_sebtype_core_NativeCore_chineseState,
     Java_dev_sebb_sebtype_core_NativeCore_setChineseDict,
     Java_dev_sebb_sebtype_core_NativeCore_setChineseModel,
+    Java_dev_sebb_sebtype_core_NativeCore_setWubiDict,
 };
 use crate::english::{
     Java_dev_sebb_sebtype_core_NativeCore_setEnglishOptions,
@@ -75,9 +76,10 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeCore_configure(
         return;
     }
     let paths_ref = Arc::clone(&st.paths);
+    let shared_ref = Arc::clone(&st.shared);
     let settings = st.for_phone(Settings::parse(&conf_str));
     st.core = Some(Core::with_default_clock(
-        Box::new(move |l| make_engine(&paths_ref, l)),
+        Box::new(move |l| make_engine(&paths_ref, &shared_ref, l)),
         settings,
     ));
 }
@@ -123,7 +125,7 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeCore_settings(
     unsafe { to_jstring(env, &s).unwrap_or(ptr::null_mut()) }
 }
 
-/// Selects the active input language (`0 = English, 1 = Chinese, 2 = Japanese`).
+/// Selects the active input language (`0 = English, 1 = Chinese, 2 = Japanese, 3 = Wubi`).
 ///
 /// # Safety
 /// Standard JNI entrypoint called by the JVM.
@@ -930,6 +932,11 @@ pub unsafe extern "C" fn JNI_OnLoad(java_vm: *mut JavaVm, _reserved: *mut c_void
             c"setChineseDict",
             c"(Ljava/lang/String;JJ)V",
             Java_dev_sebb_sebtype_core_NativeCore_setChineseDict as *const c_void,
+        ),
+        native_method(
+            c"setWubiDict",
+            c"(Ljava/lang/String;JJ)V",
+            Java_dev_sebb_sebtype_core_NativeCore_setWubiDict as *const c_void,
         ),
         native_method(
             c"setJapaneseDict",

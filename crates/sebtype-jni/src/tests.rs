@@ -2,10 +2,16 @@
 
 use std::cell::RefCell;
 use std::ffi::{c_char, CStr};
+use std::fs;
+use std::path::PathBuf;
 use std::ptr;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use sebtype_core::{Core, Field, Keys, Lang, PersonalWord, Settings};
+use sebtype_core::{Core, Field, Key, Keys, Lang, PersonalWord, Settings};
+use sebtype_pinyin::PinyinPaths;
 
+use crate::chinese::Java_dev_sebb_sebtype_core_NativeCore_setWubiDict;
 use crate::env::VmHandles;
 use crate::jni_sys::{
     JValue, Jarray, Jboolean, JbooleanArray, Jchar, Jclass, Jint, JintArray, JmethodId, JniEnv,
@@ -17,7 +23,9 @@ use crate::marshal::{
     build_state_with_handles, decode_field, decode_keys, decode_lang, extract_english_options,
     to_jstring_array_with_class,
 };
-use crate::state::BridgeState;
+use crate::state::{
+    lock_state, make_engine, BridgeState, EnginePaths, SharedChineseAssets, WubiDictConfig,
+};
 
 #[test]
 fn enum_decoders_match_native_core_constants() {
@@ -741,4 +749,315 @@ fn set_context_bails_immediately_when_first_from_jstring_throws() {
         );
         assert_eq!(st.get_string_chars_calls, 1);
     });
+}
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("resolve repo root")
+}
+
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn new(tag: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let pid = std::process::id();
+        let path = std::env::temp_dir().join(format!("sebtype-jni-{tag}-{pid}-{nanos}"));
+        fs::create_dir_all(&path).expect("create temp test dir");
+        Self(path)
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn shared_chinese_assets_cache_only_successful_loads_and_share_arcs() {
+    let root = repo_root();
+    let zh_dict = root.join("data/chinese/zh.dict");
+    assert!(zh_dict.is_file(), "missing {}", zh_dict.display());
+    let zh_dict_str = zh_dict.to_string_lossy().into_owned();
+
+    let shared = SharedChineseAssets::new();
+    // Failed load must NOT be cached permanently.
+    assert!(shared.zh_dict("/nonexistent/zh.dict", 0, 0).is_none());
+    let d1 = shared
+        .zh_dict(&zh_dict_str, 0, 0)
+        .expect("open valid zh.dict");
+    let d2 = shared
+        .zh_dict(&zh_dict_str, 0, 0)
+        .expect("reuse cached zh.dict");
+    assert!(
+        Arc::ptr_eq(&d1, &d2),
+        "zh.dict Arc must be shared across Pinyin and Wubi"
+    );
+    let weak_d = Arc::downgrade(&d1);
+    drop(d1);
+    drop(d2);
+    assert!(
+        weak_d.upgrade().is_none(),
+        "zh.dict must be released once all engines drop"
+    );
+    assert!(
+        shared.zh_dict(&zh_dict_str, 0, 0).is_some(),
+        "zh.dict must reload cleanly after release"
+    );
+
+    // Failed model load must NOT be cached permanently; if chinese.sblm exists, share while alive
+    // and release once all engines drop.
+    assert!(shared.zh_model("/nonexistent/chinese.sblm", 0, 0).is_none());
+    let zh_model = root.join("engines/sebtype-lm/chinese.sblm");
+    if zh_model.is_file() {
+        let zh_model_str = zh_model.to_string_lossy().into_owned();
+        let m1 = shared
+            .zh_model(&zh_model_str, 0, 0)
+            .expect("open valid chinese.sblm");
+        let m2 = shared
+            .zh_model(&zh_model_str, 0, 0)
+            .expect("reuse cached chinese.sblm");
+        assert!(
+            Arc::ptr_eq(&m1, &m2),
+            "chinese.sblm Arc must be shared across Pinyin and Wubi"
+        );
+        let weak_m = Arc::downgrade(&m1);
+        drop(m1);
+        drop(m2);
+        assert!(
+            weak_m.upgrade().is_none(),
+            "chinese.sblm must be released once all engines drop"
+        );
+        assert!(
+            shared.zh_model(&zh_model_str, 0, 0).is_some(),
+            "chinese.sblm must reload cleanly after release"
+        );
+    }
+}
+
+#[test]
+fn set_wubi_dict_jni_updates_paths_and_respects_pending_exception() {
+    reset_mock();
+    let vtable = make_mock_vtable();
+    let mut env = JniEnv { functions: &vtable };
+
+    let path_str = "/assets/chinese/wb86.dict";
+    let jpath = MOCK.with(|m| {
+        m.borrow_mut()
+            .alloc_local(MockObj::Str(path_str.encode_utf16().collect()))
+    }) as Jstring;
+
+    // SAFETY: Mock `JniEnv` and string handle were allocated in `MOCK` above.
+    unsafe {
+        Java_dev_sebb_sebtype_core_NativeCore_setWubiDict(
+            &mut env,
+            ptr::null_mut(),
+            jpath,
+            128,
+            4096,
+        );
+    }
+    {
+        let st = lock_state();
+        let p = st.paths.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(p.wubi_dict.file, path_str);
+        assert_eq!(p.wubi_dict.offset, 128);
+        assert_eq!(p.wubi_dict.length, 4096);
+    }
+
+    // Pending exception during GetStringChars must bail without clobbering wubi_dict.
+    MOCK.with(|m| m.borrow_mut().fail_get_string_chars_on_call = Some(2));
+    let jpath2 = MOCK.with(|m| {
+        m.borrow_mut()
+            .alloc_local(MockObj::Str("/other/wb86.dict".encode_utf16().collect()))
+    }) as Jstring;
+    // SAFETY: Mock `JniEnv` and string handle were allocated in `MOCK` above.
+    unsafe {
+        Java_dev_sebb_sebtype_core_NativeCore_setWubiDict(&mut env, ptr::null_mut(), jpath2, 0, 0);
+    }
+    {
+        let st = lock_state();
+        let p = st.paths.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(p.wubi_dict.file, path_str);
+    }
+    MOCK.with(|m| assert!(m.borrow().pending_exception));
+}
+
+#[test]
+fn wubi_engine_typing_pinyin_fallback_and_forget_isolation() {
+    let root = repo_root();
+    let zh_dict = root.join("data/chinese/zh.dict");
+    let wb_dict = root.join("data/wubi/wb86.dict");
+    assert!(zh_dict.is_file(), "missing {}", zh_dict.display());
+    assert!(wb_dict.is_file(), "missing {}", wb_dict.display());
+
+    let user_dir = TempDirGuard::new("wubi");
+    let engine_paths = EnginePaths {
+        pinyin: PinyinPaths {
+            dict_file: zh_dict.to_string_lossy().into_owned(),
+            user_dir: user_dir.0.to_string_lossy().into_owned(),
+            touch: true,
+            ..PinyinPaths::default()
+        },
+        wubi_dict: WubiDictConfig {
+            file: wb_dict.to_string_lossy().into_owned(),
+            offset: 0,
+            length: 0,
+        },
+        ..EnginePaths::default()
+    };
+
+    let paths = Arc::new(Mutex::new(engine_paths));
+    let shared = Arc::new(SharedChineseAssets::new());
+    let paths_ref = Arc::clone(&paths);
+    let shared_ref = Arc::clone(&shared);
+
+    let settings = Settings::parse("[Languages]\nOrder=en,zh,wb,ja\n");
+    let mut core = Core::with_default_clock(
+        Box::new(move |l| make_engine(&paths_ref, &shared_ref, l)),
+        settings,
+    );
+
+    // 1. Start both Chinese (Pinyin) and Wubi so both share the single mapped Arc<PinyinDict>.
+    assert!(core.engine(Lang::Chinese).is_some_and(|e| e.available()));
+    assert!(core.engine(Lang::Wubi).is_some_and(|e| e.available()));
+    let zh_dict_str = zh_dict.to_string_lossy().into_owned();
+    let shared_dict_probe = shared
+        .zh_dict(&zh_dict_str, 0, 0)
+        .expect("shared zh.dict should be active while engines run");
+    let weak_shared_dict = Arc::downgrade(&shared_dict_probe);
+    drop(shared_dict_probe);
+    assert!(
+        weak_shared_dict.upgrade().is_some(),
+        "running Pinyin and Wubi engines should hold strong refs to shared zh.dict"
+    );
+
+    // 2. Wubi 1-key code: 'g' -> "一"
+    core.select_language(Lang::Wubi);
+    assert!(core.key(&Key::press(b'g' as u32, 0)));
+    let cands_g: Vec<String> = core.candidates(10).into_iter().map(|c| c.text).collect();
+    assert!(
+        cands_g.iter().any(|c| c == "一"),
+        "expected '一' for Wubi 'g', got {cands_g:?}"
+    );
+    core.clear();
+
+    // 3. Wubi 4-key code: "wqiy" -> "你" (auto-commit or top candidate via Space)
+    for b in b"wqiy" {
+        assert!(core.key(&Key::press(*b as u32, 0)));
+    }
+    let mut committed = core.take_commit();
+    if committed.is_empty() {
+        let cands_ni: Vec<String> = core.candidates(10).into_iter().map(|c| c.text).collect();
+        assert_eq!(
+            cands_ni.first().map(String::as_str),
+            Some("你"),
+            "expected '你' as top candidate for Wubi 'wqiy', got {cands_ni:?}"
+        );
+        assert!(core.key(&Key::press(b' ' as u32, 0)));
+        committed = core.take_commit();
+    }
+    assert_eq!(committed, "你", "expected Wubi 'wqiy' to produce '你'");
+
+    // 4. Wubi Pinyin reverse-lookup fallback: "znihao" -> "你好"
+    for b in b"znihao" {
+        assert!(core.key(&Key::press(*b as u32, 0)));
+    }
+    let cands_z: Vec<String> = core.candidates(10).into_iter().map(|c| c.text).collect();
+    assert!(
+        cands_z.iter().any(|c| c == "你好"),
+        "expected Pinyin fallback '你好' for 'znihao', got {cands_z:?}"
+    );
+    core.clear();
+
+    // 5. Separate Pinyin vs Wubi forget isolation.
+    // Learn a novel Wubi phrase and a novel Pinyin phrase.
+    if let Some(wb) = core.engine(Lang::Wubi) {
+        wb.learn("", "星澜五笔");
+        wb.save();
+    }
+    if let Some(zh) = core.engine(Lang::Chinese) {
+        zh.learn("zi ce ci", "自测词");
+        zh.save();
+    }
+    assert!(
+        user_dir.0.join("wb86_learned.tsv").is_file(),
+        "Wubi should persist wb86_learned.tsv"
+    );
+    assert!(
+        user_dir.0.join("zh_learned.tsv").is_file(),
+        "Pinyin should persist zh_learned.tsv"
+    );
+
+    // Forgetting Wubi must remove wb86_learned.tsv without touching zh_learned.tsv.
+    core.forget_lang(Lang::Wubi);
+    assert!(
+        !user_dir.0.join("wb86_learned.tsv").exists(),
+        "forgetting Wubi must clear wb86_learned.tsv"
+    );
+    assert!(
+        user_dir.0.join("wb86_learned.forgotten").is_file(),
+        "forgetting Wubi must write wb86_learned.forgotten"
+    );
+    assert!(
+        user_dir.0.join("zh_learned.tsv").is_file(),
+        "forgetting Wubi must preserve zh_learned.tsv"
+    );
+
+    // Re-learn Wubi, reload Wubi so Pinyin fallback sees 自测词, then forget Chinese (Pinyin):
+    // must clear zh_learned.tsv, preserve wb86_learned.tsv, and reload the running Wubi engine
+    // so Pinyin fallback drops forgotten Pinyin words.
+    if let Some(wb) = core.engine(Lang::Wubi) {
+        wb.reload();
+        wb.learn("", "星澜五笔");
+        wb.save();
+    }
+    assert!(user_dir.0.join("wb86_learned.tsv").is_file());
+    core.select_language(Lang::Wubi);
+    for b in b"ziceci" {
+        core.key(&Key::press(*b as u32, 0));
+    }
+    let fallback_before: Vec<String> = core.candidates(10).into_iter().map(|c| c.text).collect();
+    assert!(
+        fallback_before.iter().any(|c| c == "自测词"),
+        "Wubi Pinyin fallback should see learned Pinyin word before forget: {fallback_before:?}"
+    );
+    core.clear();
+
+    core.forget_lang(Lang::Chinese);
+    assert!(
+        !user_dir.0.join("zh_learned.tsv").exists(),
+        "forgetting Chinese must clear zh_learned.tsv"
+    );
+    assert!(
+        user_dir.0.join("wb86_learned.tsv").is_file(),
+        "forgetting Chinese must preserve wb86_learned.tsv"
+    );
+    core.select_language(Lang::Wubi);
+    for b in b"ziceci" {
+        core.key(&Key::press(*b as u32, 0));
+    }
+    let fallback_after: Vec<String> = core.candidates(10).into_iter().map(|c| c.text).collect();
+    assert!(
+        !fallback_after.iter().any(|c| c == "自测词"),
+        "Wubi Pinyin fallback must not retain forgotten Pinyin word: {fallback_after:?}"
+    );
+
+    // 6. Idle-unloading both Chinese and Wubi must release the shared zh.dict mapping.
+    core.stop(Lang::Chinese);
+    assert!(
+        weak_shared_dict.upgrade().is_some(),
+        "stopping only Pinyin must keep shared zh.dict alive for Wubi"
+    );
+    core.stop(Lang::Wubi);
+    assert!(
+        weak_shared_dict.upgrade().is_none(),
+        "stopping both Pinyin and Wubi must release shared zh.dict"
+    );
 }

@@ -75,8 +75,9 @@ object Backup {
     fun fileName(time: Long) = "SebTypeSettings_${java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.ROOT).format(time)}.backup"
 
     suspend fun export(context: Context, out: OutputStream, clipboard: Boolean) = withContext(Dispatchers.IO) {
-        // What 中文 and 日本語 hold in memory goes to their files first.
+        // What 中文 (拼音), 中文 (五笔) and 日本語 hold in memory goes to their files first.
         Engines.saveChineseSync(context)
+        Engines.saveWubiSync(context)
         Engines.saveJapaneseSync(context)
         ZipOutputStream(out.buffered()).use { zip ->
             fun put(name: String, bytes: ByteArray) {

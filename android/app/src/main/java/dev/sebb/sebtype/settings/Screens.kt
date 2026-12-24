@@ -111,11 +111,13 @@ internal fun GlobeOrder() {
                 Item(
                     title = when (language) {
                         "zh" -> stringResource(R.string.sebtype_settings_globe_zh)
+                        "wb" -> stringResource(R.string.sebtype_settings_globe_wb)
                         "ja" -> stringResource(R.string.sebtype_settings_globe_ja)
                         else -> "English"
                     },
                     subtitle = when (language) {
                         "zh" -> stringResource(R.string.sebtype_settings_zh_engine)
+                        "wb" -> stringResource(R.string.sebtype_settings_wb_engine)
                         "ja" -> stringResource(R.string.sebtype_settings_ja_engine)
                         else -> null
                     },
@@ -177,7 +179,7 @@ fun LanguagesScreen(nav: Nav) = Screen(stringResource(R.string.sebtype_settings_
         val zhLayout by Prefs.flow(context, Prefs.CHINESE_LAYOUT).collectAsState(Prefs[Prefs.CHINESE_LAYOUT])
         var pickZhLayout by remember { mutableStateOf(false) }
         NavItem(
-            stringResource(R.string.sebtype_settings_layout),
+            stringResource(R.string.sebtype_settings_layout_zh),
             stringResource(if (zhLayout == Prefs.LAYOUT_9KEY) R.string.sebtype_settings_layout_9key_zh else R.string.sebtype_settings_layout_qwerty),
         ) { pickZhLayout = true }
         if (pickZhLayout) LayoutDialog(zhLayout, chinese = true, { Prefs.set(context, Prefs.CHINESE_LAYOUT, it) }) { pickZhLayout = false }
@@ -205,7 +207,7 @@ fun LanguagesScreen(nav: Nav) = Screen(stringResource(R.string.sebtype_settings_
 private fun LayoutDialog(current: String, chinese: Boolean, onSelect: (String) -> Unit, close: () -> Unit) {
     AlertDialog(
         onDismissRequest = close,
-        title = { Text(stringResource(R.string.sebtype_settings_layout)) },
+        title = { Text(stringResource(if (chinese) R.string.sebtype_settings_layout_zh else R.string.sebtype_settings_layout)) },
         text = {
             Column {
                 listOf(
@@ -345,7 +347,12 @@ private fun ForgetDialog(close: () -> Unit) {
         text = {
             Column {
                 Text(stringResource(R.string.sebtype_settings_forget_confirm))
-                listOf("en" to "English", "zh" to "中文", "ja" to "日本語").forEach { (code, name) ->
+                listOf(
+                    "en" to "English",
+                    "zh" to "中文 (拼音)",
+                    "wb" to "中文 (五笔)",
+                    "ja" to "日本語",
+                ).forEach { (code, name) ->
                     Row(Modifier.fillMaxWidth().selectable(language == code) { language = code }.padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(selected = language == code, onClick = null)

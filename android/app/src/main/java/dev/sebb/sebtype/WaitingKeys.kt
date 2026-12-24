@@ -4,6 +4,7 @@ import dev.sebb.sebtype.Layout.Code
 import dev.sebb.sebtype.core.NativeCore.CHINESE
 import dev.sebb.sebtype.core.NativeCore.ENGLISH
 import dev.sebb.sebtype.core.NativeCore.JAPANESE
+import dev.sebb.sebtype.core.NativeCore.WUBI
 
 /**
  * The keyboard's one serial dispatcher for input (#351). THE RULE: every input action goes through it,
@@ -180,7 +181,7 @@ enum class EndTyping { NOTHING, FLUSH, CLEAR, UNDO }
 fun endTyping(lang: Int, composing: Boolean, undo: Boolean) = when {
     undo && lang == JAPANESE -> EndTyping.UNDO
     !composing -> EndTyping.NOTHING
-    lang == CHINESE -> EndTyping.CLEAR
+    lang == CHINESE || lang == WUBI -> EndTyping.CLEAR
     else -> EndTyping.FLUSH
 }
 

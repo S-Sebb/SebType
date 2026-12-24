@@ -18,11 +18,14 @@
     <string name="sebtype_settings_quick_switch">クイック切り替え</string>
     <string name="sebtype_settings_quick_switch_subtitle">地球キーのタップで英語と最後に使った他の言語を切り替え、長押しで一覧を表示します</string>
     <string name="sebtype_settings_drag">ドラッグして並べ替え</string>
-    <string name="sebtype_settings_globe_zh">中文</string>
+    <string name="sebtype_settings_globe_zh">中文 (拼音)</string>
+    <string name="sebtype_settings_globe_wb">中文 (五笔)</string>
     <string name="sebtype_settings_globe_ja">日本語</string>
     <string name="sebtype_settings_zh_engine">SebType ピンイン</string>
+    <string name="sebtype_settings_wb_engine">SebType 五筆86</string>
     <string name="sebtype_settings_ja_engine">SebType ローマ字入力</string>
     <string name="sebtype_settings_layout">キーボードレイアウト</string>
+    <string name="sebtype_settings_layout_zh">ピンインキーボード配列</string>
     <string name="sebtype_settings_layout_qwerty">26キー（QWERTY）</string>
     <string name="sebtype_settings_layout_9key">9キー（T9）</string>
     <string name="sebtype_settings_layout_9key_zh">9キー（九宮格）</string>
@@ -32,7 +35,7 @@
     <string name="sebtype_settings_emoji_suggestions">絵文字の候補</string>
     <string name="sebtype_settings_my_words">自分の単語</string>
     <string name="sebtype_settings_my_words_en">個人辞書</string>
-    <string name="sebtype_settings_my_words_zh">自分で追加した単語。そのピンインで最初に出ます</string>
+    <string name="sebtype_settings_my_words_zh">自分で追加した単語（ピンイン・五筆で共有）</string>
     <string name="sebtype_settings_my_words_ja">自分で追加した単語とインポートした辞書</string>
     <string name="sebtype_settings_off">オフ</string>
     <string name="sebtype_settings_zh_emoji">候補に絵文字</string>
@@ -130,7 +133,7 @@
     <string name="setup_choose">SebType を選ぶ</string>
     <string name="setup_common_text">SebType の入力方法を選んでください。どれもあとから設定で変更できます。</string>
     <string name="setup_layout_en">English レイアウト</string>
-    <string name="setup_layout_zh">中文 レイアウト</string>
+    <string name="setup_layout_zh">中文 (拼音) レイアウト</string>
     <string name="setup_layout_26key">26キー</string>
     <string name="setup_layout_9key">9キー</string>
     <string name="setup_traditional">繁体字中国語</string>

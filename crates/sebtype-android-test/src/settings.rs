@@ -35,7 +35,7 @@ const NOT_CANDIDATES: &[&str] = &[
 
 // --- Labels (EN / zh / ja) ---
 
-const LANGUAGE_NAMES: &[&str] = &["English", "中文", "日本語"];
+const LANGUAGE_NAMES: &[&str] = &["English", "中文 (拼音)", "日本語"];
 const OTHER_KEYBOARDS: &[&str] = &["其他键盘", "Other keyboards", "ほかのキーボード"];
 const QUICK_SWITCH: &[&str] = &["快速切换", "Quick switch", "クイック切り替え"];
 const CHOOSER: &[&str] = &["Choose input method", "Select input method"];
@@ -1299,7 +1299,7 @@ fn is_bar_control(label: &str) -> bool {
 
 fn probe_language(probe: &str) -> Result<&'static str> {
     match probe {
-        "ni" => Ok("中文"),
+        "ni" => Ok("中文 (拼音)"),
         "nihongo" => Ok("日本語"),
         "hello" => Ok("English"),
         _ => Err(Error::fail(format!("unknown language probe {probe:?}"))),
@@ -3590,7 +3590,7 @@ impl SettingsSuite {
         if Self::marked(&rows).as_slice() != ["English"] || !has_all_langs || !has_other {
             return Err(Error::fail(format!("held globe's list {rows:?}")));
         }
-        for expect in ["中文", "English", "中文", "English"] {
+        for expect in ["中文 (拼音)", "English", "中文 (拼音)", "English"] {
             self.globe_shows(expect)?;
         }
         self.hold_globe(Some(&["日本語"]), None)?;
@@ -3610,8 +3610,8 @@ impl SettingsSuite {
         self.globe_shows("日本語")?;
         self.hold_globe(Some(&["English"]), None)?;
         self.held_and_cancelled("English", "globe")?;
-        self.held_and_cancelled("中文", "above")?;
-        self.held_and_cancelled("中文", "beside")?;
+        self.held_and_cancelled("中文 (拼音)", "above")?;
+        self.held_and_cancelled("中文 (拼音)", "beside")?;
         self.hold_globe(Some(OTHER_KEYBOARDS), None)?;
         let chooser_wait = wait_for(
             "Android's keyboard chooser",
@@ -3662,7 +3662,7 @@ impl SettingsSuite {
             let rows = self.hold_globe(None, None)?;
             let marked = Self::marked(&rows);
             if rows.contains_key("日本語")
-                || !rows.contains_key("中文")
+                || !rows.contains_key("中文 (拼音)")
                 || marked.as_slice() != ["English"]
             {
                 let keys: Vec<&String> = rows.keys().collect();
@@ -3670,7 +3670,7 @@ impl SettingsSuite {
                     "日本語 off while in it; the list shows {keys:?}, marking {marked:?}"
                 )));
             }
-            for expect in ["中文", "English", "中文", "English"] {
+            for expect in ["中文 (拼音)", "English", "中文 (拼音)", "English"] {
                 self.globe_shows(expect)?;
             }
             Ok("日本語 off while in it: the next field in EN, EN -> 中 -> EN -> 中 -> EN, the list without 日本語".to_string())
@@ -3835,7 +3835,7 @@ impl SettingsSuite {
 
     fn forget_chinese(&mut self) -> Result<String> {
         self.switch_to_language("ni", "你")?;
-        self.forget(&["中文"])?;
+        self.forget(&["中文 (拼音)"])?;
         self.switch_to_language("ni", "你")?;
         let fresh = self.candidates_for("lh", true, None)?;
         let pick = fresh
@@ -3847,7 +3847,7 @@ impl SettingsSuite {
         self.tap_candidate(&pick)?;
         let learned_all = self.candidates_for("lh", false, None)?;
         let learned = &learned_all[..learned_all.len().min(3)];
-        self.forget(&["中文"])?;
+        self.forget(&["中文 (拼音)"])?;
         let after_all = self.candidates_for("lh", false, None)?;
         let after = &after_all[..after_all.len().min(3)];
         let fresh3 = &fresh[..fresh.len().min(3)];

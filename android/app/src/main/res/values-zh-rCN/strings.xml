@@ -8,6 +8,8 @@
     <string name="fewer_candidates">收起候选词</string>
     <string name="chinese_preparing">正在准备中文…</string>
     <string name="chinese_failed">中文输入启动失败，点此重试</string>
+    <string name="wubi_preparing">正在准备五笔…</string>
+    <string name="wubi_failed">五笔输入启动失败，点此重试</string>
     <string name="key_shift">Shift</string>
     <string name="key_shift_on">Shift 已开</string>
     <string name="key_caps_lock">大写锁定</string>

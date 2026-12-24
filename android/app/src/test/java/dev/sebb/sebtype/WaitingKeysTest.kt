@@ -250,6 +250,9 @@ class WaitingKeysTest {
         assertEquals(EndTyping.FLUSH, endTyping(NativeCore.JAPANESE, composing = true, undo = false))
         assertEquals(EndTyping.FLUSH, endTyping(NativeCore.ENGLISH, composing = true, undo = true))
         assertEquals(EndTyping.CLEAR, endTyping(NativeCore.CHINESE, composing = true, undo = true))
+        assertEquals(EndTyping.CLEAR, endTyping(NativeCore.WUBI, composing = true, undo = true))
+        assertEquals(EndTyping.CLEAR, endTyping(NativeCore.WUBI, composing = true, undo = false))
+        assertEquals(EndTyping.NOTHING, endTyping(NativeCore.WUBI, composing = false, undo = true))
         assertEquals(EndTyping.NOTHING, endTyping(NativeCore.ENGLISH, composing = false, undo = true))
     }
 
@@ -258,12 +261,19 @@ class WaitingKeysTest {
     fun globeTapTogglesEnglishAndTheLastOther() {
         val en = NativeCore.ENGLISH
         val zh = NativeCore.CHINESE
+        val wb = NativeCore.WUBI
         val ja = NativeCore.JAPANESE
         val all = listOf(en, zh, ja)
+        val withWubi = listOf(en, zh, wb, ja)
         assertEquals(zh, globeTarget(all, en, quick = true, last = en)) // none used yet: the first other one
         assertEquals(en, globeTarget(all, zh, quick = true, last = zh))
         assertEquals(ja, globeTarget(all, en, quick = true, last = ja))
         assertEquals(en, globeTarget(all, ja, quick = true, last = ja))
+        // Pinyin and Wubi enabled simultaneously: quick switch toggles EN ⇄ Wubi, off cycles all four.
+        assertEquals(wb, globeTarget(withWubi, en, quick = true, last = wb))
+        assertEquals(en, globeTarget(withWubi, wb, quick = true, last = wb))
+        assertEquals(wb, globeTarget(withWubi, zh, quick = false, last = zh))
+        assertEquals(ja, globeTarget(withWubi, wb, quick = false, last = wb))
         // The last one turned off since, or the only other one on
         assertEquals(zh, globeTarget(listOf(en, zh), en, quick = true, last = ja))
         assertEquals(en, globeTarget(listOf(en), en, quick = true, last = zh))
@@ -280,10 +290,13 @@ class WaitingKeysTest {
     fun theLanguageLeftForEnglishIsTheLastOther() {
         val en = NativeCore.ENGLISH
         val zh = NativeCore.CHINESE
+        val wb = NativeCore.WUBI
         val ja = NativeCore.JAPANESE
         assertEquals(ja, lastOther(ja, en, last = en)) // 日 -> EN, nothing saved before
         assertEquals(ja, globeTarget(listOf(en, zh, ja), en, quick = true, last = lastOther(ja, en, last = en)))
         assertEquals(zh, lastOther(en, zh, last = ja))
+        assertEquals(wb, lastOther(zh, wb, last = zh))
+        assertEquals(wb, lastOther(wb, en, last = zh))
         assertEquals(zh, lastOther(ja, zh, last = ja))
         assertEquals(ja, lastOther(en, en, last = ja))
     }
@@ -293,8 +306,11 @@ class WaitingKeysTest {
     fun aLanguageTurnedOffGivesWay() {
         val en = NativeCore.ENGLISH
         val zh = NativeCore.CHINESE
+        val wb = NativeCore.WUBI
         val ja = NativeCore.JAPANESE
         assertEquals(ja, onLanguage(ja, listOf(en, zh, ja)))
+        assertEquals(wb, onLanguage(wb, listOf(en, zh, wb, ja)))
+        assertEquals(en, onLanguage(wb, listOf(en, zh, ja)))
         assertEquals(en, onLanguage(ja, listOf(en, zh)))
         assertEquals(zh, onLanguage(en, listOf(zh, ja)))
     }

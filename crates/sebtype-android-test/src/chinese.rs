@@ -1531,7 +1531,7 @@ impl ChineseSuite {
     fn fresh_in_english(&mut self) -> Result<()> {
         self.drv.open_field(None, None, false)?;
         self.drv.nodes()?;
-        self.drv.pick_language("中文")?;
+        self.drv.pick_language("中文 (拼音)")?;
         self.drv.to_english()?;
         self.drv.stop_keyboard()?;
         self.drv.adb.logcat_clear()?;
@@ -2802,7 +2802,7 @@ impl ChineseSuite {
     fn globe_list_narrow(&mut self) -> Result<String> {
         self.drv.to_english()?;
         let (w, _) = self.drv.screen_size()?;
-        let labels = ["English", "中文", "日本語", "Other keyboards"];
+        let labels = ["English", "中文 (拼音)", "日本語", "Other keyboards"];
         let res = (|| -> Result<String> {
             self.tap_reset()?;
             self.resize_floating(&[("corner", (-w, 0))])?;
