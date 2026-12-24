@@ -1221,6 +1221,7 @@ fn zh_dict_070_modern_traditional_no_jp_shinjitai_and_ji_polyphone_hygiene() {
         ("chengwei", "成為"),
         ("limian", "裡面"),
         ("gongli", "公里"),
+        ("mabi", "麻痺"),
         ("gei", "給"),
     ] {
         let cands = query(&mut *trad, inp, 6);
@@ -1243,6 +1244,11 @@ fn zh_dict_070_modern_traditional_no_jp_shinjitai_and_ji_polyphone_hygiene() {
     assert_eq!(dict.to_simplified("吃麵條"), "吃面条");
     assert_eq!(dict.to_traditional("公里里程故里里面"), "公里里程故里裡面");
     assert_eq!(dict.to_simplified("公里里程故里裡面"), "公里里程故里里面");
+    assert_eq!(dict.to_traditional("麻痹"), "麻痺");
+    assert_eq!(dict.to_simplified("麻痺"), "麻痹");
+    assert_eq!(dict.to_traditional("排泄系统"), "排泄系統");
+    assert_eq!(dict.to_traditional("踊跃发言"), "踊躍發言");
+    assert_eq!(dict.to_traditional("同流合污"), "同流合污");
 
     // 2. Zero Japanese Shinjitai compounds in both Simplified and Traditional modes.
     for (label, eng) in [
@@ -1266,14 +1272,17 @@ fn zh_dict_070_modern_traditional_no_jp_shinjitai_and_ji_polyphone_hygiene() {
         }
     }
 
-    // 3. `ji` ranks everyday primary chars cleanly ahead of `给`, while `gei` keeps `给` #1.
+    // 3. `ji` ranks everyday primary chars cleanly ahead of `给`, while `gei` keeps `给` #1,
+    // and standalone secondary readings `还=huan` and `着=zhao` stay first-class.
     for (label, eng) in [("touch", touch.as_mut()), ("pc", pc.as_mut())] {
         let gei = query(eng, "gei", 6);
         assert_eq!(gei[0], "给", "{label} gei: {gei:?}");
 
         let ji = query(eng, "ji", 64);
         let gei_pos = ji.iter().position(|c| c == "给");
-        for common in ["继", "技", "几", "己", "季", "极", "既", "际", "吉", "急", "纪"] {
+        for common in [
+            "继", "技", "几", "己", "季", "极", "既", "际", "吉", "急", "纪",
+        ] {
             let pos = ji
                 .iter()
                 .position(|c| c == common)
@@ -1283,5 +1292,27 @@ fn zh_dict_070_modern_traditional_no_jp_shinjitai_and_ji_polyphone_hygiene() {
                 "{label} ji ranked 给 ({gei_pos:?}) ahead of `{common}` ({pos}): {ji:?}"
             );
         }
+
+        let hbq = query(eng, "huanbuqing", 6);
+        assert_eq!(hbq[0], "还不清", "{label} huanbuqing: {hbq:?}");
+        let mthn = query(eng, "mingtianhuanni", 6);
+        assert_eq!(mthn[0], "明天还你", "{label} mingtianhuanni: {mthn:?}");
+        let khq = query(eng, "kuaihuanqian", 6);
+        assert_eq!(khq[0], "快还钱", "{label} kuaihuanqian: {khq:?}");
+        let huanni = query(eng, "huanni", 6);
+        assert!(
+            huanni.iter().any(|c| c == "还你"),
+            "{label} huanni missing 还你 on Page 1: {huanni:?}"
+        );
+        let huan = query(eng, "huan", 6);
+        assert!(
+            huan.iter().any(|c| c == "还"),
+            "{label} huan missing 还 on Page 1: {huan:?}"
+        );
+        let zhao = query(eng, "zhao", 6);
+        assert!(
+            zhao.iter().any(|c| c == "着"),
+            "{label} zhao missing 着 on Page 1: {zhao:?}"
+        );
     }
 }

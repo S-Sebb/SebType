@@ -1294,7 +1294,7 @@ fn load_en_words(
 struct ZhCorpusCounts {
     raw_uni: HashMap<String, i64>,
     raw_bi: HashMap<(String, String), i64>,
-    mix_uni: HashMap<String, f64>,
+    mix_uni: BTreeMap<String, f64>,
     mix_bi: HashMap<(String, String), f64>,
     meta: serde_json::Map<String, Value>,
 }
@@ -1558,6 +1558,13 @@ fn write_manifests(
             "  License: CC BY-SA 4.0 (aggregate, 0% GPL)".into(),
             format!("  SHA-256: {counts_sha}"),
         ]);
+        if let Some(note) = corpus_meta
+            .get("corpus_note")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            lines.push(format!("  Corpus note: {note}"));
+        }
         if let Some(p) = params {
             let mut keys: Vec<&String> = p.keys().collect();
             keys.sort();
@@ -1674,18 +1681,31 @@ const TRAD_ONLY_SIMP_EXEMPT: &[char] = &[
 ];
 
 /// Composes OpenCC `TWVariants` onto `STCharacters` and `STPhrases` outputs so modern Traditional
-/// Chinese forms (`吃`, `為`, `麵`, `裡`, `眾`, `峰`, `群`, `啟`, etc.) are emitted instead of
-/// archaic Kangxi Orthodox forms (`喫`, `爲`, `麪`, `裏`, `衆`, `峯`, `羣`, `啓`).
+/// Chinese forms (`吃`, `為`, `麵`, `裡`, `眾`, `峰`, `群`, `啟`, `痺`, etc.) are emitted instead
+/// of archaic Kangxi Orthodox forms (`喫`, `爲`, `麪`, `裏`, `衆`, `峯`, `羣`, `啓`).
 ///
-/// Only applies character replacements that preserve `t2s` round-tripping via `ts_ch`
-/// (`ts_ch[new] == ts_ch[old]`, or for equal-length phrases `ts_ch[new] == src_ch`), keeping e.g.
-/// `着 -> 着` instead of `着 -> 著` because `著` is also a Simplified character.
+/// Only applies character replacements that preserve `t2s` round-tripping via `ts_ch` and stay
+/// consistent between single-character and phrase conversion:
+/// - In `STCharacters`, rewrites archaic Traditional targets via `TWVariants` when `t2s` still
+///   returns the same Simplified character.
+/// - Also adds the round-trip-safe `痹 <-> 痺` Traditional variant pair (present in `TWVariants`
+///   and absent from OpenCC `STCharacters`/`TSCharacters`) so `麻痹` <-> `麻痺` works cleanly in
+///   Traditional mode.
+/// - In `STPhrases`, skips `TWVariants` entries whose keys are already valid Simplified characters
+///   not mapped by `st_ch` (`污 -> 汙`, `泄 -> 洩`, `棱 -> 稜`, `踊 -> 踴`) so phrases stay
+///   consistent with single-character `s2t` output, while still rewriting `痹 -> 痺` and `擡 -> 抬`.
 pub fn compose_tw_variants(
     st_ch: &mut BTreeMap<u32, u32>,
     st_ph: &mut BTreeMap<String, String>,
     tw_ch: &BTreeMap<u32, u32>,
-    ts_ch: &BTreeMap<u32, u32>,
+    ts_ch: &mut BTreeMap<u32, u32>,
 ) {
+    // Enable `痹 <-> 痺` (`TWVariants.txt`) symmetrically so `麻痹` -> `麻痺` round-trips cleanly.
+    if tw_ch.get(&('痹' as u32)) == Some(&('痺' as u32)) {
+        st_ch.entry('痹' as u32).or_insert('痺' as u32);
+        ts_ch.entry('痺' as u32).or_insert('痹' as u32);
+    }
+
     let t2s_of = |cp: u32| ts_ch.get(&cp).copied().unwrap_or(cp);
 
     let mut updated_ch: BTreeMap<u32, u32> = BTreeMap::new();
@@ -1708,15 +1728,19 @@ pub fn compose_tw_variants(
         let mut out = String::with_capacity(dst.len());
         for (i, &dc) in dst_chars.iter().enumerate() {
             let dcp = dc as u32;
-            let mapped = match tw_ch.get(&dcp) {
-                Some(&tw)
-                    if t2s_of(tw) == t2s_of(dcp)
-                        || (same_len && t2s_of(tw) == src_chars[i] as u32) =>
-                {
+            let mapped = if let Some(&tw) = tw_ch.get(&dcp) {
+                let normalizes_trad = ts_ch.contains_key(&dcp) && t2s_of(tw) == t2s_of(dcp);
+                let matches_char_map = st_ch.get(&dcp) == Some(&tw);
+                let restores_src =
+                    same_len && src_chars[i] != dc && t2s_of(tw) == src_chars[i] as u32;
+                if normalizes_trad || matches_char_map || restores_src {
                     changed = true;
                     char::from_u32(tw).unwrap_or(dc)
+                } else {
+                    dc
                 }
-                _ => dc,
+            } else {
+                dc
             };
             out.push(mapped);
         }
@@ -1879,7 +1903,7 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
             let txt = fs::read_to_string(rec_path)
                 .map_err(|e| format!("read({}): {e}", rec_path.display()))?;
             if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&txt) {
-                for key in ["params", "discovery"] {
+                for key in ["params", "discovery", "corpus_note"] {
                     if let Some(val) = map.get(key) {
                         if !val.is_null() && val.as_object().is_none_or(|o| !o.is_empty()) {
                             corpus.meta.insert(key.to_string(), val.clone());
@@ -1903,9 +1927,10 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
     let (tw_ch, _) = load_opencc_table(&fetched["opencc_tw_variants"])?;
     let (jp_ch, _) = load_opencc_table(&fetched["opencc_jp_variants"])?;
 
-    let strict_jp_shinjitai = strict_jp_shinjitai_chars(&jp_ch, &st_ch, &ts_ch);
-    let strict_trad_only = strict_traditional_only_chars(&st_ch, &ts_ch);
-    compose_tw_variants(&mut st_ch, &mut st_ph, &tw_ch, &ts_ch);
+    let st_ch_raw = st_ch.clone();
+    let strict_jp_shinjitai = strict_jp_shinjitai_chars(&jp_ch, &st_ch_raw, &ts_ch);
+    compose_tw_variants(&mut st_ch, &mut st_ph, &tw_ch, &mut ts_ch);
+    let strict_trad_only = strict_traditional_only_chars(&st_ch_raw, &ts_ch);
 
     // 3. Collect character set
     let mut used_chars: BTreeSet<u32> = BTreeSet::new();
@@ -1988,8 +2013,8 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
         }
     };
 
-    let mut single_raw: HashMap<String, (f64, i64, f64, f64, f64, bool)> = HashMap::new();
-    let mut single_probs: HashMap<String, f64> = HashMap::new();
+    let mut single_raw: BTreeMap<String, (f64, i64, f64, f64, f64, bool)> = BTreeMap::new();
+    let mut single_probs: BTreeMap<String, f64> = BTreeMap::new();
     let mut multi_candidates: Vec<(f64, i64, i64, i64, String, f64)> = Vec::new();
 
     for w in all_vocab {
@@ -2048,7 +2073,7 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
         }
     };
     if has_corpus {
-        let mut in_word_mass: HashMap<char, f64> = HashMap::new();
+        let mut in_word_mass: BTreeMap<char, f64> = BTreeMap::new();
         for (w, &cm) in &corpus.mix_uni {
             if w.chars().count() >= 2 && cm > 0.0 {
                 let mass = cm / total_uni_mix;
@@ -2140,7 +2165,7 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
     }
 
     // 5. Resolve readings for multi-char words & estimate per-(char, syl) weights
-    let mut char_syl_mass: HashMap<(u32, u16), f64> = HashMap::new();
+    let mut char_syl_mass: BTreeMap<(u32, u16), f64> = BTreeMap::new();
     let mut subword_readings: HashMap<String, Vec<u16>> = HashMap::new();
     for (sw, rlist) in &cedict_words {
         if sw.chars().count() >= 2 && !rlist.is_empty() {
@@ -2264,6 +2289,8 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
     // Single-char postings
     let de_sid = syl_to_id("de").unwrap();
     let shui_sid = syl_to_id("shui").unwrap();
+    let huan_sid = syl_to_id("huan").unwrap();
+    let zhao_sid = syl_to_id("zhao").unwrap();
     let tot_char_syl_mass = char_syl_mass.values().sum::<f64>().max(1.0);
     for &cp in &chars_sorted {
         let ch = char::from_u32(cp).unwrap();
@@ -2287,6 +2314,10 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
             masses[1] += 0.15 * sp;
         } else if ch == '谁' && sids.len() >= 2 && sids[1] == shui_sid {
             masses[1] += 0.08 * sp;
+        } else if ch == '还' && sids.len() >= 2 && sids[1] == huan_sid {
+            masses[1] += 0.025 * sp;
+        } else if ch == '着' && sids.len() >= 2 && sids[1] == zhao_sid {
+            masses[1] += 0.07 * sp;
         }
         let max_m = masses.iter().copied().fold(0.0f64, f64::max);
         let in_char_ov = char_ov.contains_key(&cp);
@@ -2309,8 +2340,10 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
             .zip(raw_multi_masses.iter())
             .enumerate()
         {
-            let is_standalone_secondary =
-                (ch == '地' && sid == de_sid) || (ch == '谁' && sid == shui_sid);
+            let is_standalone_secondary = (ch == '地' && sid == de_sid)
+                || (ch == '谁' && sid == shui_sid)
+                || (ch == '还' && sid == huan_sid)
+                || (ch == '着' && sid == zhao_sid);
             if let Some(pen_q6) = single_char_secondary_penalty_q6(&SecondaryPenaltyInput {
                 reading_idx: i,
                 mass: m,
@@ -2518,10 +2551,17 @@ fn source_spec_by_key(key: &str) -> Result<&'static SourceSpec, String> {
 fn dump_opencc_t2s_json(cache_dir: &Path) -> Result<(), String> {
     let ts_chars_path = cache_dir.join(source_spec_by_key("opencc_ts_chars")?.filename);
     let ts_phrases_path = cache_dir.join(source_spec_by_key("opencc_ts_phrases")?.filename);
+    let tw_variants_path = cache_dir.join(source_spec_by_key("opencc_tw_variants")?.filename);
     let (mut ts_ch, mut ts_ph) = load_opencc_table(&ts_chars_path)?;
     let (ts_ph_ch, ts_ph_m) = load_opencc_table(&ts_phrases_path)?;
     ts_ch.extend(ts_ph_ch);
     ts_ph.extend(ts_ph_m);
+    if tw_variants_path.is_file() {
+        let (tw_ch, _) = load_opencc_table(&tw_variants_path)?;
+        if tw_ch.get(&('痹' as u32)) == Some(&('痺' as u32)) {
+            ts_ch.entry('痺' as u32).or_insert('痹' as u32);
+        }
+    }
 
     let chars_obj: serde_json::Map<String, Value> = ts_ch
         .into_iter()

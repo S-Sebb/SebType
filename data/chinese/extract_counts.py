@@ -532,7 +532,7 @@ def load_static_lexicon(
         set(lex["cedict_words"]),
         lex["thuocl_freq"],
         set(lex["phrase_overrides"]),
-        frozenset(lex.get("jp_shinjitai", [])),
+        frozenset(lex["jp_shinjitai"]),
     )
 
 
@@ -1432,6 +1432,12 @@ def main() -> int:
     ap.add_argument(
         "--record", type=Path, default=None, help="Optional JSON provenance record path"
     )
+    ap.add_argument(
+        "--corpus-note",
+        type=str,
+        default=None,
+        help="Optional provenance note recorded in TSV # meta and JSON record (e.g. overlap pre-filter note)",
+    )
     args = ap.parse_args()
 
     t0 = time.time()
@@ -1476,17 +1482,30 @@ def main() -> int:
         tmp_path = Path(tmpdir)
         jieba_dict: str | None = None
         jieba_dict_sha = "bundled"
-        jp_shinjitai: frozenset[str] = frozenset()
+        cache_dir = args.cache.expanduser()
+        jieba_path, jieba_freq, cedict_set, thuocl_freq, ov_set, jp_shinjitai = (
+            load_static_lexicon(cache_dir)
+        )
 
         if args.jieba_dict:
-            jieba_dict = str(args.jieba_dict.resolve())
-            jieba_dict_sha = sha256_file(args.jieba_dict)
+            filtered_dict_path = tmp_path / "filtered_jieba.txt"
+            with (
+                open(args.jieba_dict, encoding="utf-8") as fin,
+                open(filtered_dict_path, "w", encoding="utf-8") as fout,
+            ):
+                for line in fin:
+                    parts = line.split()
+                    if (
+                        parts
+                        and len(parts[0]) >= 2
+                        and _has_jp_shinjitai(parts[0], jp_shinjitai)
+                    ):
+                        continue
+                    fout.write(line)
+            jieba_dict = str(filtered_dict_path)
+            jieba_dict_sha = sha256_file(filtered_dict_path)
         else:
             # Build full candidate lexicon (jieba ∪ CC-CEDICT ∪ THUOCL ∪ reading_overrides [∪ discovered])
-            cache_dir = args.cache.expanduser()
-            jieba_path, jieba_freq, cedict_set, thuocl_freq, ov_set, jp_shinjitai = (
-                load_static_lexicon(cache_dir)
-            )
             static_extra: dict[str, int] = {}
             for w in cedict_set | set(thuocl_freq.keys()) | ov_set:
                 if (
@@ -1703,9 +1722,15 @@ def main() -> int:
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     n_u = n_b = 0
+    meta_payload: dict[str, object] = {
+        "params": extract_params,
+        "discovery": discovery_stats,
+    }
+    if args.corpus_note:
+        meta_payload["corpus_note"] = args.corpus_note
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(
-            f"# meta: {json.dumps({'params': extract_params, 'discovery': discovery_stats}, sort_keys=True, ensure_ascii=False)}\n"
+            f"# meta: {json.dumps(meta_payload, sort_keys=True, ensure_ascii=False)}\n"
         )
         # Sort deterministically by (-mix_prob, -raw_cnt, word)
         for k in sorted(mix_uni.keys(), key=lambda x: (-mix_uni[x], -raw_uni[x], x)):
@@ -1752,6 +1777,8 @@ def main() -> int:
                 "max_bigrams": args.max_bigrams,
             },
         }
+        if args.corpus_note:
+            rec["corpus_note"] = args.corpus_note
         args.record.write_text(
             json.dumps(rec, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )

@@ -645,6 +645,10 @@ fn chinese_tw_variants_jp_shinjitai_trad_only_and_secondary_penalties() {
         ("里面".to_string(), "裏面".to_string()),
         ("为着".to_string(), "爲着".to_string()),
         ("哄抬".to_string(), "哄擡".to_string()),
+        ("排泄系统".to_string(), "排泄系統".to_string()),
+        ("踊跃发言".to_string(), "踊躍發言".to_string()),
+        ("同流合污".to_string(), "同流合污".to_string()),
+        ("小儿麻痹症".to_string(), "小兒麻痹症".to_string()),
     ]);
     let tw_ch = BTreeMap::from([
         ('喫' as u32, '吃' as u32),
@@ -656,9 +660,13 @@ fn chinese_tw_variants_jp_shinjitai_trad_only_and_secondary_penalties() {
         ('啓' as u32, '啟' as u32),
         ('麪' as u32, '麵' as u32),
         ('擡' as u32, '抬' as u32),
+        ('污' as u32, '汙' as u32),
+        ('泄' as u32, '洩' as u32),
+        ('踊' as u32, '踴' as u32),
+        ('痹' as u32, '痺' as u32),
         ('着' as u32, '著' as u32),
     ]);
-    let ts_ch = BTreeMap::from([
+    let mut ts_ch = BTreeMap::from([
         ('喫' as u32, '吃' as u32),
         ('爲' as u32, '为' as u32),
         ('為' as u32, '为' as u32),
@@ -672,6 +680,9 @@ fn chinese_tw_variants_jp_shinjitai_trad_only_and_secondary_penalties() {
         ('啟' as u32, '启' as u32),
         ('麪' as u32, '面' as u32),
         ('麵' as u32, '面' as u32),
+        ('汙' as u32, '污' as u32),
+        ('洩' as u32, '泄' as u32),
+        ('踴' as u32, '踊' as u32),
         ('國' as u32, '国' as u32),
         ('給' as u32, '给' as u32),
         ('乾' as u32, '干' as u32),
@@ -679,7 +690,7 @@ fn chinese_tw_variants_jp_shinjitai_trad_only_and_secondary_penalties() {
     ]);
 
     let st_ch_raw = st_ch.clone();
-    chinese::compose_tw_variants(&mut st_ch, &mut st_ph, &tw_ch, &ts_ch);
+    chinese::compose_tw_variants(&mut st_ch, &mut st_ph, &tw_ch, &mut ts_ch);
 
     // Identity mappings removed; archaic forms upgraded to modern Traditional.
     assert!(!st_ch.contains_key(&('吃' as u32)));
@@ -689,6 +700,8 @@ fn chinese_tw_variants_jp_shinjitai_trad_only_and_secondary_penalties() {
     assert_eq!(st_ch.get(&('里' as u32)), Some(&('裡' as u32)));
     assert_eq!(st_ch.get(&('众' as u32)), Some(&('眾' as u32)));
     assert_eq!(st_ch.get(&('启' as u32)), Some(&('啟' as u32)));
+    assert_eq!(st_ch.get(&('痹' as u32)), Some(&('痺' as u32)));
+    assert_eq!(ts_ch.get(&('痺' as u32)), Some(&('痹' as u32)));
     assert!(!st_ch.contains_key(&('着' as u32)));
 
     assert_eq!(st_ph.get("公里").map(String::as_str), Some("公里"));
@@ -697,6 +710,10 @@ fn chinese_tw_variants_jp_shinjitai_trad_only_and_secondary_penalties() {
     assert_eq!(st_ph.get("里面").map(String::as_str), Some("裡面"));
     assert_eq!(st_ph.get("为着").map(String::as_str), Some("為着"));
     assert_eq!(st_ph.get("哄抬").map(String::as_str), Some("哄抬"));
+    assert_eq!(st_ph.get("排泄系统").map(String::as_str), Some("排泄系統"));
+    assert_eq!(st_ph.get("踊跃发言").map(String::as_str), Some("踊躍發言"));
+    assert_eq!(st_ph.get("同流合污").map(String::as_str), Some("同流合污"));
+    assert_eq!(st_ph["小儿麻痹症"], "小兒麻痺症");
 
     // 2. strict_jp_shinjitai_chars: excludes valid Simplified chars, catches JP-only Shinjitai.
     let jp_ch = BTreeMap::from([
@@ -759,18 +776,19 @@ fn chinese_tw_variants_jp_shinjitai_trad_only_and_secondary_penalties() {
         is_standalone_secondary: false,
     });
     assert_eq!(pen_zero, Some(512));
-    let pen_zero_third = chinese::single_char_secondary_penalty_q6(&chinese::SecondaryPenaltyInput {
-        reading_idx: 2,
-        mass: 0.0,
-        best_mass: 1.0e-3,
-        multi_mass: 0.0,
-        single_prob: 1.0e-3,
-        tot_single_target: 0.345,
-        tot_char_syl_mass: 1.523,
-        in_char_ov: false,
-        has_corpus: true,
-        is_standalone_secondary: false,
-    });
+    let pen_zero_third =
+        chinese::single_char_secondary_penalty_q6(&chinese::SecondaryPenaltyInput {
+            reading_idx: 2,
+            mass: 0.0,
+            best_mass: 1.0e-3,
+            multi_mass: 0.0,
+            single_prob: 1.0e-3,
+            tot_single_target: 0.345,
+            tot_char_syl_mass: 1.523,
+            in_char_ov: false,
+            has_corpus: true,
+            is_standalone_secondary: false,
+        });
     assert_eq!(pen_zero_third, None);
 
     let sp_di = 9.7e-4_f64;
