@@ -799,8 +799,20 @@ fn shared_chinese_assets_cache_only_successful_loads_and_share_arcs() {
         Arc::ptr_eq(&d1, &d2),
         "zh.dict Arc must be shared across Pinyin and Wubi"
     );
+    let weak_d = Arc::downgrade(&d1);
+    drop(d1);
+    drop(d2);
+    assert!(
+        weak_d.upgrade().is_none(),
+        "zh.dict must be released once all engines drop"
+    );
+    assert!(
+        shared.zh_dict(&zh_dict_str, 0, 0).is_some(),
+        "zh.dict must reload cleanly after release"
+    );
 
-    // Failed model load must NOT be cached permanently; if chinese.sblm exists, reuse its Arc.
+    // Failed model load must NOT be cached permanently; if chinese.sblm exists, share while alive
+    // and release once all engines drop.
     assert!(shared.zh_model("/nonexistent/chinese.sblm", 0, 0).is_none());
     let zh_model = root.join("engines/sebtype-lm/chinese.sblm");
     if zh_model.is_file() {
@@ -814,6 +826,17 @@ fn shared_chinese_assets_cache_only_successful_loads_and_share_arcs() {
         assert!(
             Arc::ptr_eq(&m1, &m2),
             "chinese.sblm Arc must be shared across Pinyin and Wubi"
+        );
+        let weak_m = Arc::downgrade(&m1);
+        drop(m1);
+        drop(m2);
+        assert!(
+            weak_m.upgrade().is_none(),
+            "chinese.sblm must be released once all engines drop"
+        );
+        assert!(
+            shared.zh_model(&zh_model_str, 0, 0).is_some(),
+            "chinese.sblm must reload cleanly after release"
         );
     }
 }
@@ -904,6 +927,16 @@ fn wubi_engine_typing_pinyin_fallback_and_forget_isolation() {
     // 1. Start both Chinese (Pinyin) and Wubi so both share the single mapped Arc<PinyinDict>.
     assert!(core.engine(Lang::Chinese).is_some_and(|e| e.available()));
     assert!(core.engine(Lang::Wubi).is_some_and(|e| e.available()));
+    let zh_dict_str = zh_dict.to_string_lossy().into_owned();
+    let shared_dict_probe = shared
+        .zh_dict(&zh_dict_str, 0, 0)
+        .expect("shared zh.dict should be active while engines run");
+    let weak_shared_dict = Arc::downgrade(&shared_dict_probe);
+    drop(shared_dict_probe);
+    assert!(
+        weak_shared_dict.upgrade().is_some(),
+        "running Pinyin and Wubi engines should hold strong refs to shared zh.dict"
+    );
 
     // 2. Wubi 1-key code: 'g' -> "一"
     core.select_language(Lang::Wubi);
@@ -1014,5 +1047,17 @@ fn wubi_engine_typing_pinyin_fallback_and_forget_isolation() {
     assert!(
         !fallback_after.iter().any(|c| c == "自测词"),
         "Wubi Pinyin fallback must not retain forgotten Pinyin word: {fallback_after:?}"
+    );
+
+    // 6. Idle-unloading both Chinese and Wubi must release the shared zh.dict mapping.
+    core.stop(Lang::Chinese);
+    assert!(
+        weak_shared_dict.upgrade().is_some(),
+        "stopping only Pinyin must keep shared zh.dict alive for Wubi"
+    );
+    core.stop(Lang::Wubi);
+    assert!(
+        weak_shared_dict.upgrade().is_none(),
+        "stopping both Pinyin and Wubi must release shared zh.dict"
     );
 }

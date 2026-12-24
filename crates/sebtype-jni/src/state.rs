@@ -2,7 +2,7 @@
 
 use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread;
 
 use sebtype_core::{Core, Engine, Lang, PersonalWord, Settings};
@@ -50,11 +50,12 @@ pub(crate) struct EnginePaths {
 type AssetKey = (String, i64, i64);
 
 /// Lazily-loaded, process-shared read-only Chinese assets (`zh.dict` and `chinese.sblm`) so
-/// running Pinyin and Wubi concurrently maps each file only once in RAM.
+/// running Pinyin and Wubi concurrently maps each file only once in RAM, while idle-unloading
+/// both engines drops the last strong `Arc` and releases the mappings and heap allocations.
 #[derive(Default)]
 pub(crate) struct SharedChineseAssets {
-    zh_dict: Mutex<Option<(AssetKey, Arc<PinyinDict>)>>,
-    zh_model: Mutex<Option<(AssetKey, Arc<Model>)>>,
+    zh_dict: Mutex<Option<(AssetKey, Weak<PinyinDict>)>>,
+    zh_model: Mutex<Option<(AssetKey, Weak<Model>)>>,
 }
 
 impl SharedChineseAssets {
@@ -75,15 +76,17 @@ impl SharedChineseAssets {
             return None;
         }
         let mut slot = self.zh_dict.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(((f, o, l), dict)) = slot.as_ref() {
+        if let Some(((f, o, l), weak)) = slot.as_ref() {
             if f == file && *o == offset && *l == length {
-                return Some(Arc::clone(dict));
+                if let Some(dict) = weak.upgrade() {
+                    return Some(dict);
+                }
             }
         }
         let mut dict = PinyinDict::new();
         if dict.open_file(file, offset, length) {
             let arc = Arc::new(dict);
-            *slot = Some(((file.to_owned(), offset, length), Arc::clone(&arc)));
+            *slot = Some(((file.to_owned(), offset, length), Arc::downgrade(&arc)));
             Some(arc)
         } else {
             // Never permanently cache failed loads so subsequent retries can succeed.
@@ -96,15 +99,17 @@ impl SharedChineseAssets {
             return None;
         }
         let mut slot = self.zh_model.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(((f, o, l), model)) = slot.as_ref() {
+        if let Some(((f, o, l), weak)) = slot.as_ref() {
             if f == file && *o == offset && *l == length {
-                return Some(Arc::clone(model));
+                if let Some(model) = weak.upgrade() {
+                    return Some(model);
+                }
             }
         }
         let mut model = Model::new();
         if model.open_file(file, offset, length) {
             let arc = Arc::new(model);
-            *slot = Some(((file.to_owned(), offset, length), Arc::clone(&arc)));
+            *slot = Some(((file.to_owned(), offset, length), Arc::downgrade(&arc)));
             Some(arc)
         } else {
             // Never permanently cache failed loads so subsequent retries can succeed.

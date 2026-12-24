@@ -3670,7 +3670,7 @@ impl SettingsSuite {
                     "日本語 off while in it; the list shows {keys:?}, marking {marked:?}"
                 )));
             }
-            for expect in ["中文", "English", "中文", "English"] {
+            for expect in ["中文 (拼音)", "English", "中文 (拼音)", "English"] {
                 self.globe_shows(expect)?;
             }
             Ok("日本語 off while in it: the next field in EN, EN -> 中 -> EN -> 中 -> EN, the list without 日本語".to_string())

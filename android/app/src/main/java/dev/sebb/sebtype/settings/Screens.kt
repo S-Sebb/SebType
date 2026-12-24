@@ -179,7 +179,7 @@ fun LanguagesScreen(nav: Nav) = Screen(stringResource(R.string.sebtype_settings_
         val zhLayout by Prefs.flow(context, Prefs.CHINESE_LAYOUT).collectAsState(Prefs[Prefs.CHINESE_LAYOUT])
         var pickZhLayout by remember { mutableStateOf(false) }
         NavItem(
-            stringResource(R.string.sebtype_settings_layout),
+            stringResource(R.string.sebtype_settings_layout_zh),
             stringResource(if (zhLayout == Prefs.LAYOUT_9KEY) R.string.sebtype_settings_layout_9key_zh else R.string.sebtype_settings_layout_qwerty),
         ) { pickZhLayout = true }
         if (pickZhLayout) LayoutDialog(zhLayout, chinese = true, { Prefs.set(context, Prefs.CHINESE_LAYOUT, it) }) { pickZhLayout = false }
@@ -207,7 +207,7 @@ fun LanguagesScreen(nav: Nav) = Screen(stringResource(R.string.sebtype_settings_
 private fun LayoutDialog(current: String, chinese: Boolean, onSelect: (String) -> Unit, close: () -> Unit) {
     AlertDialog(
         onDismissRequest = close,
-        title = { Text(stringResource(R.string.sebtype_settings_layout)) },
+        title = { Text(stringResource(if (chinese) R.string.sebtype_settings_layout_zh else R.string.sebtype_settings_layout)) },
         text = {
             Column {
                 listOf(

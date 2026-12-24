@@ -24,6 +24,7 @@
     <string name="sebtype_settings_wb_engine">SebType 五笔86</string>
     <string name="sebtype_settings_ja_engine">SebType 罗马字</string>
     <string name="sebtype_settings_layout">键盘布局</string>
+    <string name="sebtype_settings_layout_zh">拼音键盘布局</string>
     <string name="sebtype_settings_layout_qwerty">26键（全键盘）</string>
     <string name="sebtype_settings_layout_9key">9键（九宫格）</string>
     <string name="sebtype_settings_layout_9key_zh">9键（九宫格）</string>

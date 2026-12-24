@@ -286,7 +286,10 @@ object Engines {
     fun retryWubi(context: Context) {
         val app = context.applicationContext
         setWubi(Chinese.PREPARING)
-        worker.execute { setUpWubi(app) }
+        worker.execute {
+            if (NativeCore.running(WUBI)) NativeCore.stop(WUBI)
+            setUpWubi(app)
+        }
     }
 
     /**
@@ -310,6 +313,9 @@ object Engines {
         }
         val ok = started && NativeCore.running(WUBI) &&
             NativeCore.tryTyping(WUBI, "g").any { it == "一" }
+        if (!ok && NativeCore.running(WUBI)) {
+            NativeCore.stop(WUBI)
+        }
         Log.w(TAG, "Set up wubi in ${SystemClock.elapsedRealtime() - t0} ms, self-test ${if (ok) "passed" else "failed"}")
         setWubi(if (ok) Chinese.READY else Chinese.FAILED)
     }
@@ -502,12 +508,12 @@ object Engines {
         val ok = if (wasRunning) {
             if (hasPendingWubiWal(app)) NativeCore.save(WUBI)
             NativeCore.deploy(WUBI) // WubiEngine::deploy() reloads wb86_learned.tsv + sync/*/wb86_learned.txt
-            true
+            !hasPendingWubiWal(app)
         } else if (hasPendingWubiWal(app)) {
             val started = NativeCore.start(WUBI)
             if (started && hasPendingWubiWal(app)) NativeCore.save(WUBI)
             NativeCore.stop(WUBI)
-            started
+            started && !hasPendingWubiWal(app)
         } else {
             true
         }
@@ -575,6 +581,9 @@ object Engines {
             if (started && hasPendingChineseWal(app)) NativeCore.save(CHINESE)
             NativeCore.stop(CHINESE)
             started
+        }
+        if (ok && NativeCore.running(WUBI)) {
+            NativeCore.deploy(WUBI)
         }
         Log.w(TAG, "Synced 中文's learned words in ${SystemClock.elapsedRealtime() - t0} ms, ${if (ok) "done" else "failed"}")
         ok

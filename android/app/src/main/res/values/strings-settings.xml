@@ -29,6 +29,7 @@
     <string name="sebtype_settings_wb_engine">SebType Wubi 86</string>
     <string name="sebtype_settings_ja_engine">SebType romaji</string>
     <string name="sebtype_settings_layout">Keyboard layout</string>
+    <string name="sebtype_settings_layout_zh">Pinyin keyboard layout</string>
     <string name="sebtype_settings_layout_qwerty">26-key (QWERTY)</string>
     <string name="sebtype_settings_layout_9key">9-key (T9)</string>
     <string name="sebtype_settings_layout_9key_zh">9-key (九宫格)</string>

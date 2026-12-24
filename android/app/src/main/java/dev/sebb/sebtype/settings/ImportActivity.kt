@@ -81,7 +81,7 @@ class ImportActivity : ComponentActivity() {
             kind == null -> Tip(stringResource(R.string.import_unknown))
             else -> Card {
                 val title = if (kind is Import.Backup) stringResource(R.string.settings_import_file)
-                else stringResource(R.string.import_as, "${mapOf("zh" to "中文", "ja" to "日本語", "en" to "English")[kind.language]} (${kind.language})")
+                else stringResource(R.string.import_as, "${mapOf("zh" to "中文 (拼音)", "ja" to "日本語", "en" to "English")[kind.language]} (${kind.language})")
                 Item(title, if (kind is Import.Backup) stringResource(R.string.import_backup_subtitle) else null,
                     Modifier.clickable { start(file, kind) })
             }
