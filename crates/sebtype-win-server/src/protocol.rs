@@ -125,6 +125,7 @@ pub const fn lang_to_u32(lang: Lang) -> u32 {
         Lang::English => 0,
         Lang::Chinese => 1,
         Lang::Japanese => 2,
+        Lang::Wubi => 3,
     }
 }
 
@@ -133,6 +134,7 @@ pub const fn lang_from_u32(v: u32) -> Option<Lang> {
         0 => Some(Lang::English),
         1 => Some(Lang::Chinese),
         2 => Some(Lang::Japanese),
+        3 => Some(Lang::Wubi),
         _ => None,
     }
 }

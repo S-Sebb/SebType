@@ -738,9 +738,10 @@ impl TextService {
             && !release
             && !is_modifier(q.key.sym)
             && (q.key.mods & (modifier::CTRL | modifier::ALT | modifier::SUPER)) == 0
-            && (self.lang.get() == Lang::Chinese || self.lang.get() == Lang::Japanese)
+            && matches!(self.lang.get(), Lang::Chinese | Lang::Wubi | Lang::Japanese)
             && !is_latin_icon(&self.reply.borrow().icon)
-            && !(self.lang.get() == Lang::Chinese && (q.key.mods & modifier::LOCK) != 0)
+            && !(matches!(self.lang.get(), Lang::Chinese | Lang::Wubi)
+                && (q.key.mods & modifier::LOCK) != 0)
         {
             if let Some(before) = self.text_before(context, K_MAX_SURROUNDING_UNITS, false) {
                 q.before = before;

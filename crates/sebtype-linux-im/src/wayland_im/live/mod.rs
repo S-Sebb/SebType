@@ -882,7 +882,7 @@ impl WaylandContextSink for WaylandIm {
         };
         let (lang, trad, icon) = self.app.with_core_mut(|c| {
             let l = c.language();
-            (l, l == Lang::Chinese && c.alternate(), c.icon())
+            (l, matches!(l, Lang::Chinese | Lang::Wubi) && c.alternate(), c.icon())
         });
         pc.show_update(
             PopupBackend::Wayland,

@@ -277,7 +277,7 @@ try:
                                 GLib.Variant("(iias)", (0, -1, [])), None,
                                 Gio.DBusCallFlags.NONE, 5000, None).unpack()
     labels = {c[1].get("label", ""): c[0] for c in layout[2]}
-    assert {"English", "中文", "日本語", "Restart", "Exit"} <= set(labels), labels
+    assert {"English", "中文 (拼音)", "日本語", "Restart", "Exit"} <= set(labels), labels
 
     # IBus typing smoke check
     ic = bus.call_sync("org.freedesktop.portal.IBus", "/org/freedesktop/IBus", "org.freedesktop.IBus.Portal",
@@ -518,26 +518,41 @@ try:
         pump(0.15)
         return "".join(committed)
 
-    # 1. Pinyin mode: "nihao " commits 你好; "g " does NOT commit Wubi level-1 一.
-    open(conf, "w").write("[Chinese]\nTraditional=false\n[Japanese]\nHalfWidthSpace=true\n")
+    # 1. Both Pinyin (zh) and Wubi 86 (wb) enabled simultaneously (#918):
+    open(conf, "w").write("[Languages]\nOrder=en,zh,wb,ja\n[Chinese]\nTraditional=false\n[Japanese]\nHalfWidthSpace=true\n")
     ctrl("ReloadConfig")
+    ctrl("SetLanguage", "(s)", "zh")
+    assert ctrl("State")[3] == "sebtype-zh"
     got = type_keys("nihao ")
     assert got == "你好", f"Pinyin nihao committed {got!r}, want '你好'"
     got_g = type_keys("g ")
     assert got_g != "一", "Pinyin g unexpectedly committed Wubi code '一'"
 
-    # 2. Hot-swap to Wubi 86 via sebtype.conf + ReloadConfig: "g " commits 一 (#738).
-    open(conf, "w").write("[Chinese]\nTraditional=false\nScheme=wubi86\n[Japanese]\nHalfWidthSpace=true\n")
-    ctrl("ReloadConfig")
-    ctrl("Deploy", "(b)", False)
+    # Switch straight to Wubi 86 without restarting or hot-swapping: "g " commits 一.
+    ctrl("SetLanguage", "(s)", "wb")
+    assert ctrl("State")[3] == "sebtype-wb"
     got_wb = type_keys("g ")
     assert got_wb == "一", f"Wubi 86 g committed {got_wb!r}, want '一'"
 
-    # 3. Hot-swap back to Pinyin: "nihao " commits 你好 again.
-    open(conf, "w").write("[Chinese]\nTraditional=true\n[Japanese]\nHalfWidthSpace=true\n")
-    ctrl("ReloadConfig")
+    # Switch straight back to Pinyin: "nihao " commits 你好 again.
+    ctrl("SetLanguage", "(s)", "zh")
     got_back = type_keys("nihao ")
-    assert got_back == "你好", f"Pinyin after swap committed {got_back!r}, want '你好'"
+    assert got_back == "你好", f"Pinyin after switch committed {got_back!r}, want '你好'"
+
+    # 2. Legacy [Chinese] Scheme=wubi86 read-side migration maps zh -> wb automatically (#918).
+    open(conf, "w").write("[Languages]\nOrder=en,zh,ja\n[Chinese]\nTraditional=false\nScheme=wubi86\n[Japanese]\nHalfWidthSpace=true\n")
+    ctrl("ReloadConfig")
+    ctrl("SetLanguage", "(s)", "wb")
+    ctrl("Deploy", "(b)", False)
+    got_migrated = type_keys("g ")
+    assert got_migrated == "一", f"Legacy Scheme=wubi86 migration committed {got_migrated!r}, want '一'"
+
+    # Restore default order with Traditional=true.
+    open(conf, "w").write("[Languages]\nOrder=en,zh,ja\n[Chinese]\nTraditional=true\n[Japanese]\nHalfWidthSpace=true\n")
+    ctrl("ReloadConfig")
+    ctrl("SetLanguage", "(s)", "zh")
+    got_trad = type_keys("nihao ")
+    assert got_trad == "你好", f"Pinyin after restore committed {got_trad!r}, want '你好'"
 
     # 4. Native Japanese KanaKanjiEngine + japanese.sblm (#565):
     ctrl("SetLanguage", "(s)", "ja")

@@ -113,6 +113,7 @@ impl Chinese {
 
         let wcfg = WorkerConfig {
             model: paths.model,
+            shared_model: paths.shared_model,
             threads: paths.threads.max(1),
             rank_delay: paths.rank_delay,
             beam: paths.beam,

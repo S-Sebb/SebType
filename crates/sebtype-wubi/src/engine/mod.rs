@@ -948,20 +948,11 @@ impl Engine for WubiEngine {
     fn forget(&mut self) {
         self.context_before.clear();
         self.store.forget();
-        if let Some(ref mut pf) = self.pinyin_fallback {
-            pf.forget();
-        }
         self.invalidate();
     }
 
     fn forget_error(&self) -> String {
-        if !self.store.forget_error().is_empty() {
-            return self.store.forget_error().to_owned();
-        }
-        self.pinyin_fallback
-            .as_ref()
-            .map(|pf| pf.forget_error())
-            .unwrap_or_default()
+        self.store.forget_error().to_owned()
     }
 
     fn reload(&mut self) {
@@ -978,9 +969,6 @@ impl Engine for WubiEngine {
 
     fn save(&mut self) {
         self.store.save();
-        if let Some(ref mut pf) = self.pinyin_fallback {
-            pf.save();
-        }
     }
 
     fn available(&mut self) -> bool {

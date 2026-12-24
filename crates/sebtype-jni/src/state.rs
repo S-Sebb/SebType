@@ -135,6 +135,7 @@ pub(crate) fn make_engine(paths: &Arc<Mutex<EnginePaths>>, lang: Lang) -> Option
                 ))
             }
         }
+        Lang::Wubi => None,
         Lang::English => {
             if snap.english.dictionary.is_empty() {
                 return None;

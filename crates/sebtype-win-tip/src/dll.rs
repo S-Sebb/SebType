@@ -117,7 +117,12 @@ const K_PROFILES: &[Profile] = &[
     Profile {
         lang: K_LANG_ZH,
         guid: &K_PROFILE_ZH,
-        name: "中文",
+        name: "中文 (拼音)",
+    },
+    Profile {
+        lang: K_LANG_ZH,
+        guid: &K_PROFILE_WB,
+        name: "中文 (五笔)",
     },
     Profile {
         lang: K_LANG_JA,

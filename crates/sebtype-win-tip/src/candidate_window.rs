@@ -1309,7 +1309,11 @@ impl CandidateWindow {
                 }
                 segments.push(seg.text.clone());
             }
-            let w = page_word(&segments, highlight, reply.lang == Lang::Chinese);
+            let w = page_word(
+                &segments,
+                highlight,
+                matches!(reply.lang, Lang::Chinese | Lang::Wubi),
+            );
 
             if g.expanded.active() {
                 if !g.style.vertical && !reply.page.is_empty() && w == g.word {

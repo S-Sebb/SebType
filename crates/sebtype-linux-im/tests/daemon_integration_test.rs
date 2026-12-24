@@ -967,25 +967,25 @@ fn daemon_integration_end_to_end() {
             labels.insert(lbl.clone(), *cid);
         }
     }
-    for expected_label in ["English", "中文", "日本語", "Restart", "Exit"] {
+    for expected_label in ["English", "中文 (拼音)", "日本語", "Restart", "Exit"] {
         assert!(
             labels.contains_key(expected_label),
             "missing DBusMenu label {expected_label:?} in {labels:?}"
         );
     }
 
-    let zh_id = labels["中文"];
+    let zh_id = labels["中文 (拼音)"];
     let group_props = menu_get_group_properties(&bus, &tray_bus_name, &[zh_id], &["label"]);
     assert_eq!(group_props.len(), 1);
     assert_eq!(group_props[0].0, zh_id);
     assert_eq!(
         group_props[0].1.get("label").map(String::as_str),
-        Some("中文")
+        Some("中文 (拼音)")
     );
 
     assert_eq!(
         menu_get_property_string(&bus, &tray_bus_name, zh_id, "label"),
-        "中文"
+        "中文 (拼音)"
     );
 
     // Click "中文" via Event -> should switch after 30 ms click delay.
@@ -1180,27 +1180,57 @@ fn daemon_integration_end_to_end() {
     eavesdrop_conn.close();
     println!("PASS IBus Pinyin typing + unicast signal isolation + ownership ACLs");
 
-    // Wubi 86 hot-swap via sebtype.conf + ReloadConfig: "g " -> "一"
+    // Simultaneous Pinyin (zh) + Wubi 86 (wb) via sebtype.conf + ReloadConfig (#918):
     let conf_path = cfg_dir.join("sebtype.conf");
-    fs::write(
-        &conf_path,
-        "[Languages]\nOrder=en,zh,ja\n[Chinese]\nScheme=wubi86\n",
-    )
-    .expect("write wubi86 conf");
+    fs::write(&conf_path, "[Languages]\nOrder=en,zh,wb,ja\n").expect("write simultaneous conf");
     ctrl_reload_config(&bus);
+    ctrl_set_language(&bus, "wb");
+    assert_eq!(
+        ctrl_state(&bus),
+        ControlState {
+            lang: "wb".into(),
+            latin: false,
+            alt: false,
+            icon: "sebtype-wb".into(),
+        }
+    );
     ibus_sub.state().borrow_mut().commits.clear();
     send_keys(&[&bus], &[b'g' as u32, 0x20]);
     wait_until(&[&bus], Duration::from_secs(5), "Wubi commit 一", || {
         ibus_sub.state().borrow().commits.concat().contains("一")
     });
-    // Switch back to Pinyin.
+    // Switch straight back to Pinyin without restarting or reloading config.
+    ctrl_set_language(&bus, "zh");
+    ibus_sub.state().borrow_mut().commits.clear();
+    send_keys(&[&bus], &nihao_keys);
+    wait_until(
+        &[&bus],
+        Duration::from_secs(5),
+        "Pinyin commit 你好 after Wubi",
+        || ibus_sub.state().borrow().commits.concat().contains("你好"),
+    );
+    assert_eq!(ctrl_forget(&bus, "wb"), "");
+
+    // Legacy [Chinese] Scheme=wubi86 read-side migration maps zh -> wb automatically.
     fs::write(
         &conf_path,
-        "[Languages]\nOrder=en,zh,ja\n[Chinese]\nScheme=pinyin\n",
+        "[Languages]\nOrder=en,zh,ja\n[Chinese]\nScheme=wubi86\n",
     )
-    .expect("write pinyin conf");
+    .expect("write legacy wubi86 conf");
     ctrl_reload_config(&bus);
-    println!("PASS ReloadConfig Wubi86 hot-swap");
+    ctrl_set_language(&bus, "wb");
+    ibus_sub.state().borrow_mut().commits.clear();
+    send_keys(&[&bus], &[b'g' as u32, 0x20]);
+    wait_until(
+        &[&bus],
+        Duration::from_secs(5),
+        "Legacy migrated Wubi commit 一",
+        || ibus_sub.state().borrow().commits.concat().contains("一"),
+    );
+    // Restore default Order=en,zh,ja.
+    fs::write(&conf_path, "[Languages]\nOrder=en,zh,ja\n").expect("restore default conf");
+    ctrl_reload_config(&bus);
+    println!("PASS simultaneous Pinyin+Wubi and legacy Scheme=wubi86 migration");
 
     // Japanese conversion: "nihongo " + Enter -> "日本語"
     ctrl_set_language(&bus, "ja");

@@ -742,6 +742,8 @@ impl TextService {
     pub(super) unsafe fn set_language(&self, profile: &Guid) {
         let lang = if *profile == K_PROFILE_JA {
             Lang::Japanese
+        } else if *profile == K_PROFILE_WB {
+            Lang::Wubi
         } else {
             Lang::Chinese
         };
@@ -810,11 +812,42 @@ impl TextService {
     }
 
     pub(super) unsafe fn follow_layout(&self) {
+        let mut raw: *mut c_void = ptr::null_mut();
+        if succeeded(CoCreateInstance(
+            &CLSID_TF_INPUT_PROCESSOR_PROFILES,
+            ptr::null_mut(),
+            CLSCTX_INPROC_SERVER,
+            &IID_ITF_INPUT_PROCESSOR_PROFILE_MGR,
+            &mut raw,
+        )) && !raw.is_null()
+        {
+            let profiles = raw as *mut ITfInputProcessorProfileMgr;
+            let mut p = TfInputProcessorProfile::default();
+            let ok = succeeded(ITfInputProcessorProfileMgr::get_active_profile(
+                profiles,
+                &GUID_TFCAT_TIP_KEYBOARD,
+                &mut p,
+            ));
+            com_release(profiles);
+            if ok && p.clsid == K_CLSID {
+                let target = if p.guid_profile == K_PROFILE_JA {
+                    Lang::Japanese
+                } else if p.guid_profile == K_PROFILE_WB {
+                    Lang::Wubi
+                } else {
+                    Lang::Chinese
+                };
+                if self.lang.get() != target {
+                    self.set_language(&p.guid_profile);
+                }
+                return;
+            }
+        }
         let lang = primary_lang_id((GetKeyboardLayout(0) as usize & 0xffff) as u16);
         if lang == LANG_JAPANESE && self.lang.get() != Lang::Japanese {
             self.set_language(&K_PROFILE_JA);
         }
-        if lang == LANG_CHINESE && self.lang.get() != Lang::Chinese {
+        if lang == LANG_CHINESE && !matches!(self.lang.get(), Lang::Chinese | Lang::Wubi) {
             self.set_language(&K_PROFILE_ZH);
         }
     }

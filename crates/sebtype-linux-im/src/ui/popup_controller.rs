@@ -687,7 +687,7 @@ impl PopupController {
                 }
                 segs.push(seg.text.clone());
             }
-            let word = page_word(&segs, hi, lang == Lang::Chinese);
+            let word = page_word(&segs, hi, matches!(lang, Lang::Chinese | Lang::Wubi));
 
             let expanded_active = self.state.borrow().expanded.active();
             if expanded_active {

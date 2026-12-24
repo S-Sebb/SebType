@@ -82,7 +82,7 @@ fn menu_model_builds_and_increments_revision_on_state_changes() {
     assert_eq!(en[0].icon_name, "sebtype-en");
     assert!(en[0].is_radio);
     assert!(en[0].checked);
-    assert_eq!(en[1].label, "中文");
+    assert_eq!(en[1].label, "中文 (拼音)");
     assert_eq!(en[1].icon_name, "sebtype-zh");
     assert!(!en[1].checked);
     assert_eq!(en[2].label, "日本語");

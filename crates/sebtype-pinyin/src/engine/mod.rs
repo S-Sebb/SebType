@@ -1366,3 +1366,18 @@ pub fn make_pinyin(paths: &PinyinPaths) -> Box<dyn Engine> {
         .insert(ptr, Arc::downgrade(&boxed.dict));
     boxed
 }
+
+/// Constructs a boxed [`PinyinEngine`] sharing a pre-loaded [`PinyinDict`] in RAM.
+pub fn make_pinyin_from_dict(
+    dict: Arc<PinyinDict>,
+    user_dir: &str,
+    touch: bool,
+) -> Box<dyn Engine> {
+    let boxed = Box::new(PinyinEngine::from_dict(dict, user_dir, touch));
+    let ptr = (&*boxed as *const PinyinEngine) as usize;
+    engine_dict_registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(ptr, Arc::downgrade(&boxed.dict));
+    boxed
+}

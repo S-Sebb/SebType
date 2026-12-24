@@ -8,21 +8,24 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 #[cfg(has_system_libs)]
 use sebtype_core::LIST_WAIT;
 use sebtype_core::{
-    chinese_scheme_id, lang_id, system_language, types_text, ChineseScheme, Chore, Core, Engine,
-    Key, Lang, MenuItem, Page, Preedit, RecentContext, Settings,
+    is_chinese, lang_id, system_language, types_text, Chore, Core, Engine, Key, Lang, MenuItem,
+    Page, Preedit, RecentContext, Settings,
 };
 use sebtype_japanese::{
     make_japanese, with_japanese_model, JapaneseModelBase, JapaneseModelPaths, JapanesePaths,
 };
-use sebtype_lm::ZhLm;
-use sebtype_pinyin::{make_pinyin, with_chinese_model, ChineseModelPaths, PinyinPaths};
+use sebtype_lm::{Model, ZhLm};
+use sebtype_pinyin::{
+    make_pinyin, make_pinyin_from_dict, with_chinese_model, ChineseModelPaths, PinyinDict,
+    PinyinPaths,
+};
 use sebtype_wubi::{make_wubi, WubiPaths};
 
 use crate::ffi::libc_sys;
@@ -130,7 +133,7 @@ pub struct PanelUpdate {
 
 pub trait FrontendSink {
     fn wants_preedit_in_panel(&self, lang: Lang, pinyin_row_setting: bool) -> bool {
-        lang == Lang::Chinese && pinyin_row_setting
+        is_chinese(lang) && pinyin_row_setting
     }
     fn apply_update(&self, update: &PanelUpdate);
     fn hide_notice(&self) {}
@@ -196,11 +199,11 @@ fn make_wubi_with_lm(
     dict_file: String,
     user_dir: String,
     pinyin_fallback: Option<Box<dyn Engine>>,
-    lm_model_path: String,
+    shared_model: Option<Arc<Model>>,
     lm_threads: usize,
     lm_polling: bool,
 ) -> Box<dyn Engine> {
-    let lm_score = if !lm_model_path.is_empty() {
+    let lm_score = if let Some(shared_model) = shared_model {
         let shared = Arc::new(WubiLmShared {
             ready: AtomicBool::new(false),
             model: Mutex::new(None),
@@ -210,7 +213,7 @@ fn make_wubi_with_lm(
         let loader = thread::Builder::new()
             .name("sebtype-wubi-lm".into())
             .spawn(move || {
-                match ZhLm::open(&lm_model_path, threads, lm_polling, 0, 0) {
+                match ZhLm::from_model(shared_model, threads, lm_polling) {
                     Ok(model) => {
                         if let Ok(mut slot) = bg.model.lock() {
                             *slot = Some(model);
@@ -273,10 +276,11 @@ const POST_CHORE_RELOAD_JA: u8 = 1 << 1;
 
 struct AppSharedConfig {
     options: AppOptions,
-    active_scheme: Mutex<ChineseScheme>,
     legacy_migration_tried: AtomicBool,
     lm_event_fd: AtomicI32,
     ready_mask: AtomicU32,
+    zh_dict: OnceLock<Option<Arc<PinyinDict>>>,
+    zh_model: OnceLock<Option<Arc<Model>>>,
 }
 
 impl AppSharedConfig {
@@ -474,8 +478,47 @@ impl AppSharedConfig {
         }
     }
 
+    fn shared_zh_dict(&self) -> Option<Arc<PinyinDict>> {
+        self.zh_dict
+            .get_or_init(|| {
+                let path = self.locate_asset("zh.dict");
+                if path.is_empty() {
+                    return None;
+                }
+                let mut dict = PinyinDict::new();
+                if dict.open_file(&path, 0, 0) {
+                    Some(Arc::new(dict))
+                } else {
+                    None
+                }
+            })
+            .clone()
+    }
+
+    fn shared_zh_model(&self) -> Option<Arc<Model>> {
+        self.zh_model
+            .get_or_init(|| {
+                let path = self.locate_asset("chinese.sblm");
+                if path.is_empty() {
+                    return None;
+                }
+                let mut model = Model::new();
+                if model.open_file(&path, 0, 0) {
+                    Some(Arc::new(model))
+                } else {
+                    None
+                }
+            })
+            .clone()
+    }
+
     fn notify_model_ready(&self, lang: Lang) {
-        let bit = if lang == Lang::Chinese { 1u32 } else { 2u32 };
+        let bit = match lang {
+            Lang::Chinese => 1u32,
+            Lang::Japanese => 2u32,
+            Lang::Wubi => 4u32,
+            Lang::English => 0u32,
+        };
         self.ready_mask.fetch_or(bit, Ordering::Release);
         #[cfg(target_os = "linux")]
         {
@@ -494,6 +537,19 @@ impl AppSharedConfig {
         }
     }
 
+    fn chinese_threads() -> usize {
+        let cpus = thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
+        if cpus >= 16 {
+            4
+        } else if cpus >= 4 {
+            2
+        } else {
+            1
+        }
+    }
+
     fn make_engine(self: &Arc<Self>, lang: Lang) -> Option<Box<dyn Engine>> {
         if lang == Lang::English {
             return None;
@@ -503,58 +559,24 @@ impl AppSharedConfig {
             let zh_dir = self.zh_user_dir();
             let _ = fs::create_dir_all(&zh_dir);
             self.maybe_migrate_legacy();
-            let model = self.locate_asset("chinese.sblm");
-            let cpus = thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(1);
-            let threads = if cpus >= 16 {
-                4
-            } else if cpus >= 4 {
-                2
-            } else {
-                1
-            };
-            let scheme = *self.active_scheme.lock().unwrap();
             let zh_dir_str = zh_dir.to_string_lossy().into_owned();
-
-            if scheme == ChineseScheme::Wubi86 {
-                let wb_dict = self.locate_asset("wb86.dict");
-                let py_dict = self.locate_asset("zh.dict");
-                let pinyin_fallback = if !py_dict.is_empty() {
-                    Some(make_pinyin(&PinyinPaths {
-                        dict_file: py_dict,
-                        dict_offset: 0,
-                        dict_length: 0,
-                        user_dir: zh_dir_str.clone(),
-                        touch: false,
-                    }))
-                } else {
-                    None
-                };
-                return Some(make_wubi_with_lm(
-                    wb_dict,
-                    zh_dir_str,
-                    pinyin_fallback,
-                    model,
-                    threads,
-                    false,
-                ));
-            }
-
-            let pinyin = make_pinyin(&PinyinPaths {
-                dict_file: self.locate_asset("zh.dict"),
-                dict_offset: 0,
-                dict_length: 0,
-                user_dir: zh_dir_str,
-                touch: false,
-            });
-            if model.is_empty() {
+            let pinyin = match self.shared_zh_dict() {
+                Some(dict) => make_pinyin_from_dict(dict, &zh_dir_str, false),
+                None => make_pinyin(&PinyinPaths {
+                    dict_file: String::new(),
+                    dict_offset: 0,
+                    dict_length: 0,
+                    user_dir: zh_dir_str,
+                    touch: false,
+                }),
+            };
+            let Some(shared_model) = self.shared_zh_model() else {
                 return Some(pinyin);
-            }
+            };
             let shared = Arc::clone(self);
             let paths = ChineseModelPaths {
-                model,
-                threads,
+                shared_model: Some(shared_model),
+                threads: Self::chinese_threads(),
                 polling: false,
                 next_words: false,
                 field_text: false,
@@ -565,6 +587,25 @@ impl AppSharedConfig {
                 pinyin,
                 paths,
                 Some(Box::new(move || shared.notify_model_ready(Lang::Chinese))),
+            ));
+        }
+
+        if lang == Lang::Wubi {
+            let zh_dir = self.zh_user_dir();
+            let _ = fs::create_dir_all(&zh_dir);
+            self.maybe_migrate_legacy();
+            let zh_dir_str = zh_dir.to_string_lossy().into_owned();
+            let wb_dict = self.locate_asset("wb86.dict");
+            let pinyin_fallback = self
+                .shared_zh_dict()
+                .map(|dict| make_pinyin_from_dict(dict, &zh_dir_str, false));
+            return Some(make_wubi_with_lm(
+                wb_dict,
+                zh_dir_str,
+                pinyin_fallback,
+                self.shared_zh_model(),
+                Self::chinese_threads(),
+                false,
             ));
         }
 
@@ -663,15 +704,15 @@ impl SebTypeApp {
 
         let shared = Arc::new(AppSharedConfig {
             options,
-            active_scheme: Mutex::new(ChineseScheme::Pinyin),
             legacy_migration_tried: AtomicBool::new(false),
             lm_event_fd: AtomicI32::new(lm_fd),
             ready_mask: AtomicU32::new(0),
+            zh_dict: OnceLock::new(),
+            zh_model: OnceLock::new(),
         });
 
         shared.maybe_migrate_legacy();
         let initial = Self::read_settings_from(&shared, shared.has_migrated_japanese());
-        *shared.active_scheme.lock().unwrap() = initial.chinese_scheme;
 
         let factory_shared = Arc::clone(&shared);
         let mut core = Core::with_default_clock(
@@ -1034,14 +1075,14 @@ impl SebTypeApp {
     }
 
     pub fn forget_id(&self, id: &str) -> String {
-        if id != "zh" && id != "ja" {
-            return format!("no language to forget: '{id}' (zh or ja)");
+        if id != "zh" && id != "wb" && id != "ja" {
+            return format!("no language to forget: '{id}' (zh, wb, or ja)");
         }
         self.forget(Self::lang_from_id(id))
     }
 
     pub fn forget(&self, lang: Lang) -> String {
-        let mut err = self.with_core_mut(|c| {
+        let err = self.with_core_mut(|c| {
             let Some(e) = c.engine(lang) else {
                 c.clear_recent_context();
                 return String::new();
@@ -1056,23 +1097,6 @@ impl SebTypeApp {
                 .unwrap_or_default()
         });
 
-        let scheme = *self.shared.active_scheme.lock().unwrap();
-        if lang == Lang::Chinese && scheme == ChineseScheme::Pinyin {
-            let zh_dir = self.zh_user_dir();
-            let has_wubi = zh_dir.join("wb86_learned.tsv").exists()
-                || zh_dir.join("wb86_learned.wal").exists()
-                || zh_dir.join("wb86_learned.forgotten").exists();
-            if has_wubi {
-                let mut wb = make_wubi(WubiPaths {
-                    user_dir: zh_dir.to_string_lossy().into_owned(),
-                    ..WubiPaths::default()
-                });
-                wb.forget();
-                if err.is_empty() {
-                    err = wb.forget_error().to_string();
-                }
-            }
-        }
         self.update(None, false);
         self.update_status();
         err
@@ -1080,21 +1104,6 @@ impl SebTypeApp {
 
     pub fn reload_config(&self) {
         let next = Self::read_settings_from(&self.shared, self.shared.has_migrated_japanese());
-        let scheme_changed = {
-            let mut active = self.shared.active_scheme.lock().unwrap();
-            let changed = next.chinese_scheme != *active;
-            *active = next.chinese_scheme;
-            changed
-        };
-        if scheme_changed {
-            self.with_core_mut(|c| {
-                if let Some(zh) = c.running(Lang::Chinese) {
-                    zh.save();
-                }
-                c.stop(Lang::Chinese);
-            });
-            self.disarm_wait_timer();
-        }
         self.with_core_mut(|c| {
             c.set_settings(next);
             if let Some(ja) = c.running(Lang::Japanese) {
@@ -1114,7 +1123,11 @@ impl SebTypeApp {
         if idle {
             let flags = Arc::clone(&self.post_chore_flags);
             self.when_idle(Chore::Deploy, move |c| {
-                c.engine(Lang::Chinese);
+                for l in [Lang::Chinese, Lang::Wubi] {
+                    if c.settings().languages.contains(&l) {
+                        c.engine(l);
+                    }
+                }
                 if let Some(ja) = c.running(Lang::Japanese) {
                     ja.save();
                 }
@@ -1123,7 +1136,11 @@ impl SebTypeApp {
             });
         } else {
             self.with_core_mut(|c| {
-                c.engine(Lang::Chinese);
+                for l in [Lang::Chinese, Lang::Wubi] {
+                    if c.settings().languages.contains(&l) {
+                        c.engine(l);
+                    }
+                }
                 if let Some(ja) = c.running(Lang::Japanese) {
                     ja.save();
                 }
@@ -1166,6 +1183,7 @@ impl SebTypeApp {
         self.save(true);
         self.with_core_mut(|c| {
             c.stop(Lang::Chinese);
+            c.stop(Lang::Wubi);
             c.stop(Lang::Japanese);
         });
         self.disarm_wait_timer();
@@ -1220,7 +1238,6 @@ impl SebTypeApp {
     pub fn debug_info(&self) -> String {
         let mut out = String::new();
         let lang = self.with_core(|c| c.language());
-        let scheme = *self.shared.active_scheme.lock().unwrap();
         let active_app = self.active_app_id();
         let _ = writeln!(out, "version={}", self.shared.options.version);
         let _ = writeln!(out, "pid={}", libc_sys::getpid_portable());
@@ -1243,7 +1260,6 @@ impl SebTypeApp {
             }
         );
         let _ = writeln!(out, "language={}", lang_id(lang));
-        let _ = writeln!(out, "scheme={}", chinese_scheme_id(scheme));
         let _ = writeln!(out, "active_app={active_app}");
         let _ = writeln!(out, "config_dir={}", self.config_dir().display());
         let _ = writeln!(out, "user_data_dir={}", self.user_data_dir().display());
@@ -1276,7 +1292,7 @@ impl SebTypeApp {
     }
 
     pub fn lang_from_id(id: &str) -> Lang {
-        for l in [Lang::English, Lang::Chinese, Lang::Japanese] {
+        for l in [Lang::English, Lang::Chinese, Lang::Wubi, Lang::Japanese] {
             if id == lang_id(l) {
                 return l;
             }
@@ -1472,6 +1488,9 @@ impl SebTypeApp {
         }
         if (mask & 2) != 0 {
             this.model_ready(Lang::Japanese);
+        }
+        if (mask & 4) != 0 {
+            this.model_ready(Lang::Wubi);
         }
         0
     }

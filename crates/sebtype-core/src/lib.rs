@@ -17,7 +17,7 @@ pub mod trace;
 pub mod types;
 
 pub use crate::core::{
-    lang_id, lang_name, system_language, system_language_with, Chore, ChoreWork, Core,
+    is_chinese, lang_id, lang_name, system_language, system_language_with, Chore, ChoreWork, Core,
     EngineFactory,
 };
 pub use crate::engine::{Engine, LIST_WAIT};
@@ -30,7 +30,7 @@ pub use crate::mmap::MappedFile;
 pub use crate::not_ready::{not_ready_icon, not_ready_notice, Readiness};
 pub use crate::opencc::ConvTable;
 pub use crate::recent_context::{default_clock, Clock, RecentContext, SessionMatch, TimePoint};
-pub use crate::settings::{chinese_scheme_id, fuzzy, ChineseScheme, PersonalWord, Settings};
+pub use crate::settings::{fuzzy, PersonalWord, Settings};
 pub use crate::storage::{ForgottenState, ProfileLock, StoreClock};
 pub use crate::types::{
     char_sym, is_modifier, keysym, modifier, types_text, Candidate, Edit, Field, Key, KeyRect,

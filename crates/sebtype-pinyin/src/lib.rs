@@ -22,7 +22,7 @@ pub use crate::dict::{
     crc32, initial_id_of, is_han, letter_to_nine_key, pack_abbr_key, posting_reading_penalty,
     posting_word_id, to_nine_key_digits, LatinMatch, PinyinDict, SylEntry, TRIE_LEAF_BIT,
 };
-pub use crate::engine::{make_pinyin, PinyinEngine, PinyinPaths};
+pub use crate::engine::{make_pinyin, make_pinyin_from_dict, PinyinEngine, PinyinPaths};
 pub use crate::lattice::{
     DecodedCandidate, LockedSyllable, NineKeyDecodeResult, NineKeySidebarEntry, PinyinLattice,
 };

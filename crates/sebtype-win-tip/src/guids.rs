@@ -28,9 +28,11 @@ pub const K_CLSID: Guid = Guid::from_u128(0xd4e5c593_4f73_475f_936c_0e29a6fe7a02
 /// `{5F3A9C1E-2B74-4D8A-9E61-7C4B8A1D3E05}` — English zero-overhead passthrough (`sebtype-en.dll`, #846, #855).
 pub const K_CLSID_EN: Guid = Guid::from_u128(0x5f3a9c1e_2b74_4d8a_9e61_7c4b8a1d3e05);
 
-/// English (en-US), 中文 (zh-CN), and 日本語 (ja-JP) profiles.
+/// English (en-US), 中文 (拼音) (zh-CN), 中文 (五笔) (zh-CN), and 日本語 (ja-JP) profiles.
 pub const K_PROFILE_EN: Guid = Guid::from_u128(0x9c6e4d12_7a3b_4e8f_b251_3d8c6f9e1a42);
 pub const K_PROFILE_ZH: Guid = Guid::from_u128(0x8aa7ddac_a4b8_4437_9c0b_8698879ec987);
+/// `{3E7F2C91-8A4B-4D16-9E5A-2C8F1B6D4A73}` — 中文 (五笔) profile under `K_LANG_ZH` (`0x0804`).
+pub const K_PROFILE_WB: Guid = Guid::from_u128(0x3e7f2c91_8a4b_4d16_9e5a_2c8f1b6d4a73);
 pub const K_PROFILE_JA: Guid = Guid::from_u128(0xb148fb02_c235_45d6_996c_672c783ecd48);
 
 /// Composition display attributes: input (dotted) and target converted (bold).

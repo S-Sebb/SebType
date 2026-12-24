@@ -624,7 +624,7 @@ fn tray_latin_menu_and_state_language_handling() {
                 *ja_cb.lock().unwrap() = Some(st);
                 Some(Box::new(e))
             }
-            Lang::English => None,
+            Lang::English | Lang::Wubi => None,
         }),
         s,
     );

@@ -15,7 +15,11 @@ pub enum Readiness {
 
 /// The tray icon: the language's key in grey, with "…" (`-wait`) or "!" (`-off`).
 pub fn not_ready_icon(lang: Lang, r: Readiness) -> String {
-    let prefix = if lang == Lang::Japanese { "hira" } else { "zh" };
+    let prefix = match lang {
+        Lang::Japanese => "hira",
+        Lang::Wubi => "wb",
+        Lang::Chinese | Lang::English => "zh",
+    };
     let suffix = if r == Readiness::Preparing {
         "-wait"
     } else {
@@ -26,14 +30,14 @@ pub fn not_ready_icon(lang: Lang, r: Readiness) -> String {
 
 /// The popup at the first key typed meanwhile, in the system's language: the key goes in as typed.
 pub fn not_ready_notice(lang: Lang, r: Readiness, ui: Lang) -> String {
-    let name = if lang == Lang::Japanese {
-        "日本語"
-    } else {
-        "中文"
+    let name = match lang {
+        Lang::Japanese => "日本語",
+        Lang::Wubi => "中文 (五笔)",
+        Lang::Chinese | Lang::English => "中文 (拼音)",
     };
     let preparing = r == Readiness::Preparing;
     match ui {
-        Lang::Chinese => format!(
+        Lang::Chinese | Lang::Wubi => format!(
             "{name}{}",
             if preparing {
                 "准备中…先按英文字母输入"

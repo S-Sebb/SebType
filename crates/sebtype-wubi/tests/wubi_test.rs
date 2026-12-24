@@ -1849,6 +1849,97 @@ fn store_preserves_forgotten_on_read_error_and_guards_i64_max_timestamps() {
 }
 
 #[test]
+fn wubi_forget_and_save_do_not_touch_pinyin_fallback_and_recency_accepts_wubi() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct SpyPinyin {
+        forgets: Arc<AtomicUsize>,
+        saves: Arc<AtomicUsize>,
+    }
+
+    impl Engine for SpyPinyin {
+        fn key(&mut self, _: &Key) -> bool {
+            false
+        }
+        fn take_commit(&mut self) -> String {
+            String::new()
+        }
+        fn preedit(&mut self) -> Preedit {
+            Preedit::default()
+        }
+        fn composing(&mut self) -> bool {
+            false
+        }
+        fn flush(&mut self) {}
+        fn clear(&mut self) {}
+        fn latin(&mut self) -> bool {
+            false
+        }
+        fn set_latin(&mut self, _: bool) {}
+        fn alternate(&mut self) -> bool {
+            false
+        }
+        fn set_alternate(&mut self, _: bool) {}
+        fn forget(&mut self) {
+            self.forgets.fetch_add(1, Ordering::SeqCst);
+        }
+        fn save(&mut self) {
+            self.saves.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let (dir, dict_path) = setup_fixture("forget_isolation");
+    let user_dir = dir.path().join("user");
+    fs::create_dir_all(&user_dir).unwrap();
+    let forgets = Arc::new(AtomicUsize::new(0));
+    let saves = Arc::new(AtomicUsize::new(0));
+
+    let mut e = make_wubi(WubiPaths {
+        dict_file: dict_path,
+        user_dir: user_dir.to_string_lossy().into_owned(),
+        pinyin_fallback: Some(Box::new(SpyPinyin {
+            forgets: Arc::clone(&forgets),
+            saves: Arc::clone(&saves),
+        })),
+        lm_score: Some(Box::new(|_ctx, texts| {
+            texts
+                .iter()
+                .map(|t| if t == "来来往往" { -0.7 } else { -2.0 })
+                .collect()
+        })),
+        ..Default::default()
+    });
+
+    e.learn("krlg", "中打国");
+    e.save();
+    assert_eq!(
+        saves.load(Ordering::SeqCst),
+        0,
+        "WubiEngine::save() must not overwrite Pinyin fallback store"
+    );
+    e.forget();
+    assert_eq!(
+        forgets.load(Ordering::SeqCst),
+        0,
+        "WubiEngine::forget() must not wipe Pinyin fallback learned words"
+    );
+
+    // Without session boost, -2.0 beats -0.7 - 2.5*ln(2) (-2.43), so "五笔" stays first.
+    let rc = Arc::new(RecentContext::new(Arc::new(|| TimePoint::from_secs(7000))));
+    rc.record_turn("app.wubi", "今天");
+    e.set_recent_context(Some(Arc::clone(&rc)), "app.wubi");
+    type_str(&mut *e, "ggtt");
+    assert_eq!(e.candidates(4)[0].text, "五笔");
+    e.clear();
+
+    // RecentContext commit tagged Lang::Wubi adds SESSION_BOOST (+0.8), lifting "来来往往" to #1.
+    rc.record_commit("app.wubi", "来来往往", "", Lang::Wubi);
+    type_str(&mut *e, "ggtt");
+    assert_eq!(e.candidates(4)[0].text, "来来往往");
+    e.clear();
+}
+
+#[test]
 fn wubi_types_are_send() {
     fn assert_send<T: Send>() {}
     fn assert_sync<T: Sync>() {}

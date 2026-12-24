@@ -18,6 +18,7 @@ pub(crate) const fn decode_lang(id: Jint) -> Lang {
     match id {
         1 => Lang::Chinese,
         2 => Lang::Japanese,
+        3 => Lang::Wubi,
         _ => Lang::English,
     }
 }

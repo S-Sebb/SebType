@@ -13,6 +13,7 @@ use crate::tray_util::{
     build_english_tray_menu,
     win::{can_launch_configurator, launch_configurator, populate_tf_menu, show_tray_popup_menu},
     TrayMenuEntry, MENU_ID_OPEN_CONFIGURATOR, MENU_ID_SWITCH_CHINESE, MENU_ID_SWITCH_JAPANESE,
+    MENU_ID_SWITCH_WUBI,
 };
 use crate::win32::*;
 
@@ -25,8 +26,9 @@ fn en_instance() -> HINSTANCE {
     EN_DLL_INSTANCE.load(Ordering::Relaxed)
 }
 
-fn query_enabled_sebtype_profiles() -> (bool, bool) {
+fn query_enabled_sebtype_profiles() -> (bool, bool, bool) {
     let mut has_zh = false;
+    let mut has_wb = false;
     let mut has_ja = false;
     let mut raw: *mut c_void = ptr::null_mut();
     // SAFETY: Standard in-process COM instantiation of `ITfInputProcessorProfileMgr`.
@@ -40,7 +42,7 @@ fn query_enabled_sebtype_profiles() -> (bool, bool) {
         )
     };
     if failed(hr) || raw.is_null() {
-        return (false, false);
+        return (false, false, false);
     }
     let mgr = raw as *mut ITfInputProcessorProfileMgr;
     let mut en: *mut IEnumTfInputProcessorProfiles = ptr::null_mut();
@@ -63,6 +65,9 @@ fn query_enabled_sebtype_profiles() -> (bool, bool) {
                 if p.langid == K_LANG_ZH && p.guid_profile == K_PROFILE_ZH {
                     has_zh = true;
                 }
+                if p.langid == K_LANG_ZH && p.guid_profile == K_PROFILE_WB {
+                    has_wb = true;
+                }
                 if p.langid == K_LANG_JA && p.guid_profile == K_PROFILE_JA {
                     has_ja = true;
                 }
@@ -73,7 +78,7 @@ fn query_enabled_sebtype_profiles() -> (bool, bool) {
     }
     // SAFETY: Releases the COM profile manager obtained from `CoCreateInstance`.
     unsafe { com_release(mgr) };
-    (has_zh, has_ja)
+    (has_zh, has_wb, has_ja)
 }
 
 /// Switches the active thread's input language and activates the target SebType profile. Uses
@@ -207,13 +212,15 @@ impl EnglishLangBarButton {
     }
 
     fn menu_entries() -> Vec<TrayMenuEntry> {
-        let (has_zh, has_ja) = query_enabled_sebtype_profiles();
-        build_english_tray_menu(has_zh, has_ja, can_launch_configurator())
+        let (has_zh, has_wb, has_ja) = query_enabled_sebtype_profiles();
+        build_english_tray_menu(has_zh, has_wb, has_ja, can_launch_configurator())
     }
 
     fn handle_command(id: UINT) {
         if id == MENU_ID_SWITCH_CHINESE {
             activate_sebtype_profile(K_LANG_ZH, &K_PROFILE_ZH);
+        } else if id == MENU_ID_SWITCH_WUBI {
+            activate_sebtype_profile(K_LANG_ZH, &K_PROFILE_WB);
         } else if id == MENU_ID_SWITCH_JAPANESE {
             activate_sebtype_profile(K_LANG_JA, &K_PROFILE_JA);
         } else if id == MENU_ID_OPEN_CONFIGURATOR {

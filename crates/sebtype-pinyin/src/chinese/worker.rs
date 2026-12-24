@@ -39,7 +39,7 @@ pub(super) fn worker_loop(
     rime: Arc<Mutex<Box<dyn Engine>>>,
     dict: Option<Arc<PinyinDict>>,
     shared: Arc<Shared>,
-    cfg: WorkerConfig,
+    mut cfg: WorkerConfig,
     ready: Option<Box<dyn Fn() + Send>>,
 ) {
     #[cfg(target_os = "android")]
@@ -78,14 +78,21 @@ pub(super) fn worker_loop(
     let mut model: Option<ZhLm> = None;
     {
         let _trace = TraceSection::new(c"SebType zh load");
-        if !cfg.model.is_empty() {
-            match ZhLm::open(
+        let loaded = if let Some(shared_model) = cfg.shared_model.take() {
+            Some(ZhLm::from_model(shared_model, cfg.threads, cfg.polling))
+        } else if !cfg.model.is_empty() {
+            Some(ZhLm::open(
                 &cfg.model,
                 cfg.threads,
                 cfg.polling,
                 cfg.model_offset,
                 cfg.model_length,
-            ) {
+            ))
+        } else {
+            None
+        };
+        if let Some(res) = loaded {
+            match res {
                 Ok(mut m) => {
                     if cfg.next_words {
                         m.set_context_budget(128, 224);

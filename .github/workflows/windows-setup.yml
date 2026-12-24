@@ -195,6 +195,7 @@ jobs:
           foreach ($p in
               $enProfileKey,
               "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$clsid\LanguageProfile\0x00000804\{8AA7DDAC-A4B8-4437-9C0B-8698879EC987}",
+              "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$clsid\LanguageProfile\0x00000804\{3E7F2C91-8A4B-4D16-9E5A-2C8F1B6D4A73}",
               "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$clsid\LanguageProfile\0x00000411\{B148FB02-C235-45D6-996C-672C783ECD48}") {
             $reg = Get-Item $p
             if ($null -ne $reg.GetValue('IconFile') -or $null -ne $reg.GetValue('IconIndex')) {
