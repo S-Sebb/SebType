@@ -625,6 +625,196 @@ fn chinese_builder_roundtrip_with_sebtype_pinyin_and_checked_in_header() {
 }
 
 #[test]
+fn chinese_tw_variants_jp_shinjitai_trad_only_and_secondary_penalties() {
+    // 1. compose_tw_variants: modern Traditional forms + round-trip safety
+    // (`着` stays `着`, `公里` stays `公里`).
+    let mut st_ch = BTreeMap::from([
+        ('吃' as u32, '喫' as u32),
+        ('为' as u32, '爲' as u32),
+        ('里' as u32, '裏' as u32),
+        ('众' as u32, '衆' as u32),
+        ('峰' as u32, '峯' as u32),
+        ('群' as u32, '羣' as u32),
+        ('启' as u32, '啓' as u32),
+        ('国' as u32, '國' as u32),
+    ]);
+    let mut st_ph = BTreeMap::from([
+        ("公里".to_string(), "公里".to_string()),
+        ("吃面".to_string(), "喫麪".to_string()),
+        ("面条".to_string(), "麪條".to_string()),
+        ("里面".to_string(), "裏面".to_string()),
+        ("为着".to_string(), "爲着".to_string()),
+        ("哄抬".to_string(), "哄擡".to_string()),
+    ]);
+    let tw_ch = BTreeMap::from([
+        ('喫' as u32, '吃' as u32),
+        ('爲' as u32, '為' as u32),
+        ('裏' as u32, '裡' as u32),
+        ('衆' as u32, '眾' as u32),
+        ('峯' as u32, '峰' as u32),
+        ('羣' as u32, '群' as u32),
+        ('啓' as u32, '啟' as u32),
+        ('麪' as u32, '麵' as u32),
+        ('擡' as u32, '抬' as u32),
+        ('着' as u32, '著' as u32),
+    ]);
+    let ts_ch = BTreeMap::from([
+        ('喫' as u32, '吃' as u32),
+        ('爲' as u32, '为' as u32),
+        ('為' as u32, '为' as u32),
+        ('裏' as u32, '里' as u32),
+        ('裡' as u32, '里' as u32),
+        ('衆' as u32, '众' as u32),
+        ('眾' as u32, '众' as u32),
+        ('峯' as u32, '峰' as u32),
+        ('羣' as u32, '群' as u32),
+        ('啓' as u32, '启' as u32),
+        ('啟' as u32, '启' as u32),
+        ('麪' as u32, '面' as u32),
+        ('麵' as u32, '面' as u32),
+        ('國' as u32, '国' as u32),
+        ('給' as u32, '给' as u32),
+        ('乾' as u32, '干' as u32),
+        ('後' as u32, '后' as u32),
+    ]);
+
+    let st_ch_raw = st_ch.clone();
+    chinese::compose_tw_variants(&mut st_ch, &mut st_ph, &tw_ch, &ts_ch);
+
+    // Identity mappings removed; archaic forms upgraded to modern Traditional.
+    assert!(!st_ch.contains_key(&('吃' as u32)));
+    assert!(!st_ch.contains_key(&('峰' as u32)));
+    assert!(!st_ch.contains_key(&('群' as u32)));
+    assert_eq!(st_ch.get(&('为' as u32)), Some(&('為' as u32)));
+    assert_eq!(st_ch.get(&('里' as u32)), Some(&('裡' as u32)));
+    assert_eq!(st_ch.get(&('众' as u32)), Some(&('眾' as u32)));
+    assert_eq!(st_ch.get(&('启' as u32)), Some(&('啟' as u32)));
+    assert!(!st_ch.contains_key(&('着' as u32)));
+
+    assert_eq!(st_ph.get("公里").map(String::as_str), Some("公里"));
+    assert_eq!(st_ph.get("吃面").map(String::as_str), Some("吃麵"));
+    assert_eq!(st_ph.get("面条").map(String::as_str), Some("麵條"));
+    assert_eq!(st_ph.get("里面").map(String::as_str), Some("裡面"));
+    assert_eq!(st_ph.get("为着").map(String::as_str), Some("為着"));
+    assert_eq!(st_ph.get("哄抬").map(String::as_str), Some("哄抬"));
+
+    // 2. strict_jp_shinjitai_chars: excludes valid Simplified chars, catches JP-only Shinjitai.
+    let jp_ch = BTreeMap::from([
+        ('鐵' as u32, '鉄' as u32),
+        ('關' as u32, '関' as u32),
+        ('髮' as u32, '髪' as u32),
+        ('驛' as u32, '駅' as u32),
+        ('國' as u32, '国' as u32),
+        ('豫' as u32, '予' as u32),
+        ('缺' as u32, '欠' as u32),
+        ('戲' as u32, '戯' as u32),
+    ]);
+    let jp_only = chinese::strict_jp_shinjitai_chars(&jp_ch, &st_ch_raw, &ts_ch);
+    for bad in ['鉄', '関', '髪', '駅', '戯'] {
+        assert!(jp_only.contains(&(bad as u32)), "missing JP char {bad}");
+    }
+    for ok in ['国', '予', '欠'] {
+        assert!(!jp_only.contains(&(ok as u32)), "valid simp {ok} flagged");
+    }
+
+    // 3. strict_traditional_only_chars: catches `給`/`國`, preserves dual-use Simplified `乾`/`里`.
+    let trad_only = chinese::strict_traditional_only_chars(&st_ch_raw, &ts_ch);
+    assert!(trad_only.contains(&('給' as u32)));
+    assert!(trad_only.contains(&('國' as u32)));
+    assert!(!trad_only.contains(&('乾' as u32)));
+    assert!(!trad_only.contains(&('里' as u32)));
+
+    // 4. single_char_secondary_penalty_q6: 给=ji gets bounded by in-word mass (eff < -11.0),
+    // zero-evidence secondaries get buried at 512 (8.0), and standalone 地=de stays exempt.
+    let sp_gei = 7.77e-4_f64;
+    let pen_gei_ji = chinese::single_char_secondary_penalty_q6(&chinese::SecondaryPenaltyInput {
+        reading_idx: 1,
+        mass: 1.36e-4,
+        best_mass: 1.5 * (4.91e-4 + sp_gei),
+        multi_mass: 1.36e-4,
+        single_prob: sp_gei,
+        tot_single_target: 0.345,
+        tot_char_syl_mass: 1.523,
+        in_char_ov: true,
+        has_corpus: true,
+        is_standalone_secondary: false,
+    })
+    .unwrap();
+    let eff_gei_ji = sp_gei.ln() - (pen_gei_ji as f64 / 64.0);
+    assert!(
+        eff_gei_ji < -11.0,
+        "给=ji eff ({eff_gei_ji:.2}) should sit well behind everyday ji chars"
+    );
+
+    let pen_zero = chinese::single_char_secondary_penalty_q6(&chinese::SecondaryPenaltyInput {
+        reading_idx: 1,
+        mass: 0.0,
+        best_mass: 1.0e-3,
+        multi_mass: 0.0,
+        single_prob: 1.0e-3,
+        tot_single_target: 0.345,
+        tot_char_syl_mass: 1.523,
+        in_char_ov: false,
+        has_corpus: true,
+        is_standalone_secondary: false,
+    });
+    assert_eq!(pen_zero, Some(512));
+    let pen_zero_third = chinese::single_char_secondary_penalty_q6(&chinese::SecondaryPenaltyInput {
+        reading_idx: 2,
+        mass: 0.0,
+        best_mass: 1.0e-3,
+        multi_mass: 0.0,
+        single_prob: 1.0e-3,
+        tot_single_target: 0.345,
+        tot_char_syl_mass: 1.523,
+        in_char_ov: false,
+        has_corpus: true,
+        is_standalone_secondary: false,
+    });
+    assert_eq!(pen_zero_third, None);
+
+    let sp_di = 9.7e-4_f64;
+    let pen_di_de = chinese::single_char_secondary_penalty_q6(&chinese::SecondaryPenaltyInput {
+        reading_idx: 1,
+        mass: 0.15 * sp_di,
+        best_mass: 1.5 * (6.1e-3 + sp_di),
+        multi_mass: 7.7e-6,
+        single_prob: sp_di,
+        tot_single_target: 0.345,
+        tot_char_syl_mass: 1.523,
+        in_char_ov: true,
+        has_corpus: true,
+        is_standalone_secondary: true,
+    })
+    .unwrap();
+    assert!(
+        pen_di_de < 320,
+        "standalone 地=de penalty ({pen_di_de}) should remain moderate"
+    );
+
+    // Normal low-frequency polyphone (e.g. 嚼=jiao, sp below the f_iw saturation threshold)
+    // must keep its natural ratio-based penalty rather than getting crushed by the in-word cap.
+    let sp_jue = 3.5e-6_f64;
+    let pen_jue_jiao = chinese::single_char_secondary_penalty_q6(&chinese::SecondaryPenaltyInput {
+        reading_idx: 1,
+        mass: 1.4e-6,
+        best_mass: 7.0e-6,
+        multi_mass: 1.4e-6,
+        single_prob: sp_jue,
+        tot_single_target: 0.345,
+        tot_char_syl_mass: 1.523,
+        in_char_ov: false,
+        has_corpus: true,
+        is_standalone_secondary: false,
+    })
+    .unwrap();
+    assert!(
+        pen_jue_jiao <= 115,
+        "normal polyphone 嚼=jiao penalty ({pen_jue_jiao}) should stay near -ln(0.2)*64"
+    );
+}
+
+#[test]
 fn util_zip_and_tar_roundtrip() {
     // 1. Build a 2-entry ZIP (entry 0 stored, entry 1 deflated)
     let payload0 = b"stored-hello-world";

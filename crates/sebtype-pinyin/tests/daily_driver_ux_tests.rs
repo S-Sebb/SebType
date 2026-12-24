@@ -1173,3 +1173,115 @@ fn live_trial_8_single_syl_hygiene_ng_monotonic_and_typo_mashups() {
     assert_eq!(cf[0], "我已经出发了", "woyijimgchufale: {cf:?}");
     assert!(!cf.iter().any(|c| c == "沃伊"), "woyijimgchufale: {cf:?}");
 }
+
+#[test]
+fn zh_dict_070_modern_traditional_no_jp_shinjitai_and_ji_polyphone_hygiene() {
+    let (mut touch, _t1) = make_engine("zh070_simp_touch", true, false, 0);
+    let (mut pc, _t2) = make_engine("zh070_simp_pc", false, false, 0);
+
+    // 1. Modern Traditional Chinese via TWVariants (no Kangxi 喫/爲/麪/裏) + round-trip safety
+    // (`着` stays `着`, `公里` stays `公里`).
+    let trad_tmp = TempDir::new("zh070_trad");
+    let mut trad_base = make_pinyin(&PinyinPaths {
+        dict_file: zh_dict(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: trad_tmp.str(),
+        touch: true,
+    });
+    assert!(trad_base.available());
+    trad_base.apply_settings(
+        &Settings {
+            page_size: 6,
+            emoji: Some(false),
+            traditional: Some(true),
+            ..Settings::default()
+        },
+        false,
+    );
+    let mut trad = with_chinese_model(
+        trad_base,
+        ChineseModelPaths {
+            model: zh_model(),
+            threads: 1,
+            synchronous: true,
+            next_words: true,
+            ..Default::default()
+        },
+        None,
+    );
+    trad.set_layout(&make_qwerty_layout());
+
+    for &(inp, expect0) in &[
+        ("woxiangchifan", "我想吃飯"),
+        ("chifan", "吃飯"),
+        ("chimian", "吃麵"),
+        ("miantiao", "麵條"),
+        ("weishenme", "為什麼"),
+        ("chengwei", "成為"),
+        ("limian", "裡面"),
+        ("gongli", "公里"),
+        ("gei", "給"),
+    ] {
+        let cands = query(&mut *trad, inp, 6);
+        assert_eq!(
+            cands[0], expect0,
+            "Traditional `{inp}` expected #1 `{expect0}`, got {cands:?}"
+        );
+    }
+
+    // Round-trip safety on `zh.dict` CONV tables (`着` stays `着`, `公里` stays `公里`, `吃麵` -> `吃面`).
+    let mut dict = sebtype_pinyin::PinyinDict::new();
+    assert!(dict.open_file(zh_dict(), 0, 0));
+    assert_eq!(dict.to_traditional("看着"), "看着");
+    assert_eq!(dict.to_simplified("看着"), "看着");
+    assert_eq!(dict.to_traditional("为着"), "為着");
+    assert_eq!(dict.to_simplified("為着"), "为着");
+    assert_eq!(dict.to_traditional("我想吃饭"), "我想吃飯");
+    assert_eq!(dict.to_simplified("我想吃飯"), "我想吃饭");
+    assert_eq!(dict.to_traditional("吃面条"), "吃麵條");
+    assert_eq!(dict.to_simplified("吃麵條"), "吃面条");
+    assert_eq!(dict.to_traditional("公里里程故里里面"), "公里里程故里裡面");
+    assert_eq!(dict.to_simplified("公里里程故里裡面"), "公里里程故里里面");
+
+    // 2. Zero Japanese Shinjitai compounds in both Simplified and Traditional modes.
+    for (label, eng) in [
+        ("simp_touch", touch.as_mut()),
+        ("simp_pc", pc.as_mut()),
+        ("trad_touch", trad.as_mut()),
+    ] {
+        for &(inp, banned) in &[
+            ("zhidao", &["鉄道"][..]),
+            ("tiedao", &["鉄道"][..]),
+            ("guanxi", &["関系", "関西"][..]),
+            ("toufa", &["头髪", "頭髪"][..]),
+        ] {
+            let list = query(eng, inp, 64);
+            for &bad in banned {
+                assert!(
+                    !list.iter().any(|c| c == bad),
+                    "{label} `{inp}` leaked JP Shinjitai `{bad}`: {list:?}"
+                );
+            }
+        }
+    }
+
+    // 3. `ji` ranks everyday primary chars cleanly ahead of `给`, while `gei` keeps `给` #1.
+    for (label, eng) in [("touch", touch.as_mut()), ("pc", pc.as_mut())] {
+        let gei = query(eng, "gei", 6);
+        assert_eq!(gei[0], "给", "{label} gei: {gei:?}");
+
+        let ji = query(eng, "ji", 64);
+        let gei_pos = ji.iter().position(|c| c == "给");
+        for common in ["继", "技", "几", "己", "季", "极", "既", "际", "吉", "急", "纪"] {
+            let pos = ji
+                .iter()
+                .position(|c| c == common)
+                .unwrap_or_else(|| panic!("{label} ji missing `{common}`: {ji:?}"));
+            assert!(
+                gei_pos.is_none_or(|gp| pos < gp),
+                "{label} ji ranked 给 ({gei_pos:?}) ahead of `{common}` ({pos}): {ji:?}"
+            );
+        }
+    }
+}

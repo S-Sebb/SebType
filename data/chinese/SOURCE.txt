@@ -13,6 +13,10 @@ Pinned upstream sources:
   License: MIT
   URL:     https://raw.githubusercontent.com/fxsjy/jieba/67fa2e36e72f69d9134b8a1037b83fbb070b9775/jieba/dict.txt
   SHA-256: 7197c3211ddd98962b036cdf40324d1ea2bfaa12bd028e68faa70111a88e12a8
+- OpenCC 1.1.9 JPVariants.txt
+  License: Apache-2.0
+  URL:     https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.1.9/data/dictionary/JPVariants.txt
+  SHA-256: db09543db11ffd42a2556070f3d0a8e2c0168726463bd5f8d530f3e54a5afab8
 - OpenCC 1.1.9 STCharacters.txt
   License: Apache-2.0
   URL:     https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.1.9/data/dictionary/STCharacters.txt
@@ -29,6 +33,10 @@ Pinned upstream sources:
   License: Apache-2.0
   URL:     https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.1.9/data/dictionary/TSPhrases.txt
   SHA-256: 504169029c43f7f234b8e2ae470720af3657675c5574ff8aa0feb257e1dc5ce2
+- OpenCC 1.1.9 TWVariants.txt
+  License: Apache-2.0
+  URL:     https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.1.9/data/dictionary/TWVariants.txt
+  SHA-256: 30e6f8395edbfdd74e293fd8b9c62105d787c849fbb208d2a7832eac696734d7
 - pypinyin 0.55.0 (pinyin_dict.json, phrases_dict.json)
   License: MIT
   URL:     https://files.pythonhosted.org/packages/b9/7b/4cabc76fcc21c3c7d5c671d8783984d30ac9d3bb387c4ba784fca3cdfa3a/pypinyin-0.55.0-py2.py3-none-any.whl
@@ -82,23 +90,23 @@ Pinned upstream sources:
 - SebType reading_overrides.tsv (data/chinese/reading_overrides.tsv)
   License: Apache-2.0
   SHA-256: 5c5e75637002bcbe129dd8224dde10539c42216ea248c0bf1cbe8a93441bf00d
-- SebType non-LCCC Chinese LM train-split counts (corpus-counts-779-v10.tsv)
+- SebType non-LCCC Chinese LM train-split counts (corpus-counts-070.tsv)
   Generator: data/chinese/extract_counts.py (full-lexicon segmentation + Wikipedia train-title & PMI/entropy discovery) over tools/chinese-lm/corpus.py non-LCCC train splits
   Sources: Wikipedia 20231101.zh (rev unverified, manifest sha256 d90a49d3c6550362...) articles & train-split titles / Wikinews / Wikibooks / Wikiquote / Wikivoyage / Wikisource (vernacular) (CC BY-SA 4.0), Tatoeba (CC BY 2.0 FR), OpenAssistant oasst2 / KdConv / HundredCV-Chat / synthetic-colloquial (Apache-2.0), Chinese Meetings (CC BY-SA 4.0); see tools/chinese-lm/SOURCES.md
   License: CC BY-SA 4.0 (aggregate, 0% GPL)
-  SHA-256: 80883c90f656b6d5371898a9a37b7adaa1afad672a34562f92e907cf3f375085
+  SHA-256: bd513380cc90974b5697f5bc4ddded6f8ea30640df43df9a05d2c77f03207b37
   Extract params: max_bigrams=3000000, max_pmi_discovered=200000, max_wiki_discovered=200000, min_bi_raw=3, min_entropy=1.0, min_low_count_entropy=0.65, min_pmi=4.0, min_pmi_count=5, min_strict_suffix_pmi=1.0, min_suffix_pmi=3.0, min_wiki_count=12, min_wiki_lines=6, min_wiki_pmi=0.1, no_discover=False, wiki_parquet_manifest_sha256=d90a49d3c65503628d60026cffcdb2f8a0c4a76839ddb1ce81863419e75eb1ae
-  Discovery: wiki_titles_loaded=891934, wiki_accepted=200000, pmi_sfx_accepted=25252, pmi_accepted=200000, total_discovered=400000
+  Discovery: wiki_titles_loaded=891845, wiki_accepted=200000, pmi_sfx_accepted=25155, pmi_accepted=200000, total_discovered=400000
 
 Build summary:
-  file_bytes: 39403968
-  file_mb: 37.58 MB
-  sha256: 39937cba6b4c90919d3424221d37c6680731fe4e389d78f783ed49253f1455c6
+  file_bytes: 39415304
+  file_mb: 37.59 MB
+  sha256: 6476f90372a9d070edff53f6b8b6ade7879d289c97ee7f03c12544e6a76de99d
   syllables: 418
   chars: 27675
-  words: 750280
-  postings: 764694
-  abbr_keys: 110710
+  words: 750281
+  postings: 764692
+  abbr_keys: 110817
   bigrams: 2000000
   s2t_phrases: 49096
   t2s_phrases: 278

@@ -71,6 +71,22 @@ pub const SOURCES: &[SourceSpec] = &[
         desc: "OpenCC 1.1.9 TSCharacters.txt",
     },
     SourceSpec {
+        key: "opencc_tw_variants",
+        url: "https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.1.9/data/dictionary/TWVariants.txt",
+        sha256: "30e6f8395edbfdd74e293fd8b9c62105d787c849fbb208d2a7832eac696734d7",
+        filename: "30e6f8395edbfdd74e293fd8b9c62105d787c849fbb208d2a7832eac696734d7-TWVariants.txt",
+        license: "Apache-2.0",
+        desc: "OpenCC 1.1.9 TWVariants.txt",
+    },
+    SourceSpec {
+        key: "opencc_jp_variants",
+        url: "https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.1.9/data/dictionary/JPVariants.txt",
+        sha256: "db09543db11ffd42a2556070f3d0a8e2c0168726463bd5f8d530f3e54a5afab8",
+        filename: "db09543db11ffd42a2556070f3d0a8e2c0168726463bd5f8d530f3e54a5afab8-JPVariants.txt",
+        license: "Apache-2.0",
+        desc: "OpenCC 1.1.9 JPVariants.txt",
+    },
+    SourceSpec {
         key: "thuocl_THUOCL_chengyu.txt",
         url: "https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_chengyu.txt",
         sha256: "c339d5d6e37d4f8ecdcb82f2a02b7fdfc66796f0a5215155f2aff8a77e89a7eb",
@@ -1642,6 +1658,175 @@ and SHA-256 checksums):
     fs::write(out_dir.join("LICENSE"), lic).map_err(|e| format!("write LICENSE: {e}"))
 }
 
+/// Valid Simplified Chinese (GB2312) characters that also appear as target values in OpenCC
+/// `JPVariants.txt` without appearing as `STCharacters.txt` keys or `TSCharacters.txt` values.
+const JP_VARIANTS_VALID_SIMP: &[char] = &['予', '弁', '欠', '浜', '疏', '糸', '缶', '醋'];
+
+/// Strictly Japan-only Shinjitai characters that appear in OpenCC `STCharacters.txt` keys or
+/// `TSCharacters.txt` values as legacy compatibility entries (not GB2312 Simplified Chinese).
+const JP_VARIANTS_NON_SIMP_FORCE: &[char] = &['戯', '麹', '麺'];
+
+/// Valid Simplified Chinese (GB2312) characters that `TSCharacters.txt` maps to another
+/// Simplified character (e.g. `乾` in `乾坤`/`乾隆`, `吒` in `哪吒`, `徵` in `宫商角徵羽`,
+/// `薹` in `蒜薹`, surnames `於`/`甯`/`麴`) and must not be demoted as Traditional-only.
+const TRAD_ONLY_SIMP_EXEMPT: &[char] = &[
+    '乾', '吒', '夥', '徵', '捱', '摺', '於', '榘', '甯', '菸', '薹', '醣', '麴',
+];
+
+/// Composes OpenCC `TWVariants` onto `STCharacters` and `STPhrases` outputs so modern Traditional
+/// Chinese forms (`吃`, `為`, `麵`, `裡`, `眾`, `峰`, `群`, `啟`, etc.) are emitted instead of
+/// archaic Kangxi Orthodox forms (`喫`, `爲`, `麪`, `裏`, `衆`, `峯`, `羣`, `啓`).
+///
+/// Only applies character replacements that preserve `t2s` round-tripping via `ts_ch`
+/// (`ts_ch[new] == ts_ch[old]`, or for equal-length phrases `ts_ch[new] == src_ch`), keeping e.g.
+/// `着 -> 着` instead of `着 -> 著` because `著` is also a Simplified character.
+pub fn compose_tw_variants(
+    st_ch: &mut BTreeMap<u32, u32>,
+    st_ph: &mut BTreeMap<String, String>,
+    tw_ch: &BTreeMap<u32, u32>,
+    ts_ch: &BTreeMap<u32, u32>,
+) {
+    let t2s_of = |cp: u32| ts_ch.get(&cp).copied().unwrap_or(cp);
+
+    let mut updated_ch: BTreeMap<u32, u32> = BTreeMap::new();
+    for (&src, &dst) in st_ch.iter() {
+        let mapped = match tw_ch.get(&dst) {
+            Some(&tw) if t2s_of(tw) == t2s_of(dst) || t2s_of(tw) == src => tw,
+            _ => dst,
+        };
+        if mapped != src {
+            updated_ch.insert(src, mapped);
+        }
+    }
+    *st_ch = updated_ch;
+
+    for (src, dst) in st_ph.iter_mut() {
+        let src_chars: Vec<char> = src.chars().collect();
+        let dst_chars: Vec<char> = dst.chars().collect();
+        let same_len = src_chars.len() == dst_chars.len();
+        let mut changed = false;
+        let mut out = String::with_capacity(dst.len());
+        for (i, &dc) in dst_chars.iter().enumerate() {
+            let dcp = dc as u32;
+            let mapped = match tw_ch.get(&dcp) {
+                Some(&tw)
+                    if t2s_of(tw) == t2s_of(dcp)
+                        || (same_len && t2s_of(tw) == src_chars[i] as u32) =>
+                {
+                    changed = true;
+                    char::from_u32(tw).unwrap_or(dc)
+                }
+                _ => dc,
+            };
+            out.push(mapped);
+        }
+        if changed {
+            *dst = out;
+        }
+    }
+}
+
+/// Returns the set of strictly non-Simplified Japanese Shinjitai characters from `JPVariants.txt`
+/// (i.e. `jp != trad` entries that are not valid Simplified Chinese).
+pub fn strict_jp_shinjitai_chars(
+    jp_ch: &BTreeMap<u32, u32>,
+    st_ch_raw: &BTreeMap<u32, u32>,
+    ts_ch: &BTreeMap<u32, u32>,
+) -> HashSet<u32> {
+    let ts_values: HashSet<u32> = ts_ch.values().copied().collect();
+    let valid_simp: HashSet<u32> = JP_VARIANTS_VALID_SIMP.iter().map(|&c| c as u32).collect();
+    let force_jp: HashSet<u32> = JP_VARIANTS_NON_SIMP_FORCE
+        .iter()
+        .map(|&c| c as u32)
+        .collect();
+
+    let mut out = HashSet::new();
+    for (&trad, &jp) in jp_ch {
+        if jp == trad || valid_simp.contains(&jp) {
+            continue;
+        }
+        if force_jp.contains(&jp) || (!st_ch_raw.contains_key(&jp) && !ts_values.contains(&jp)) {
+            out.insert(jp);
+        }
+    }
+    out
+}
+
+/// Returns the set of strictly Traditional-only characters: characters that `ts_ch` maps to a
+/// different Simplified character, are not themselves Simplified keys in `st_ch_raw`, and are not
+/// valid GB2312 Simplified characters with distinct Simplified usage.
+pub fn strict_traditional_only_chars(
+    st_ch_raw: &BTreeMap<u32, u32>,
+    ts_ch: &BTreeMap<u32, u32>,
+) -> HashSet<u32> {
+    let exempt: HashSet<u32> = TRAD_ONLY_SIMP_EXEMPT.iter().map(|&c| c as u32).collect();
+    ts_ch
+        .iter()
+        .filter_map(|(&trad, &simp)| {
+            if trad != simp && !st_ch_raw.contains_key(&trad) && !exempt.contains(&trad) {
+                Some(trad)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Inputs for computing a single-character secondary-reading penalty in Q6 log-prob units.
+pub struct SecondaryPenaltyInput {
+    pub reading_idx: usize,
+    pub mass: f64,
+    pub best_mass: f64,
+    pub multi_mass: f64,
+    pub single_prob: f64,
+    pub tot_single_target: f64,
+    pub tot_char_syl_mass: f64,
+    pub in_char_ov: bool,
+    pub has_corpus: bool,
+    pub is_standalone_secondary: bool,
+}
+
+/// Computes the secondary-reading penalty (in Q6 log-prob units) for a single-character posting
+/// with `reading_idx > 0`, ensuring compound-only secondary readings do not inherit the primary
+/// reading's standalone prior and zero-evidence secondary readings are properly buried.
+pub fn single_char_secondary_penalty_q6(inp: &SecondaryPenaltyInput) -> Option<i32> {
+    if inp.reading_idx == 0 {
+        return Some(0);
+    }
+    let ratio = if inp.best_mass > 0.0 {
+        inp.mass / inp.best_mass
+    } else {
+        0.0
+    };
+    let mut pen_q6 = if ratio < 0.002 && !inp.in_char_ov {
+        if inp.reading_idx > 1 {
+            return None;
+        }
+        512
+    } else {
+        ((-ratio.max(1e-4).ln()).max(0.0) * 64.0).round_ties_even() as i32
+    };
+    // Bound compound-only secondary readings on standalone-dominated high-frequency chars
+    // (`single_prob > tot_single_target * 1e-3`, above the `f_iw` saturation ceiling) so a primary
+    // reading's massive standalone prior (e.g. 给=gei, 的=de, 着=zhe, 说=shuo) cannot push the
+    // secondary reading ahead of common primary single chars without hurting normal polyphones
+    // like 嚼=jiao or 囤=tun.
+    if inp.has_corpus
+        && inp.multi_mass > 0.0
+        && !inp.is_standalone_secondary
+        && inp.single_prob > inp.tot_single_target * 1.0e-3
+    {
+        let f_iw_raw = inp.multi_mass / inp.tot_char_syl_mass.max(1.0);
+        let f_iw = f_iw_raw / (1.0 + f_iw_raw / 1.0e-3);
+        let p_iw_only = (inp.tot_single_target * 0.27 * f_iw).max(1.0e-8);
+        if inp.single_prob > p_iw_only {
+            let pen_iw_q6 = ((inp.single_prob / p_iw_only).ln() * 64.0).round_ties_even() as i32;
+            pen_q6 = pen_q6.max(pen_iw_q6);
+        }
+    }
+    Some(pen_q6)
+}
+
 pub struct ZhBuildOptions {
     pub out_dir: PathBuf,
     pub cache_dir: PathBuf,
@@ -1714,6 +1899,13 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
     let (ts_ph_ch, ts_ph_multi) = load_opencc_table(&fetched["opencc_ts_phrases"])?;
     ts_ch.extend(ts_ph_ch);
     ts_ph.extend(ts_ph_multi);
+
+    let (tw_ch, _) = load_opencc_table(&fetched["opencc_tw_variants"])?;
+    let (jp_ch, _) = load_opencc_table(&fetched["opencc_jp_variants"])?;
+
+    let strict_jp_shinjitai = strict_jp_shinjitai_chars(&jp_ch, &st_ch, &ts_ch);
+    let strict_trad_only = strict_traditional_only_chars(&st_ch, &ts_ch);
+    compose_tw_variants(&mut st_ch, &mut st_ph, &tw_ch, &ts_ch);
 
     // 3. Collect character set
     let mut used_chars: BTreeSet<u32> = BTreeSet::new();
@@ -1823,6 +2015,9 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
             single_raw.insert(w.clone(), (p_c, rc, p_j, p_t, p_dict, in_cedict));
             single_probs.insert(w, prob.max(1.0e-8));
         } else {
+            if w.chars().any(|c| strict_jp_shinjitai.contains(&(c as u32))) {
+                continue;
+            }
             let survives = in_ov || in_cedict || tf >= 20 || jf >= 5 || rc >= 3;
             if !survives {
                 continue;
@@ -1844,15 +2039,15 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
         .map(|(_, _, _, _, w, floored)| (w, floored))
         .collect();
 
+    let tot_single_target = {
+        let s: f64 = single_probs.values().sum();
+        if s == 0.0 {
+            1.0
+        } else {
+            s
+        }
+    };
     if has_corpus {
-        let tot_single_target = {
-            let s: f64 = single_probs.values().sum();
-            if s == 0.0 {
-                1.0
-            } else {
-                s
-            }
-        };
         let mut in_word_mass: HashMap<char, f64> = HashMap::new();
         for (w, &cm) in &corpus.mix_uni {
             if w.chars().count() >= 2 && cm > 0.0 {
@@ -1903,6 +2098,16 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
                 + p_dict
                 + p_cedict_sc;
             single_probs.insert(ch_str.clone(), prob_ch.max(1.0e-8));
+        }
+    }
+
+    // Demote strictly Traditional-only and strictly Japan-only Shinjitai single characters below
+    // the Simplified floor (1e-8) so Simplified single-char lists always prefer Simplified chars,
+    // while Traditional mode still maps Simplified -> Traditional via `s2t`.
+    for (ch_str, prob) in &mut single_probs {
+        let cp = ch_str.chars().next().unwrap() as u32;
+        if strict_trad_only.contains(&cp) || strict_jp_shinjitai.contains(&cp) {
+            *prob = (*prob).min(1.0e-9);
         }
     }
 
@@ -2058,6 +2263,8 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
 
     // Single-char postings
     let de_sid = syl_to_id("de").unwrap();
+    let shui_sid = syl_to_id("shui").unwrap();
+    let tot_char_syl_mass = char_syl_mass.values().sum::<f64>().max(1.0);
     for &cp in &chars_sorted {
         let ch = char::from_u32(cp).unwrap();
         let ch_str = ch.to_string();
@@ -2069,17 +2276,21 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
         if sids.is_empty() {
             continue;
         }
-        let mut masses: Vec<f64> = sids
+        let raw_multi_masses: Vec<f64> = sids
             .iter()
             .map(|&sid| char_syl_mass.get(&(cp, sid)).copied().unwrap_or(0.0))
             .collect();
+        let mut masses = raw_multi_masses.clone();
         let sp = single_probs.get(&ch_str).copied().unwrap_or(0.0);
-        masses[0] += 0.5 * sp;
+        masses[0] += sp;
         if ch == '地' && sids.len() >= 2 && sids[1] == de_sid {
             masses[1] += 0.15 * sp;
+        } else if ch == '谁' && sids.len() >= 2 && sids[1] == shui_sid {
+            masses[1] += 0.08 * sp;
         }
         let max_m = masses.iter().copied().fold(0.0f64, f64::max);
-        if char_ov.contains_key(&cp) {
+        let in_char_ov = char_ov.contains_key(&cp);
+        if in_char_ov {
             masses[0] = masses[0].max(max_m * 1.5 + 1.0e-12);
         } else if masses[0] == 0.0 && max_m == 0.0 {
             masses[0] = 1.0;
@@ -2092,21 +2303,28 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
                 m
             }
         };
-        for (i, (&sid, &m)) in sids.iter().zip(masses.iter()).enumerate() {
-            let pen_q6 = if i == 0 {
-                0
-            } else {
-                let ratio = if best_m > 0.0 { m / best_m } else { 0.0 };
-                if ratio < 0.002 && !char_ov.contains_key(&cp) {
-                    if i > 1 {
-                        continue;
-                    }
-                    384
-                } else {
-                    ((-ratio.max(1e-4).ln()).max(0.0) * 64.0).round_ties_even() as i32
-                }
-            };
-            postings_by_syls.push((vec![sid], wid, pen_q6));
+        for (i, ((&sid, &m), &m_multi)) in sids
+            .iter()
+            .zip(masses.iter())
+            .zip(raw_multi_masses.iter())
+            .enumerate()
+        {
+            let is_standalone_secondary =
+                (ch == '地' && sid == de_sid) || (ch == '谁' && sid == shui_sid);
+            if let Some(pen_q6) = single_char_secondary_penalty_q6(&SecondaryPenaltyInput {
+                reading_idx: i,
+                mass: m,
+                best_mass: best_m,
+                multi_mass: m_multi,
+                single_prob: sp,
+                tot_single_target,
+                tot_char_syl_mass,
+                in_char_ov,
+                has_corpus,
+                is_standalone_secondary,
+            }) {
+                postings_by_syls.push((vec![sid], wid, pen_q6));
+            }
         }
     }
 
@@ -2325,14 +2543,27 @@ fn dump_opencc_t2s_json(cache_dir: &Path) -> Result<(), String> {
 fn dump_static_lexicon_json(cache_dir: &Path) -> Result<(), String> {
     let jieba_path = cache_dir.join(source_spec_by_key("jieba")?.filename);
     let cedict_path = cache_dir.join(source_spec_by_key("cedict")?.filename);
+    let st_chars_path = cache_dir.join(source_spec_by_key("opencc_st_chars")?.filename);
+    let st_phrases_path = cache_dir.join(source_spec_by_key("opencc_st_phrases")?.filename);
+    let ts_chars_path = cache_dir.join(source_spec_by_key("opencc_ts_chars")?.filename);
+    let ts_phrases_path = cache_dir.join(source_spec_by_key("opencc_ts_phrases")?.filename);
+    let jp_variants_path = cache_dir.join(source_spec_by_key("opencc_jp_variants")?.filename);
     let thuocl_paths: Vec<PathBuf> = SOURCES
         .iter()
         .filter(|s| s.key.starts_with("thuocl_"))
         .map(|s| cache_dir.join(s.filename))
         .collect();
-    for p in [&jieba_path, &cedict_path]
-        .into_iter()
-        .chain(thuocl_paths.iter())
+    for p in [
+        &jieba_path,
+        &cedict_path,
+        &st_chars_path,
+        &st_phrases_path,
+        &ts_chars_path,
+        &ts_phrases_path,
+        &jp_variants_path,
+    ]
+    .into_iter()
+    .chain(thuocl_paths.iter())
     {
         if !p.is_file() {
             return Err(format!(
@@ -2346,6 +2577,19 @@ fn dump_static_lexicon_json(cache_dir: &Path) -> Result<(), String> {
     let (cedict_words, _) = load_cedict(&cedict_path)?;
     let thuocl_freq = load_thuocl(&thuocl_paths)?;
     let (_, phrase_ov) = load_overrides(&repo_root().join("data/chinese/reading_overrides.tsv"))?;
+
+    let (mut st_ch, _) = load_opencc_table(&st_chars_path)?;
+    let (st_ph_ch, _) = load_opencc_table(&st_phrases_path)?;
+    st_ch.extend(st_ph_ch);
+    let (mut ts_ch, _) = load_opencc_table(&ts_chars_path)?;
+    let (ts_ph_ch, _) = load_opencc_table(&ts_phrases_path)?;
+    ts_ch.extend(ts_ph_ch);
+    let (jp_ch, _) = load_opencc_table(&jp_variants_path)?;
+    let mut jp_shinjitai: Vec<String> = strict_jp_shinjitai_chars(&jp_ch, &st_ch, &ts_ch)
+        .into_iter()
+        .filter_map(|cp| char::from_u32(cp).map(|c| c.to_string()))
+        .collect();
+    jp_shinjitai.sort();
 
     let mut cedict_keys: Vec<String> = cedict_words.into_keys().collect();
     cedict_keys.sort();
@@ -2366,6 +2610,7 @@ fn dump_static_lexicon_json(cache_dir: &Path) -> Result<(), String> {
         "cedict_words": cedict_keys,
         "thuocl_freq": Value::Object(thuocl_obj),
         "phrase_overrides": phrase_ov_keys,
+        "jp_shinjitai": jp_shinjitai,
     });
     let stdout = std::io::stdout();
     let mut lock = std::io::BufWriter::new(stdout.lock());
