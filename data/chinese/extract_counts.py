@@ -280,14 +280,21 @@ def _is_taiwan_zhu_variant(w: str, static_zhu_words: frozenset[str]) -> bool:
     return not any(zw in w for zw in static_zhu_words)
 
 
+def _has_jp_shinjitai(w: str, jp_shinjitai: frozenset[str]) -> bool:
+    return bool(jp_shinjitai) and any(ch in jp_shinjitai for ch in w)
+
+
 def _is_fragment_tokens(
     tokens: tuple[str, ...],
     w: str,
     static_zhu_words: frozenset[str],
     jieba_words: set[str],
+    jp_shinjitai: frozenset[str] = frozenset(),
 ) -> bool:
-    """Reject syntactic phrase fragments, measure/numeral phrases, position edges, and Taiwan 著 variants."""
+    """Reject syntactic phrase fragments, measure/numeral phrases, position edges, JP Shinjitai, and Taiwan 著 variants."""
     if not is_common_bmp_han(w):
+        return True
+    if _has_jp_shinjitai(w, jp_shinjitai):
         return True
     if _is_taiwan_zhu_variant(w, static_zhu_words):
         return True
@@ -463,7 +470,10 @@ def _run_sebtype_data(*args: str) -> str:
 
 
 def load_wiki_train_titles(
-    wiki_parquet_dir: Path, cache_dir: Path, static_zhu_words: frozenset[str]
+    wiki_parquet_dir: Path,
+    cache_dir: Path,
+    static_zhu_words: frozenset[str],
+    jp_shinjitai: frozenset[str] = frozenset(),
 ) -> set[str]:
     """Extract clean simplified 2-8 Han titles from train-split Wikipedia 20231101.zh parquets."""
     import pyarrow.parquet as pq
@@ -500,6 +510,7 @@ def load_wiki_train_titles(
                     if (
                         2 <= len(t) <= 8
                         and is_common_bmp_han(t)
+                        and not _has_jp_shinjitai(t, jp_shinjitai)
                         and t[0] not in BAN_START_CHARS
                         and t[-1] not in BAN_END_CHARS
                         and not _is_taiwan_zhu_variant(t, static_zhu_words)
@@ -510,8 +521,8 @@ def load_wiki_train_titles(
 
 def load_static_lexicon(
     cache_dir: Path,
-) -> tuple[Path, dict[str, int], set[str], dict[str, int], set[str]]:
-    """Load pinned jieba, CC-CEDICT, THUOCL, and reading_overrides.tsv via sebtype-data."""
+) -> tuple[Path, dict[str, int], set[str], dict[str, int], set[str], frozenset[str]]:
+    """Load pinned jieba, CC-CEDICT, THUOCL, reading_overrides.tsv, and JP Shinjitai via sebtype-data."""
     lex = json.loads(
         _run_sebtype_data("chinese", "dump-static-lexicon", "--cache", str(cache_dir))
     )
@@ -521,6 +532,7 @@ def load_static_lexicon(
         set(lex["cedict_words"]),
         lex["thuocl_freq"],
         set(lex["phrase_overrides"]),
+        frozenset(lex["jp_shinjitai"]),
     )
 
 
@@ -529,6 +541,7 @@ def write_combined_jieba_dict(
     jieba_path: Path,
     jieba_freq: dict[str, int],
     extra_words: dict[str, int],
+    jp_shinjitai: frozenset[str] = frozenset(),
 ) -> None:
     """Write a deterministic jieba dictionary combining base dict.txt with extra lexical words.
 
@@ -546,6 +559,12 @@ def write_combined_jieba_dict(
     with open(out_path, "w", encoding="utf-8") as out:
         for line in base_lines:
             parts = line.split()
+            if (
+                parts
+                and len(parts[0]) >= 2
+                and _has_jp_shinjitai(parts[0], jp_shinjitai)
+            ):
+                continue
             if parts and parts[0] in extra_words:
                 w = parts[0]
                 if 2 <= len(w) <= 8 and is_han_word(w):
@@ -565,6 +584,7 @@ def write_combined_jieba_dict(
                 or w in jieba_freq
                 or not (2 <= len(w) <= 8)
                 or not is_han_word(w)
+                or _has_jp_shinjitai(w, jp_shinjitai)
             ):
                 continue
             sf = tok.suggest_freq(w, tune=False)
@@ -597,6 +617,7 @@ _P1_TOK = None
 _P1_STATIC: set[str] = set()
 _P1_STATIC_ZHU: frozenset[str] = frozenset()
 _P1_JIEBA_WORDS: set[str] = set()
+_P1_JP_SHINJITAI: frozenset[str] = frozenset()
 _P1_WIKI: set[str] = set()
 _P1_WIKI_PREF: set[str] = set()
 
@@ -606,10 +627,18 @@ def _init_p1(
     static_set: set[str],
     static_zhu_words: frozenset[str],
     jieba_words: set[str],
+    jp_shinjitai: frozenset[str],
     wiki_titles: set[str],
     wiki_prefixes: set[str],
 ) -> None:
-    global _P1_TOK, _P1_STATIC, _P1_STATIC_ZHU, _P1_JIEBA_WORDS, _P1_WIKI, _P1_WIKI_PREF
+    global \
+        _P1_TOK, \
+        _P1_STATIC, \
+        _P1_STATIC_ZHU, \
+        _P1_JIEBA_WORDS, \
+        _P1_JP_SHINJITAI, \
+        _P1_WIKI, \
+        _P1_WIKI_PREF
     import jieba
 
     jieba.setLogLevel(60)
@@ -618,6 +647,7 @@ def _init_p1(
     _P1_STATIC = static_set
     _P1_STATIC_ZHU = static_zhu_words
     _P1_JIEBA_WORDS = jieba_words
+    _P1_JP_SHINJITAI = jp_shinjitai
     _P1_WIKI = wiki_titles
     _P1_WIKI_PREF = wiki_prefixes
 
@@ -627,6 +657,7 @@ def _process_p1_run(
     static: set[str],
     static_zhu: frozenset[str],
     jieba_words: set[str],
+    jp_shinjitai: frozenset[str],
     wiki: set[str],
     wpref: set[str],
     bi: Counter[tuple[str, str]],
@@ -644,7 +675,7 @@ def _process_p1_run(
         if l01 <= 5:
             w01 = t0 + t1
             if w01 not in static and not _is_fragment_tokens(
-                (t0, t1), w01, static_zhu, jieba_words
+                (t0, t1), w01, static_zhu, jieba_words, jp_shinjitai
             ):
                 bi[(t0, t1)] += 1
         # Pure 3-char (1+1+1) & 4-char (1+1+1+1) single-char token runs (e.g. 卫健委, 黄焖鸡, 哔哩哔哩)
@@ -652,14 +683,14 @@ def _process_p1_run(
             t2 = run[i + 2]
             w012 = t0 + t1 + t2
             if w012 not in static and not _is_fragment_tokens(
-                (t0, t1, t2), w012, static_zhu, jieba_words
+                (t0, t1, t2), w012, static_zhu, jieba_words, jp_shinjitai
             ):
                 tri[(t0, t1, t2)] += 1
             if i + 3 < n and len(run[i + 3]) == 1:
                 t3 = run[i + 3]
                 w0123 = w012 + t3
                 if w0123 not in static and not _is_fragment_tokens(
-                    (t0, t1, t2, t3), w0123, static_zhu, jieba_words
+                    (t0, t1, t2, t3), w0123, static_zhu, jieba_words, jp_shinjitai
                 ):
                     quad[(t0, t1, t2, t3)] += 1
         # Token-aligned Wikipedia titles (2..8 chars) with full boundary-ban & fragment hygiene
@@ -671,7 +702,9 @@ def _process_p1_run(
                     break
                 if acc in wiki and acc not in static:
                     toks = tuple(run[i : j + 1])
-                    if not _is_fragment_tokens(toks, acc, static_zhu, jieba_words):
+                    if not _is_fragment_tokens(
+                        toks, acc, static_zhu, jieba_words, jp_shinjitai
+                    ):
                         wiki_hits[acc] += 1
                         wiki_splits[toks] += 1
                         line_wiki_seen.add(acc)
@@ -702,6 +735,7 @@ def _pass1_chunk(
     static = _P1_STATIC
     static_zhu = _P1_STATIC_ZHU
     jieba_words = _P1_JIEBA_WORDS
+    jp_shinjitai = _P1_JP_SHINJITAI
     wiki = _P1_WIKI
     wpref = _P1_WIKI_PREF
 
@@ -737,6 +771,7 @@ def _pass1_chunk(
                             static,
                             static_zhu,
                             jieba_words,
+                            jp_shinjitai,
                             wiki,
                             wpref,
                             bi,
@@ -753,6 +788,7 @@ def _pass1_chunk(
                     static,
                     static_zhu,
                     jieba_words,
+                    jp_shinjitai,
                     wiki,
                     wpref,
                     bi,
@@ -855,6 +891,7 @@ def discover_modern_lexicon(
     static_set: set[str],
     static_zhu_words: frozenset[str],
     jieba_words: set[str],
+    jp_shinjitai: frozenset[str],
     wiki_titles: set[str],
     workers: int,
     min_wiki_count: int,
@@ -904,6 +941,7 @@ def discover_modern_lexicon(
             static_set,
             static_zhu_words,
             jieba_words,
+            jp_shinjitai,
             wiki_titles,
             wiki_prefixes,
         ),
@@ -1394,6 +1432,12 @@ def main() -> int:
     ap.add_argument(
         "--record", type=Path, default=None, help="Optional JSON provenance record path"
     )
+    ap.add_argument(
+        "--corpus-note",
+        type=str,
+        default=None,
+        help="Optional provenance note recorded in TSV # meta and JSON record (e.g. overlap pre-filter note)",
+    )
     args = ap.parse_args()
 
     t0 = time.time()
@@ -1438,26 +1482,45 @@ def main() -> int:
         tmp_path = Path(tmpdir)
         jieba_dict: str | None = None
         jieba_dict_sha = "bundled"
+        cache_dir = args.cache.expanduser()
+        jieba_path, jieba_freq, cedict_set, thuocl_freq, ov_set, jp_shinjitai = (
+            load_static_lexicon(cache_dir)
+        )
 
         if args.jieba_dict:
-            jieba_dict = str(args.jieba_dict.resolve())
-            jieba_dict_sha = sha256_file(args.jieba_dict)
+            filtered_dict_path = tmp_path / "filtered_jieba.txt"
+            with (
+                open(args.jieba_dict, encoding="utf-8") as fin,
+                open(filtered_dict_path, "w", encoding="utf-8") as fout,
+            ):
+                for line in fin:
+                    parts = line.split()
+                    if (
+                        parts
+                        and len(parts[0]) >= 2
+                        and _has_jp_shinjitai(parts[0], jp_shinjitai)
+                    ):
+                        continue
+                    fout.write(line)
+            jieba_dict = str(filtered_dict_path)
+            jieba_dict_sha = sha256_file(filtered_dict_path)
         else:
             # Build full candidate lexicon (jieba ∪ CC-CEDICT ∪ THUOCL ∪ reading_overrides [∪ discovered])
-            cache_dir = args.cache.expanduser()
-            jieba_path, jieba_freq, cedict_set, thuocl_freq, ov_set = (
-                load_static_lexicon(cache_dir)
-            )
             static_extra: dict[str, int] = {}
             for w in cedict_set | set(thuocl_freq.keys()) | ov_set:
-                if w in jieba_freq or not (2 <= len(w) <= 8) or not is_han_word(w):
+                if (
+                    w in jieba_freq
+                    or not (2 <= len(w) <= 8)
+                    or not is_han_word(w)
+                    or _has_jp_shinjitai(w, jp_shinjitai)
+                ):
                     continue
                 tf = thuocl_freq.get(w, 0)
                 static_extra[w] = max(10 if w in ov_set else 5, min(500, tf // 100))
 
             static_dict_path = tmp_path / "static_jieba.txt"
             write_combined_jieba_dict(
-                static_dict_path, jieba_path, jieba_freq, static_extra
+                static_dict_path, jieba_path, jieba_freq, static_extra, jp_shinjitai
             )
             # Align discovery exclusion with build.py survival thresholds (jf >= 5, tf >= 20)
             # so low-weight jieba/THUOCL words (e.g. 个税 jf=3, 内卷 jf=3) are discovered & upgraded
@@ -1466,7 +1529,7 @@ def main() -> int:
             static_set = strong_jieba | cedict_set | strong_thuocl | ov_set
             print(
                 f"[{time.time() - t0:.1f}s] Built static lexicon for jieba: {len(static_set):,} strong static words "
-                f"(+{len(static_extra):,} from CEDICT/THUOCL/overrides)",
+                f"(+{len(static_extra):,} from CEDICT/THUOCL/overrides, {len(jp_shinjitai)} JP Shinjitai chars filtered)",
                 flush=True,
             )
 
@@ -1483,7 +1546,7 @@ def main() -> int:
                         wiki_dir
                     )
                     wiki_titles = load_wiki_train_titles(
-                        wiki_dir, cache_dir, static_zhu_words
+                        wiki_dir, cache_dir, static_zhu_words, jp_shinjitai
                     )
                     rev_disp = (
                         wiki_parquet_rev[:8] if wiki_parquet_rev else "unverified"
@@ -1499,6 +1562,7 @@ def main() -> int:
                     static_set=static_set,
                     static_zhu_words=static_zhu_words,
                     jieba_words=jieba_words,
+                    jp_shinjitai=jp_shinjitai,
                     wiki_titles=wiki_titles,
                     workers=args.workers,
                     min_wiki_count=args.min_wiki_count,
@@ -1536,7 +1600,7 @@ def main() -> int:
                     full_extra[w] = scaled
                 full_dict_path = tmp_path / "full_jieba.txt"
                 write_combined_jieba_dict(
-                    full_dict_path, jieba_path, jieba_freq, full_extra
+                    full_dict_path, jieba_path, jieba_freq, full_extra, jp_shinjitai
                 )
                 jieba_dict = str(full_dict_path)
                 jieba_dict_sha = sha256_file(full_dict_path)
@@ -1658,18 +1722,30 @@ def main() -> int:
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     n_u = n_b = 0
+    meta_payload: dict[str, object] = {
+        "params": extract_params,
+        "discovery": discovery_stats,
+    }
+    if args.corpus_note:
+        meta_payload["corpus_note"] = args.corpus_note
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(
-            f"# meta: {json.dumps({'params': extract_params, 'discovery': discovery_stats}, sort_keys=True, ensure_ascii=False)}\n"
+            f"# meta: {json.dumps(meta_payload, sort_keys=True, ensure_ascii=False)}\n"
         )
         # Sort deterministically by (-mix_prob, -raw_cnt, word)
         for k in sorted(mix_uni.keys(), key=lambda x: (-mix_uni[x], -raw_uni[x], x)):
+            if len(k) >= 2 and _has_jp_shinjitai(k, jp_shinjitai):
+                continue
             rc = raw_uni[k]
             if len(k) == 1 or rc >= 2:
                 f.write(f"U\t{k}\t{rc}\t{mix_uni[k]:.10e}\n")
                 n_u += 1
         kept_bi = [
-            (mix_bi[k], raw_bi[k], k) for k in mix_bi if raw_bi[k] >= args.min_bi_raw
+            (mix_bi[k], raw_bi[k], k)
+            for k in mix_bi
+            if raw_bi[k] >= args.min_bi_raw
+            and not _has_jp_shinjitai(k[0], jp_shinjitai)
+            and not _has_jp_shinjitai(k[1], jp_shinjitai)
         ]
         kept_bi.sort(key=lambda x: (-x[0], -x[1], x[2]))
         for mp_val, rc, (w1, w2) in kept_bi[: args.max_bigrams]:
@@ -1701,6 +1777,8 @@ def main() -> int:
                 "max_bigrams": args.max_bigrams,
             },
         }
+        if args.corpus_note:
+            rec["corpus_note"] = args.corpus_note
         args.record.write_text(
             json.dumps(rec, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
