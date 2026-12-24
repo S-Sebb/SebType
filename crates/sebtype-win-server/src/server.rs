@@ -30,8 +30,8 @@ use crate::rime_migrate;
 use crate::server_context::{
     apply_client_scope, apply_request_context, clear_client_scope_on_focus_out,
     clear_stale_context_on_switch, follow_language, handle_latin_request, handle_menu_request,
-    handle_state_request, is_shell_host_exe, is_taskbar_window_class, resolve_other_composer,
-    should_clear_on_take_over,
+    handle_state_request, is_shell_host_exe, is_taskbar_window_class, resolve_legacy_wubi_lang,
+    resolve_other_composer, should_clear_on_take_over,
 };
 use crate::win32::*;
 
@@ -371,8 +371,8 @@ impl Drop for WubiLm {
 #[derive(Clone)]
 struct SharedConfig {
     inner: Arc<Mutex<SharedConfigInner>>,
-    zh_dict: Arc<OnceLock<Option<Arc<PinyinDict>>>>,
-    zh_model: Arc<OnceLock<Option<Arc<Model>>>>,
+    zh_dict: Arc<Mutex<Option<Arc<PinyinDict>>>>,
+    zh_model: Arc<Mutex<Option<Arc<Model>>>>,
 }
 
 struct SharedConfigInner {
@@ -385,43 +385,47 @@ impl SharedConfig {
             inner: Arc::new(Mutex::new(SharedConfigInner {
                 last_conf_stamp: stamp,
             })),
-            zh_dict: Arc::new(OnceLock::new()),
-            zh_model: Arc::new(OnceLock::new()),
+            zh_dict: Arc::new(Mutex::new(None)),
+            zh_model: Arc::new(Mutex::new(None)),
         }
     }
 
     fn shared_zh_dict(&self) -> Option<Arc<PinyinDict>> {
-        self.zh_dict
-            .get_or_init(|| {
-                let path = path_to_utf8(&exe_dir().join("zh.dict"));
-                if path.is_empty() {
-                    return None;
-                }
-                let mut dict = PinyinDict::new();
-                if dict.open_file(&path, 0, 0) {
-                    Some(Arc::new(dict))
-                } else {
-                    None
-                }
-            })
-            .clone()
+        let mut slot = self.zh_dict.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref dict) = *slot {
+            return Some(Arc::clone(dict));
+        }
+        let path = path_to_utf8(&exe_dir().join("zh.dict"));
+        if path.is_empty() {
+            return None;
+        }
+        let mut dict = PinyinDict::new();
+        if dict.open_file(&path, 0, 0) {
+            let arc = Arc::new(dict);
+            *slot = Some(Arc::clone(&arc));
+            Some(arc)
+        } else {
+            None
+        }
     }
 
     fn shared_zh_model(&self) -> Option<Arc<Model>> {
-        self.zh_model
-            .get_or_init(|| {
-                let path = chinese_model_path();
-                if path.is_empty() {
-                    return None;
-                }
-                let mut model = Model::new();
-                if model.open_file(&path, 0, 0) {
-                    Some(Arc::new(model))
-                } else {
-                    None
-                }
-            })
-            .clone()
+        let mut slot = self.zh_model.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref model) = *slot {
+            return Some(Arc::clone(model));
+        }
+        let path = chinese_model_path();
+        if path.is_empty() {
+            return None;
+        }
+        let mut model = Model::new();
+        if model.open_file(&path, 0, 0) {
+            let arc = Arc::new(model);
+            *slot = Some(Arc::clone(&arc));
+            Some(arc)
+        } else {
+            None
+        }
     }
 }
 
@@ -806,34 +810,38 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
         ));
         return Reply::default();
     }
+    let raw_lang = q.lang;
+    let mut req = q.clone();
+    req.lang = resolve_legacy_wubi_lang(st.core.settings(), raw_lang);
+
     let _slow = SlowLogGuard {
-        op: q.op.to_u32(),
-        lang: crate::protocol::lang_to_u32(q.lang),
+        op: req.op.to_u32(),
+        lang: crate::protocol::lang_to_u32(req.lang),
         asked,
         started,
     };
 
-    if st.composer.ignores(q) {
-        return st.idle(q.lang);
+    if st.composer.ignores(&req) {
+        return st.idle(req.lang);
     }
-    if should_clear_on_take_over(&mut st.core, &st.composer, q) {
+    if should_clear_on_take_over(&mut st.core, &st.composer, &req) {
         st.core.clear();
     }
-    let reset = st.composer.resets(q);
-    let pid = client_pid(q, pipe);
+    let reset = st.composer.resets(&req);
+    let pid = client_pid(&req, pipe);
     let auth_pid = pipe::authenticated_pipe_pid(pipe);
     let mut taken = false;
     let mut commit = String::new();
     let mut extra_forget_error = String::new();
     let mut deploy_error = String::new();
 
-    match q.op {
+    match req.op {
         Op::Key => {
-            st.follow(q.lang);
-            st.follow_field(q.learning);
+            st.follow(req.lang);
+            st.follow_field(req.learning);
             if pid != 0 {
                 if st.focused_client != 0 && pid != st.focused_client {
-                    st.core.end_latin(q.lang);
+                    st.core.end_latin(req.lang);
                 }
                 st.focused_client = pid;
             }
@@ -843,17 +851,17 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
             let composing = st.core.running(lang).is_some_and(|e| e.composing());
             let will_set = st.core.field() != Field::Password
                 && !composing
-                && (q.has_before || !q.before.is_empty());
+                && (req.has_before || !req.before.is_empty());
             let mut owner = st.context_owner_pid;
             clear_stale_context_on_switch(&mut st.core, auth_pid, &mut owner, will_set);
             st.context_owner_pid = owner;
-            apply_request_context(&mut st.core, q);
-            taken = st.core.key(&q.key);
+            apply_request_context(&mut st.core, &req);
+            taken = st.core.key(&req.key);
         }
-        Op::Select => st.core.select(q.index),
-        Op::Page => st.core.change_page(q.next),
-        Op::SelectAt => st.core.select_expanded_candidate(q.index),
-        Op::HighlightAt => st.core.highlight_candidate(q.index),
+        Op::Select => st.core.select(req.index),
+        Op::Page => st.core.change_page(req.next),
+        Op::SelectAt => st.core.select_expanded_candidate(req.index),
+        Op::HighlightAt => st.core.highlight_candidate(req.index),
         Op::Candidates => {
             if !reset {
                 return Reply::default();
@@ -870,15 +878,15 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
             r.icon = st.core.icon();
             r.highlighted = st.core.highlighted();
             r.page_size = st.core.page_size();
-            let max_count = if q.count > 0 {
-                q.count.min(512)
+            let max_count = if req.count > 0 {
+                req.count.min(512)
             } else {
                 EXPANDED_FETCH_COUNT
             };
-            let (items, has_more) = st.core.candidate_window(q.index, max_count);
+            let (items, has_more) = st.core.candidate_window(req.index, max_count);
             r.page.items = items;
             r.has_more = has_more;
-            r.page.has_prev = q.index > 0;
+            r.page.has_prev = req.index > 0;
             r.page.has_next = r.has_more;
             r.refreshed = true;
             return r;
@@ -893,7 +901,7 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
                 ) {
                     st.focused_scope_pid = 0;
                 }
-                let mut r = st.idle(q.lang);
+                let mut r = st.idle(req.lang);
                 r.pending = true;
                 return r;
             }
@@ -905,18 +913,19 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
         Op::FocusIn => {
             {
                 let ServerState { core, composer, .. } = &mut *st;
-                resolve_other_composer(core, composer, q);
+                resolve_other_composer(core, composer, &req);
             }
             st.reload_settings(false);
-            st.follow_field(q.learning);
+            req.lang = resolve_legacy_wubi_lang(st.core.settings(), raw_lang);
+            st.follow_field(req.learning);
             st.core.cancel_shift();
-            if st.follow(q.lang) {
+            if st.follow(req.lang) {
                 st.composer.drop_owner();
             }
-            st.core.set_caps_lock((q.key.mods & modifier::LOCK) != 0);
+            st.core.set_caps_lock((req.key.mods & modifier::LOCK) != 0);
             if pid != 0 {
                 if st.focused_client != 0 && pid != st.focused_client {
-                    st.core.end_latin(q.lang);
+                    st.core.end_latin(req.lang);
                 }
                 st.focused_client = pid;
             }
@@ -924,35 +933,36 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
             st.focused_scope_pid = auth_pid;
             let lang = st.core.language();
             let will_set = st.core.field() != Field::Password
-                && q.has_before
+                && req.has_before
                 && st.core.running(lang).is_some_and(|e| !e.composing());
             let mut owner = st.context_owner_pid;
             clear_stale_context_on_switch(&mut st.core, auth_pid, &mut owner, will_set);
             st.context_owner_pid = owner;
-            apply_request_context(&mut st.core, q);
+            apply_request_context(&mut st.core, &req);
             st.core.take_notice(true);
         }
         Op::Language => {
             {
                 let ServerState { core, composer, .. } = &mut *st;
-                resolve_other_composer(core, composer, q);
+                resolve_other_composer(core, composer, &req);
             }
             st.reload_settings(false);
+            req.lang = resolve_legacy_wubi_lang(st.core.settings(), raw_lang);
             st.core.cancel_shift();
             if pid != 0 {
                 st.focused_client = pid;
             }
             apply_client_scope(&mut st.core, auth_pid);
             st.focused_scope_pid = auth_pid;
-            if st.core.language() != q.lang {
-                if !st.composer.mine(q) {
+            if st.core.language() != req.lang {
+                if !st.composer.mine(&req) {
                     st.core.clear();
                     st.composer.drop_owner();
                 }
-                st.core.select_language(q.lang);
+                st.core.select_language(req.lang);
             }
-            st.core.set_caps_lock((q.key.mods & modifier::LOCK) != 0);
-            st.core.end_latin(q.lang);
+            st.core.set_caps_lock((req.key.mods & modifier::LOCK) != 0);
+            st.core.end_latin(req.lang);
             st.core.take_notice(true);
         }
         Op::Menu => {
@@ -962,7 +972,7 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
             apply_client_scope(&mut st.core, auth_pid);
             st.focused_scope_pid = auth_pid;
             let ServerState { core, composer, .. } = &mut *st;
-            handle_menu_request(core, composer, q);
+            handle_menu_request(core, composer, &req);
         }
         Op::Latin => {
             if pid != 0 {
@@ -971,13 +981,13 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
             apply_client_scope(&mut st.core, auth_pid);
             st.focused_scope_pid = auth_pid;
             let ServerState { core, composer, .. } = &mut *st;
-            commit = handle_latin_request(core, composer, q);
+            commit = handle_latin_request(core, composer, &req);
         }
         Op::State => {
             let ServerState { core, composer, .. } = &mut *st;
-            handle_state_request(core, composer, q);
+            handle_state_request(core, composer, &req);
         }
-        Op::Ready => return st.idle(q.lang),
+        Op::Ready => return st.idle(req.lang),
         Op::Reset => {
             if reset {
                 st.core.clear();
@@ -1051,7 +1061,7 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
         }
         Op::Quit => {}
         Op::Forget => {
-            if q.lang == Lang::Japanese && st.core.running(Lang::Japanese).is_none() {
+            if req.lang == Lang::Japanese && st.core.running(Lang::Japanese).is_none() {
                 st.core.clear_recent_context();
                 let mut ja = make_japanese(&JapanesePaths {
                     dict_file: String::new(),
@@ -1063,7 +1073,7 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
                 });
                 ja.forget();
                 extra_forget_error = ja.forget_error();
-            } else if q.lang == Lang::Chinese && st.core.running(Lang::Chinese).is_none() {
+            } else if req.lang == Lang::Chinese && st.core.running(Lang::Chinese).is_none() {
                 st.core.clear_recent_context();
                 let mut py = make_pinyin(&PinyinPaths {
                     user_dir: path_to_utf8(&chinese_user_dir()),
@@ -1071,7 +1081,10 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
                 });
                 py.forget();
                 extra_forget_error = py.forget_error();
-            } else if q.lang == Lang::Wubi && st.core.running(Lang::Wubi).is_none() {
+                if let Some(wb) = st.core.running(Lang::Wubi) {
+                    wb.reload();
+                }
+            } else if req.lang == Lang::Wubi && st.core.running(Lang::Wubi).is_none() {
                 st.core.clear_recent_context();
                 let mut wb = make_wubi(WubiPaths {
                     user_dir: path_to_utf8(&chinese_user_dir()),
@@ -1080,7 +1093,7 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
                 wb.forget();
                 extra_forget_error = wb.forget_error();
             } else {
-                st.core.forget_lang(q.lang);
+                st.core.forget_lang(req.lang);
             }
         }
         Op::Settings => st.reload_settings(true),
@@ -1088,9 +1101,9 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
     }
 
     let mut r = st.state(taken, commit);
-    r.settings = q.op == Op::Settings;
-    r.forgets = q.op == Op::Forget;
-    if let Some(e) = st.core.running(q.lang) {
+    r.settings = req.op == Op::Settings;
+    r.forgets = req.op == Op::Forget;
+    if let Some(e) = st.core.running(req.lang) {
         r.lang_busy = e.busy();
         r.forget_error = e.forget_error();
     }
@@ -1112,7 +1125,7 @@ fn serve(gate: Arc<CoreGate<ServerState>>, pipe: PipeHandle) {
         r.keeps = q.op != Op::Quit;
         *out = encode_reply(&r);
         let warm = if matches!(q.op, Op::Language | Op::FocusIn) {
-            q.lang
+            r.lang
         } else {
             Lang::English
         };
@@ -1404,7 +1417,8 @@ fn run_offline_cli_op(q: &Request, arg: &str, _mutex: OwnedMutex) -> Result<(), 
     let zh_dir = path_to_utf8(&zh_dir_path);
     let mut err_str = String::new();
     if q.op == Op::Forget {
-        if q.lang == Lang::Wubi {
+        let forget_lang = resolve_legacy_wubi_lang(&read_settings(), q.lang);
+        if forget_lang == Lang::Wubi {
             let mut wb = make_wubi(WubiPaths {
                 user_dir: zh_dir,
                 ..WubiPaths::default()

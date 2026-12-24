@@ -8,7 +8,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -279,8 +279,8 @@ struct AppSharedConfig {
     legacy_migration_tried: AtomicBool,
     lm_event_fd: AtomicI32,
     ready_mask: AtomicU32,
-    zh_dict: OnceLock<Option<Arc<PinyinDict>>>,
-    zh_model: OnceLock<Option<Arc<Model>>>,
+    zh_dict: Mutex<Option<Arc<PinyinDict>>>,
+    zh_model: Mutex<Option<Arc<Model>>>,
 }
 
 impl AppSharedConfig {
@@ -479,46 +479,45 @@ impl AppSharedConfig {
     }
 
     fn shared_zh_dict(&self) -> Option<Arc<PinyinDict>> {
-        self.zh_dict
-            .get_or_init(|| {
-                let path = self.locate_asset("zh.dict");
-                if path.is_empty() {
-                    return None;
-                }
-                let mut dict = PinyinDict::new();
-                if dict.open_file(&path, 0, 0) {
-                    Some(Arc::new(dict))
-                } else {
-                    None
-                }
-            })
-            .clone()
+        let mut slot = self.zh_dict.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref dict) = *slot {
+            return Some(Arc::clone(dict));
+        }
+        let path = self.locate_asset("zh.dict");
+        if path.is_empty() {
+            return None;
+        }
+        let mut dict = PinyinDict::new();
+        if dict.open_file(&path, 0, 0) {
+            let arc = Arc::new(dict);
+            *slot = Some(Arc::clone(&arc));
+            Some(arc)
+        } else {
+            None
+        }
     }
 
     fn shared_zh_model(&self) -> Option<Arc<Model>> {
-        self.zh_model
-            .get_or_init(|| {
-                let path = self.locate_asset("chinese.sblm");
-                if path.is_empty() {
-                    return None;
-                }
-                let mut model = Model::new();
-                if model.open_file(&path, 0, 0) {
-                    Some(Arc::new(model))
-                } else {
-                    None
-                }
-            })
-            .clone()
+        let mut slot = self.zh_model.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref model) = *slot {
+            return Some(Arc::clone(model));
+        }
+        let path = self.locate_asset("chinese.sblm");
+        if path.is_empty() {
+            return None;
+        }
+        let mut model = Model::new();
+        if model.open_file(&path, 0, 0) {
+            let arc = Arc::new(model);
+            *slot = Some(Arc::clone(&arc));
+            Some(arc)
+        } else {
+            None
+        }
     }
 
     fn notify_model_ready(&self, lang: Lang) {
-        let bit = match lang {
-            Lang::Chinese => 1u32,
-            Lang::Japanese => 2u32,
-            Lang::Wubi => 4u32,
-            Lang::English => 0u32,
-        };
+        let bit = if lang == Lang::Chinese { 1u32 } else { 2u32 };
         self.ready_mask.fetch_or(bit, Ordering::Release);
         #[cfg(target_os = "linux")]
         {
@@ -707,8 +706,8 @@ impl SebTypeApp {
             legacy_migration_tried: AtomicBool::new(false),
             lm_event_fd: AtomicI32::new(lm_fd),
             ready_mask: AtomicU32::new(0),
-            zh_dict: OnceLock::new(),
-            zh_model: OnceLock::new(),
+            zh_dict: Mutex::new(None),
+            zh_model: Mutex::new(None),
         });
 
         shared.maybe_migrate_legacy();
@@ -1488,9 +1487,6 @@ impl SebTypeApp {
         }
         if (mask & 2) != 0 {
             this.model_ready(Lang::Japanese);
-        }
-        if (mask & 4) != 0 {
-            this.model_ready(Lang::Wubi);
         }
         0
     }

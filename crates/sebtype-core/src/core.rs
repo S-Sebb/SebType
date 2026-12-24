@@ -340,6 +340,11 @@ impl Core {
         if let Some(e) = self.engine(lang) {
             e.forget();
         }
+        if lang == Lang::Chinese {
+            if let Some(wb) = self.engines.get_mut(&Lang::Wubi) {
+                wb.reload();
+            }
+        }
     }
 
     fn is_other(&self, lang: Lang) -> bool {

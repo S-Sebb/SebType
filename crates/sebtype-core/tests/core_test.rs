@@ -959,7 +959,14 @@ fn alt_grave_switches_kana_before_typing_and_not_in_english() {
     assert_eq!(h.core.icon(), "hira");
     assert_eq!(
         h.menu_labels(),
-        vec!["English", "中文 (拼音)", "日本語", "-", "あ → ア\tAlt+`", "-"]
+        vec![
+            "English",
+            "中文 (拼音)",
+            "日本語",
+            "-",
+            "あ → ア\tAlt+`",
+            "-"
+        ]
     );
     h.chord(modifier::ALT, b'`' as u32);
     assert_eq!(h.core.icon(), "kata");

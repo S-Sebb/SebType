@@ -1218,6 +1218,19 @@ fn daemon_integration_end_to_end() {
     )
     .expect("write legacy wubi86 conf");
     ctrl_reload_config(&bus);
+    let (_, _, _, migrated_children) = menu_get_layout(&bus, &new_tray_bus);
+    let migrated_labels: Vec<String> = migrated_children
+        .iter()
+        .filter_map(|(_, props)| props.get("label").cloned())
+        .collect();
+    assert!(
+        migrated_labels.iter().any(|l| l == "中文 (五笔)"),
+        "expected 中文 (五笔) in migrated menu: {migrated_labels:?}"
+    );
+    assert!(
+        !migrated_labels.iter().any(|l| l == "中文 (拼音)"),
+        "unexpected 中文 (拼音) in legacy Scheme=wubi86 migrated menu: {migrated_labels:?}"
+    );
     ctrl_set_language(&bus, "wb");
     ibus_sub.state().borrow_mut().commits.clear();
     send_keys(&[&bus], &[b'g' as u32, 0x20]);

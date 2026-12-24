@@ -1,7 +1,7 @@
 //! RAM-only per-app scoping, hybrid TSF surrounding-text helpers, tray/menu language dispatch,
 //! and Windows 11 shell chrome classification.
 
-use sebtype_core::{modifier, Core, Field, Lang};
+use sebtype_core::{modifier, Core, Field, Lang, Settings};
 
 use crate::protocol::{Composer, Op, Request};
 
@@ -122,6 +122,20 @@ pub fn clear_client_scope_on_focus_out(
         return true;
     }
     false
+}
+
+/// Legacy PR 1 compatibility: when settings migrated `[Chinese] Scheme=wubi86` (`wb` enabled,
+/// `zh` disabled) before PR 2 migrates Windows TSF profiles from `K_PROFILE_ZH` to `K_PROFILE_WB`,
+/// route incoming `Lang::Chinese` requests to `Lang::Wubi`.
+pub fn resolve_legacy_wubi_lang(settings: &Settings, lang: Lang) -> Lang {
+    if lang == Lang::Chinese
+        && settings.languages.contains(&Lang::Wubi)
+        && !settings.languages.contains(&Lang::Chinese)
+    {
+        Lang::Wubi
+    } else {
+        lang
+    }
 }
 
 /// Switches core to `lang` when needed: Windows keeps one language per app window (#665). What

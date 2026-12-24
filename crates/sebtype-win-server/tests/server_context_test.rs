@@ -14,8 +14,8 @@ use sebtype_win_server::protocol::{
 use sebtype_win_server::server_context::{
     apply_client_scope, apply_request_context, clear_client_scope_on_focus_out,
     clear_stale_context_on_switch, follow_language, handle_latin_request, handle_menu_request,
-    handle_state_request, is_shell_host_exe, is_taskbar_window_class, resolve_other_composer,
-    should_clear_on_take_over,
+    handle_state_request, is_shell_host_exe, is_taskbar_window_class, resolve_legacy_wubi_lang,
+    resolve_other_composer, should_clear_on_take_over,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -729,4 +729,23 @@ fn taskbar_and_shell_host_classification() {
     assert!(is_shell_host_exe("CTFMON.EXE"));
     assert!(!is_shell_host_exe("notepad.exe"));
     assert!(!is_shell_host_exe("explorer.exe"));
+}
+
+#[test]
+fn resolve_legacy_wubi_lang_remaps_only_wubi_only_configs() {
+    let resolve = resolve_legacy_wubi_lang;
+    let migrated = Settings::parse("[Chinese]\nScheme=wubi86\n");
+    let expected = vec![Lang::English, Lang::Wubi, Lang::Japanese];
+    assert_eq!(migrated.languages, expected);
+    assert_eq!(resolve(&migrated, Lang::Chinese), Lang::Wubi);
+    assert_eq!(resolve(&migrated, Lang::Wubi), Lang::Wubi);
+    assert_eq!(resolve(&migrated, Lang::Japanese), Lang::Japanese);
+    assert_eq!(resolve(&migrated, Lang::English), Lang::English);
+
+    let both = Settings::parse("[Languages]\nOrder=en,zh,wb,ja\n");
+    assert_eq!(resolve(&both, Lang::Chinese), Lang::Chinese);
+    assert_eq!(resolve(&both, Lang::Wubi), Lang::Wubi);
+
+    let defaults = Settings::default();
+    assert_eq!(resolve(&defaults, Lang::Chinese), Lang::Chinese);
 }
