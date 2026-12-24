@@ -3,6 +3,8 @@
 # Keep in step with android/native's CMake deps, app/build.gradle's dependencies and the bundled data.
 SebType	Apache-2.0	https://github.com/S-Sebb/SebType	licenses/SebType-LICENSE.txt,licenses/SebType-NOTICE.txt
 SebType's Chinese dictionary (zh.dict)	CC-BY-SA-4.0	https://github.com/S-Sebb/SebType/tree/main/data/chinese	licenses/Chinese-dict-LICENSE.txt,licenses/Chinese-dict-SOURCE.txt
+SebType's Wubi 86 dictionary (wb86.dict)	LGPL-3.0-or-later	https://github.com/S-Sebb/SebType/tree/main/data/wubi	licenses/Wubi-dict-LICENSE.txt,licenses/Wubi-dict-SOURCE.txt
+fcitx/libime (Wubi 86 table in wb86.dict)	LGPL-2.1-or-later	https://github.com/fcitx/libime	licenses/Wubi-dict-LICENSE.txt
 jieba (Chinese word list in zh.dict)	MIT	https://github.com/fxsjy/jieba	licenses/MIT.txt,licenses/Chinese-dict-LICENSE.txt
 pypinyin (Chinese phrase readings in zh.dict)	MIT	https://github.com/mozillazg/python-pinyin	licenses/MIT.txt,licenses/Chinese-dict-LICENSE.txt
 THUOCL (Chinese domain lexicons in zh.dict)	MIT	https://github.com/thunlp/THUOCL	licenses/MIT.txt,licenses/Chinese-dict-LICENSE.txt

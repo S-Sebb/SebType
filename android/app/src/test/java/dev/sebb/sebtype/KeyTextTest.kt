@@ -4,6 +4,7 @@ import dev.sebb.sebtype.Layout.Code
 import dev.sebb.sebtype.core.NativeCore.CHINESE
 import dev.sebb.sebtype.core.NativeCore.ENGLISH
 import dev.sebb.sebtype.core.NativeCore.JAPANESE
+import dev.sebb.sebtype.core.NativeCore.WUBI
 import java.io.File
 import java.nio.ByteBuffer
 import kotlin.math.roundToInt
@@ -276,11 +277,12 @@ class KeyTextTest {
     @Test
     fun theGlobeListPicksTheLanguagesItShowed() {
         // By the rows it opened with, whatever changed since: the IME then skips a language turned off
-        val shown = listOf(ENGLISH, CHINESE, JAPANESE)
+        val shown = listOf(ENGLISH, CHINESE, WUBI, JAPANESE)
         assertEquals(CHINESE, globePick(shown, 1))
-        assertEquals(JAPANESE, globePick(shown, 2)) // never Other keyboards…, even with 中文 off since
-        assertEquals(OTHER_KEYBOARDS, globePick(shown, 3))
-        assertEquals(null, globePick(shown, 4))
+        assertEquals(WUBI, globePick(shown, 2))
+        assertEquals(JAPANESE, globePick(shown, 3)) // never Other keyboards…, even with 中文 off since
+        assertEquals(OTHER_KEYBOARDS, globePick(shown, 4))
+        assertEquals(null, globePick(shown, 5))
     }
 
     @Test

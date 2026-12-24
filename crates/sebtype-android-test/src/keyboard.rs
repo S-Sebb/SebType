@@ -743,7 +743,7 @@ impl KeyboardDriver {
                 thread::sleep(Duration::from_secs(5));
                 continue;
             }
-            self.pick_language("中文")?;
+            self.pick_language("中文 (拼音)")?;
         }
         Err(Error::fail("no 中 after picking it from the globe's list"))
     }

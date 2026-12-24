@@ -13,13 +13,13 @@ import java.util.Locale
 class Texts(private val base: Context) {
     private val byLanguage = HashMap<Int, Resources>()
 
-    /** The keyboard's language: [NativeCore.ENGLISH], [NativeCore.CHINESE] or [NativeCore.JAPANESE] */
+    /** The keyboard's language: [NativeCore.ENGLISH], [NativeCore.CHINESE], [NativeCore.WUBI] or [NativeCore.JAPANESE] */
     var language = NativeCore.ENGLISH
 
     val res: Resources
         get() = byLanguage.getOrPut(language) {
             val locale = when (language) {
-                NativeCore.CHINESE -> Locale.SIMPLIFIED_CHINESE
+                NativeCore.CHINESE, NativeCore.WUBI -> Locale.SIMPLIFIED_CHINESE
                 NativeCore.JAPANESE -> Locale.JAPANESE
                 else -> Locale.ENGLISH
             }

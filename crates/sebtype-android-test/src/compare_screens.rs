@@ -109,7 +109,10 @@ impl Keys {
         let ns = ctx.nodes()?;
         let found = ns
             .iter()
-            .find(|n| n.label() == language)
+            .find(|n| {
+                let l = n.label();
+                l == language || (language == "中文 (拼音)" && l == "中文")
+            })
             .and_then(|n| n.center());
         let to = found.unwrap_or(at);
         ctx.adb.input_motionevent("MOVE", to.0, to.1, false)?;
@@ -432,7 +435,7 @@ impl<'a> ScreenCtx<'a> {
         let _ = hold.wait();
 
         let k_zh = self.open_field(app, None)?;
-        k_zh.pick(self, "中文")?;
+        k_zh.pick(self, "中文 (拼音)")?;
         self.step(mode, app, "zh", k.top - 520, |ctx| {
             ctx.chinese_ready(app)?;
             Ok(())

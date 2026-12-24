@@ -209,6 +209,12 @@ object Sync {
      */
     internal const val ZH_LEARNED_REMOTE = "zh_learned.userdb.txt"
     internal const val ZH_LEARNED_LOCAL = "zh_learned.txt"
+    /**
+     * SebType's WubiEngine learned-words sync file: uploaded under `.userdb.txt` so existing sync servers
+     * accept it unchanged, and stored locally as `sync/<dev>/wb86_learned.txt` where `WubiStore` reads it.
+     */
+    internal const val WB_LEARNED_REMOTE = "wb86_learned.userdb.txt"
+    internal const val WB_LEARNED_LOCAL = "wb86_learned.txt"
     private const val LEGACY_RIME_LEARNED = "rime_ice.userdb.txt"
     /**
      * SebType's KanaKanjiEngine learned-words sync file: uploaded under `.userdb.txt` so existing sync servers
@@ -330,7 +336,7 @@ object Sync {
 
     private fun user(context: Context) = Engines.userDir(context)
 
-    // Set while Rime has something to merge: a commit it may have learned from, or a download. A file,
+    // Set while Pinyin has something to merge: a commit it may have learned from, or a download. A file,
     // so a commit before the process ends is still synced.
     private fun mergeFile(context: Context) = File(context.noBackupFilesDir, "sync/merge-needed")
     @Volatile private var mergeMarked = false
@@ -340,12 +346,29 @@ object Sync {
         mergeFile(context).apply { parentFile!!.mkdirs(); createNewFile() }
     }
 
-    /** 中文 committed text where Rime learns: the next sync merges. */
+    /** 中文 (拼音) committed text where PinyinEngine learns: the next sync merges. */
     fun onChineseCommit(context: Context) {
         if(mergeMarked) return
         val app = context.applicationContext
         mergeMarked = true
         scope.launch { markMerge(app) }
+    }
+
+    // Set while Wubi has something to merge: a commit it may have learned from, forget, or a download.
+    private fun wubiMergeFile(context: Context) = File(context.noBackupFilesDir, "sync/wb-merge-needed")
+    @Volatile private var wubiMergeMarked = false
+
+    private fun markWubiMerge(context: Context) {
+        wubiMergeMarked = true
+        wubiMergeFile(context).apply { parentFile!!.mkdirs(); createNewFile() }
+    }
+
+    /** 中文 (五笔) committed text (or forgot learned words): the next sync compacts and reloads Wubi. */
+    fun onWubiCommit(context: Context) {
+        if(wubiMergeMarked) return
+        val app = context.applicationContext
+        wubiMergeMarked = true
+        scope.launch { markWubiMerge(app) }
     }
 
     /** Returns this device's sync ID from `installation.yaml`, generating one on fresh installs without Rime. */
@@ -397,6 +420,7 @@ object Sync {
             val legacyJaPicks = file.name == MozcLearnedSync.FILE
             val picks = jaLearned || legacyJaPicks
             val zhLearned = file.name == ZH_LEARNED_REMOTE
+            val wbLearned = file.name == WB_LEARNED_REMOTE
             if(file.device == own || !DEVICE.matches(file.device) || !(dictionary || picks || FILE.matches(file.name))) continue
             // Skip legacy Rime snapshot once a peer publishes zh_learned.userdb.txt.
             if(file.name == LEGACY_RIME_LEARNED && file.device in hasNewZh) {
@@ -413,6 +437,7 @@ object Sync {
                 jaLearned -> File(jaDir, "${JapaneseData.LEARNED_SYNC_DIR}/${file.device}.tsv")
                 legacyJaPicks -> File(jaDir, "${JapaneseData.LEGACY_LEARNED_SYNC_DIR}/${file.device}.txt")
                 zhLearned -> File(sync, "${file.device}/$ZH_LEARNED_LOCAL")
+                wbLearned -> File(sync, "${file.device}/$WB_LEARNED_LOCAL")
                 else -> File(sync, "${file.device}/${file.name}")
             }
             val old = local.takeIf { it.isFile }?.readBytes()
@@ -426,7 +451,11 @@ object Sync {
             tmp.writeBytes(bytes)
             if(!tmp.renameTo(local)) throw IOException("can't save a download")
             if(jaLearned) File(jaDir, "${JapaneseData.LEGACY_LEARNED_SYNC_DIR}/${file.device}.txt").delete()
-            if(picks) replay(context).mark() else if(!dictionary) markMerge(context)
+            when {
+                picks -> replay(context).mark()
+                wbLearned -> markWubiMerge(context)
+                !dictionary -> markMerge(context)
+            }
         }
         // Also one left pending by an earlier sync that failed after its download.
         replay(context).arrange()
@@ -437,6 +466,16 @@ object Sync {
             mergeMarked = false
             mergeFile(context).delete()
             if(!Engines.syncChinese(context)) { markMerge(context); return null }
+            stateFile(context).apply { parentFile!!.mkdirs(); writeText("") }
+        }
+
+        val hasOwnWubiData = File(user(context), ChineseData.WUBI_LEARNED).isFile ||
+            File(user(context), "wb86_learned.wal").isFile
+        if(wubiMergeFile(context).exists() || (hasOwnWubiData && remote.none { it.device == own && it.name == WB_LEARNED_REMOTE })) {
+            if(keyboardShown) return null
+            wubiMergeMarked = false
+            wubiMergeFile(context).delete()
+            if(!Engines.syncWubi(context)) { markWubiMerge(context); return null }
             stateFile(context).apply { parentFile!!.mkdirs(); writeText("") }
         }
 
@@ -467,7 +506,13 @@ object Sync {
         if(zhEntries.isNotEmpty() || LEGACY_RIME_LEARNED in uploaded) {
             zhUploads[LEGACY_RIME_LEARNED] = RimeMigration.formatRimeUserdbSnapshot(zhEntries).toByteArray()
         }
-        val files = zhUploads + jaUploads
+        val wbFile = File(user(context), ChineseData.WUBI_LEARNED)
+        val wbEntries = if(wbFile.isFile) ChineseData.parseWubiLearnedTsv(wbFile.readText()) else emptyList()
+        val wbUploads = LinkedHashMap<String, ByteArray>()
+        if(wbEntries.isNotEmpty() || WB_LEARNED_REMOTE in uploaded) {
+            wbUploads[WB_LEARNED_REMOTE] = ChineseData.formatWubiLearnedTsv(wbEntries).toByteArray()
+        }
+        val files = zhUploads + wbUploads + jaUploads
         MozcLearnedSync.uploadAll((files + PersonalDictionarySync.snapshots(context)).filter { (name, bytes) -> uploaded[name] != sha256(bytes) }) { name, bytes ->
             server.upload(own, name, bytes)
         }

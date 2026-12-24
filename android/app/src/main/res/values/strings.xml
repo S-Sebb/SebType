@@ -11,6 +11,8 @@
     <string name="fewer_candidates">Fewer candidates</string>
     <string name="chinese_preparing">Preparing Chinese…</string>
     <string name="chinese_failed">Chinese input failed to start. Tap to retry</string>
+    <string name="wubi_preparing">Preparing Wubi 86…</string>
+    <string name="wubi_failed">Wubi 86 input failed to start. Tap to retry</string>
     <string name="key_shift">Shift</string>
     <string name="key_shift_on">Shift on</string>
     <string name="key_caps_lock">Caps lock</string>

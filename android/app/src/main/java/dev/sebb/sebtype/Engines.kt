@@ -8,6 +8,7 @@ import android.util.Log
 import dev.sebb.sebtype.core.NativeCore
 import dev.sebb.sebtype.core.NativeCore.CHINESE
 import dev.sebb.sebtype.core.NativeCore.JAPANESE
+import dev.sebb.sebtype.core.NativeCore.WUBI
 import dev.sebb.sebtype.data.RimeMigration
 import java.io.File
 import java.io.IOException
@@ -28,6 +29,7 @@ object Engines {
 
     private const val ENGLISH_MODEL = "english/english.sblm"
     private const val CHINESE_DICT = "chinese/zh.dict"
+    private const val WUBI_DICT = "chinese/wb86.dict"
     private const val CHINESE_MODEL = "chinese/chinese.sblm"
     private const val JAPANESE_DICT = "japanese/ja.dict"
     private const val JAPANESE_MODEL = "japanese/japanese.sblm"
@@ -37,7 +39,10 @@ object Engines {
     @Volatile var chinese = Chinese.PREPARING
         private set
 
-    /** Called on the main thread when [chinese] changes */
+    @Volatile var wubi = Chinese.PREPARING
+        private set
+
+    /** Called on the main thread when [chinese] or [wubi] changes */
     var onChange: (() -> Unit)? = null
 
     /** Called on the main thread when [prepareJapanese] finishes starting 日本語 */
@@ -86,6 +91,7 @@ object Engines {
             when (it) {
                 "en" -> NativeCore.ENGLISH
                 "zh" -> CHINESE
+                "wb" -> WUBI
                 "ja" -> JAPANESE
                 else -> null
             }
@@ -117,6 +123,9 @@ object Engines {
         val apk = app.applicationInfo.sourceDir
         app.assets.openFd(CHINESE_DICT).use {
             NativeCore.setChineseDict(apk, it.startOffset, it.length)
+        }
+        app.assets.openFd(WUBI_DICT).use {
+            NativeCore.setWubiDict(apk, it.startOffset, it.length)
         }
         app.assets.openFd(CHINESE_MODEL).use {
             NativeCore.setChineseModel(apk, it.startOffset, it.length)
@@ -152,6 +161,9 @@ object Engines {
     private fun hasPendingChineseWal(context: Context): Boolean =
         File(userDir(context), "zh_learned.wal").let { it.isFile && it.length() > 0L }
 
+    private fun hasPendingWubiWal(context: Context): Boolean =
+        File(userDir(context), "wb86_learned.wal").let { it.isFile && it.length() > 0L }
+
     /** Compacts 中文's learned-word WAL into `zh_learned.tsv` asynchronously when WAL writes are pending. */
     fun saveChinese(context: Context) {
         val app = context.applicationContext
@@ -165,6 +177,22 @@ object Engines {
         val app = context.applicationContext
         worker.submit {
             if (NativeCore.running(CHINESE) && hasPendingChineseWal(app)) NativeCore.save(CHINESE)
+        }.get()
+    }
+
+    /** Compacts 五笔's learned-word WAL into `wb86_learned.tsv` asynchronously when WAL writes are pending. */
+    fun saveWubi(context: Context) {
+        val app = context.applicationContext
+        worker.execute {
+            if (NativeCore.running(WUBI) && hasPendingWubiWal(app)) NativeCore.save(WUBI)
+        }
+    }
+
+    /** Compacts 五笔's learned-word WAL into `wb86_learned.tsv` and waits until written (for backups). */
+    fun saveWubiSync(context: Context) {
+        val app = context.applicationContext
+        worker.submit {
+            if (NativeCore.running(WUBI) && hasPendingWubiWal(app)) NativeCore.save(WUBI)
         }.get()
     }
 
@@ -247,6 +275,50 @@ object Engines {
         main.post { onChange?.invoke() }
     }
 
+    /** Gets 中文 (五笔) ready in the background, unless it is or is being made ready. */
+    fun prepareWubi(context: Context) {
+        val app = context.applicationContext
+        if (wubi == Chinese.READY) return
+        worker.execute { if (wubi != Chinese.READY) setUpWubi(app) }
+    }
+
+    /** Tries again after a Wubi setup failure. */
+    fun retryWubi(context: Context) {
+        val app = context.applicationContext
+        setWubi(Chinese.PREPARING)
+        worker.execute { setUpWubi(app) }
+    }
+
+    /**
+     * Runs one-time Rime migration if needed (for shared `zh_my_words.tsv`), starts SebType's WubiEngine
+     * over mmapped `wb86.dict` (sharing `zh.dict` and `chinese.sblm`), and self-tests it: `g` → `一`.
+     */
+    private fun setUpWubi(context: Context) {
+        val t0 = SystemClock.elapsedRealtime()
+        setWubi(Chinese.PREPARING)
+        configure(context)
+        val migration = RimeMigration.migrateIfNeeded(context)
+        if (migration == RimeMigration.MigrationResult.FAILED) {
+            Log.w(TAG, "Set up wubi aborted after ${SystemClock.elapsedRealtime() - t0} ms: Rime migration failed")
+            setWubi(Chinese.FAILED)
+            return
+        }
+        val wasRunning = NativeCore.running(WUBI)
+        val started = NativeCore.start(WUBI)
+        if (started && wasRunning && migration == RimeMigration.MigrationResult.MIGRATED) {
+            NativeCore.deploy(WUBI)
+        }
+        val ok = started && NativeCore.running(WUBI) &&
+            NativeCore.tryTyping(WUBI, "g").any { it == "一" }
+        Log.w(TAG, "Set up wubi in ${SystemClock.elapsedRealtime() - t0} ms, self-test ${if (ok) "passed" else "failed"}")
+        setWubi(if (ok) Chinese.READY else Chinese.FAILED)
+    }
+
+    private fun setWubi(state: Chinese) {
+        wubi = state
+        main.post { onChange?.invoke() }
+    }
+
     /** Starts 日本語 in the background, so its first key doesn't wait for KanaKanjiEngine + model to load. */
     fun prepareJapanese(context: Context) {
         val app = context.applicationContext
@@ -271,19 +343,28 @@ object Engines {
         if (used) return
         val stop = Runnable {
             idleStops.remove(lang)
-            (if (lang == CHINESE) worker else japanese).execute {
+            (if (lang == CHINESE || lang == WUBI) worker else japanese).execute {
                 if (!NativeCore.running(lang)) return@execute
-                if (lang == CHINESE) {
-                    // Not ready first, so no key starts 中文 again before the next setup.
-                    setChinese(Chinese.PREPARING)
-                    if (appContext?.let { hasPendingChineseWal(it) } != false) NativeCore.save(CHINESE)
-                    NativeCore.stop(CHINESE)
-                    Log.w(TAG, "Chinese unloaded")
-                } else {
-                    NativeCore.save(JAPANESE)
-                    NativeCore.stop(JAPANESE)
-                    japaneseStopped = true
-                    Log.w(TAG, "Japanese unloaded")
+                when (lang) {
+                    CHINESE -> {
+                        // Not ready first, so no key starts 中文 again before the next setup.
+                        setChinese(Chinese.PREPARING)
+                        if (appContext?.let { hasPendingChineseWal(it) } != false) NativeCore.save(CHINESE)
+                        NativeCore.stop(CHINESE)
+                        Log.w(TAG, "Chinese unloaded")
+                    }
+                    WUBI -> {
+                        setWubi(Chinese.PREPARING)
+                        if (appContext?.let { hasPendingWubiWal(it) } != false) NativeCore.save(WUBI)
+                        NativeCore.stop(WUBI)
+                        Log.w(TAG, "Wubi unloaded")
+                    }
+                    else -> {
+                        NativeCore.save(JAPANESE)
+                        NativeCore.stop(JAPANESE)
+                        japaneseStopped = true
+                        Log.w(TAG, "Japanese unloaded")
+                    }
                 }
             }
         }
@@ -341,33 +422,98 @@ object Engines {
     fun onThread(lang: Int, block: () -> Unit) = (if (lang == JAPANESE) japanese else worker).execute(block)
 
     /**
-     * Changes 中文's files with 中文 stopped (My words, imports, backup restore), then sets 中文 up again.
-     * [done] gets on the main thread whether 中文 is ready, false too when [block] or the setup threw.
+     * Changes 中文's shared files (`rime/user/`: My words, imports, backup restore) with both Pinyin and Wubi
+     * stopped, then brings them back up. [done] gets on the main thread whether the engines are ready, false
+     * too when [block] or the setup threw.
      */
     fun whileChineseStopped(context: Context, block: () -> Unit, done: (Boolean) -> Unit = {}) {
         val app = context.applicationContext
         worker.execute {
             // done always runs: a caller may be waiting for it (Backup's restore).
             var ready = false
+            var hadWubi = false
             try {
+                hadWubi = wubi == Chinese.READY || NativeCore.running(WUBI)
                 setChinese(Chinese.PREPARING)
+                if (hadWubi) setWubi(Chinese.PREPARING)
                 configure(app)
                 if (NativeCore.running(CHINESE) && hasPendingChineseWal(app)) NativeCore.save(CHINESE)
                 NativeCore.stop(CHINESE)
+                if (NativeCore.running(WUBI) && hasPendingWubiWal(app)) NativeCore.save(WUBI)
+                NativeCore.stop(WUBI)
                 try {
                     block()
                 } finally {
                     setUpChinese(app)
+                    if (hadWubi) setUpWubi(app)
                 }
-                ready = chinese == Chinese.READY
+                ready = chinese == Chinese.READY && (!hadWubi || wubi == Chinese.READY)
             } catch (e: Exception) {
                 Log.w(TAG, "Changing 中文's files failed", e)
                 if (chinese != Chinese.READY) setChinese(Chinese.FAILED) // the setup itself didn't finish
+                if (hadWubi && wubi != Chinese.READY) setWubi(Chinese.FAILED)
             } finally {
                 main.post { done(ready) }
             }
         }
     }
+
+    /**
+     * Forgets 中文 (五笔)'s learned words through WubiEngine (`wb86_learned.forgotten` watermarks + deleting
+     * `wb86_learned.tsv`/`.wal`), preserving Pinyin's `zh_learned.*` and shared `zh_my_words.tsv`.
+     */
+    fun forgetWubi(context: Context, done: (Boolean) -> Unit = {}) {
+        val app = context.applicationContext
+        worker.execute {
+            var ok = false
+            try {
+                configure(app)
+                val wasRunning = NativeCore.running(WUBI)
+                if (NativeCore.start(WUBI)) {
+                    // Reload any newly downloaded peer snapshots before computing forget watermarks so
+                    // pending sync files cannot resurrect forgotten words on the next reload.
+                    if (wasRunning) NativeCore.deploy(WUBI)
+                    NativeCore.forget(WUBI)
+                    val err = NativeCore.forgetError(WUBI)
+                    if (err.isNotEmpty()) {
+                        Log.w(TAG, "Forgetting 五笔's learned words failed: $err")
+                    } else {
+                        ok = true
+                    }
+                }
+                if (!wasRunning) NativeCore.stop(WUBI)
+            } catch (e: Exception) {
+                Log.w(TAG, "Forgetting 五笔's learned words failed", e)
+            } finally {
+                main.post { done(ok) }
+            }
+        }
+    }
+
+    /**
+     * Flushes 五笔's learned words (`wb86_learned.wal` -> `wb86_learned.tsv`) and reloads synced peer files
+     * (`sync/<other>/wb86_learned.txt`) into a running Wubi engine. Blocks until done.
+     */
+    fun syncWubi(context: Context): Boolean = worker.submit<Boolean> {
+        val app = context.applicationContext
+        configure(app)
+        val t0 = SystemClock.elapsedRealtime()
+        val wasRunning = NativeCore.running(WUBI)
+        val ok = if (wasRunning) {
+            if (hasPendingWubiWal(app)) NativeCore.save(WUBI)
+            NativeCore.deploy(WUBI) // WubiEngine::deploy() reloads wb86_learned.tsv + sync/*/wb86_learned.txt
+            true
+        } else if (hasPendingWubiWal(app)) {
+            val started = NativeCore.start(WUBI)
+            if (started && hasPendingWubiWal(app)) NativeCore.save(WUBI)
+            NativeCore.stop(WUBI)
+            started
+        } else {
+            true
+        }
+        Log.w(TAG, "Synced 五笔's learned words in ${SystemClock.elapsedRealtime() - t0} ms, ${if (ok) "done" else "failed"}")
+        ok
+    }.get()
 
     /**
      * Forgets 中文's learned words through PinyinEngine (`zh_learned.forgotten` watermarks + deleting

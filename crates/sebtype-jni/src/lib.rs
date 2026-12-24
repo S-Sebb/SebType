@@ -1,5 +1,5 @@
 //! SebType Android JNI bridge (`libsebtype.so`): connects `NativeCore.kt` to
-//! `sebtype-core`, `sebtype-pinyin`, `sebtype-japanese`, and `sebtype-english`.
+//! `sebtype-core`, `sebtype-pinyin`, `sebtype-wubi`, `sebtype-japanese`, and `sebtype-english`.
 //!
 //! One [`sebtype_core::Core`] per process, serialized under a single mutex, with zero
 //! third-party crate dependencies.
@@ -22,6 +22,7 @@ pub use crate::chinese::{
     Java_dev_sebb_sebtype_core_NativeCore_chineseState,
     Java_dev_sebb_sebtype_core_NativeCore_setChineseDict,
     Java_dev_sebb_sebtype_core_NativeCore_setChineseModel,
+    Java_dev_sebb_sebtype_core_NativeCore_setWubiDict,
 };
 pub use crate::english::{
     Java_dev_sebb_sebtype_core_NativeCore_setEnglishOptions,

@@ -43,6 +43,7 @@ import dev.sebb.sebtype.core.NativeCore
 import dev.sebb.sebtype.core.NativeCore.CHINESE
 import dev.sebb.sebtype.core.NativeCore.ENGLISH
 import dev.sebb.sebtype.core.NativeCore.JAPANESE
+import dev.sebb.sebtype.core.NativeCore.WUBI
 import dev.sebb.sebtype.core.NativeState
 import dev.sebb.sebtype.Layout.Code
 import kotlin.math.abs
@@ -147,6 +148,8 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     /** Engine-thread uppercase flag for the active ABC multi-tap cycle (resolved against engineText). */
     private var engineMultiTapUpper = false
 
+    private fun isChinese(l: Int = lang) = l == CHINESE || l == WUBI
+
     private fun resetMultiTap() {
         multiTap.reset()
         multiTapGen++
@@ -237,7 +240,10 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         Engines.configure(this)
         Engines.setUpChineseAhead(this)
         Engines.onChange = {
-            if (views) chineseContextIfMissed()
+            if (views) {
+                chineseContextIfMissed()
+                wubiContextIfMissed()
+            }
             // After the field's text: the keys that waited were typed after it (#351)
             waiting.drain()
             if (views) refresh()
@@ -306,6 +312,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         NativeCore.onChineseReady = null
         NativeCore.onJapaneseReady = null
         Engines.saveChinese(this)
+        Engines.saveWubi(this)
         Engines.saveJapanese()
         Engines.saveEnglish()
         clipboard.stop()
@@ -560,6 +567,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         resetMultiTap()
         Engines.inUse(lang, false)
         Engines.saveChinese(this)
+        Engines.saveWubi(this)
         Engines.saveJapanese()
         Sync.onKeyboardHidden(this)
         Engines.saveEnglish()
@@ -606,6 +614,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         // English reads the words around the cursor for its corrections and next words, and reopens the word
         // the cursor went into; a move inside the word being typed moves its cursor.
         if (lang == CHINESE && toEngine && external) chineseContext()
+        if (lang == WUBI && toEngine && external) wubiContext()
         if (lang == JAPANESE && toEngine && external) japaneseContext()
         if (lang == ENGLISH && toEngine) {
             if (external || finishT9Inside) englishContext()
@@ -697,6 +706,41 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         NativeCore.post { setContext(around.before, around.after, false) }
     }
 
+    private fun wubiContext(
+        allowFlushTurn: Boolean = true,
+        clearPendingTurn: Boolean = false,
+        clearMissed: Boolean = false,
+    ) {
+        val around = aroundForEngine()
+        post({
+            if (!running(WUBI)) return@post null
+            if ((clearPendingTurn || (!allowFlushTurn && around.before.isEmpty())) && !engineComposing) {
+                key(NativeCore.XK_Delete, 0)
+            }
+            setContext(around.before, around.after, false)
+            state()
+        }) {
+            if (it != null) {
+                if (clearMissed && this.lang == WUBI) wubiNeedsContext = false
+                show(it, applyText = false)
+            }
+        }
+    }
+
+    private var wubiNeedsContext = false
+
+    private fun wubiContextIfMissed() {
+        if (!wubiNeedsContext || lang != WUBI || !toEngine) return
+        wubiContext(clearMissed = true)
+    }
+
+    private fun wubiContextBeforeKey() {
+        if (!wubiNeedsContext || lang != WUBI || !toEngine) return
+        wubiNeedsContext = false
+        val around = aroundForEngine()
+        NativeCore.post { setContext(around.before, around.after, false) }
+    }
+
     /**
      * 日本語's model reads the text before the cursor for its next words and its ranking, after it changed other
      * than by what 日本語 committed. Only a running engine is told: asking a stopped one would start it on the
@@ -737,12 +781,13 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         if (!toEngine) return
         when (lang) {
             CHINESE -> chineseContext(allowFlushTurn = false, clearPendingTurn = clearPendingTurn)
+            WUBI -> wubiContext(allowFlushTurn = false, clearPendingTurn = clearPendingTurn)
             JAPANESE -> japaneseContext(allowFlushTurn = false, clearPendingTurn = clearPendingTurn)
         }
     }
 
     private fun scheduleDeleteCjkSync() {
-        if (!views || !toEngine || (lang != CHINESE && lang != JAPANESE)) return
+        if (!views || !toEngine || (lang != CHINESE && lang != WUBI && lang != JAPANESE)) return
         // Clear pre-delete next-word predictions immediately so a tap within the debounce window cannot
         // commit a stale prediction for deleted text.
         if (!composing && state?.candidates?.isNotEmpty() == true) {
@@ -813,11 +858,13 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         editor.checked = lang == ENGLISH
         val around = aroundForEngine()
         val before = if (lang == ENGLISH && toEngine) around.before else null
-        // 中文's and 日本語's models read it too, from a running engine only: asking a stopped one would start it here (#351).
+        // 中文's, 五笔's and 日本語's models read it too, from a running engine only: asking a stopped one would start it here (#351).
         val chineseBefore = if (lang == CHINESE && toEngine) around.before else null
         // Unlike 日本語, toEngine is false while Engines.chinese != READY; keep this true on non-pad fields so
         // Engines.onChange delivers context once setup finishes, and clear it only once running(CHINESE) gets it.
         chineseNeedsContext = lang == CHINESE && kind.pad == null
+        val wubiBefore = if (lang == WUBI && toEngine) around.before else null
+        wubiNeedsContext = lang == WUBI && kind.pad == null
         val japaneseBefore = if (lang == JAPANESE && toEngine) around.before else null
         japaneseNeedsContext = lang == JAPANESE && toEngine
         post({
@@ -833,6 +880,11 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
                 setContext(chineseBefore, around.after, false)
                 zhContextSent = true
             }
+            var wbContextSent = false
+            if (wubiBefore != null && running(WUBI)) {
+                setContext(wubiBefore, around.after, false)
+                wbContextSent = true
+            }
             // A new field (or 日本語 again) starts on あ (#38). KanaKanjiEngine starts on あ by itself; asking a
             // stopped one would load it here, ahead of the keys.
             var jaContextSent = false
@@ -844,15 +896,21 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
                 }
             }
             // The word the cursor is at, reopened: it becomes the composing text
-            Triple(before?.let { state().takeIf { it.recompose }?.recorded() }, zhContextSent, jaContextSent)
-        }) { (recomposed, zhContextSent, jaContextSent) ->
+            Pair(
+                before?.let { state().takeIf { it.recompose }?.recorded() },
+                Triple(zhContextSent, wbContextSent, jaContextSent),
+            )
+        }) { (recomposed, sent) ->
+            val (zhContextSent, wbContextSent, jaContextSent) = sent
             if (zhContextSent && this.lang == CHINESE) chineseNeedsContext = false
+            if (wbContextSent && this.lang == WUBI) wubiNeedsContext = false
             if (jaContextSent && this.lang == JAPANESE) japaneseNeedsContext = false
             if (recomposed != null) show(recomposed)
         }
         keysSent = null
         when (lang) {
             CHINESE -> Engines.prepareChinese(this)
+            WUBI -> Engines.prepareWubi(this)
             JAPANESE -> {
                 katakana = false
                 // Words added elsewhere while 日本語 was stopped (Android's settings) reach it as it starts (#97).
@@ -866,23 +924,26 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
 
     // --- Keys ---
 
-    /** Keys go to core/ in 中文 (once it is set up) and 日本語, outside number and phone pads. */
+    /** Keys go to core/ in 中文/五笔 (once set up) and 日本語, outside number and phone pads. */
     private val toEngine get() = kind.pad == null && when (lang) {
         CHINESE -> Engines.chinese == Engines.Chinese.READY
+        WUBI -> Engines.wubi == Engines.Chinese.READY
         else -> true
     }
 
     /** The field as the language's engine treats it: English corrects nothing in URL and e-mail fields. */
     private fun field() = if (lang == ENGLISH) kind.englishField else kind.field
 
-    /** Keys held back from the engine while 中文 starts or an edit waits for it, and the edits ([WaitingKeys], #351). */
+    /** Keys held back from the engine while 中文/五笔 starts or an edit waits for it, and the edits ([WaitingKeys], #351). */
     private val waiting = WaitingKeys(
         ready = { kind.pad != null || !chineseStarting },
         feed = { dispatch(it.code, it.text, it.x, it.y, it.userShift, it.timeMs, it.alternate) },
         fedForRime = { Log.w(Engines.TAG, "Fed $it keys that waited for Rime") },  // a count only, never typed text
     )
 
-    private val chineseStarting get() = lang == CHINESE && Engines.chinese == Engines.Chinese.PREPARING
+    private val chineseStarting get() =
+        (lang == CHINESE && Engines.chinese == Engines.Chinese.PREPARING) ||
+        (lang == WUBI && Engines.wubi == Engines.Chinese.PREPARING)
 
     override fun onKey(code: Code, text: String, x: Int, y: Int, alternate: Boolean) {
         val userShift = keyboard.typedWithUserShift
@@ -959,6 +1020,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
                 resetMultiTap()
                 if (toEngine) {
                     chineseContextIfMissed()
+                    wubiContextIfMissed()
                     val curLang = lang
                     post({
                         if (engineComposing) key(NativeCore.XK_BackSpace, 0).recorded()
@@ -1027,8 +1089,9 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
 
     private fun type(text: String, x: Int = -1, y: Int = -1, alternate: Boolean = false) {
         if (!toEngine) return commit(text)
-        // READY can reach this key before Engines.onChange does, or 中文 may be idle-stopped.
+        // READY can reach this key before Engines.onChange does, or 中文/五笔 may be idle-stopped.
         chineseContextBeforeKey()
+        wubiContextBeforeKey()
         if (lang == JAPANESE && japaneseNeedsContext) {
             japaneseNeedsContext = false
             val around = aroundForEngine()
@@ -1037,13 +1100,14 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         // Long-press popup alternates, Chinese sidebar punctuation, the dedicated '$' on =\<, and '.' on the
         // digits pad commit literally after flushing any active composition so '-' never pages candidates,
         // '_' stays literal (#739), and '$' / '.' are not mapped to '￥' / '。'.
-        if (lang == CHINESE && commitsLiterallyInChinese(text, alternate, page)) {
+        if (isChinese() && commitsLiterallyInChinese(text, alternate, page)) {
+            val curLang = lang
             val around = if (text.isNotEmpty() && text.last() !in '0'..'9') aroundForEngine() else null
             post({
                 val st = if (engineComposing) flush().recorded() else null
                 // Clear stale numeric-separator state synchronously on the engine thread before a rapid
                 // follow-up '.' can run (e.g. '1' -> '$' -> '。' must produce '1$。', not '1$.').
-                if (around != null && st == null && running(CHINESE)) {
+                if (around != null && st == null && running(curLang)) {
                     setContext(around.before + text, around.after, false)
                 }
                 st
@@ -1085,6 +1149,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     private fun whileComposing(sym: Int, otherwise: () -> Unit) {
         if (!toEngine) return NativeCore.after(otherwise)
         chineseContextIfMissed()
+        wubiContextIfMissed()
         post({ if (engineComposing) key(sym, 0).recorded() else null }) {
             if (it != null) show(it) else otherwise()
         }
@@ -1370,11 +1435,14 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
      */
     private fun show(st: NativeState, applyText: Boolean = true, then: (() -> Unit)? = null): Boolean {
         if (applyText) {
-            if (!editor.write(st, if (lang != CHINESE) composition(st) else null, then)) {
+            if (!editor.write(st, if (!isChinese()) composition(st) else null, then)) {
                 englishContext()
                 return false
             }
-            if (st.commit.isNotEmpty() && lang == CHINESE) Sync.onChineseCommit(this)
+            if (st.commit.isNotEmpty()) {
+                if (lang == CHINESE) Sync.onChineseCommit(this)
+                else if (lang == WUBI) Sync.onWubiCommit(this)
+            }
         }
         val prevState = state
         val prevExtra = if (extraCandidatesGen == stateGen) extraCandidates else null
@@ -1419,11 +1487,16 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
 
     // --- What shows ---
 
-    private fun name(lang: Int) = when (lang) { CHINESE -> "中文"; JAPANESE -> "日本語"; else -> "English" }
+    private fun name(lang: Int) = when (lang) {
+        CHINESE -> "中文 (拼音)"
+        WUBI -> "中文 (五笔)"
+        JAPANESE -> "日本語"
+        else -> "English"
+    }
 
     private fun refresh() {
         if (!views) return
-        val code = when (lang) { CHINESE -> "zh"; JAPANESE -> "ja"; else -> "en" }
+        val code = when (lang) { CHINESE, WUBI -> "zh"; JAPANESE -> "ja"; else -> "en" }
         val wantEnglish9 = wantsEnglishNineKey()
         val wantChinese9 = wantsChineseNineKey()
         if (waiting.idle) {
@@ -1437,7 +1510,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             }
         }
         val nineKeyPage = page == Page.LETTERS && (englishNineKey || chineseNineKey)
-        val fullWidth = lang != CHINESE || Engines.setting("Chinese", "FullWidthPunctuation") != false
+        val fullWidth = !isChinese() || Engines.setting("Chinese", "FullWidthPunctuation") != false
         val layoutFile = kind.pad ?: if (nineKeyPage) "letters_9key" else page.file
         val layout = Layout.load(this, layoutFile, code, fullWidth)
         // The number row shows over the letters; the other pages keep the keyboard as tall (#531).
@@ -1490,7 +1563,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
 
         val st = state
         strip.preedit = when {
-            lang != CHINESE -> ""
+            !isChinese() -> ""
             waiting.hasKeys() -> waiting.reading()
             else -> st?.preedit.orEmpty()
         }
@@ -1517,10 +1590,18 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
                 add(emojiAt, named)
             }
         }
-        val notice = if (lang != CHINESE || kind.pad != null) null else when (Engines.chinese) {
-            Engines.Chinese.PREPARING -> getString(R.string.chinese_preparing)
-            Engines.Chinese.FAILED -> getString(R.string.chinese_failed)
-            Engines.Chinese.READY -> null
+        val notice = if (kind.pad != null) null else when (lang) {
+            CHINESE -> when (Engines.chinese) {
+                Engines.Chinese.PREPARING -> getString(R.string.chinese_preparing)
+                Engines.Chinese.FAILED -> getString(R.string.chinese_failed)
+                Engines.Chinese.READY -> null
+            }
+            WUBI -> when (Engines.wubi) {
+                Engines.Chinese.PREPARING -> getString(R.string.wubi_preparing)
+                Engines.Chinese.FAILED -> getString(R.string.wubi_failed)
+                Engines.Chinese.READY -> null
+            }
+            else -> null
         }
         val chip = if (lang == JAPANESE && kind.pad == null) (if (katakana) "ア" else "あ") else null
         val header = if (searching != null) null else when (shown) {
@@ -1546,7 +1627,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         bar.show(candidates, composing, style, corrected, barOpen, chip, notice,
             header, expanded, clip, hasMore = hasMore, listGen = stateGen)
         val on = if (incognito) INCOGNITO_SET else emptySet()
-        val traditional = if (lang == CHINESE) Engines.setting("Chinese", "Traditional") == true else null
+        val traditional = if (isChinese()) Engines.setting("Chinese", "Traditional") == true else null
         // The action bar: open, over the bar; never over a panel's title
         val rowShown = barOpen && shown == Panel.NONE
         actionRow.visibility = if (rowShown) View.VISIBLE else View.GONE
@@ -1958,7 +2039,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
                 // The edit itself is the user's: it goes ahead even when the word's result is stale (#280)
                 if (st != null && fresh(asked)) {
                     show(st)
-                    if (language != CHINESE) editor.finishComposing()
+                    if (!isChinese(language)) editor.finishComposing()
                 }
                 then()
             }
@@ -2133,7 +2214,8 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     }
 
     override fun onNotice() {
-        if (Engines.chinese == Engines.Chinese.FAILED) Engines.retryChinese(this)
+        if (lang == CHINESE && Engines.chinese == Engines.Chinese.FAILED) Engines.retryChinese(this)
+        else if (lang == WUBI && Engines.wubi == Engines.Chinese.FAILED) Engines.retryWubi(this)
     }
 
     override fun onTraditional(on: Boolean) = waiting.run {

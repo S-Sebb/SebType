@@ -8,6 +8,8 @@
     <string name="fewer_candidates">候補を閉じる</string>
     <string name="chinese_preparing">中国語を準備中…</string>
     <string name="chinese_failed">中国語入力を開始できませんでした。タップして再試行</string>
+    <string name="wubi_preparing">五筆を準備中…</string>
+    <string name="wubi_failed">五筆入力を開始できませんでした。タップして再試行</string>
     <string name="key_shift">Shift</string>
     <string name="key_shift_on">Shift オン</string>
     <string name="key_caps_lock">Caps Lock</string>

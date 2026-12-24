@@ -159,4 +159,13 @@ class SetupStateTest {
         val account = SyncAccount("https://sync.example.com", "alice", "secret", enabled = true)
         assertEquals("alice · sync.example.com", account.summary())
     }
+
+    /** Conf.LANGUAGES indexes match NativeCore language constants (0=en, 1=zh, 2=ja, 3=wb). */
+    @Test
+    fun confLanguageIndicesMatchNativeCore() {
+        assertEquals("en", Conf.LANGUAGES[dev.sebb.sebtype.core.NativeCore.ENGLISH])
+        assertEquals("zh", Conf.LANGUAGES[dev.sebb.sebtype.core.NativeCore.CHINESE])
+        assertEquals("ja", Conf.LANGUAGES[dev.sebb.sebtype.core.NativeCore.JAPANESE])
+        assertEquals("wb", Conf.LANGUAGES[dev.sebb.sebtype.core.NativeCore.WUBI])
+    }
 }

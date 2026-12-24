@@ -136,7 +136,7 @@ object Conf {
     fun set(context: Context, section: String, key: String, on: Boolean) =
         Engines.changeSettings(context, "[$section]\n$key=$on\n") { version.intValue++ }
 
-    /** The languages that are on, in 🌐's order: "en", "zh", "ja". */
+    /** The languages that are on, in 🌐's order: "en", "zh", "wb", "ja". */
     fun languages(): List<String> {
         version.intValue
         return Engines.languages().map { LANGUAGES[it] }
@@ -145,7 +145,8 @@ object Conf {
     fun setLanguages(context: Context, order: List<String>) =
         Engines.changeSettings(context, "[Languages]\nOrder=${order.joinToString(",")}\n") { version.intValue++ }
 
-    val LANGUAGES = listOf("en", "zh", "ja")
+    /** Indexed by [NativeCore] language constants (`0=en, 1=zh, 2=ja, 3=wb`). */
+    val LANGUAGES = listOf("en", "zh", "ja", "wb")
 }
 
 /** What the settings open on (#285): setup or not, and the setup record to save first */
@@ -216,7 +217,7 @@ private fun Home(nav: Nav) {
     val autocorrect by Prefs.flow(LocalContext.current, Prefs.AUTOCORRECT).collectAsState(Prefs[Prefs.AUTOCORRECT])
     val clipboard by Prefs.flow(LocalContext.current, Prefs.CLIPBOARD_HISTORY).collectAsState(Prefs[Prefs.CLIPBOARD_HISTORY])
     val learning = Conf.get("Learning", "On", true)
-    val short = mapOf("en" to "EN", "zh" to "中", "ja" to "日")
+    val short = mapOf("en" to "EN", "zh" to "中", "wb" to "五", "ja" to "日")
     Screen(null, null) {
         // The launcher icon as Android draws it: the pig on its pink circle
         val context = LocalContext.current

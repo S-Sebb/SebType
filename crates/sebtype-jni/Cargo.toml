@@ -14,4 +14,6 @@ crate-type = ["cdylib", "rlib"]
 sebtype-core = { path = "../sebtype-core" }
 sebtype-english = { path = "../sebtype-english" }
 sebtype-japanese = { path = "../sebtype-japanese" }
+sebtype-lm = { path = "../sebtype-lm" }
 sebtype-pinyin = { path = "../sebtype-pinyin" }
+sebtype-wubi = { path = "../sebtype-wubi" }

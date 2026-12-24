@@ -111,11 +111,13 @@ internal fun GlobeOrder() {
                 Item(
                     title = when (language) {
                         "zh" -> stringResource(R.string.sebtype_settings_globe_zh)
+                        "wb" -> stringResource(R.string.sebtype_settings_globe_wb)
                         "ja" -> stringResource(R.string.sebtype_settings_globe_ja)
                         else -> "English"
                     },
                     subtitle = when (language) {
                         "zh" -> stringResource(R.string.sebtype_settings_zh_engine)
+                        "wb" -> stringResource(R.string.sebtype_settings_wb_engine)
                         "ja" -> stringResource(R.string.sebtype_settings_ja_engine)
                         else -> null
                     },
@@ -345,7 +347,12 @@ private fun ForgetDialog(close: () -> Unit) {
         text = {
             Column {
                 Text(stringResource(R.string.sebtype_settings_forget_confirm))
-                listOf("en" to "English", "zh" to "中文", "ja" to "日本語").forEach { (code, name) ->
+                listOf(
+                    "en" to "English",
+                    "zh" to "中文 (拼音)",
+                    "wb" to "中文 (五笔)",
+                    "ja" to "日本語",
+                ).forEach { (code, name) ->
                     Row(Modifier.fillMaxWidth().selectable(language == code) { language = code }.padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(selected = language == code, onClick = null)

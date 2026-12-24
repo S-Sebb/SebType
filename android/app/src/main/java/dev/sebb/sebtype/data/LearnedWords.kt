@@ -6,7 +6,7 @@ import dev.sebb.sebtype.Engines
 
 /** Settings › Privacy › Forget learned words (#41): one language's learned words go; the user's own words stay. */
 object LearnedWords {
-    /** [language] is "en", "zh" or "ja"; [done] runs on the main thread with whether forgetting succeeded. */
+    /** [language] is "en", "zh", "wb" or "ja"; [done] runs on the main thread with whether forgetting succeeded. */
     fun forget(context: Context, language: String, done: (Boolean) -> Unit) {
         val app = context.applicationContext
         when (language) {
@@ -21,6 +21,7 @@ object LearnedWords {
                 android.os.Handler(app.mainLooper).post { done(ok) }
             }
             "zh" -> ChineseData.forget(app, done)
+            "wb" -> ChineseData.forgetWubi(app, done)
             "ja" -> Engines.forgetJapanese(app, done)
         }
     }

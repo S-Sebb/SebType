@@ -81,6 +81,7 @@ object NativeCore {
     const val ENGLISH = 0
     const val CHINESE = 1
     const val JAPANESE = 2
+    const val WUBI = 3
 
     // core/'s Field and Keys
     const val FIELD_TEXT = 0
@@ -95,8 +96,10 @@ object NativeCore {
 
     /** Once per process; [conf] is sebtype.conf's text. Later calls only change the paths. */
     @JvmStatic external fun configure(chineseUser: String, japaneseUser: String, legacyMozcDir: String, conf: String)
-    /** 中文's binary dictionary (zh.dict, a region of [file]; length 0: all of it); a change restarts 中文. */
+    /** 中文 (拼音)'s binary dictionary (zh.dict, a region of [file]; length 0: all of it); a change restarts 中文 and 五笔. */
     @JvmStatic external fun setChineseDict(file: String, offset: Long, length: Long)
+    /** 中文 (五笔)'s binary dictionary (wb86.dict, a region of [file]; length 0: all of it); a change restarts 五笔. */
+    @JvmStatic external fun setWubiDict(file: String, offset: Long, length: Long)
     /** 日本語's binary dictionary (ja.dict, a region of [file]; length 0: all of it); a change restarts 日本語. */
     @JvmStatic external fun setJapaneseDict(file: String, offset: Long, length: Long)
     /** 日本語's model (japanese.sblm, a region of [file]; length 0: all of it); a change restarts 日本語. */

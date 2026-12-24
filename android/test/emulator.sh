@@ -90,9 +90,10 @@ assets=$(unzip -Z1 "$apk" 'assets/layouts/*')
 layouts="letters.json symbols.json symbols2.json numbers.json numpad.json pin.json date.json time.json datetime.json phone.json"
 check uniform-layouts bash -c 'for f in $2; do
   grep -qx "assets/layouts/$f" <<<"$1" || { echo "missing $f"; exit 1; }; done' _ "$assets" "$layouts"
-# The Chinese binary lexicon (zh.dict) and model (chinese.sblm) are stored uncompressed in the APK, with no Rime data (#564).
+# The Chinese binary lexicons (zh.dict, wb86.dict) and model (chinese.sblm) are stored uncompressed in the APK, with no Rime data (#564, #918).
 check chinese-dict-bundled bash -c 'l=$(unzip -Zl "$1") &&
   grep "assets/chinese/zh.dict$" <<<"$l" | grep -q " stor " &&
+  grep "assets/chinese/wb86.dict$" <<<"$l" | grep -q " stor " &&
   grep "assets/chinese/chinese.sblm$" <<<"$l" | grep -q " stor " &&
   ! grep -q "assets/rime/" <<<"$l"' _ "$apk"
 
