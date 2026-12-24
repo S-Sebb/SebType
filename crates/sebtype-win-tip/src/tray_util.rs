@@ -29,14 +29,95 @@ pub struct TrayMenuEntry {
     pub checked: bool,
 }
 
+/// Resolves the Chinese tray icon name for Windows TSF based on whether BOTH Pinyin (`K_PROFILE_ZH`)
+/// and Wubi (`K_PROFILE_WB`) profiles are enabled (#918).
+///
+/// - When only one Chinese method is enabled (`!both_chinese`), normal/wait/off states collapse to
+///   `zh` / `zh-wait` / `zh-off` (`中`).
+/// - When both are enabled (`both_chinese`), generic `zh*` states specialize to `py*` (`拼`) or
+///   `wb*` (`五`) according to `lang`.
+pub fn resolve_chinese_icon(icon: &str, lang: Lang, both_chinese: bool) -> &str {
+    if both_chinese {
+        match icon {
+            "zh" => {
+                if lang == Lang::Wubi {
+                    "wb"
+                } else {
+                    "py"
+                }
+            }
+            "zh-wait" => {
+                if lang == Lang::Wubi {
+                    "wb-wait"
+                } else {
+                    "py-wait"
+                }
+            }
+            "zh-off" => {
+                if lang == Lang::Wubi {
+                    "wb-off"
+                } else {
+                    "py-off"
+                }
+            }
+            _ => icon,
+        }
+    } else {
+        match icon {
+            "py" | "wb" => "zh",
+            "py-wait" | "wb-wait" => "zh-wait",
+            "py-off" | "wb-off" => "zh-off",
+            _ => icon,
+        }
+    }
+}
+
+/// Resolves a compact Chinese notice glyph (`中` / `拼` / `五`) for Windows TSF so Shift-tap return
+/// notices match the enabled TSF profiles even when `sebtype.conf` uses default settings (#918).
+pub fn resolve_chinese_notice(notice: &str, lang: Lang, both_chinese: bool) -> &str {
+    match notice {
+        "中" | "拼" | "五" => {
+            if !both_chinese {
+                "中"
+            } else if lang == Lang::Wubi {
+                "五"
+            } else {
+                "拼"
+            }
+        }
+        _ => notice,
+    }
+}
+
 /// Display text & tooltip for the Chinese / Wubi / Japanese taskbar button reflecting active mode (#872).
 pub fn mode_label(lang: Lang, icon: &str) -> &'static str {
     match icon {
         "zh-a" => "中文 (拼音) (English)",
         "zh-caps" => "中文 (拼音) (CAPS)",
-        "zh-wait" => "中文 (拼音) (…)",
-        "zh-off" => "中文 (拼音) (!)",
-        "zh" => "中文 (拼音)",
+        "py-wait" => "中文 (拼音) (…)",
+        "py-off" => "中文 (拼音) (!)",
+        "py" => "中文 (拼音)",
+        "zh-wait" => {
+            if lang == Lang::Wubi {
+                "中文 (五笔) (…)"
+            } else {
+                "中文 (拼音) (…)"
+            }
+        }
+        "zh-off" => {
+            if lang == Lang::Wubi {
+                "中文 (五笔) (!)"
+            } else {
+                "中文 (拼音) (!)"
+            }
+        }
+        "zh" => {
+            if lang == Lang::Wubi {
+                "中文 (五笔)"
+            } else {
+                "中文 (拼音)"
+            }
+        }
         "wb-a" => "中文 (五笔) (English)",
         "wb-caps" => "中文 (五笔) (CAPS)",
         "wb-wait" => "中文 (五笔) (…)",
@@ -206,8 +287,66 @@ pub(crate) mod win {
     use std::sync::OnceLock;
 
     use super::{parent_dir_of, resolve_install_exe_path, TrayMenuAction, TrayMenuEntry};
-    use crate::com::ITfMenu;
+    use crate::com::*;
+    use crate::guids::*;
     use crate::win32::*;
+
+    /// Queries Windows TSF for which SebType input processor profiles are currently enabled.
+    /// Returns `(has_pinyin, has_wubi, has_japanese)`.
+    pub fn query_enabled_sebtype_profiles() -> (bool, bool, bool) {
+        let mut has_zh = false;
+        let mut has_wb = false;
+        let mut has_ja = false;
+        let mut raw: *mut c_void = ptr::null_mut();
+        // SAFETY: Standard in-process COM instantiation of `ITfInputProcessorProfileMgr`.
+        let hr = unsafe {
+            CoCreateInstance(
+                &CLSID_TF_INPUT_PROCESSOR_PROFILES,
+                ptr::null_mut(),
+                CLSCTX_INPROC_SERVER,
+                &IID_ITF_INPUT_PROCESSOR_PROFILE_MGR,
+                &mut raw,
+            )
+        };
+        if failed(hr) || raw.is_null() {
+            return (false, false, false);
+        }
+        let mgr = raw as *mut ITfInputProcessorProfileMgr;
+        let mut en: *mut IEnumTfInputProcessorProfiles = ptr::null_mut();
+        // SAFETY: `mgr` is a valid `ITfInputProcessorProfileMgr` pointer and `en` receives the enumerator.
+        let enum_hr = unsafe { ITfInputProcessorProfileMgr::enum_profiles(mgr, 0, &mut en) };
+        if succeeded(enum_hr) && !en.is_null() {
+            let mut p = TfInputProcessorProfile::default();
+            let mut fetched: ULONG = 0;
+            loop {
+                // SAFETY: `en` is a valid `IEnumTfInputProcessorProfiles` pointer and `p`/`fetched` are stack-owned.
+                let next_hr =
+                    unsafe { IEnumTfInputProcessorProfiles::next(en, 1, &mut p, &mut fetched) };
+                if next_hr != S_OK || fetched != 1 {
+                    break;
+                }
+                if p.dw_profile_type == TF_PROFILETYPE_INPUTPROCESSOR
+                    && p.clsid == K_CLSID
+                    && (p.dw_flags & TF_IPP_FLAG_ENABLED) != 0
+                {
+                    if p.langid == K_LANG_ZH && p.guid_profile == K_PROFILE_ZH {
+                        has_zh = true;
+                    }
+                    if p.langid == K_LANG_ZH && p.guid_profile == K_PROFILE_WB {
+                        has_wb = true;
+                    }
+                    if p.langid == K_LANG_JA && p.guid_profile == K_PROFILE_JA {
+                        has_ja = true;
+                    }
+                }
+            }
+            // SAFETY: Releases the COM enumerator obtained from `enum_profiles`.
+            unsafe { com_release(en) };
+        }
+        // SAFETY: Releases the COM profile manager obtained from `CoCreateInstance`.
+        unsafe { com_release(mgr) };
+        (has_zh, has_wb, has_ja)
+    }
 
     /// Launching `sebtype-configurator.exe` from a UAC-elevated host would run the Configurator
     /// elevated (wrong user profile/settings/updates), and from an AppContainer would fail or run

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::engine::Engine;
-use crate::not_ready::{not_ready_icon, not_ready_notice, Readiness};
+use crate::not_ready::{not_ready_icon_for, not_ready_notice, Readiness};
 use crate::recent_context::{default_clock, Clock, RecentContext, TimePoint};
 use crate::settings::Settings;
 use crate::types::{
@@ -253,6 +253,11 @@ impl Core {
 
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    pub fn both_chinese_enabled(&self) -> bool {
+        self.settings.languages.contains(&Lang::Chinese)
+            && self.settings.languages.contains(&Lang::Wubi)
     }
 
     pub fn field(&self) -> Field {
@@ -1281,13 +1286,26 @@ impl Core {
             return not_ready_notice(self.lang, r, self.ui);
         }
         let lang = self.lang;
+        let both_chinese = self.both_chinese_enabled();
         let has_engine = self.ensure_current();
         let name = if compact {
             match lang {
                 Lang::English => "en",
                 Lang::Japanese => "あ",
-                Lang::Chinese => "中",
-                Lang::Wubi => "五",
+                Lang::Chinese => {
+                    if both_chinese {
+                        "拼"
+                    } else {
+                        "中"
+                    }
+                }
+                Lang::Wubi => {
+                    if both_chinese {
+                        "五"
+                    } else {
+                        "中"
+                    }
+                }
             }
         } else {
             lang_name(lang)
@@ -1447,9 +1465,10 @@ impl Core {
     }
 
     fn icon_with_engine(&mut self, lang: Lang) -> String {
+        let both_chinese = self.both_chinese_enabled();
         let r = readiness_of(self.engines.get_mut(&lang));
         if r != Readiness::Ready {
-            return not_ready_icon(lang, r);
+            return not_ready_icon_for(lang, r, both_chinese);
         }
         let (e_latin, e_alt) = self
             .engines
@@ -1462,6 +1481,8 @@ impl Core {
                     "zh-caps"
                 } else if e_latin {
                     "zh-a"
+                } else if both_chinese {
+                    "py"
                 } else {
                     "zh"
                 }
@@ -1471,8 +1492,10 @@ impl Core {
                     "wb-caps"
                 } else if e_latin {
                     "wb-a"
-                } else {
+                } else if both_chinese {
                     "wb"
+                } else {
+                    "zh"
                 }
             }
             Lang::Japanese => {
@@ -1494,11 +1517,24 @@ impl Core {
     }
 
     pub fn menu(&mut self) -> Vec<MenuItem> {
+        let both_chinese = self.both_chinese_enabled();
         let mut items = Vec::new();
         for &l in &self.settings.languages {
             let icon = match l {
-                Lang::Chinese => "zh",
-                Lang::Wubi => "wb",
+                Lang::Chinese => {
+                    if both_chinese {
+                        "py"
+                    } else {
+                        "zh"
+                    }
+                }
+                Lang::Wubi => {
+                    if both_chinese {
+                        "wb"
+                    } else {
+                        "zh"
+                    }
+                }
                 Lang::Japanese => "hira",
                 Lang::English => "en",
             };

@@ -1484,15 +1484,18 @@ fn wubi_icons_notices_shared_traditional_and_caps_isolation() {
     h.core
         .set_settings(Settings::parse("[Languages]\nOrder=en,zh,wb,ja\n"));
 
-    // Distinct compact/full notices, icons, and shared sakura pink keycap skirt color.
+    // Distinct compact/full notices, icons, and shared sakura pink keycap skirt color when both are enabled.
     h.core.select_language(Lang::Chinese);
-    assert_eq!(h.core.icon(), "zh");
-    assert_eq!(h.core.take_notice(true), "中");
+    assert_eq!(h.core.icon(), "py");
+    assert_eq!(h.core.take_notice(true), "拼");
     h.core.select_language(Lang::Wubi);
     assert_eq!(h.core.icon(), "wb");
     assert_eq!(h.core.take_notice(true), "五");
     h.core.announce();
     assert_eq!(h.core.take_notice(false), "中文 (五笔)");
+    assert_eq!(keycap::base("py"), keycap::base("zh"));
+    assert_eq!(keycap::base("py-wait"), keycap::base("zh-wait"));
+    assert_eq!(keycap::base("py-off"), keycap::base("zh-off"));
     assert_eq!(keycap::base("wb"), keycap::base("zh"));
     assert_eq!(keycap::base("wb-a"), keycap::base("zh-a"));
     assert_eq!(keycap::base("wb-caps"), keycap::base("zh-caps"));
@@ -1538,8 +1541,8 @@ fn wubi_icons_notices_shared_traditional_and_caps_isolation() {
     h.tap(keysym::CAPS_LOCK, modifier::LOCK);
     assert!(!h.core.caps_lock());
     assert!(!h.core.latin());
-    assert_eq!(h.core.icon(), "zh");
-    assert_eq!(h.core.take_notice(true), "中");
+    assert_eq!(h.core.icon(), "py");
+    assert_eq!(h.core.take_notice(true), "拼");
 
     // Not-ready icons & notices for Wubi.
     h.core.select_language(Lang::Wubi);
@@ -1554,6 +1557,86 @@ fn wubi_icons_notices_shared_traditional_and_caps_isolation() {
     h.engine_state(Lang::Wubi).lock().unwrap().deploying = false;
     h.engine_state(Lang::Wubi).lock().unwrap().loaded = false;
     assert_eq!(h.core.icon(), "wb-off");
+}
+
+#[test]
+fn dynamic_chinese_icons_and_compact_notices() {
+    let menu_icon = |h: &mut CoreHarness, lang: Lang| -> String {
+        h.core
+            .menu()
+            .into_iter()
+            .find(|item| item.kind == MenuItemKind::Language && item.lang == lang)
+            .expect("language item in menu")
+            .icon
+    };
+
+    // 1. Pinyin-only ([en, zh, ja]): uses "zh" / "zh-wait" / "zh-off" / "中".
+    let mut h = CoreHarness::new();
+    h.core
+        .set_settings(Settings::parse("[Languages]\nOrder=en,zh,ja\n"));
+    assert!(!h.core.both_chinese_enabled());
+    assert_eq!(menu_icon(&mut h, Lang::Chinese), "zh");
+    h.core.select_language(Lang::Chinese);
+    assert_eq!(h.core.icon(), "zh");
+    assert_eq!(h.core.icon_for(Lang::Chinese), "zh");
+    assert_eq!(h.core.take_notice(true), "中");
+    h.engine_state(Lang::Chinese).lock().unwrap().deploying = true;
+    assert_eq!(h.core.icon(), "zh-wait");
+    assert_eq!(h.core.icon_for(Lang::Chinese), "zh-wait");
+    h.engine_state(Lang::Chinese).lock().unwrap().deploying = false;
+    h.engine_state(Lang::Chinese).lock().unwrap().loaded = false;
+    assert_eq!(h.core.icon(), "zh-off");
+    assert_eq!(h.core.icon_for(Lang::Chinese), "zh-off");
+
+    // 2. Wubi-only ([en, wb, ja]): uses "zh" / "zh-wait" / "zh-off" / "中".
+    let mut h = CoreHarness::new();
+    h.core
+        .set_settings(Settings::parse("[Languages]\nOrder=en,wb,ja\n"));
+    assert!(!h.core.both_chinese_enabled());
+    assert_eq!(menu_icon(&mut h, Lang::Wubi), "zh");
+    h.core.select_language(Lang::Wubi);
+    assert_eq!(h.core.icon(), "zh");
+    assert_eq!(h.core.icon_for(Lang::Wubi), "zh");
+    assert_eq!(h.core.take_notice(true), "中");
+    h.engine_state(Lang::Wubi).lock().unwrap().deploying = true;
+    assert_eq!(h.core.icon(), "zh-wait");
+    assert_eq!(h.core.icon_for(Lang::Wubi), "zh-wait");
+    h.engine_state(Lang::Wubi).lock().unwrap().deploying = false;
+    h.engine_state(Lang::Wubi).lock().unwrap().loaded = false;
+    assert_eq!(h.core.icon(), "zh-off");
+    assert_eq!(h.core.icon_for(Lang::Wubi), "zh-off");
+
+    // 3. Both enabled ([en, zh, wb, ja]): Pinyin uses "py" / "拼", Wubi uses "wb" / "五".
+    let mut h = CoreHarness::new();
+    h.core
+        .set_settings(Settings::parse("[Languages]\nOrder=en,zh,wb,ja\n"));
+    assert!(h.core.both_chinese_enabled());
+    assert_eq!(menu_icon(&mut h, Lang::Chinese), "py");
+    assert_eq!(menu_icon(&mut h, Lang::Wubi), "wb");
+
+    h.core.select_language(Lang::Chinese);
+    assert_eq!(h.core.icon(), "py");
+    assert_eq!(h.core.icon_for(Lang::Chinese), "py");
+    assert_eq!(h.core.take_notice(true), "拼");
+    h.engine_state(Lang::Chinese).lock().unwrap().deploying = true;
+    assert_eq!(h.core.icon(), "py-wait");
+    assert_eq!(h.core.icon_for(Lang::Chinese), "py-wait");
+    h.engine_state(Lang::Chinese).lock().unwrap().deploying = false;
+    h.engine_state(Lang::Chinese).lock().unwrap().loaded = false;
+    assert_eq!(h.core.icon(), "py-off");
+    assert_eq!(h.core.icon_for(Lang::Chinese), "py-off");
+
+    h.core.select_language(Lang::Wubi);
+    assert_eq!(h.core.icon(), "wb");
+    assert_eq!(h.core.icon_for(Lang::Wubi), "wb");
+    assert_eq!(h.core.take_notice(true), "五");
+    h.engine_state(Lang::Wubi).lock().unwrap().deploying = true;
+    assert_eq!(h.core.icon(), "wb-wait");
+    assert_eq!(h.core.icon_for(Lang::Wubi), "wb-wait");
+    h.engine_state(Lang::Wubi).lock().unwrap().deploying = false;
+    h.engine_state(Lang::Wubi).lock().unwrap().loaded = false;
+    assert_eq!(h.core.icon(), "wb-off");
+    assert_eq!(h.core.icon_for(Lang::Wubi), "wb-off");
 }
 
 #[test]

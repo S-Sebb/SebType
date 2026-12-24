@@ -1201,6 +1201,15 @@ fn daemon_integration_end_to_end() {
     });
     // Switch straight back to Pinyin without restarting or reloading config.
     ctrl_set_language(&bus, "zh");
+    assert_eq!(
+        ctrl_state(&bus),
+        ControlState {
+            lang: "zh".into(),
+            latin: false,
+            alt: false,
+            icon: "sebtype-py".into(),
+        }
+    );
     ibus_sub.state().borrow_mut().commits.clear();
     send_keys(&[&bus], &nihao_keys);
     wait_until(
@@ -1211,7 +1220,7 @@ fn daemon_integration_end_to_end() {
     );
     assert_eq!(ctrl_forget(&bus, "wb"), "");
 
-    // Legacy [Chinese] Scheme=wubi86 read-side migration maps zh -> wb automatically.
+    // Legacy [Chinese] Scheme=wubi86 read-side migration maps zh -> wb automatically (Wubi-only uses 中 / sebtype-zh).
     fs::write(
         &conf_path,
         "[Languages]\nOrder=en,zh,ja\n[Chinese]\nScheme=wubi86\n",
@@ -1232,6 +1241,15 @@ fn daemon_integration_end_to_end() {
         "unexpected 中文 (拼音) in legacy Scheme=wubi86 migrated menu: {migrated_labels:?}"
     );
     ctrl_set_language(&bus, "wb");
+    assert_eq!(
+        ctrl_state(&bus),
+        ControlState {
+            lang: "wb".into(),
+            latin: false,
+            alt: false,
+            icon: "sebtype-zh".into(),
+        }
+    );
     ibus_sub.state().borrow_mut().commits.clear();
     send_keys(&[&bus], &[b'g' as u32, 0x20]);
     wait_until(

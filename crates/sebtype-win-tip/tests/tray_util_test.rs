@@ -5,9 +5,9 @@ use std::collections::HashSet;
 
 use sebtype_core::{Lang, MenuItem, MenuItemKind};
 use sebtype_win_tip::tray_util::{
-    build_english_tray_menu, build_lang_bar_menu, mode_label, parent_dir_of,
-    resolve_install_exe_path, TrayMenuAction, MENU_ID_OPEN_CONFIGURATOR, MENU_ID_SWITCH_BASE,
-    MENU_ID_SWITCH_CHINESE, MENU_ID_SWITCH_JAPANESE, MENU_ID_SWITCH_WUBI,
+    build_english_tray_menu, build_lang_bar_menu, mode_label, parent_dir_of, resolve_chinese_icon,
+    resolve_chinese_notice, resolve_install_exe_path, TrayMenuAction, MENU_ID_OPEN_CONFIGURATOR,
+    MENU_ID_SWITCH_BASE, MENU_ID_SWITCH_CHINESE, MENU_ID_SWITCH_JAPANESE, MENU_ID_SWITCH_WUBI,
 };
 
 #[test]
@@ -17,12 +17,19 @@ fn mode_labels_all_states() {
     assert_eq!(mode_label(Lang::Chinese, "zh-caps"), "中文 (拼音) (CAPS)");
     assert_eq!(mode_label(Lang::Chinese, "zh-wait"), "中文 (拼音) (…)");
     assert_eq!(mode_label(Lang::Chinese, "zh-off"), "中文 (拼音) (!)");
+    assert_eq!(mode_label(Lang::Chinese, "py"), "中文 (拼音)");
+    assert_eq!(mode_label(Lang::Chinese, "py-wait"), "中文 (拼音) (…)");
+    assert_eq!(mode_label(Lang::Chinese, "py-off"), "中文 (拼音) (!)");
 
     assert_eq!(mode_label(Lang::Wubi, "wb"), "中文 (五笔)");
     assert_eq!(mode_label(Lang::Wubi, "wb-a"), "中文 (五笔) (English)");
     assert_eq!(mode_label(Lang::Wubi, "wb-caps"), "中文 (五笔) (CAPS)");
     assert_eq!(mode_label(Lang::Wubi, "wb-wait"), "中文 (五笔) (…)");
     assert_eq!(mode_label(Lang::Wubi, "wb-off"), "中文 (五笔) (!)");
+    // Wubi-only user gets 中 ("zh") icon on taskbar, while tooltip still says 中文 (五笔).
+    assert_eq!(mode_label(Lang::Wubi, "zh"), "中文 (五笔)");
+    assert_eq!(mode_label(Lang::Wubi, "zh-wait"), "中文 (五笔) (…)");
+    assert_eq!(mode_label(Lang::Wubi, "zh-off"), "中文 (五笔) (!)");
 
     assert_eq!(mode_label(Lang::Japanese, "hira"), "日本語");
     assert_eq!(mode_label(Lang::Japanese, "kata"), "カタカナ");
@@ -37,6 +44,56 @@ fn mode_labels_all_states() {
     assert_eq!(mode_label(Lang::Japanese, "en"), "日本語");
     assert_eq!(mode_label(Lang::Chinese, "en"), "中文 (拼音)");
     assert_eq!(mode_label(Lang::Wubi, "en"), "中文 (五笔)");
+}
+
+#[test]
+fn resolve_chinese_icon_and_notice_dynamic_rules() {
+    // Only one Chinese profile enabled -> always collapses to 中 ("zh" / "zh-wait" / "zh-off").
+    for lang in [Lang::Chinese, Lang::Wubi] {
+        assert_eq!(resolve_chinese_icon("zh", lang, false), "zh");
+        assert_eq!(resolve_chinese_icon("py", lang, false), "zh");
+        assert_eq!(resolve_chinese_icon("wb", lang, false), "zh");
+        assert_eq!(resolve_chinese_icon("zh-wait", lang, false), "zh-wait");
+        assert_eq!(resolve_chinese_icon("py-wait", lang, false), "zh-wait");
+        assert_eq!(resolve_chinese_icon("wb-wait", lang, false), "zh-wait");
+        assert_eq!(resolve_chinese_icon("zh-off", lang, false), "zh-off");
+        assert_eq!(resolve_chinese_icon("py-off", lang, false), "zh-off");
+        assert_eq!(resolve_chinese_icon("wb-off", lang, false), "zh-off");
+        assert_eq!(resolve_chinese_icon("zh-a", lang, false), "zh-a");
+        assert_eq!(resolve_chinese_icon("wb-a", lang, false), "wb-a");
+        assert_eq!(resolve_chinese_icon("zh-caps", lang, false), "zh-caps");
+        assert_eq!(resolve_chinese_icon("wb-caps", lang, false), "wb-caps");
+
+        assert_eq!(resolve_chinese_notice("中", lang, false), "中");
+        assert_eq!(resolve_chinese_notice("拼", lang, false), "中");
+        assert_eq!(resolve_chinese_notice("五", lang, false), "中");
+        assert_eq!(resolve_chinese_notice("abc", lang, false), "abc");
+    }
+
+    // Both Pinyin and Wubi enabled -> Pinyin uses py ("拼"), Wubi uses wb ("五").
+    assert_eq!(resolve_chinese_icon("zh", Lang::Chinese, true), "py");
+    assert_eq!(resolve_chinese_icon("py", Lang::Chinese, true), "py");
+    assert_eq!(resolve_chinese_icon("zh-wait", Lang::Chinese, true), "py-wait");
+    assert_eq!(resolve_chinese_icon("zh-off", Lang::Chinese, true), "py-off");
+    assert_eq!(resolve_chinese_icon("zh-a", Lang::Chinese, true), "zh-a");
+    assert_eq!(resolve_chinese_icon("zh-caps", Lang::Chinese, true), "zh-caps");
+    assert_eq!(resolve_chinese_notice("中", Lang::Chinese, true), "拼");
+    assert_eq!(resolve_chinese_notice("拼", Lang::Chinese, true), "拼");
+
+    assert_eq!(resolve_chinese_icon("zh", Lang::Wubi, true), "wb");
+    assert_eq!(resolve_chinese_icon("wb", Lang::Wubi, true), "wb");
+    assert_eq!(resolve_chinese_icon("zh-wait", Lang::Wubi, true), "wb-wait");
+    assert_eq!(resolve_chinese_icon("zh-off", Lang::Wubi, true), "wb-off");
+    assert_eq!(resolve_chinese_icon("wb-a", Lang::Wubi, true), "wb-a");
+    assert_eq!(resolve_chinese_icon("wb-caps", Lang::Wubi, true), "wb-caps");
+    assert_eq!(resolve_chinese_notice("中", Lang::Wubi, true), "五");
+    assert_eq!(resolve_chinese_notice("五", Lang::Wubi, true), "五");
+
+    // Non-Chinese icons and notices pass through unchanged.
+    assert_eq!(resolve_chinese_icon("hira", Lang::Japanese, true), "hira");
+    assert_eq!(resolve_chinese_icon("hira-wait", Lang::Japanese, false), "hira-wait");
+    assert_eq!(resolve_chinese_notice("あ", Lang::Japanese, true), "あ");
+    assert_eq!(resolve_chinese_notice("ABC", Lang::Wubi, true), "ABC");
 }
 
 #[test]

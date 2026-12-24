@@ -17,18 +17,24 @@ use crate::guids::*;
 use crate::resource::*;
 use crate::textservice::TextService;
 use crate::tray_util::{
-    build_lang_bar_menu, mode_label,
-    win::{can_launch_configurator, launch_configurator, populate_tf_menu, show_tray_popup_menu},
+    build_lang_bar_menu, mode_label, resolve_chinese_icon,
+    win::{
+        can_launch_configurator, launch_configurator, populate_tf_menu,
+        query_enabled_sebtype_profiles, show_tray_popup_menu,
+    },
     MENU_ID_OPEN_CONFIGURATOR, MENU_ID_SWITCH_BASE,
 };
 use crate::win32::*;
 
 const K_COOKIE: DWORD = 1;
 
-fn icon_id(name: &str, lang: Lang) -> u16 {
+fn icon_id(name: &str, lang: Lang, both_chinese: bool) -> u16 {
     match name {
         "zh-a" => IDI_ZH_A,
         "zh-caps" => IDI_ZH_CAPS,
+        "py" => IDI_PY,
+        "py-wait" => IDI_PY_WAIT,
+        "py-off" => IDI_PY_OFF,
         "wb-a" => IDI_WB_A,
         "wb-caps" => IDI_WB_CAPS,
         "hira" => IDI_HIRA,
@@ -45,8 +51,21 @@ fn icon_id(name: &str, lang: Lang) -> u16 {
         "zh" => IDI_ZH,
         _ => match lang {
             Lang::Japanese => IDI_HIRA,
-            Lang::Wubi => IDI_WB,
-            Lang::Chinese | Lang::English => IDI_ZH,
+            Lang::Wubi => {
+                if both_chinese {
+                    IDI_WB
+                } else {
+                    IDI_ZH
+                }
+            }
+            Lang::Chinese => {
+                if both_chinese {
+                    IDI_PY
+                } else {
+                    IDI_ZH
+                }
+            }
+            Lang::English => IDI_ZH,
         },
     }
 }
@@ -314,6 +333,9 @@ unsafe extern "system" fn lb_get_icon(this: *mut c_void, out: *mut HICON) -> HRE
     }
     let btn = LangBarButton::from_button(this);
     let (lang, icon) = btn.state_snapshot();
+    let (has_zh, has_wb, _) = query_enabled_sebtype_profiles();
+    let both_chinese = has_zh && has_wb;
+    let resolved = resolve_chinese_icon(&icon, lang, both_chinese);
     let old = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     let tray_cls = to_wide_str("Shell_TrayWnd");
     let taskbar = FindWindowW(tray_cls.as_ptr(), ptr::null());
@@ -328,7 +350,7 @@ unsafe extern "system" fn lb_get_icon(this: *mut c_void, out: *mut HICON) -> HRE
     }
     *out = LoadImageW(
         dll_instance(),
-        make_int_resource(icon_id(&icon, lang)),
+        make_int_resource(icon_id(resolved, lang, both_chinese)),
         IMAGE_ICON,
         size,
         size,
