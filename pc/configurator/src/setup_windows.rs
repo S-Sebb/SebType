@@ -817,8 +817,7 @@ pub(crate) fn enable_tsf_profile(id: &str) -> io::Result<()> {
     win32::reg_set_dword(HKEY_CURRENT_USER, &key, "Enable", 1)
 }
 
-const INNO_UNINST_KEY: &str =
-    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{5C1E7A52-3D8B-4F7E-9E0B-7B3B5A1C7354}_is1";
+const INNO_UNINST_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{5C1E7A52-3D8B-4F7E-9E0B-7B3B5A1C7354}_is1";
 const PENDING_WANT_FILE: &str = "pending-want.json";
 
 /// Reads Inno Setup's previously saved language tasks as a last-resort fallback when
