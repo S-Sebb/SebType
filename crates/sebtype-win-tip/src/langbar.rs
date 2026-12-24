@@ -333,8 +333,15 @@ unsafe extern "system" fn lb_get_icon(this: *mut c_void, out: *mut HICON) -> HRE
     }
     let btn = LangBarButton::from_button(this);
     let (lang, icon) = btn.state_snapshot();
-    let (has_zh, has_wb, _) = query_enabled_sebtype_profiles();
-    let both_chinese = has_zh && has_wb;
+    let both_chinese = if matches!(icon.as_str(), "" | "zh" | "py" | "wb")
+        || matches!(icon.as_str(), "zh-wait" | "py-wait" | "wb-wait")
+        || matches!(icon.as_str(), "zh-off" | "py-off" | "wb-off")
+    {
+        let (has_zh, has_wb, _) = query_enabled_sebtype_profiles();
+        has_zh && has_wb
+    } else {
+        false
+    };
     let resolved = resolve_chinese_icon(&icon, lang, both_chinese);
     let old = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     let tray_cls = to_wide_str("Shell_TrayWnd");

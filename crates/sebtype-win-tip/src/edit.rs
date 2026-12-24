@@ -646,7 +646,8 @@ impl TextService {
                     com_release(sel.range);
                 }
                 if caret.left != 0 || caret.top != 0 || caret.right != 0 || caret.bottom != 0 {
-                    let (notice_str, icon_str) = if matches!(notice.as_str(), "中" | "拼" | "五") {
+                    let (notice_str, icon_str) = if matches!(notice.as_str(), "中" | "拼" | "五")
+                    {
                         let r_lang = self.reply_lang();
                         let eff_lang = if r_lang == Lang::English {
                             self.lang()

@@ -73,10 +73,19 @@ fn resolve_chinese_icon_and_notice_dynamic_rules() {
     // Both Pinyin and Wubi enabled -> Pinyin uses py ("拼"), Wubi uses wb ("五").
     assert_eq!(resolve_chinese_icon("zh", Lang::Chinese, true), "py");
     assert_eq!(resolve_chinese_icon("py", Lang::Chinese, true), "py");
-    assert_eq!(resolve_chinese_icon("zh-wait", Lang::Chinese, true), "py-wait");
-    assert_eq!(resolve_chinese_icon("zh-off", Lang::Chinese, true), "py-off");
+    assert_eq!(
+        resolve_chinese_icon("zh-wait", Lang::Chinese, true),
+        "py-wait"
+    );
+    assert_eq!(
+        resolve_chinese_icon("zh-off", Lang::Chinese, true),
+        "py-off"
+    );
     assert_eq!(resolve_chinese_icon("zh-a", Lang::Chinese, true), "zh-a");
-    assert_eq!(resolve_chinese_icon("zh-caps", Lang::Chinese, true), "zh-caps");
+    assert_eq!(
+        resolve_chinese_icon("zh-caps", Lang::Chinese, true),
+        "zh-caps"
+    );
     assert_eq!(resolve_chinese_notice("中", Lang::Chinese, true), "拼");
     assert_eq!(resolve_chinese_notice("拼", Lang::Chinese, true), "拼");
 
@@ -91,7 +100,10 @@ fn resolve_chinese_icon_and_notice_dynamic_rules() {
 
     // Non-Chinese icons and notices pass through unchanged.
     assert_eq!(resolve_chinese_icon("hira", Lang::Japanese, true), "hira");
-    assert_eq!(resolve_chinese_icon("hira-wait", Lang::Japanese, false), "hira-wait");
+    assert_eq!(
+        resolve_chinese_icon("hira-wait", Lang::Japanese, false),
+        "hira-wait"
+    );
     assert_eq!(resolve_chinese_notice("あ", Lang::Japanese, true), "あ");
     assert_eq!(resolve_chinese_notice("ABC", Lang::Wubi, true), "ABC");
 }
