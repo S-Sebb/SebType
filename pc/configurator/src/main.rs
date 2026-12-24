@@ -81,14 +81,25 @@ struct Backup {
     learning: Option<bool>,
 }
 
-/// A backup's settings, learning from an older one's engine settings.
+/// A backup's settings, learning from an older one's engine settings and migrating any legacy
+/// `chinese.scheme == "wubi86"` into `"wb"` in `languages` when `"wb"` is absent.
 fn parse_backup(text: &str) -> serde_json::Result<Backup> {
     let v: serde_json::Value = serde_json::from_str(text)?;
     let old = ["chinese", "japanese"]
         .iter()
         .find_map(|e| v[e]["learn"].as_bool());
+    let legacy_wubi = v["chinese"]["scheme"]
+        .as_str()
+        .is_some_and(|s| s.eq_ignore_ascii_case("wubi86"));
     let mut b: Backup = serde_json::from_value(v)?;
     b.learning = b.learning.or(old);
+    if legacy_wubi && !b.languages.iter().any(|(id, _)| id == "wb") {
+        for (id, _) in &mut b.languages {
+            if id == "zh" {
+                *id = "wb".into();
+            }
+        }
+    }
     Ok(b)
 }
 
@@ -276,11 +287,6 @@ fn chinese(s: &State, ui: &Ui) -> rime::Chinese {
         emoji: s.get_zh_emoji(),
         fuzzy: ui.fuzzy.iter().map(|f| f.on).collect(),
         page_size: s.get_page_size(),
-        scheme: if s.get_zh_scheme() == 1 {
-            rime::Scheme::Wubi86
-        } else {
-            rime::Scheme::Pinyin
-        },
     }
 }
 fn japanese(s: &State) -> mozc::Japanese {
@@ -430,7 +436,6 @@ fn load(app: &AppWindow, ui: &Ui) {
     s.set_ja_available(platform::ja_available());
     let c = platform::chinese_settings();
     let j = platform::japanese_settings();
-    s.set_zh_scheme(i32::from(c.scheme == rime::Scheme::Wubi86));
     s.set_zh_script(i32::from(c.traditional));
     s.set_zh_full_punct(c.full_width_punctuation);
     s.set_zh_emoji(c.emoji);
@@ -978,6 +983,9 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Err(e) = platform::migrate_classicui() {
         eprintln!("candidates migration: {e}");
     }
+    if let Err(e) = platform::migrate_legacy_wubi() {
+        eprintln!("wubi migration: {e}");
+    }
     let migrated = migrate_learning();
     if let Err(e) = &migrated {
         eprintln!("learning: {e}");
@@ -1005,12 +1013,15 @@ fn main() -> Result<(), slint::PlatformError> {
     if std::env::args().any(|a| a == "--network-changed") {
         std::process::exit(sync::network_changed().map_or(1, |_| 0));
     }
-    // For tests without a window (pc/windows/setup/test-forget.ps1, #375): Privacy's Forget for zh or ja.
+    // For tests without a window (pc/windows/setup/test-forget.ps1, #375): Privacy's Forget for zh, wb, or ja.
     if let Some(i) = std::env::args().position(|a| a == "--forget") {
         let forgot = match std::env::args().nth(i + 1).as_deref() {
             Some("zh") => platform::forget_rime(),
+            Some("wb") => platform::forget_wubi(),
             Some("ja") => platform::forget_mozc(),
-            other => Err(std::io::Error::other(format!("zh or ja, not {other:?}"))),
+            other => Err(std::io::Error::other(format!(
+                "zh, wb or ja, not {other:?}"
+            ))),
         };
         std::process::exit(forgot.map_or_else(
             |e| {
@@ -1124,8 +1135,12 @@ fn main() -> Result<(), slint::PlatformError> {
     s.set_fuzzy(ModelRc::from(ui.fuzzy.clone()));
     s.set_zh_words(ModelRc::from(ui.zh_words.clone()));
     s.set_ja_words(ModelRc::from(ui.ja_words.clone()));
-    ui.langs
-        .set_vec(["en", "zh", "ja"].map(|id| lang_row(id, true)).to_vec());
+    ui.langs.set_vec(vec![
+        lang_row("en", true),
+        lang_row("zh", true),
+        lang_row("ja", true),
+        lang_row("wb", false),
+    ]);
     load(&app, &ui);
     show_sync(&app, &sync::load(), false);
     if sync::load().enabled {
@@ -1448,10 +1463,10 @@ fn main() -> Result<(), slint::PlatformError> {
         let run = run.clone();
         move |lang| {
             run(Box::new(move || {
-                let n = if lang == "zh" {
-                    platform::forget_rime()
-                } else {
-                    platform::forget_mozc()
+                let n = match lang.as_str() {
+                    "zh" => platform::forget_rime(),
+                    "wb" => platform::forget_wubi(),
+                    _ => platform::forget_mozc(),
                 }
                 .map_err(err)?;
                 Ok(say(if n == 0 {
@@ -1707,10 +1722,26 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn a_legacy_wubi_backup_migrates_zh_to_wb() {
+        let legacy = r#"{"sebtype_configurator":1,"languages":[["en",true],["zh",true],["ja",true]],"chinese":{"scheme":"wubi86","traditional":true}}"#;
+        let b = super::parse_backup(legacy).unwrap();
+        assert!(b.chinese.traditional);
+        assert_eq!(
+            b.languages,
+            vec![
+                ("en".into(), true),
+                ("wb".into(), true),
+                ("ja".into(), true),
+            ]
+        );
+    }
+
     /// What the window shows the same in every language: names, keys, licences and the sample candidates.
     #[rustfmt::skip]
     const SAME_IN_EVERY_LANGUAGE: &[&str] = &[
-        "SebType", "English", "中文", "日本語", " · 中文", " · 日本語", "zh", "ja", "Windows", "简体", "繁體", "Picnic",
+        "SebType", "English", "中文", "中文 (拼音)", "中文 (五笔)", "日本語", " · 中文", " · 日本語", "zh", "wb", "ja",
+        "Windows", "简体", "繁體", "Picnic",
         "Nunito", "Win+Space", "Shift", "Alt+`", "Ctrl+Shift+F", "日本語 あ ↔ ア", "中文 简 ↔ 繁", "Win+V",
         "Klipper", "A−", "A+", "小明", "xiaoming", "せぶ → SebType", "ni hao", "你好", "你号", "拟好", "你", "呢", "泥", "尼",
         "妮", "倪",

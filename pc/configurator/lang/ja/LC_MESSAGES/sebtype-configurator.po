@@ -97,14 +97,20 @@ msgstr "読みはひらがなだけです"
 msgid "Not applied: {}"
 msgstr "適用できませんでした：{}"
 
-msgid "Forget the words 中文 learned?"
-msgstr "中文が学習した単語を消去しますか？"
+msgid "Forget the words 中文 (拼音) learned?"
+msgstr "中文 (拼音) が学習した単語を消去しますか？"
+
+msgid "Forget the words 中文 (五笔) learned?"
+msgstr "中文 (五笔) が学習した単語を消去しますか？"
 
 msgid "Forget 日本語's typing history?"
 msgstr "日本語の入力履歴を消去しますか？"
 
-msgid "The words and order 中文 learned are deleted for good. Your own words stay."
-msgstr "中文が学習した単語と順番は削除され、元に戻せません。自分で追加した単語は残ります。"
+msgid "The words and order 中文 (拼音) learned are deleted for good. Your own words stay."
+msgstr "中文 (拼音) が学習した単語と順番は削除され、元に戻せません。自分で追加した単語は残ります。"
+
+msgid "The words and order 中文 (五笔) learned are deleted for good. Your own words stay."
+msgstr "中文 (五笔) が学習した単語と順番は削除され、元に戻せません。自分で追加した単語は残ります。"
 
 msgid "The words and order 日本語 learned are deleted for good. Your own words stay."
 msgstr "日本語が学習した単語と順番は削除され、元に戻せません。自分で追加した単語は残ります。"
@@ -120,24 +126,6 @@ msgstr "戻る"
 
 msgid "Wubi 86 · Pinyin fallback"
 msgstr "五筆86 · ピンイン混在"
-
-msgid "Input method"
-msgstr "入力方式"
-
-msgid "Wubi 86"
-msgstr "五筆86"
-
-msgid "Full and abbreviated Pinyin"
-msgstr "全ピンイン・簡略ピンイン"
-
-msgid "Wubi 86 with z wildcard and Pinyin fallback"
-msgstr "五筆86（z 万能キー・ピンイン混在入力）"
-
-msgid "Off · Pinyin fallback only"
-msgstr "オフ · ピンイン混在のみ"
-
-msgid "{} · Pinyin fallback"
-msgstr "{} · ピンイン混在"
 
 msgid "Romaji"
 msgstr "ローマ字入力"
@@ -304,8 +292,11 @@ msgstr "中文と日本語は選んだ単語を覚えて、次から先に出し
 msgid "Forget learned words"
 msgstr "学習した単語を消去"
 
-msgid "Deletes the words 中文 learned; your own words stay"
-msgstr "中文が学習した単語を削除します。自分で追加した単語は残ります"
+msgid "Deletes the words 中文 (拼音) learned; your own words stay"
+msgstr "中文 (拼音) が学習した単語を削除します。自分で追加した単語は残ります"
+
+msgid "Deletes the words 中文 (五笔) learned; your own words stay"
+msgstr "中文 (五笔) が学習した単語を削除します。自分で追加した単語は残ります"
 
 msgid "Forget…"
 msgstr "消去…"

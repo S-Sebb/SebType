@@ -22,7 +22,9 @@ pub fn ui_font(lang: &str) -> &'static str {
 }
 
 /// SebType's languages, as its settings name them.
-const LANGS: [&str; 3] = ["en", "zh", "ja"];
+const LANGS: [&str; 4] = ["en", "zh", "wb", "ja"];
+/// Default enabled languages on a fresh install (Wubi is off by default, #918).
+const DEFAULT_LANGS: [&str; 3] = ["en", "zh", "ja"];
 const SEBTYPE_DESKTOP: &str = "/usr/share/applications/dev.sebb.SebType.desktop";
 
 fn home() -> PathBuf {
@@ -214,23 +216,39 @@ mod control {
 
 // --- Languages: SebType's settings, in Super+Space order (the first is home) ---
 
-/// SebType's three languages, those on first in their order, then those off. Without settings all are on.
-pub fn langs() -> io::Result<Vec<(String, bool)>> {
-    let text = fs::read_to_string(settings()).unwrap_or_default();
-    let order =
-        conf::value(&text, "Languages", "Order").map_or_else(|| LANGS.join(","), str::to_string);
-    let mut out: Vec<(String, bool)> = Vec::new();
+/// SebType's four languages, those on first in their order, then those off. Without settings,
+/// `en`, `zh`, and `ja` are on and `wb` is off. Legacy `[Chinese] Scheme=wubi86` (without `wb`
+/// in `Order`) is reflected as `zh -> wb` to match `sebtype-core::Settings::parse()`.
+pub(crate) fn langs_from_conf(text: &str) -> Vec<(String, bool)> {
+    let order = conf::value(text, "Languages", "Order")
+        .map_or_else(|| DEFAULT_LANGS.join(","), str::to_string);
+    let mut enabled: Vec<&str> = Vec::new();
     for id in order.split(',').filter(|id| LANGS.contains(id)) {
-        if !out.iter().any(|(i, _)| i == id) {
-            out.push((id.to_string(), true));
+        if !enabled.contains(&id) {
+            enabled.push(id);
         }
     }
+    if conf::is_legacy_wubi(text) && !enabled.contains(&"wb") {
+        if let Some(pos) = enabled.iter().position(|&id| id == "zh") {
+            enabled[pos] = "wb";
+        }
+    }
+    let mut out: Vec<(String, bool)> = enabled
+        .into_iter()
+        .map(|id| (id.to_string(), true))
+        .collect();
     for id in LANGS {
         if !out.iter().any(|(i, _)| i == id) {
             out.push((id.to_string(), false));
         }
     }
-    Ok(out)
+    out
+}
+
+/// SebType's four languages, those on first in their order, then those off.
+pub fn langs() -> io::Result<Vec<(String, bool)>> {
+    let text = fs::read_to_string(settings()).unwrap_or_default();
+    Ok(langs_from_conf(&text))
 }
 
 pub fn set_langs(langs: &[(String, bool)]) -> io::Result<()> {
@@ -240,7 +258,27 @@ pub fn set_langs(langs: &[(String, bool)]) -> io::Result<()> {
         .map(|(id, _)| id.as_str())
         .collect();
     let order = format!("Order={}\n", on.join(","));
-    set_settings(|old| conf::set_section(old, "Languages", &order)).map(|_| ())
+    set_settings(|old| {
+        let updated = conf::set_section(old, "Languages", &order);
+        conf::strip_legacy_scheme(&updated)
+    })
+    .map(|_| ())
+}
+
+/// One-time migration of legacy `[Chinese] Scheme=...` in `sebtype.conf` on Linux:
+/// migrates `zh -> wb` in `[Languages] Order` when `Scheme=wubi86` and strips `Scheme=`.
+pub fn migrate_legacy_wubi() -> io::Result<bool> {
+    let path = settings();
+    let old = fs::read_to_string(&path).unwrap_or_default();
+    let new = conf::migrate_legacy_wubi_conf(&old);
+    if new == old {
+        return Ok(false);
+    }
+    let changed = write_file(&path, new)?;
+    if changed && control::running() {
+        let _ = control::reload_config();
+    }
+    Ok(changed)
 }
 
 /// sebtype.conf with `change` made; `sebtype-im` reads it again when it changed.
@@ -259,15 +297,15 @@ pub fn chinese_settings() -> rime::Chinese {
     conf::chinese(&fs::read_to_string(settings()).unwrap_or_default())
 }
 
-/// Saves Chinese settings (including `[Chinese] Scheme=` and `[Candidates] PageSize=`) into
-/// `sebtype.conf` and reloads `sebtype-im` immediately. Always reloads when `sebtype-im` is
-/// running so a retry after a transient failure still applies. Returns `Ok(false)`.
+/// Saves Chinese settings (including `[Candidates] PageSize=`) into `sebtype.conf`, migrating and
+/// stripping any legacy `[Chinese] Scheme=` line first, and reloads `sebtype-im` immediately.
+/// Always reloads when `sebtype-im` is running so a retry after a transient failure still applies.
+/// Returns `Ok(false)`.
 pub fn save_chinese_settings(c: &rime::Chinese) -> io::Result<bool> {
     let path = settings();
-    write_file(
-        &path,
-        conf::set_chinese(&fs::read_to_string(&path).unwrap_or_default(), c),
-    )?;
+    let old = fs::read_to_string(&path).unwrap_or_default();
+    let migrated = conf::migrate_legacy_wubi_conf(&old);
+    write_file(&path, conf::set_chinese(&migrated, c))?;
     if control::running() {
         control::reload_config()?;
     }
@@ -416,6 +454,34 @@ pub fn forget_rime() -> io::Result<usize> {
         forget("zh")?;
         // Record on-disk snapshot watermarks under words_locked before removing snapshots so a
         // snapshot written since sebtype-im last loaded is never resurrected on the next sync.
+        let mut all_snaps = snaps.clone();
+        all_snaps.extend(bridge.iter().cloned());
+        rime::record_snapshot_watermarks(&dir, &all_snaps)?;
+        for p in &snaps {
+            rime::remove_if_present(p)?;
+        }
+        for p in &bridge {
+            rime::remove_if_present(p)?;
+        }
+        Ok(n)
+    })?
+}
+
+pub fn forget_wubi() -> io::Result<usize> {
+    crate::sync::words_locked(|| {
+        let dir = zh_dir();
+        let bridge = rime::wubi_bridge_snapshots(&sync_bridge_dir())?;
+        if !control::running() {
+            rime::record_snapshot_watermarks(&dir, &bridge)?;
+            let n = rime::forget_wubi_store(&dir)? + bridge.len();
+            for p in &bridge {
+                rime::remove_if_present(p)?;
+            }
+            return Ok(n);
+        }
+        let snaps = rime::wubi_store_synced_snapshots(&dir)?;
+        let n = rime::wubi_store_learned(&dir)?.len() + bridge.len();
+        forget("wb")?;
         let mut all_snaps = snaps.clone();
         all_snaps.extend(bridge.iter().cloned());
         rime::record_snapshot_watermarks(&dir, &all_snaps)?;
@@ -1628,16 +1694,45 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
-    /// Saving PinyinRow in `sebtype.conf` preserves `[Candidates] PageSize` and `[Chinese] Scheme`.
+    /// Saving PinyinRow in `sebtype.conf` preserves `[Candidates] PageSize` and `[Chinese]` settings.
     #[test]
-    fn set_candidates_preserves_chinese_page_size_and_scheme() {
+    fn set_candidates_preserves_chinese_page_size_and_settings() {
         let conf_text =
-            "[Languages]\nOrder=en,zh,ja\n[Chinese]\nScheme=wubi86\n[Candidates]\nPageSize=8\n";
+            "[Languages]\nOrder=en,zh,wb,ja\n[Chinese]\nTraditional=true\n[Candidates]\nPageSize=8\n";
         let updated = conf::set_key(conf_text, "Candidates", "PinyinRow", Some("0"));
         assert_eq!(conf::value(&updated, "Candidates", "PinyinRow"), Some("0"));
         assert_eq!(conf::value(&updated, "Candidates", "PageSize"), Some("8"));
-        assert_eq!(conf::chinese(&updated).scheme, rime::Scheme::Wubi86);
+        assert!(conf::chinese(&updated).traditional);
         assert_eq!(conf::chinese(&updated).page_size, 8);
+    }
+
+    #[test]
+    fn langs_from_conf_defaults_wubi_off_and_migrates_legacy_scheme() {
+        let on = |v: &[(&str, bool)]| {
+            v.iter()
+                .map(|(i, b)| (i.to_string(), *b))
+                .collect::<Vec<_>>()
+        };
+        // Fresh install: Wubi is off by default.
+        assert_eq!(
+            langs_from_conf(""),
+            on(&[("en", true), ("zh", true), ("ja", true), ("wb", false)])
+        );
+        // Explicit wb ordering.
+        assert_eq!(
+            langs_from_conf("[Languages]\nOrder=en,wb,zh,ja\n"),
+            on(&[("en", true), ("wb", true), ("zh", true), ("ja", true)])
+        );
+        // Legacy [Chinese] Scheme=wubi86 reflects zh -> wb when wb is not in Order.
+        assert_eq!(
+            langs_from_conf("[Languages]\nOrder=en,zh,ja\n[Chinese]\nScheme=wubi86\n"),
+            on(&[("en", true), ("wb", true), ("ja", true), ("zh", false)])
+        );
+        // When wb is already listed alongside zh, both remain on.
+        assert_eq!(
+            langs_from_conf("[Languages]\nOrder=en,zh,wb,ja\n[Chinese]\nScheme=wubi86\n"),
+            on(&[("en", true), ("zh", true), ("wb", true), ("ja", true)])
+        );
     }
 
     /// #445, #817: the ready check finds a global IM module as setup-ime.sh does, and its button turns off
@@ -1850,7 +1945,7 @@ mod tests {
     #[test]
     #[ignore]
     fn private_sebtype_takes_languages_and_chinese_settings() {
-        use crate::rime::{self, Chinese, Scheme};
+        use crate::rime::{self, Chinese};
         assert!(control::running(), "no sebtype-im on this bus");
         let on = |v: &[(&str, bool)]| {
             v.iter()
@@ -1859,12 +1954,18 @@ mod tests {
         };
         assert_eq!(
             langs().unwrap(),
-            on(&[("en", true), ("zh", true), ("ja", true)])
+            on(&[("en", true), ("zh", true), ("ja", true), ("wb", false)])
         );
-        set_langs(&on(&[("zh", true), ("en", true), ("ja", false)])).unwrap();
+        set_langs(&on(&[
+            ("zh", true),
+            ("wb", true),
+            ("en", true),
+            ("ja", false),
+        ]))
+        .unwrap();
         assert_eq!(
             langs().unwrap(),
-            on(&[("zh", true), ("en", true), ("ja", false)])
+            on(&[("zh", true), ("wb", true), ("en", true), ("ja", false)])
         );
 
         let c = Chinese {
@@ -1873,7 +1974,6 @@ mod tests {
             emoji: false,
             fuzzy: [vec![true], vec![false; rime::FUZZY.len() - 1]].concat(),
             page_size: 8,
-            scheme: Scheme::Wubi86,
         };
         save_chinese_settings(&c).unwrap();
         assert_eq!(chinese_settings(), c);
@@ -1885,7 +1985,7 @@ mod tests {
         );
         assert!(conf_text.contains("Emoji=false"), "{conf_text}");
         assert!(conf_text.contains("Fuzzy=z_zh"), "{conf_text}");
-        assert!(conf_text.contains("Scheme=wubi86"), "{conf_text}");
+        assert!(!conf_text.contains("Scheme="), "{conf_text}");
         assert!(conf_text.contains("PageSize=8"), "{conf_text}");
 
         // Learning off is sebtype.conf's (#374): keeps languages and Chinese settings intact.
@@ -1936,8 +2036,8 @@ mod tests {
     #[ignore]
     fn private_sebtype_forgets() {
         assert!(control::running(), "no sebtype-im on this bus");
-        let (rime, mozc) = (forget_rime(), forget_mozc());
-        println!("Rime: {rime:?}, Mozc: {mozc:?}");
-        assert!(rime.is_ok() && mozc.is_ok());
+        let (rime, wubi, mozc) = (forget_rime(), forget_wubi(), forget_mozc());
+        println!("Rime: {rime:?}, Wubi: {wubi:?}, Mozc: {mozc:?}");
+        assert!(rime.is_ok() && wubi.is_ok() && mozc.is_ok());
     }
 }

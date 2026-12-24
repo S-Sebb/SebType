@@ -97,14 +97,20 @@ msgstr "读音只能用平假名"
 msgid "Not applied: {}"
 msgstr "没有应用：{}"
 
-msgid "Forget the words 中文 learned?"
-msgstr "忘记中文已学的词？"
+msgid "Forget the words 中文 (拼音) learned?"
+msgstr "忘记中文 (拼音) 已学的词？"
+
+msgid "Forget the words 中文 (五笔) learned?"
+msgstr "忘记中文 (五笔) 已学的词？"
 
 msgid "Forget 日本語's typing history?"
 msgstr "忘记日本語的输入历史？"
 
-msgid "The words and order 中文 learned are deleted for good. Your own words stay."
-msgstr "中文学到的词和顺序会被删除，无法恢复。你自己的词保留。"
+msgid "The words and order 中文 (拼音) learned are deleted for good. Your own words stay."
+msgstr "中文 (拼音) 学到的词和顺序会被删除，无法恢复。你自己的词保留。"
+
+msgid "The words and order 中文 (五笔) learned are deleted for good. Your own words stay."
+msgstr "中文 (五笔) 学到的词和顺序会被删除，无法恢复。你自己的词保留。"
 
 msgid "The words and order 日本語 learned are deleted for good. Your own words stay."
 msgstr "日本語学到的词和顺序会被删除，无法恢复。你自己的词保留。"
@@ -120,24 +126,6 @@ msgstr "返回"
 
 msgid "Wubi 86 · Pinyin fallback"
 msgstr "五笔86 · 拼音混输"
-
-msgid "Input method"
-msgstr "输入方案"
-
-msgid "Wubi 86"
-msgstr "五笔86"
-
-msgid "Full and abbreviated Pinyin"
-msgstr "全拼与简拼输入"
-
-msgid "Wubi 86 with z wildcard and Pinyin fallback"
-msgstr "86五笔，支持 z 键万能与拼音混输"
-
-msgid "Off · Pinyin fallback only"
-msgstr "关 · 仅用于拼音混输"
-
-msgid "{} · Pinyin fallback"
-msgstr "{} · 仅用于拼音混输"
 
 msgid "Romaji"
 msgstr "罗马字"
@@ -304,8 +292,11 @@ msgstr "中文和日本語记住你选过的词，下次排在前面"
 msgid "Forget learned words"
 msgstr "忘记学到的词"
 
-msgid "Deletes the words 中文 learned; your own words stay"
-msgstr "删除中文学到的词；你自己的词保留"
+msgid "Deletes the words 中文 (拼音) learned; your own words stay"
+msgstr "删除中文 (拼音) 学到的词；你自己的词保留"
+
+msgid "Deletes the words 中文 (五笔) learned; your own words stay"
+msgstr "删除中文 (五笔) 学到的词；你自己的词保留"
 
 msgid "Forget…"
 msgstr "忘记…"

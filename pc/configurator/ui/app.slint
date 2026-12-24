@@ -127,10 +127,17 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     padding: 18px;
                     spacing: 12px;
-                    PageTitle { text: Nav.confirm-lang == "zh" ? @tr("Forget the words 中文 learned?") : @tr("Forget 日本語's typing history?"); font-size: 18px; }
+                    PageTitle {
+                        text: Nav.confirm-lang == "zh" ? @tr("Forget the words 中文 (拼音) learned?")
+                            : Nav.confirm-lang == "wb" ? @tr("Forget the words 中文 (五笔) learned?")
+                            : @tr("Forget 日本語's typing history?");
+                        font-size: 18px;
+                    }
                     Text {
                         text: Nav.confirm-lang == "zh"
-                            ? @tr("The words and order 中文 learned are deleted for good. Your own words stay.")
+                            ? @tr("The words and order 中文 (拼音) learned are deleted for good. Your own words stay.")
+                            : Nav.confirm-lang == "wb"
+                            ? @tr("The words and order 中文 (五笔) learned are deleted for good. Your own words stay.")
                             : @tr("The words and order 日本語 learned are deleted for good. Your own words stay.");
                         color: Theme.ink;
                         wrap: word-wrap;

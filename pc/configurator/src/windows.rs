@@ -21,16 +21,17 @@ pub fn ui_font(lang: &str) -> &'static str {
     }
 }
 const NO_WINDOW: u32 = 0x0800_0000; // CREATE_NO_WINDOW: no console flashes up for helper programs
-/// SebType's text services: English passthrough, 中文, and 日本語 profiles (windows/src/tip/guids.h).
-const EN_TIP: &str =
-    "0409:{5F3A9C1E-2B74-4D8A-9E61-7C4B8A1D3E05}{9C6E4D12-7A3B-4E8F-B251-3D8C6F9E1A42}";
-const ZH_TIP: &str =
-    "0804:{D4E5C593-4F73-475F-936C-0E29A6FE7A02}{8AA7DDAC-A4B8-4437-9C0B-8698879EC987}";
-const JA_TIP: &str =
-    "0411:{D4E5C593-4F73-475F-936C-0E29A6FE7A02}{B148FB02-C235-45D6-996C-672C783ECD48}";
-const US_TIP: &str = "0409:00000409";
-/// SebType's languages as Windows language tags.
-const TAGS: [(&str, &str); 3] = [("en", "en-US"), ("zh", "zh-Hans-CN"), ("ja", "ja")];
+/// SebType's text services: English passthrough, 中文 (拼音), 中文 (五笔), and 日本語 profiles.
+#[cfg(test)]
+const EN_TIP: &str = crate::setup_common::WIN_EN_TIP;
+#[cfg(test)]
+const ZH_TIP: &str = crate::setup_common::WIN_ZH_TIP;
+#[cfg(test)]
+const WB_TIP: &str = crate::setup_common::WIN_WB_TIP;
+#[cfg(test)]
+const JA_TIP: &str = crate::setup_common::WIN_JA_TIP;
+#[cfg(test)]
+const US_TIP: &str = crate::setup_common::WIN_US_TIP;
 
 fn appdata(var: &str) -> PathBuf {
     PathBuf::from(env::var_os(var).unwrap_or_default())
@@ -129,18 +130,7 @@ fn language_list() -> io::Result<Vec<(String, String)>> {
 }
 
 pub fn langs() -> io::Result<Vec<(String, bool)>> {
-    let list = language_list()?;
-    let mut out: Vec<(String, bool)> = list
-        .iter()
-        .filter_map(|(t, _)| TAGS.iter().find(|(_, tag)| tag == t))
-        .map(|(id, _)| (id.to_string(), true))
-        .collect();
-    for (id, _) in TAGS {
-        if !out.iter().any(|(i, _)| i == id) {
-            out.push((id.to_string(), false));
-        }
-    }
-    Ok(out)
+    Ok(crate::setup_common::win_langs_from_list(&language_list()?))
 }
 
 /// Windows' language list as given: each language tag with its input methods, comma-separated.
@@ -163,31 +153,39 @@ fn write_language_list(list: &[(String, String)]) -> io::Result<()> {
 }
 
 pub fn set_langs(langs: &[(String, bool)]) -> io::Result<()> {
+    for (id, on) in langs {
+        if *on {
+            crate::setup_windows::enable_tsf_profile(id)?;
+        }
+    }
     let list = language_list()?;
-    let mut out: Vec<(String, String)> = Vec::new();
-    let mut add = |tag: &str, tips: &str| out.push((tag.to_string(), tips.to_string()));
-    for (id, _) in langs.iter().filter(|(_, on)| *on) {
-        let tag = TAGS.iter().find(|(i, _)| i == id).unwrap().1;
-        // A language turned back on gets SebType's text service.
-        let tips = list
-            .iter()
-            .find(|(t, _)| t == tag)
-            .map(|(_, tips)| tips.clone());
-        let tips = tips.unwrap_or_else(|| match id.as_str() {
-            "en" => EN_TIP.into(),
-            "zh" => ZH_TIP.into(),
-            "ja" => JA_TIP.into(),
-            _ => String::new(),
-        });
-        add(tag, &tips);
-    }
-    for (tag, tips) in list
-        .iter()
-        .filter(|(t, _)| !TAGS.iter().any(|(_, tag)| tag == t))
-    {
-        add(tag, tips);
-    }
+    let out = crate::setup_common::win_apply_langs(&list, langs);
     write_language_list(&out)
+}
+
+/// One-time migration of legacy `[Chinese] Scheme=wubi86` on Windows:
+/// if `sebtype.conf` has `Scheme=wubi86` and `zh-Hans-CN` has `WIN_ZH_TIP` without `WIN_WB_TIP`,
+/// enables `WIN_WB_PROFILE`, replaces `WIN_ZH_TIP -> WIN_WB_TIP`, updates `setup.json`, and
+/// strips `Scheme=` from `sebtype.conf`.
+pub fn migrate_legacy_wubi() -> io::Result<bool> {
+    let path = conf_path();
+    let old = fs::read_to_string(&path).unwrap_or_default();
+    if conf::value(&old, "Chinese", "Scheme").is_none() {
+        return Ok(false);
+    }
+    if conf::is_legacy_wubi(&old) {
+        let list = language_list()?;
+        if let Some(updated) = crate::setup_common::win_migrate_legacy_wubi_list(&list) {
+            crate::setup_windows::enable_tsf_profile("wb")?;
+            write_language_list(&updated)?;
+            let _ = crate::setup_windows::migrate_setup_json_zh_to_wb();
+        }
+    }
+    let changed = write_file(&path, conf::strip_legacy_scheme(&old))?;
+    if changed {
+        let _ = server("/settings");
+    }
+    Ok(changed)
 }
 
 // --- The setup wizard's ready check (#445) ---
@@ -208,41 +206,13 @@ fn chosen() -> Vec<String> {
     }
 }
 
-/// The list with SebType's text service on each chosen English, 中文, and 日本語, the language added
-/// where it's gone; None when nothing is missing.
+/// The list with SebType's text service on each chosen English, 中文 (拼音), 中文 (五笔), and 日本語,
+/// the language added where it's gone; None when nothing is missing.
 fn with_text_service(
     list: &[(String, String)],
     chosen: &[String],
 ) -> Option<Vec<(String, String)>> {
-    let mut out = list.to_vec();
-    for (id, tip) in [("en", EN_TIP), ("zh", ZH_TIP), ("ja", JA_TIP)] {
-        if !chosen.iter().any(|c| c == id) {
-            continue;
-        }
-        let tag = TAGS.iter().find(|(i, _)| *i == id).unwrap().1;
-        match out.iter_mut().find(|(t, _)| t == tag) {
-            Some((_, tips)) => {
-                let has_tip = tips.split(',').any(|t| t.eq_ignore_ascii_case(tip));
-                // For English, also strip the default US layout even when EN_TIP is already present
-                // so Win+Space never cycles through two US English entries (#846).
-                let has_us = id == "en" && tips.split(',').any(|t| t.eq_ignore_ascii_case(US_TIP));
-                if !has_tip || has_us {
-                    let mut kept: Vec<&str> = tips
-                        .split(',')
-                        .filter(|t| {
-                            !t.is_empty() && !(id == "en" && t.eq_ignore_ascii_case(US_TIP))
-                        })
-                        .collect();
-                    if !has_tip {
-                        kept.insert(0, tip);
-                    }
-                    *tips = kept.join(",");
-                }
-            }
-            None => out.push((tag.to_string(), tip.to_string())),
-        }
-    }
-    (out != list).then_some(out)
+    crate::setup_common::win_with_text_service(list, chosen)
 }
 
 /// The wizard's last page: SebType's text service on each language Setup set up. Setup does that itself, so
@@ -254,10 +224,16 @@ pub(crate) fn ready_checks() -> Vec<(crate::setup::Need, bool)> {
 
 pub(crate) fn fix(need: &crate::setup::Need) -> io::Result<()> {
     match need {
-        crate::setup::Need::Languages => match with_text_service(&language_list()?, &chosen()) {
-            Some(list) => write_language_list(&list),
-            None => Ok(()),
-        },
+        crate::setup::Need::Languages => {
+            let want = chosen();
+            for id in &want {
+                crate::setup_windows::enable_tsf_profile(id)?;
+            }
+            match with_text_service(&language_list()?, &want) {
+                Some(list) => write_language_list(&list),
+                None => Ok(()),
+            }
+        }
         _ => Ok(()),
     }
 }
@@ -301,10 +277,10 @@ pub fn chinese_settings() -> rime::Chinese {
     conf::chinese(&fs::read_to_string(conf_path()).unwrap_or_default())
 }
 
-/// Saves Chinese settings (including `[Chinese] Scheme=` and `[Candidates] PageSize=`) into
-/// `sebtype.conf` and tells `sebtype-server.exe /settings` to apply them immediately (swapping
-/// Pinyin/Wubi 86 when `Scheme` changes). Always notifies `/settings` even if the file bytes
-/// already match so a retry after a transient failure still applies. Returns `Ok(false)`.
+/// Saves Chinese settings (including `[Candidates] PageSize=`) into `sebtype.conf` (stripping
+/// any legacy `Scheme=` key) and tells `sebtype-server.exe /settings` to apply them immediately.
+/// Always notifies `/settings` even if the file bytes already match so a retry after a transient
+/// failure still applies. Returns `Ok(false)`.
 pub fn save_chinese_settings(c: &rime::Chinese) -> io::Result<bool> {
     edit_conf(|old| conf::set_chinese(old, c))?;
     server("/settings")?;
@@ -430,6 +406,26 @@ pub fn forget_rime() -> io::Result<usize> {
         forget("zh")?;
         // Record on-disk snapshot watermarks under words_locked before removing snapshots so a
         // snapshot written since the server last loaded (or in sync-bridge) is never resurrected.
+        let mut all_snaps = snaps.clone();
+        all_snaps.extend(bridge.iter().cloned());
+        rime::record_snapshot_watermarks(&dir, &all_snaps)?;
+        for p in &snaps {
+            rime::remove_if_present(p)?;
+        }
+        for p in &bridge {
+            rime::remove_if_present(p)?;
+        }
+        Ok(n)
+    })?
+}
+
+pub fn forget_wubi() -> io::Result<usize> {
+    crate::sync::words_locked(|| {
+        let dir = zh_dir();
+        let bridge = rime::wubi_bridge_snapshots(&sync_bridge_dir())?;
+        let snaps = rime::wubi_store_synced_snapshots(&dir)?;
+        let n = rime::wubi_store_learned(&dir)?.len() + bridge.len();
+        forget("wb")?;
         let mut all_snaps = snaps.clone();
         all_snaps.extend(bridge.iter().cloned());
         rime::record_snapshot_watermarks(&dir, &all_snaps)?;
@@ -959,6 +955,21 @@ mod tests {
         // English and 中文 kept as the person had them when Setup didn't set them up.
         let own = list(&[("en-US", US_TIP), ("zh-Hans-CN", ms_pinyin), ("ja", JA_TIP)]);
         assert_eq!(with_text_service(&own, &["ja".to_string()]), None);
+        // Both Pinyin (zh) and Wubi (wb) share one zh-Hans-CN entry.
+        let with_wb = [
+            "en".to_string(),
+            "zh".to_string(),
+            "wb".to_string(),
+            "ja".to_string(),
+        ];
+        assert_eq!(
+            with_text_service(&ready, &with_wb),
+            Some(list(&[
+                ("en-US", EN_TIP),
+                ("zh-Hans-CN", &format!("{ZH_TIP},{WB_TIP}")),
+                ("ja", JA_TIP),
+            ]))
+        );
     }
 
     /// A click on the toast or its button opens the About page through Setup's protocol; the text is escaped.
@@ -1087,7 +1098,7 @@ mod tests {
     }
 
     /// Saving candidate window appearance on Windows preserves `[Candidates] PageSize`, `[Chinese]`
-    /// (including `Scheme=wubi86`, `Traditional=true`, `Fuzzy=...`), and `[Japanese] HalfWidthSpace`.
+    /// (`Traditional=true`, `Fuzzy=...`), and `[Japanese] HalfWidthSpace`, while stripping legacy `Scheme=`.
     #[test]
     fn set_candidates_preserves_chinese_settings_and_page_size() {
         let mut ch = rime::Chinese {
@@ -1095,14 +1106,14 @@ mod tests {
             full_width_punctuation: false,
             emoji: false,
             page_size: 8,
-            scheme: rime::Scheme::Wubi86,
             ..rime::Chinese::default()
         };
         ch.fuzzy[0] = true;
         let ja = mozc::Japanese {
             half_width_space: true,
         };
-        let with_zh = conf::set_chinese("", &ch);
+        let with_zh = conf::set_chinese("[Chinese]\nScheme=wubi86\n", &ch);
+        assert!(!with_zh.contains("Scheme="));
         let with_both = conf::set_japanese(&with_zh, &ja);
         let cand = Candidates {
             vertical: true,
@@ -1119,8 +1130,7 @@ mod tests {
         assert_eq!(conf::value(&combined, "Candidates", "PinyinRow"), Some("0"));
         assert_eq!(conf::value(&combined, "Candidates", "PageSize"), Some("8"));
 
-        // Switching back to Pinyin and turning HalfWidthSpace off keeps all [Candidates] look keys intact.
-        ch.scheme = rime::Scheme::Pinyin;
+        // Turning HalfWidthSpace off keeps all [Candidates] look keys intact.
         let back = conf::set_chinese(&combined, &ch);
         let back = conf::set_japanese(&back, &mozc::Japanese::default());
         assert_eq!(conf::chinese(&back), ch);

@@ -518,7 +518,9 @@ pub fn run(start: Start, lang: &str) -> Result<(), slint::PlatformError> {
                 let on = match id.as_str() {
                     "en" => g.get_lang_en(),
                     "zh" => g.get_lang_zh(),
-                    _ => g.get_lang_ja(),
+                    "wb" => g.get_lang_wb(),
+                    "ja" => g.get_lang_ja(),
+                    _ => false,
                 };
                 (id, on)
             })
@@ -741,6 +743,7 @@ fn show_common(win: &crate::SetupWindow, common: &Common, langs: &[(String, bool
     let on = |id: &str| langs.iter().any(|(i, on)| i == id && *on);
     g.set_lang_en(on("en"));
     g.set_lang_zh(on("zh"));
+    g.set_lang_wb(on("wb"));
     g.set_lang_ja(on("ja"));
     g.set_traditional(common.traditional);
     g.set_page_size(common.page_size);
@@ -867,7 +870,6 @@ mod tests {
 
         let mut chinese = crate::conf::chinese(&conf);
         chinese.emoji = false;
-        chinese.scheme = rime::Scheme::Wubi86;
         let conf = crate::conf::set_chinese(&conf, &chinese);
         let page = Common::from(crate::conf::chinese(&conf), candidates.clone(), true).with(&[
             "traditional=1".into(),
@@ -882,7 +884,7 @@ mod tests {
         let (c, k) = page.applied();
         let conf = crate::conf::set_chinese(&conf, &c);
         let saved = crate::conf::chinese(&conf);
-        assert!(saved.traditional && !saved.emoji && saved.scheme == rime::Scheme::Wubi86);
+        assert!(saved.traditional && !saved.emoji);
         assert_eq!(saved.page_size, 8);
         assert_eq!(
             k,

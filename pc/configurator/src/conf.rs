@@ -2,7 +2,7 @@
 //! text service (Windows): INI sections, each written whole, the others kept.
 
 use crate::{
-    rime::{Chinese, Scheme, FUZZY, FUZZY_NAMES},
+    rime::{Chinese, FUZZY, FUZZY_NAMES},
     Candidates,
 };
 
@@ -174,7 +174,50 @@ pub fn set_japanese(text: &str, j: &crate::mozc::Japanese) -> String {
     )
 }
 
-/// Reads Chinese settings from `[Chinese]` and `[Candidates] PageSize` (matching `core/src/core.cpp`).
+/// Whether `text` carries a legacy pre-#918 `[Chinese] Scheme=wubi86` setting.
+pub fn is_legacy_wubi(text: &str) -> bool {
+    value(text, "Chinese", "Scheme").is_some_and(|v| v.trim().eq_ignore_ascii_case("wubi86"))
+}
+
+/// Removes any legacy `[Chinese] Scheme=...` key so re-enabling Pinyin can never re-trigger
+/// read-side `zh -> wb` migration.
+pub fn strip_legacy_scheme(text: &str) -> String {
+    set_key(text, "Chinese", "Scheme", None)
+}
+
+/// Migrates a Linux `sebtype.conf` that carries a legacy `[Chinese] Scheme=...` key:
+/// when `Scheme=wubi86`, replaces `zh` with `wb` in `[Languages] Order` (defaulting to `en,zh,ja`
+/// when absent, unless `wb` is already listed), then strips `[Chinese] Scheme`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn migrate_legacy_wubi_conf(text: &str) -> String {
+    if value(text, "Chinese", "Scheme").is_none() {
+        return text.to_string();
+    }
+    let mut out = text.to_string();
+    if is_legacy_wubi(&out) {
+        let order = value(&out, "Languages", "Order").unwrap_or("en,zh,ja");
+        let mut ids: Vec<&str> = Vec::new();
+        for id in order
+            .split(',')
+            .map(str::trim)
+            .filter(|id| matches!(*id, "en" | "zh" | "wb" | "ja"))
+        {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        if !ids.contains(&"wb") {
+            if let Some(pos) = ids.iter().position(|&id| id == "zh") {
+                ids[pos] = "wb";
+            }
+        }
+        let line = format!("Order={}\n", ids.join(","));
+        out = set_section(&out, "Languages", &line);
+    }
+    strip_legacy_scheme(&out)
+}
+
+/// Reads Chinese settings from `[Chinese]` and `[Candidates] PageSize` (shared by Pinyin and Wubi).
 pub fn chinese(text: &str) -> Chinese {
     let mut c = Chinese::default();
     if let Some(v) = value(text, "Chinese", "Traditional") {
@@ -196,13 +239,6 @@ pub fn chinese(text: &str) -> Chinese {
         }
         c.fuzzy = flags;
     }
-    if let Some(v) = value(text, "Chinese", "Scheme") {
-        c.scheme = if v.trim().eq_ignore_ascii_case("wubi86") {
-            Scheme::Wubi86
-        } else {
-            Scheme::Pinyin
-        };
-    }
     if let Some(v) = value(text, "Candidates", "PageSize") {
         if let Ok(n) = v.parse::<i32>() {
             if (1..=128).contains(&n) {
@@ -213,9 +249,10 @@ pub fn chinese(text: &str) -> Chinese {
     c
 }
 
-/// Writes Chinese settings into `[Chinese]` in place (omitting defaults, including `Scheme=pinyin`,
-/// while preserving any unrecognized keys in `[Chinese]`) and `[Candidates] PageSize` (omitted when 6),
-/// preserving other keys in `[Candidates]`.
+/// Writes Chinese settings into `[Chinese]` in place (omitting defaults, stripping any legacy
+/// `Scheme=...` line so re-enabling Pinyin never re-triggers Wubi migration, and preserving any
+/// unrecognized keys in `[Chinese]`) and `[Candidates] PageSize` (omitted when 6), preserving
+/// other keys in `[Candidates]`.
 pub fn set_chinese(text: &str, c: &Chinese) -> String {
     let fuzzy: Vec<&str> = FUZZY_NAMES
         .iter()
@@ -238,12 +275,7 @@ pub fn set_chinese(text: &str, c: &Chinese) -> String {
     );
     let out = set_key(&out, "Chinese", "Emoji", (!c.emoji).then_some("false"));
     let out = set_key(&out, "Chinese", "Fuzzy", fuzzy_val.as_deref());
-    let out = set_key(
-        &out,
-        "Chinese",
-        "Scheme",
-        (c.scheme == Scheme::Wubi86).then_some("wubi86"),
-    );
+    let out = strip_legacy_scheme(&out);
     let page = (c.page_size != 6).then(|| c.page_size.to_string());
     set_key(&out, "Candidates", "PageSize", page.as_deref())
 }
@@ -307,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn chinese_settings_and_wubi_scheme_round_trip_and_omit_defaults() {
+    fn chinese_settings_round_trip_omit_defaults_and_strip_legacy_scheme() {
         let base = "[Languages]\nOrder=en,zh,ja\n[Candidates]\nPinyinRow=0\n";
         assert_eq!(chinese(base), Chinese::default());
         assert_eq!(set_chinese(base, &Chinese::default()), base);
@@ -317,37 +349,75 @@ mod tests {
             full_width_punctuation: false,
             emoji: false,
             page_size: 8,
-            scheme: Scheme::Wubi86,
             ..Chinese::default()
         };
         c.fuzzy[0] = true; // z_zh
         c.fuzzy[7] = true; // an_ang
         let saved = set_chinese(base, &c);
-        assert!(saved.contains("[Chinese]\nTraditional=true\nFullWidthPunctuation=false\nEmoji=false\nFuzzy=z_zh,an_ang\nScheme=wubi86\n"));
+        assert!(saved.contains(
+            "[Chinese]\nTraditional=true\nFullWidthPunctuation=false\nEmoji=false\nFuzzy=z_zh,an_ang\n"
+        ));
         assert!(saved.contains("PinyinRow=0"));
         assert!(saved.contains("PageSize=8"));
         assert_eq!(chinese(&saved), c);
 
-        // Switching back to Pinyin omits Scheme= entirely
-        c.scheme = Scheme::Pinyin;
-        let back = set_chinese(&saved, &c);
-        assert!(!back.contains("Scheme="));
-        assert_eq!(chinese(&back), c);
+        // Saving over a legacy config containing Scheme=wubi86 strips Scheme= completely.
+        let legacy = "[Languages]\nOrder=en,zh,ja\n[Chinese]\nScheme=wubi86\nTraditional=true\n";
+        assert!(is_legacy_wubi(legacy));
+        let cleaned = set_chinese(legacy, &Chinese::default());
+        assert!(!cleaned.contains("Scheme="));
+        assert!(!is_legacy_wubi(&cleaned));
+        assert_eq!(cleaned, "[Languages]\nOrder=en,zh,ja\n");
+    }
+
+    #[test]
+    fn migrate_legacy_wubi_conf_moves_zh_to_wb_and_strips_scheme() {
+        let legacy = "[Languages]\nOrder=en,zh,ja\n[Chinese]\nScheme=wubi86\nTraditional=true\n";
+        let migrated = migrate_legacy_wubi_conf(legacy);
+        assert_eq!(value(&migrated, "Languages", "Order"), Some("en,wb,ja"));
+        assert_eq!(value(&migrated, "Chinese", "Scheme"), None);
+        assert_eq!(value(&migrated, "Chinese", "Traditional"), Some("true"));
+        assert!(!is_legacy_wubi(&migrated));
+
+        // When [Languages] Order is absent, default order en,zh,ja becomes en,wb,ja.
+        let no_order = "[Chinese]\nScheme=wubi86\n";
+        let migrated_default = migrate_legacy_wubi_conf(no_order);
+        assert_eq!(
+            value(&migrated_default, "Languages", "Order"),
+            Some("en,wb,ja")
+        );
+        assert_eq!(value(&migrated_default, "Chinese", "Scheme"), None);
+
+        // When wb is already listed alongside zh, Order is preserved and Scheme= is still stripped.
+        let both = "[Languages]\nOrder=en,zh,wb,ja\n[Chinese]\nScheme=wubi86\n";
+        let migrated_both = migrate_legacy_wubi_conf(both);
+        assert_eq!(
+            value(&migrated_both, "Languages", "Order"),
+            Some("en,zh,wb,ja")
+        );
+        assert_eq!(value(&migrated_both, "Chinese", "Scheme"), None);
+
+        // Non-wubi Scheme=pinyin is simply stripped without altering Order.
+        let pinyin = "[Languages]\nOrder=en,zh,ja\n[Chinese]\nScheme=pinyin\n";
+        let migrated_py = migrate_legacy_wubi_conf(pinyin);
+        assert_eq!(value(&migrated_py, "Languages", "Order"), Some("en,zh,ja"));
+        assert_eq!(value(&migrated_py, "Chinese", "Scheme"), None);
     }
 
     #[test]
     fn set_chinese_preserves_unrecognized_keys_and_page_size_10() {
         let existing =
-            "[Chinese]\nCustomFlag=keep\nTraditional=true\n[Candidates]\nPageSize=10\nVertical=1\n";
+            "[Chinese]\nCustomFlag=keep\nScheme=wubi86\nTraditional=true\n[Candidates]\nPageSize=10\nVertical=1\n";
         let mut c = chinese(existing);
         assert_eq!(c.page_size, 10);
         assert!(c.traditional);
 
-        // Saving an unrelated Chinese setting preserves CustomFlag and PageSize=10.
-        c.scheme = Scheme::Wubi86;
+        // Saving Chinese settings preserves CustomFlag and PageSize=10 while stripping legacy Scheme=.
+        c.emoji = false;
         let updated = set_chinese(existing, &c);
         assert_eq!(value(&updated, "Chinese", "CustomFlag"), Some("keep"));
-        assert_eq!(value(&updated, "Chinese", "Scheme"), Some("wubi86"));
+        assert_eq!(value(&updated, "Chinese", "Scheme"), None);
+        assert_eq!(value(&updated, "Chinese", "Emoji"), Some("false"));
         assert_eq!(value(&updated, "Candidates", "PageSize"), Some("10"));
         assert_eq!(value(&updated, "Candidates", "Vertical"), Some("1"));
 

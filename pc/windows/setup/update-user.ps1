@@ -218,9 +218,19 @@ if (-not $NoSetup) {
   if ($setupExit -eq 90) { Fail "the setup isn't the release's" }
   if ($setupExit -ne 0) { Fail "Setup exited with $setupExit ($App\setup.log)" }
 }
-# The languages Setup set up, which it keeps for the next one.
-$key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{5C1E7A52-3D8B-4F7E-9E0B-7B3B5A1C7354}_is1'
-$languages = ((Get-ItemProperty $key).'Inno Setup: Selected Tasks' -split '[, ]+' | Where-Object { $_ -in 'en', 'zh', 'ja' }) -join ','
+# The languages Setup set up (preserving migrated languages in setup.json such as wb alongside zh).
+$languages = ''
+$setupJson = Join-Path $State 'setup.json'
+if (Test-Path $setupJson) {
+  try {
+    $chosen = @((Get-Content -Raw -Encoding utf8 $setupJson | ConvertFrom-Json).Chosen | Where-Object { $_ -in 'en', 'zh', 'wb', 'ja' })
+    if ($chosen.Count -gt 0) { $languages = $chosen -join ',' }
+  } catch {}
+}
+if (-not $languages) {
+  $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{5C1E7A52-3D8B-4F7E-9E0B-7B3B5A1C7354}_is1'
+  $languages = ((Get-ItemProperty $key).'Inno Setup: Selected Tasks' -split '[, ]+' | Where-Object { $_ -in 'en', 'zh', 'wb', 'ja' }) -join ','
+}
 Step @('-User', '-Languages', $languages) 0
 Log 'reopening Configurator About page'
 Start-Process "$App\sebtype-configurator.exe" '--update'

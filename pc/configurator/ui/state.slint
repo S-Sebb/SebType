@@ -1,7 +1,7 @@
 // Every setting the window shows, and the callbacks that apply a change. src/main.rs fills and handles them.
 // Every word the window shows is here or in the other .slint files, in English inside @tr; lang/ holds the
 // 中文 and 日本語 (#118).
-export struct Lang { id: string, on: bool }   // id: "en", "zh" or "ja"
+export struct Lang { id: string, on: bool }   // id: "en", "zh", "wb" or "ja"
 export struct Fuzzy { label: string, on: bool }
 export struct ZhWord { word: string, code: string }
 export struct JaWord { reading: string, word: string, pos: int }
@@ -50,7 +50,6 @@ export global State {
     in-out property <[Lang]> langs;
     in property <int> langs-on;              // how many are on (one must stay on)
     in property <string> fuzzy-summary;      // the ones that are on, or "" for none
-    in-out property <int> zh-scheme;          // 0 Pinyin, 1 Wubi 86
     in-out property <int> zh-script;          // 0 简体, 1 繁體
     in-out property <bool> zh-full-punct: true;
     in-out property <bool> zh-emoji: true;
@@ -119,7 +118,7 @@ export global State {
     callback candidates-changed();
     callback theme-changed();
     callback learn-changed();
-    callback forget(string);   // "zh" or "ja"
+    callback forget(string);   // "zh", "wb" or "ja"
     callback export-settings();
     callback import-settings();
     callback sync-toggled(bool);

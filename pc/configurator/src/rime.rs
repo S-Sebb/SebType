@@ -51,15 +51,14 @@ pub const FUZZY_NAMES: [&str; 12] = [
     "uan_uang",
 ];
 
-/// Chinese input method (`[Chinese] Scheme=` in `sebtype.conf`, #738).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Scheme {
-    #[default]
-    Pinyin,
-    Wubi86,
-}
-
+/// SebType's Pinyin learned-words native sync filename (`sync-server` accepts `*.userdb.txt`).
+pub const ZH_LEARNED_SYNC_FILE: &str = "zh_learned.userdb.txt";
+/// SebType's Wubi 86 learned-words sync filename (`sync-server` accepts `*.userdb.txt`).
+pub const WUBI_SYNC_FILE: &str = "wb86_learned.userdb.txt";
+/// Local synced filename read by `PinyinStore::reload()`.
+pub const ZH_LEARNED_LOCAL_SYNC: &str = "zh_learned.txt";
+/// Local synced filename read by `WubiStore::reload()`.
+pub const WUBI_LOCAL_SYNC: &str = "wb86_learned.txt";
 pub const MY_WORDS: &str = "zh_my_words.tsv";
 pub const LEARNED_TSV: &str = "zh_learned.tsv";
 pub const LEARNED_WAL: &str = "zh_learned.wal";
@@ -97,7 +96,6 @@ pub struct Chinese {
     pub emoji: bool,
     pub fuzzy: Vec<bool>,
     pub page_size: i32,
-    pub scheme: Scheme,
 }
 
 impl Default for Chinese {
@@ -108,7 +106,6 @@ impl Default for Chinese {
             emoji: true,
             fuzzy: vec![false; FUZZY.len()],
             page_size: DEFAULT_PAGE_SIZE,
-            scheme: Scheme::Pinyin,
         }
     }
 }
@@ -140,7 +137,6 @@ pub fn load(dir: &Path) -> Chinese {
             })
             .collect(),
         page_size: page_size(&schema),
-        scheme: Scheme::Pinyin,
     }
 }
 
@@ -294,9 +290,40 @@ pub fn remove_if_present(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Synced learned snapshots inside `<bridge_dir>/sync/<dev>/` (excluding `zh_my_words.userdb.txt`).
+/// True when `name` is a Wubi 86 learned-words synced snapshot (`wb86_learned.txt` or `wb86_learned.userdb.txt`).
+fn is_wubi_snapshot_name(name: &str) -> bool {
+    let lower = file_name(name);
+    lower == WUBI_LOCAL_SYNC || lower == WUBI_SYNC_FILE
+}
+
+/// True when `name` is a Pinyin learned-words synced snapshot (excluding My words and Wubi snapshots).
+fn is_pinyin_snapshot_name(name: &str) -> bool {
+    let lower = file_name(name);
+    lower != SYNCED_WORDS
+        && !is_wubi_snapshot_name(name)
+        && (lower == ZH_LEARNED_LOCAL_SYNC || lower.ends_with(".userdb.txt"))
+}
+
+/// Synced Pinyin learned snapshots inside `<bridge_dir>/sync/<dev>/` (excluding `zh_my_words.userdb.txt`
+/// and `wb86_learned.userdb.txt`).
 /// Propagates directory enumeration errors so unreadable sync trees are never silently skipped before deletion.
 pub fn bridge_snapshots(bridge_dir: &Path) -> io::Result<Vec<PathBuf>> {
+    bridge_snapshots_matching(bridge_dir, |name| {
+        let lower = file_name(name);
+        lower != SYNCED_WORDS && !is_wubi_snapshot_name(name) && lower.ends_with(".userdb.txt")
+    })
+}
+
+/// Synced Wubi 86 learned snapshots (`wb86_learned.userdb.txt`) inside `<bridge_dir>/sync/<dev>/`.
+/// Propagates directory enumeration errors so unreadable sync trees are never silently skipped before deletion.
+pub fn wubi_bridge_snapshots(bridge_dir: &Path) -> io::Result<Vec<PathBuf>> {
+    bridge_snapshots_matching(bridge_dir, is_wubi_snapshot_name)
+}
+
+fn bridge_snapshots_matching(
+    bridge_dir: &Path,
+    matches_name: impl Fn(&str) -> bool,
+) -> io::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     let bridge_sync = bridge_dir.join("sync");
     let devs = match fs::read_dir(&bridge_sync) {
@@ -323,8 +350,7 @@ pub fn bridge_snapshots(bridge_dir: &Path) -> io::Result<Vec<PathBuf>> {
                 Err(e) => return Err(e),
             }
             let name = f.file_name().to_string_lossy().to_string();
-            let lower = file_name(&name);
-            if lower != SYNCED_WORDS && lower.ends_with(".userdb.txt") {
+            if matches_name(&name) {
                 out.push(fp);
             }
         }
@@ -1192,9 +1218,23 @@ pub fn remove_store_word(dir: &Path, shown: &[Word], i: usize) -> io::Result<boo
     save_store_with(dir, &all, &orphans).map(|_| true)
 }
 
-/// Local synced learned snapshots in `<dir>/sync/<dev>/` (excluding `zh_my_words.userdb.txt`).
+/// Local synced Pinyin learned snapshots in `<dir>/sync/<dev>/` (excluding `zh_my_words.userdb.txt`
+/// and Wubi snapshots).
 /// Propagates directory enumeration errors so unreadable sync trees are never silently skipped before deletion.
 pub fn store_synced_snapshots(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    store_synced_snapshots_matching(dir, is_pinyin_snapshot_name)
+}
+
+/// Local synced Wubi 86 learned snapshots (`wb86_learned.txt` / `wb86_learned.userdb.txt`) in `<dir>/sync/<dev>/`.
+/// Propagates directory enumeration errors so unreadable sync trees are never silently skipped before deletion.
+pub fn wubi_store_synced_snapshots(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    store_synced_snapshots_matching(dir, is_wubi_snapshot_name)
+}
+
+fn store_synced_snapshots_matching(
+    dir: &Path,
+    matches_name: impl Fn(&str) -> bool,
+) -> io::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     let sync_root = dir.join("sync");
     let devices = match fs::read_dir(&sync_root) {
@@ -1221,12 +1261,7 @@ pub fn store_synced_snapshots(dir: &Path) -> io::Result<Vec<PathBuf>> {
                 Err(e) => return Err(e),
             }
             let name = fp.file_name().unwrap_or_default().to_string_lossy();
-            let lower = file_name(&name);
-            if lower != SYNCED_WORDS
-                && (lower == "zh_learned.txt"
-                    || lower == "wb86_learned.txt"
-                    || lower.ends_with(".userdb.txt"))
-            {
+            if matches_name(&name) {
                 out.push(fp);
             }
         }
@@ -1235,18 +1270,34 @@ pub fn store_synced_snapshots(dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// Learned files in SebType's Chinese user dir (`zh_learned.{tsv,wal}`, `wb86_learned.{tsv,wal}`,
-/// and synced learned snapshots in `<dir>/sync/<dev>/`). Watermarks (`*.forgotten`) and My words
-/// (`zh_my_words.tsv`, `zh_my_words.userdb.txt`) are not learned words and stay.
+/// Pinyin learned files in SebType's Chinese user dir (`zh_learned.{tsv,wal}` and synced Pinyin
+/// learned snapshots in `<dir>/sync/<dev>/`). Wubi learned files, watermarks (`*.forgotten`), and
+/// My words (`zh_my_words.tsv`, `zh_my_words.userdb.txt`) stay untouched.
 pub fn store_learned(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
-    for name in [LEARNED_TSV, LEARNED_WAL, WUBI_LEARNED_TSV, WUBI_LEARNED_WAL] {
+    for name in [LEARNED_TSV, LEARNED_WAL] {
         let p = dir.join(name);
         if p.is_file() {
             out.push(p);
         }
     }
     out.extend(store_synced_snapshots(dir)?);
+    out.sort();
+    Ok(out)
+}
+
+/// Wubi 86 learned files in SebType's Chinese user dir (`wb86_learned.{tsv,wal}` and synced Wubi
+/// learned snapshots in `<dir>/sync/<dev>/`). Pinyin learned files, watermarks (`*.forgotten`), and
+/// My words (`zh_my_words.tsv`, `zh_my_words.userdb.txt`) stay untouched.
+pub fn wubi_store_learned(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for name in [WUBI_LEARNED_TSV, WUBI_LEARNED_WAL] {
+        let p = dir.join(name);
+        if p.is_file() {
+            out.push(p);
+        }
+    }
+    out.extend(wubi_store_synced_snapshots(dir)?);
     out.sort();
     Ok(out)
 }
@@ -1306,7 +1357,7 @@ fn merge_snapshot_watermarks(
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e),
         };
-        if lower == "wb86_learned.txt" {
+        if is_wubi_snapshot_name(&fname) {
             let max_t = parse_learned_tsv(&text)
                 .iter()
                 .map(|e| e.last_time)
@@ -1318,7 +1369,7 @@ fn merge_snapshot_watermarks(
                 wb_changed = true;
             }
         } else {
-            let entries = if lower == "zh_learned.txt" {
+            let entries = if lower == ZH_LEARNED_LOCAL_SYNC || lower == ZH_LEARNED_SYNC_FILE {
                 parse_learned_tsv(&text)
             } else {
                 parse_rime_userdb_txt(&text)
@@ -1364,10 +1415,9 @@ pub fn record_snapshot_watermarks(dir: &Path, snaps: &[PathBuf]) -> io::Result<(
     Ok(())
 }
 
-/// Deletes SebType's Chinese learned files when no engine process is running, persisting
-/// `zh_learned.forgotten` (and `wb86_learned.forgotten` if present) watermarks so a future sync
-/// pull never resurrects forgotten words from other devices' snapshots (matching
-/// `core/src/pinyin_store.cpp::forget()`).
+/// Deletes SebType's Pinyin learned files (`zh_learned.{tsv,wal}` and synced Pinyin snapshots)
+/// when no engine process is running, persisting `zh_learned.forgotten` watermarks so a future
+/// sync pull never resurrects forgotten words. Leaves Wubi learned files untouched.
 #[cfg_attr(windows, allow(dead_code))]
 pub fn forget_store(dir: &Path) -> io::Result<usize> {
     let files = store_learned(dir)?;
@@ -1382,34 +1432,47 @@ pub fn forget_store(dir: &Path) -> io::Result<usize> {
         .max()
         .unwrap_or(0);
     zh_wm.here = now.max(zh_wm.here + 1).max(max_zh_own);
-    let mut wb_wm = parse_forgotten(&read_optional(&dir.join(WUBI_LEARNED_FORGOTTEN))?);
-    let max_wb_own = [WUBI_LEARNED_TSV, WUBI_LEARNED_WAL]
-        .iter()
-        .flat_map(|f| parse_learned_tsv(&read(&dir.join(f))))
-        .map(|e| e.last_time)
-        .max()
-        .unwrap_or(0);
+    let mut wb_wm = ForgottenState::default();
     let snaps = store_synced_snapshots(dir)?;
-    let (_, wb_snaps) = merge_snapshot_watermarks(&snaps, &mut zh_wm, &mut wb_wm)?;
-    let wb_touched = wb_snaps
-        || dir.join(WUBI_LEARNED_TSV).is_file()
-        || dir.join(WUBI_LEARNED_WAL).is_file()
-        || dir.join(WUBI_LEARNED_FORGOTTEN).is_file();
+    merge_snapshot_watermarks(&snaps, &mut zh_wm, &mut wb_wm)?;
 
     if !files.is_empty() || dir.is_dir() {
         fs::create_dir_all(dir)?;
         write_file(&dir.join(LEARNED_FORGOTTEN), format_forgotten(&zh_wm))?;
-        if wb_touched {
-            wb_wm.here = now.max(wb_wm.here + 1).max(max_wb_own);
-            write_file(&dir.join(WUBI_LEARNED_FORGOTTEN), format_forgotten(&wb_wm))?;
-        }
     }
     for p in &files {
-        match fs::remove_file(p) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
+        remove_if_present(p)?;
+    }
+    Ok(files.len())
+}
+
+/// Deletes SebType's Wubi 86 learned files (`wb86_learned.{tsv,wal}` and synced Wubi snapshots)
+/// when no engine process is running, persisting `wb86_learned.forgotten` watermarks so a future
+/// sync pull never resurrects forgotten Wubi words. Leaves Pinyin learned files untouched.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn forget_wubi_store(dir: &Path) -> io::Result<usize> {
+    let files = wubi_store_learned(dir)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(EARLIEST_TIME, |d| d.as_secs() as i64);
+
+    let mut wb_wm = parse_forgotten(&read_optional(&dir.join(WUBI_LEARNED_FORGOTTEN))?);
+    let max_wb_own = read_store_wubi_learned_raw(dir)
+        .iter()
+        .map(|e| e.last_time)
+        .max()
+        .unwrap_or(0);
+    wb_wm.here = now.max(wb_wm.here + 1).max(max_wb_own);
+    let mut zh_wm = ForgottenState::default();
+    let snaps = wubi_store_synced_snapshots(dir)?;
+    merge_snapshot_watermarks(&snaps, &mut zh_wm, &mut wb_wm)?;
+
+    if !files.is_empty() || dir.is_dir() {
+        fs::create_dir_all(dir)?;
+        write_file(&dir.join(WUBI_LEARNED_FORGOTTEN), format_forgotten(&wb_wm))?;
+    }
+    for p in &files {
+        remove_if_present(p)?;
     }
     Ok(files.len())
 }
@@ -1531,11 +1594,10 @@ pub fn parse_learned_tsv(content: &str) -> Vec<LearnedEntry> {
     out
 }
 
-/// Reads this PC's learned Chinese entries from `zh_learned.tsv` + `zh_learned.wal`.
-pub fn read_store_learned(dir: &Path) -> Vec<LearnedEntry> {
+fn read_learned_pair(dir: &Path, tsv: &str, wal: &str) -> Vec<LearnedEntry> {
     let mut map: std::collections::BTreeMap<(String, String), LearnedEntry> =
         std::collections::BTreeMap::new();
-    for e in parse_learned_tsv(&read(&dir.join(LEARNED_TSV))) {
+    for e in parse_learned_tsv(&read(&dir.join(tsv))) {
         let key = (e.code.clone(), e.text.clone());
         match map.get(&key) {
             Some(old) if old.last_time > e.last_time => {}
@@ -1544,17 +1606,36 @@ pub fn read_store_learned(dir: &Path) -> Vec<LearnedEntry> {
             }
         }
     }
-    for e in parse_learned_tsv(&read(&dir.join(LEARNED_WAL))) {
+    for e in parse_learned_tsv(&read(&dir.join(wal))) {
         map.insert((e.code.clone(), e.text.clone()), e);
     }
     map.into_values().collect()
 }
 
-/// Formats entries into SebType's `zh_learned.tsv` format (sorted by `(code, text)`).
-pub fn format_learned_tsv(entries: &[LearnedEntry]) -> String {
+/// Reads this PC's learned Pinyin entries from `zh_learned.tsv` + `zh_learned.wal`.
+pub fn read_store_learned(dir: &Path) -> Vec<LearnedEntry> {
+    read_learned_pair(dir, LEARNED_TSV, LEARNED_WAL)
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn read_store_wubi_learned_raw(dir: &Path) -> Vec<LearnedEntry> {
+    read_learned_pair(dir, WUBI_LEARNED_TSV, WUBI_LEARNED_WAL)
+}
+
+/// Reads this PC's learned Wubi 86 entries from `wb86_learned.tsv` + `wb86_learned.wal`,
+/// filtering out entries at or before the `wb86_learned.forgotten` local cutoff (`here`).
+pub fn read_store_wubi_learned(dir: &Path) -> Vec<LearnedEntry> {
+    let here = parse_forgotten(&read(&dir.join(WUBI_LEARNED_FORGOTTEN))).here;
+    read_learned_pair(dir, WUBI_LEARNED_TSV, WUBI_LEARNED_WAL)
+        .into_iter()
+        .filter(|e| e.last_time > here)
+        .collect()
+}
+
+fn format_learned_tsv_with_header(header: &str, entries: &[LearnedEntry]) -> String {
     let mut sorted: Vec<&LearnedEntry> = entries.iter().collect();
     sorted.sort_by(|a, b| (&a.code, &a.text).cmp(&(&b.code, &b.text)));
-    let mut out = String::from("# SebType zh_learned 1\n");
+    let mut out = String::from(header);
     for e in sorted {
         out.push_str(&format!(
             "{}\t{}\t{}\t{}\t{}\n",
@@ -1566,6 +1647,17 @@ pub fn format_learned_tsv(entries: &[LearnedEntry]) -> String {
         ));
     }
     out
+}
+
+/// Formats entries into SebType's `zh_learned.tsv` format (sorted by `(code, text)`).
+pub fn format_learned_tsv(entries: &[LearnedEntry]) -> String {
+    format_learned_tsv_with_header("# SebType zh_learned 1\n", entries)
+}
+
+/// Formats entries into SebType's `wb86_learned.tsv` / `wb86_learned.userdb.txt` format
+/// (matching `sebtype_wubi::WubiStore::format_learned_tsv`).
+pub fn format_wubi_learned_tsv(entries: &[LearnedEntry]) -> String {
+    format_learned_tsv_with_header("# SebType wb86_learned 1\n", entries)
 }
 
 /// Exports `zh_learned.tsv` entries into Rime's `# Rime user dictionary` snapshot format so
@@ -1758,12 +1850,16 @@ mod tests {
         );
         assert!(parse_installation_yaml("sync_dir: *unknown\n").is_err());
 
-        // bridge_snapshots finds .userdb.txt snapshots and excludes zh_my_words.userdb.txt.
+        // bridge_snapshots finds Pinyin .userdb.txt snapshots and excludes zh_my_words & Wubi;
+        // wubi_bridge_snapshots finds only wb86_learned.userdb.txt.
         fs::create_dir_all(d.join("sync/phone")).unwrap();
         fs::write(d.join("sync/phone/rime_ice.userdb.txt"), "x").unwrap();
+        fs::write(d.join("sync/phone").join(WUBI_SYNC_FILE), "y").unwrap();
         fs::write(d.join("sync/phone").join(SYNCED_WORDS), "x").unwrap();
         let snaps = bridge_snapshots(&d).unwrap();
         assert_eq!(snaps, vec![d.join("sync/phone/rime_ice.userdb.txt")]);
+        let wb_snaps = wubi_bridge_snapshots(&d).unwrap();
+        assert_eq!(wb_snaps, vec![d.join("sync/phone").join(WUBI_SYNC_FILE)]);
 
         fs::remove_dir_all(&home).unwrap();
         fs::remove_dir_all(&d).unwrap();
@@ -1828,27 +1924,58 @@ mod tests {
         let exported = export_learned_as_rime_userdb("dev-1", std::slice::from_ref(&parsed));
         assert_eq!(parse_rime_userdb_txt(&exported), vec![parsed]);
 
-        // Forget deletes learned files and synced snapshots while keeping zh_my_words.tsv and
-        // persisting zh_learned.forgotten + wb86_learned.forgotten watermarks so sync never resurrects them.
-        fs::write(d.join(WUBI_LEARNED_TSV), "# SebType wb86_learned 1\n").unwrap();
+        // Separate forget: forgetting Pinyin leaves Wubi learned files and snapshots intact,
+        // and forgetting Wubi leaves Pinyin learned files and snapshots intact.
+        let wb_entry = LearnedEntry {
+            code: "ggll".into(),
+            text: "五笔词".into(),
+            commits: 2,
+            last_time: 1_700_000_555,
+            deleted: false,
+        };
+        fs::write(
+            d.join(WUBI_LEARNED_TSV),
+            format_wubi_learned_tsv(std::slice::from_ref(&wb_entry)),
+        )
+        .unwrap();
         fs::create_dir_all(d.join("sync/phone")).unwrap();
         fs::write(
             d.join("sync/phone/rime_ice.userdb.txt"),
             "# Rime user dictionary\npu lu mo \t普噜莫\tc=2 d=1 t=1700000123\n",
         )
         .unwrap();
+        fs::write(
+            d.join("sync/phone").join(WUBI_LOCAL_SYNC),
+            "# SebType wb86_learned 1\nwwtt\t同伴词\t1\t1700000777\t0\n",
+        )
+        .unwrap();
         fs::write(d.join("sync/phone").join(SYNCED_WORDS), "x").unwrap();
-        assert_eq!(forget_store(&d).unwrap(), 3);
+
+        // Forget Pinyin only: Wubi files and Wubi snapshot stay untouched.
+        assert_eq!(forget_store(&d).unwrap(), 2);
         assert!(d.join(MY_WORDS).exists());
         assert!(d.join("sync/phone").join(SYNCED_WORDS).exists());
-        assert!(!d.join(LEARNED_TSV).exists() && !d.join(WUBI_LEARNED_TSV).exists());
+        assert!(!d.join(LEARNED_TSV).exists());
         assert!(!d.join("sync/phone/rime_ice.userdb.txt").exists());
+        assert!(d.join(WUBI_LEARNED_TSV).is_file());
+        assert!(d.join("sync/phone").join(WUBI_LOCAL_SYNC).is_file());
+        assert!(!d.join(WUBI_LEARNED_FORGOTTEN).exists());
         let wm = parse_forgotten(&read(&d.join(LEARNED_FORGOTTEN)));
         assert!(wm.here >= EARLIEST_TIME);
         assert_eq!(wm.devices.get("phone"), Some(&1_700_000_123));
-        assert!(d.join(WUBI_LEARNED_FORGOTTEN).is_file());
-        // Watermarks themselves are not counted as learned words on a subsequent Forget.
         assert_eq!(store_learned(&d).unwrap().len(), 0);
+        assert_eq!(wubi_store_learned(&d).unwrap().len(), 2);
+
+        // Forget Wubi only: clears Wubi learned files and records wb86_learned.forgotten watermarks.
+        assert_eq!(read_store_wubi_learned(&d), vec![wb_entry]);
+        assert_eq!(forget_wubi_store(&d).unwrap(), 2);
+        assert!(!d.join(WUBI_LEARNED_TSV).exists());
+        assert!(!d.join("sync/phone").join(WUBI_LOCAL_SYNC).exists());
+        assert!(d.join(MY_WORDS).exists());
+        let wb_wm = parse_forgotten(&read(&d.join(WUBI_LEARNED_FORGOTTEN)));
+        assert!(wb_wm.here >= 1_700_000_555);
+        assert_eq!(wb_wm.devices.get("phone"), Some(&1_700_000_777));
+        assert_eq!(wubi_store_learned(&d).unwrap().len(), 0);
         fs::remove_dir_all(&d).unwrap();
     }
 }

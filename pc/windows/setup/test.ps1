@@ -125,9 +125,11 @@ $Clsid = '{D4E5C593-4F73-475F-936C-0E29A6FE7A02}'
 $EnClsid = '{5F3A9C1E-2B74-4D8A-9E61-7C4B8A1D3E05}'
 $EnProfile = '{9C6E4D12-7A3B-4E8F-B251-3D8C6F9E1A42}'
 $ZhProfile = '{8AA7DDAC-A4B8-4437-9C0B-8698879EC987}'
+$WbProfile = '{3E7F2C91-8A4B-4D16-9E5A-2C8F1B6D4A73}'
 $JaProfile = '{B148FB02-C235-45D6-996C-672C783ECD48}'
 $EnTip = "0409:$EnClsid$EnProfile"
 $ZhTip = "0804:$Clsid$ZhProfile"
+$WbTip = "0804:$Clsid$WbProfile"
 $JaTip = "0411:$Clsid$JaProfile"
 # Weixin IME (微信输入法, WeType), the 中文 reference of -Only compare (#674): installed on the test PC beforehand
 # (pc/windows/README.md says how), not by this test.
@@ -1054,29 +1056,27 @@ namespace SebTypeSetupTest {
   function Configurator-Langs($p) {
     $r = Wait-Until 60 {
       $all = $uia::FromHandle($p.MainWindowHandle).FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
-      $sw = @($all | Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.CheckBox' -and $_.Current.Name -in 'English', '中文', '日本語' })
-      if ($sw.Count -eq 3 -and ($sw | Where-Object { $_.Current.IsEnabled })) {
+      $sw = @($all | Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.CheckBox' -and $_.Current.Name -in 'English', '中文 (拼音)', '中文 (五笔)', '日本語' })
+      if ($sw.Count -eq 4 -and ($sw | Where-Object { $_.Current.IsEnabled })) {
         ($sw | ForEach-Object {
           $t = $null
           if ($_.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$t)) { "$($_.Current.Name)=$(if ($t.Current.ToggleState -eq 'On') { 'on' } else { 'off' })" }
           else { "$($_.Current.Name)=? (patterns: $(($_.GetSupportedPatterns() | ForEach-Object ProgrammaticName) -join ','))" }
-        }) -join ' '
+        }) -join '; '
       }
     }
     if (-not $r) { throw 'the Configurator showed no language switches ready in 60 s' }
     $r
   }
   # SebType's English and 日本語 only: an account's own other input methods (Windows' 中文 with Microsoft
-  # Pinyin on a Chinese Windows) stay, and the Configurator shows a language on wherever Windows lists it.
+  # Pinyin on a Chinese Windows) stay, and the Configurator shows SebType's Pinyin and Wubi as off.
   function Check-EnJa($p, $what) {
     $l = Languages
     $shown = Configurator-Langs $p
     $win::Shot($p.MainWindowHandle, "$out\73-configurator-langs-$what.png")
-    if ($l -notlike "en-US[[]$EnTip[]]*" -or $l -notlike "* ja[[]$JaTip[]]*" -or $l -like "*$ZhTip*") { throw "input methods $l after English and 日本語 only" }
-    $zh = if ($l -like '*zh-Hans-CN*') { 'on' } else { 'off' }
-    # In Win+Space order, as Windows lists them.
-    $sorted = [string[]]($shown -split ' '); [Array]::Sort($sorted, [StringComparer]::Ordinal)
-    if (($sorted -join ' ') -ne "English=on 中文=$zh 日本語=on") { throw "the Configurator shows $shown for $l" }
+    if ($l -notlike "en-US[[]$EnTip[]]*" -or $l -notlike "* ja[[]$JaTip[]]*" -or $l -like "*$ZhTip*" -or $l -like "*$WbTip*") { throw "input methods $l after English and 日本語 only" }
+    $sorted = [string[]]($shown -split '; '); [Array]::Sort($sorted, [StringComparer]::Ordinal)
+    if (($sorted -join '; ') -ne "English=on; 中文 (五笔)=off; 中文 (拼音)=off; 日本語=on") { throw "the Configurator shows $shown for $l" }
     "$l; the Configurator: $shown"
   }
   function Wizard-Shot($name) { $h = Wizard-Handle; Start-Sleep 1; $win::Shot($h, "$out\73-$name.png"); $h }
@@ -1233,7 +1233,7 @@ namespace SebTypeSetupTest {
         $name = $reg.GetValue('Description')
         $conf = Get-Content "$env:APPDATA\SebType\sebtype.conf" -Encoding utf8 -ErrorAction SilentlyContinue
         $pages = @($conf) -match '^PageSize='
-        if ($name -ne '中文') { throw "the Chinese input method reads '$name'" }
+        if ($name -ne '中文 (拼音)') { throw "the Chinese Pinyin input method reads '$name'" }
         if ($null -ne $reg.GetValue('IconFile') -or $null -ne $reg.GetValue('IconIndex')) { throw "the Chinese profile still sets IconFile='$($reg.GetValue('IconFile'))' IconIndex='$($reg.GetValue('IconIndex'))' (#845)" }
         if (-not (Test-Path "$env:APPDATA\SebType\chinese") -or -not (Test-Path "$App\zh.dict") -or -not (Test-Path "$App\wb86.dict")) { throw 'SebType Chinese user folder or dictionaries (zh.dict, wb86.dict) missing' }
         if ($pageSize -eq 6) {
@@ -1241,7 +1241,17 @@ namespace SebTypeSetupTest {
         } elseif ($pages.Count -ne 1 -or $pages[0] -ne "PageSize=$pageSize") {
           throw "sebtype.conf's page size: '$($pages -join ' | ')', want $pageSize (#163)"
         }
-        "named 中文 (no duplicate profile icon); native zh.dict + wb86.dict installed, %APPDATA%\SebType\chinese ready, $pageSize candidates per page"
+        "named 中文 (拼音) (no duplicate profile icon); native zh.dict + wb86.dict installed, %APPDATA%\SebType\chinese ready, $pageSize candidates per page"
+      }
+    }
+    if ('wb' -in $langs) {
+      Check "$round-wubi" {
+        $reg = Get-Item "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$Clsid\LanguageProfile\0x00000804\$WbProfile"
+        $name = $reg.GetValue('Description')
+        if ($name -ne '中文 (五笔)') { throw "the Chinese Wubi input method reads '$name'" }
+        if ($null -ne $reg.GetValue('IconFile') -or $null -ne $reg.GetValue('IconIndex')) { throw "the Wubi profile still sets IconFile='$($reg.GetValue('IconFile'))' IconIndex='$($reg.GetValue('IconIndex'))'" }
+        if (-not (Test-Path "$env:APPDATA\SebType\chinese") -or -not (Test-Path "$App\wb86.dict")) { throw 'SebType Chinese user folder or wb86.dict missing' }
+        'named 中文 (五笔) (no duplicate profile icon); native wb86.dict installed, %APPDATA%\SebType\chinese ready'
       }
     }
     if ('ja' -in $langs) {
@@ -2002,9 +2012,13 @@ Set-Content '$out\cred-delete.txt' "`$ok `$e"
     $sebConf = "$env:APPDATA\SebType\sebtype.conf"
     New-Item -ItemType Directory -Force (Split-Path $sebConf) | Out-Null
     [IO.File]::WriteAllLines($sebConf, @('[Candidates]', 'PageSize=8'))
-    Check 'round2-upgrade-drops-japanese' { Silent round2-upgrade @('/TASKS="en,zh"'); 'silent, English and 中文' }
-    Check-Installed round2-upgraded en, zh "en-US[$EnTip] zh-Hans-CN[$ZhTip]" 8
+    Check 'round2-upgrade-drops-japanese' { Silent round2-upgrade @('/TASKS="en,zh,wb"'); 'silent, English, 中文 (拼音) and 中文 (五笔)' }
+    Check-Installed round2-upgraded en, zh, wb "en-US[$EnTip] zh-Hans-CN[$ZhTip,$WbTip]" 8
     Check 'round2-japanese-words-deleted' { if (Test-Path $learned[1]) { throw "kept: $($learned[1])" }; 'Japanese left out: its learned words gone' }
+    New-Item -Force $learned[0] | Out-Null
+    Check 'round2-upgrade-drops-wubi' { Silent round2-drop-wubi @('/TASKS="en,zh"'); 'silent, English and 中文 (拼音) only' }
+    Check-Installed round2-drop-wubi en, zh "en-US[$EnTip] zh-Hans-CN[$ZhTip]" 8
+    Check 'round2-chinese-words-kept-when-only-wubi-removed' { if (-not (Test-Path $learned[0])) { throw "deleted $($learned[0]) when only Wubi was removed" }; 'shared Chinese user folder kept while Pinyin stays' }
     Check 'round2-uninstall' {
       Start-Process "$App\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$out\uninstall-round2.log`""
       if (-not (Wait-Until 600 { Uninstalled })) { throw 'the silent uninstall did not finish in 10 minutes' }
