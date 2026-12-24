@@ -60,7 +60,7 @@ def cjk(index, chars):
 
 
 FONTS = {
-    "sc": cjk(2, "中五"),
+    "sc": cjk(2, "中拼五"),
     "jp": cjk(0, "あア"),
     "lat": TTFont(NUNITO),
 }
@@ -122,6 +122,7 @@ STATES = {  # state: language, (font, text)
     "zh": ("zh", ("sc", "中")),
     "zh-a": ("zh", ("lat", "a")),  # Chinese (Pinyin), English mode
     "zh-caps": ("zh", ("lat", "A")),  # ... with Caps Lock
+    "py": ("zh", ("sc", "拼")),
     "wb": ("zh", ("sc", "五")),
     "wb-a": ("zh", ("lat", "a")),  # Chinese (Wubi 86), English mode
     "wb-caps": ("zh", ("lat", "A")),  # ... with Caps Lock
@@ -132,6 +133,8 @@ STATES = {  # state: language, (font, text)
     # Not ready (#275): the key in grey with a badge, "…" while preparing, "!" while unavailable.
     "zh-wait": ("grey", ("sc", "中")),
     "zh-off": ("grey", ("sc", "中")),
+    "py-wait": ("grey", ("sc", "拼")),
+    "py-off": ("grey", ("sc", "拼")),
     "wb-wait": ("grey", ("sc", "五")),
     "wb-off": ("grey", ("sc", "五")),
     "hira-wait": ("grey", ("jp", "あ")),
@@ -143,7 +146,8 @@ GLYPHS = {g: glyph(FONTS[g[0]], g[1]) for _, g in STATES.values()}
 # Glyph ink height as a share of the face's inner height (fixed across all sizes).
 HEIGHT = {
     "中": 0.80,
-    "五": 0.80,
+    "拼": 0.74,
+    "五": 0.66,
     "あ": 0.80,
     "ア": 0.78,
     "EN": 0.65,
@@ -547,15 +551,28 @@ def keycap_rs():
     grouped = {}
     for state, (lang, _) in STATES.items():
         grouped.setdefault(lang, []).append(state)
-    arms = "".join(
-        f"        {' | '.join(f'{s!r}'.replace('\x27', '"') for s in states)} => {hex_(PALETTE[lang][4])},\n"
-        for lang, states in grouped.items()
-    )
+    arms = ""
+    for lang, states in grouped.items():
+        pat = " | ".join(f'"{s}"' for s in states)
+        line = f"        {pat} => {hex_(PALETTE[lang][4])},\n"
+        if len(line) <= 101:
+            arms += line
+        else:
+            cur = "        "
+            for i, s in enumerate(states):
+                tok = f'"{s}"' if i == 0 else f' | "{s}"'
+                if i > 0 and len(cur) + len(tok) > 100:
+                    arms += cur + "\n"
+                    cur = f'        | "{s}"'
+                else:
+                    cur += tok
+            arms += f"{cur} => {hex_(PALETTE[lang][4])},\n"
     return f"""// SebType's tray key (Picnic Keycap, #63 / #863): its base skirt colours, for the switch popup's
 // pill border (#476). Written by pc/icons/build.py from its own: change them there. Apache-2.0, SebType.
 
 /// The base skirt colour of the tray key `pc/icons/<size>/<icon>.png`: its language's, grey while
 /// not ready; else the Picnic cocoa outline.
+#[rustfmt::skip]
 pub fn base(icon: &str) -> u32 {{
     match icon {{
 {arms}        _ => {hex_(OUTLINE)},

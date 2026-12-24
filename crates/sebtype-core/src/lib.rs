@@ -27,7 +27,7 @@ pub use crate::expanded_grid::{
     EXPANDED_FETCH_COUNT, EXPANDED_MAX_COLS, EXPANDED_ROWS,
 };
 pub use crate::mmap::MappedFile;
-pub use crate::not_ready::{not_ready_icon, not_ready_notice, Readiness};
+pub use crate::not_ready::{not_ready_icon, not_ready_icon_for, not_ready_notice, Readiness};
 pub use crate::opencc::ConvTable;
 pub use crate::recent_context::{default_clock, Clock, RecentContext, SessionMatch, TimePoint};
 pub use crate::settings::{fuzzy, PersonalWord, Settings};

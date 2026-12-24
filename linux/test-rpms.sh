@@ -522,7 +522,7 @@ try:
     open(conf, "w").write("[Languages]\nOrder=en,zh,wb,ja\n[Chinese]\nTraditional=false\n[Japanese]\nHalfWidthSpace=true\n")
     ctrl("ReloadConfig")
     ctrl("SetLanguage", "(s)", "zh")
-    assert ctrl("State")[3] == "sebtype-zh"
+    assert ctrl("State")[3] == "sebtype-py"
     got = type_keys("nihao ")
     assert got == "你好", f"Pinyin nihao committed {got!r}, want '你好'"
     got_g = type_keys("g ")
@@ -543,6 +543,7 @@ try:
     open(conf, "w").write("[Languages]\nOrder=en,zh,ja\n[Chinese]\nTraditional=false\nScheme=wubi86\n[Japanese]\nHalfWidthSpace=true\n")
     ctrl("ReloadConfig")
     ctrl("SetLanguage", "(s)", "wb")
+    assert ctrl("State")[3] == "sebtype-zh"
     ctrl("Deploy", "(b)", False)
     got_migrated = type_keys("g ")
     assert got_migrated == "一", f"Legacy Scheme=wubi86 migration committed {got_migrated!r}, want '一'"

@@ -20,6 +20,22 @@ pub fn not_ready_icon(lang: Lang, r: Readiness) -> String {
         Lang::Wubi => "wb",
         Lang::Chinese | Lang::English => "zh",
     };
+    format_not_ready_icon(prefix, r)
+}
+
+/// The tray icon for `lang` when not ready, using `py`/`wb` when both Pinyin and Wubi are enabled
+/// and `zh` when only one Chinese input method is enabled.
+pub fn not_ready_icon_for(lang: Lang, r: Readiness, both_chinese: bool) -> String {
+    let prefix = match lang {
+        Lang::Japanese => "hira",
+        Lang::Wubi if both_chinese => "wb",
+        Lang::Chinese if both_chinese => "py",
+        Lang::Wubi | Lang::Chinese | Lang::English => "zh",
+    };
+    format_not_ready_icon(prefix, r)
+}
+
+fn format_not_ready_icon(prefix: &str, r: Readiness) -> String {
     let suffix = if r == Readiness::Preparing {
         "-wait"
     } else {

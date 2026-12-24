@@ -3,11 +3,16 @@
 use std::ffi::c_void;
 use std::ptr;
 
+use sebtype_core::Lang;
+
 use crate::candidate_window::pinyin_row_setting;
 use crate::com::*;
 use crate::edit_session::{edit_session, edit_session_sync};
 use crate::guids::*;
 use crate::textservice::TextService;
+use crate::tray_util::{
+    resolve_chinese_icon, resolve_chinese_notice, win::query_enabled_sebtype_profiles,
+};
 use crate::win32::*;
 
 /// Where the caret is, in screen pixels (DPI-unaware apps' coordinates are converted to physical).
@@ -641,8 +646,25 @@ impl TextService {
                     com_release(sel.range);
                 }
                 if caret.left != 0 || caret.top != 0 || caret.right != 0 || caret.bottom != 0 {
+                    let (notice_str, icon_str) = if matches!(notice.as_str(), "中" | "拼" | "五")
+                    {
+                        let r_lang = self.reply_lang();
+                        let eff_lang = if r_lang == Lang::English {
+                            self.lang()
+                        } else {
+                            r_lang
+                        };
+                        let (has_zh, has_wb, _) = query_enabled_sebtype_profiles();
+                        let both_chinese = has_zh && has_wb;
+                        (
+                            resolve_chinese_notice(&notice, eff_lang, both_chinese),
+                            resolve_chinese_icon(&icon, eff_lang, both_chinese),
+                        )
+                    } else {
+                        (notice.as_str(), icon.as_str())
+                    };
                     self.set_caret(caret);
-                    win.notice(&notice, &icon, &caret);
+                    win.notice(notice_str, icon_str, &caret);
                 }
             }
         }

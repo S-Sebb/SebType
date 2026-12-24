@@ -11,7 +11,10 @@ use crate::reg_util::*;
 use crate::resource::IDI_EN;
 use crate::tray_util::{
     build_english_tray_menu,
-    win::{can_launch_configurator, launch_configurator, populate_tf_menu, show_tray_popup_menu},
+    win::{
+        can_launch_configurator, launch_configurator, populate_tf_menu,
+        query_enabled_sebtype_profiles, show_tray_popup_menu,
+    },
     TrayMenuEntry, MENU_ID_OPEN_CONFIGURATOR, MENU_ID_SWITCH_CHINESE, MENU_ID_SWITCH_JAPANESE,
     MENU_ID_SWITCH_WUBI,
 };
@@ -24,61 +27,6 @@ const K_SINK_COOKIE: DWORD = 1;
 
 fn en_instance() -> HINSTANCE {
     EN_DLL_INSTANCE.load(Ordering::Relaxed)
-}
-
-fn query_enabled_sebtype_profiles() -> (bool, bool, bool) {
-    let mut has_zh = false;
-    let mut has_wb = false;
-    let mut has_ja = false;
-    let mut raw: *mut c_void = ptr::null_mut();
-    // SAFETY: Standard in-process COM instantiation of `ITfInputProcessorProfileMgr`.
-    let hr = unsafe {
-        CoCreateInstance(
-            &CLSID_TF_INPUT_PROCESSOR_PROFILES,
-            ptr::null_mut(),
-            CLSCTX_INPROC_SERVER,
-            &IID_ITF_INPUT_PROCESSOR_PROFILE_MGR,
-            &mut raw,
-        )
-    };
-    if failed(hr) || raw.is_null() {
-        return (false, false, false);
-    }
-    let mgr = raw as *mut ITfInputProcessorProfileMgr;
-    let mut en: *mut IEnumTfInputProcessorProfiles = ptr::null_mut();
-    // SAFETY: `mgr` is a valid `ITfInputProcessorProfileMgr` pointer and `en` receives the enumerator.
-    let enum_hr = unsafe { ITfInputProcessorProfileMgr::enum_profiles(mgr, 0, &mut en) };
-    if succeeded(enum_hr) && !en.is_null() {
-        let mut p = TfInputProcessorProfile::default();
-        let mut fetched: ULONG = 0;
-        loop {
-            // SAFETY: `en` is a valid `IEnumTfInputProcessorProfiles` pointer and `p`/`fetched` are stack-owned.
-            let next_hr =
-                unsafe { IEnumTfInputProcessorProfiles::next(en, 1, &mut p, &mut fetched) };
-            if next_hr != S_OK || fetched != 1 {
-                break;
-            }
-            if p.dw_profile_type == TF_PROFILETYPE_INPUTPROCESSOR
-                && p.clsid == K_CLSID
-                && (p.dw_flags & TF_IPP_FLAG_ENABLED) != 0
-            {
-                if p.langid == K_LANG_ZH && p.guid_profile == K_PROFILE_ZH {
-                    has_zh = true;
-                }
-                if p.langid == K_LANG_ZH && p.guid_profile == K_PROFILE_WB {
-                    has_wb = true;
-                }
-                if p.langid == K_LANG_JA && p.guid_profile == K_PROFILE_JA {
-                    has_ja = true;
-                }
-            }
-        }
-        // SAFETY: Releases the COM enumerator obtained from `enum_profiles`.
-        unsafe { com_release(en) };
-    }
-    // SAFETY: Releases the COM profile manager obtained from `CoCreateInstance`.
-    unsafe { com_release(mgr) };
-    (has_zh, has_wb, has_ja)
 }
 
 /// Switches the active thread's input language and activates the target SebType profile. Uses
