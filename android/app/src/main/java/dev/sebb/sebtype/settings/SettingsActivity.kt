@@ -217,7 +217,14 @@ private fun Home(nav: Nav) {
     val autocorrect by Prefs.flow(LocalContext.current, Prefs.AUTOCORRECT).collectAsState(Prefs[Prefs.AUTOCORRECT])
     val clipboard by Prefs.flow(LocalContext.current, Prefs.CLIPBOARD_HISTORY).collectAsState(Prefs[Prefs.CLIPBOARD_HISTORY])
     val learning = Conf.get("Learning", "On", true)
-    val short = mapOf("en" to "EN", "zh" to "中", "wb" to "五", "ja" to "日")
+    val langs = Conf.languages()
+    val bothZh = "zh" in langs && "wb" in langs
+    val short = mapOf(
+        "en" to "EN",
+        "zh" to if (bothZh) "拼" else "中",
+        "wb" to if (bothZh) "五" else "中",
+        "ja" to "日",
+    )
     Screen(null, null) {
         // The launcher icon as Android draws it: the pig on its pink circle
         val context = LocalContext.current
@@ -236,7 +243,7 @@ private fun Home(nav: Nav) {
         }
         Card {
             NavItem(stringResource(R.string.sebtype_settings_languages),
-                Conf.languages().joinToString(" → ") { short.getValue(it) } + " · " +
+                langs.joinToString(" → ") { short.getValue(it) } + " · " +
                     stringResource(if (autocorrect) R.string.sebtype_settings_autocorrect_on else R.string.sebtype_settings_autocorrect_off),
                 arrow = false, icon = { Badge(false) { Globe() } }) { nav.go("languages") }
             NavItem(stringResource(R.string.settings_keyboard), stringResource(R.string.settings_keyboard_subtitle),
