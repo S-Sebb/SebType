@@ -136,6 +136,7 @@ pub enum Lang {
     English,
     Chinese,
     Japanese,
+    Wubi,
 }
 
 /// A touch keyboard's key rectangle in keyboard pixels, for engines that correct near-key taps.

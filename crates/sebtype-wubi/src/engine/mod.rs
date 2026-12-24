@@ -106,6 +106,11 @@ impl WubiEngine {
         store.init(paths.user_dir, Some(&dict), None);
         let mut pinyin_fallback = paths.pinyin_fallback;
         if let Some(ref mut pf) = pinyin_fallback {
+            let py_settings = Settings {
+                traditional: Some(false),
+                ..Settings::default()
+            };
+            pf.apply_settings(&py_settings, false);
             pf.set_alternate(false);
         }
         Self {
@@ -282,7 +287,8 @@ impl Engine for WubiEngine {
             return false;
         }
 
-        // Ctrl+Delete: tombstone highlighted learned candidate while composing.
+        // Ctrl+Delete: tombstone highlighted learned Wubi candidate while composing.
+        // Never forward Ctrl+Delete to Pinyin fallback so zh_learned.* stays isolated.
         if has_ctrl && k.sym == keysym::DELETE && !self.raw_input.is_empty() {
             self.ensure_candidates(self.highlighted + 1);
             if let Some(c) = usize::try_from(self.highlighted)
@@ -290,30 +296,7 @@ impl Engine for WubiEngine {
                 .and_then(|i| self.cands.get(i))
                 .cloned()
             {
-                if let Some(ref py) = c.pinyin {
-                    if c.learned
-                        && self.pinyin_fallback.is_some()
-                        && py.index >= 0
-                        && !py.query.is_empty()
-                    {
-                        self.sync_pinyin_fallback_context();
-                        if let Some(ref mut pf) = self.pinyin_fallback {
-                            pf.set_field(Field::Text);
-                            pf.set_alternate(false);
-                            pf.clear();
-                            for b in py.query.bytes() {
-                                pf.key(&Key::press(b as u32, 0));
-                            }
-                            pf.settle();
-                            pf.highlight_at(py.index);
-                            pf.key(&Key::press(keysym::DELETE, modifier::CTRL));
-                            pf.clear();
-                            let _ = pf.take_commit();
-                            let _ = pf.take_edit();
-                        }
-                        self.invalidate();
-                    }
-                } else if c.learned && !c.my_word && !c.code.is_empty() {
+                if c.pinyin.is_none() && c.learned && !c.my_word && !c.code.is_empty() {
                     self.store.remove_learned(&c.code, &c.text);
                     self.invalidate();
                 }
@@ -939,7 +922,7 @@ impl Engine for WubiEngine {
         if let Some(ref mut pf) = self.pinyin_fallback {
             let mut py_settings = s.clone();
             py_settings.traditional = Some(false);
-            pf.apply_settings(&py_settings, learning);
+            pf.apply_settings(&py_settings, false);
             pf.set_alternate(false);
         }
         self.invalidate();
@@ -948,20 +931,11 @@ impl Engine for WubiEngine {
     fn forget(&mut self) {
         self.context_before.clear();
         self.store.forget();
-        if let Some(ref mut pf) = self.pinyin_fallback {
-            pf.forget();
-        }
         self.invalidate();
     }
 
     fn forget_error(&self) -> String {
-        if !self.store.forget_error().is_empty() {
-            return self.store.forget_error().to_owned();
-        }
-        self.pinyin_fallback
-            .as_ref()
-            .map(|pf| pf.forget_error())
-            .unwrap_or_default()
+        self.store.forget_error().to_owned()
     }
 
     fn reload(&mut self) {
@@ -978,9 +952,6 @@ impl Engine for WubiEngine {
 
     fn save(&mut self) {
         self.store.save();
-        if let Some(ref mut pf) = self.pinyin_fallback {
-            pf.save();
-        }
     }
 
     fn available(&mut self) -> bool {

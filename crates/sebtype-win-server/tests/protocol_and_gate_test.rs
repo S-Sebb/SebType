@@ -168,6 +168,20 @@ fn wire_layout_matches_cpp_exact_bytes() {
     let decoded = decode_request(&encode_request(&future)).expect("unknown op decodes");
     assert_eq!(decoded.op, Op::Unknown(99));
     assert_eq!(decoded.lang, Lang::Chinese);
+
+    // Lang::Wubi encodes as 3 in both Request and Reply.
+    let mut wb_req = Request::new(Op::Language);
+    wb_req.lang = Lang::Wubi;
+    let wb_decoded = decode_request(&encode_request(&wb_req)).expect("wubi request decodes");
+    assert_eq!(wb_decoded.lang, Lang::Wubi);
+    let wb_reply = Reply {
+        lang: Lang::Wubi,
+        icon: "wb".to_owned(),
+        ..Reply::default()
+    };
+    let wb_reply_dec = decode_reply(&encode_reply(&wb_reply)).expect("wubi reply decodes");
+    assert_eq!(wb_reply_dec.lang, Lang::Wubi);
+    assert_eq!(wb_reply_dec.icon, "wb");
 }
 
 #[test]

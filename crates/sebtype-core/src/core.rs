@@ -14,9 +14,14 @@ use crate::types::{
     MenuItemKind, Page, Preedit,
 };
 
+pub const fn is_chinese(lang: Lang) -> bool {
+    matches!(lang, Lang::Chinese | Lang::Wubi)
+}
+
 pub const fn lang_id(lang: Lang) -> &'static str {
     match lang {
         Lang::Chinese => "zh",
+        Lang::Wubi => "wb",
         Lang::Japanese => "ja",
         Lang::English => "en",
     }
@@ -24,7 +29,8 @@ pub const fn lang_id(lang: Lang) -> &'static str {
 
 pub const fn lang_name(lang: Lang) -> &'static str {
     match lang {
-        Lang::Chinese => "中文",
+        Lang::Chinese => "中文 (拼音)",
+        Lang::Wubi => "中文 (五笔)",
         Lang::Japanese => "日本語",
         Lang::English => "English",
     }
@@ -84,7 +90,7 @@ struct Words {
 impl Words {
     const fn in_lang(&self, ui: Lang) -> &'static str {
         match ui {
-            Lang::Chinese => self.zh,
+            Lang::Chinese | Lang::Wubi => self.zh,
             Lang::Japanese => self.ja,
             Lang::English => self.en,
         }
@@ -170,7 +176,7 @@ pub struct Core {
     has_focused_entry: bool,
     caps_lock: bool,
     caps_down: bool,
-    latin_before_caps: bool,
+    latin_before_caps: Option<Lang>,
     shift_down: u32,
     shift_at: TimePoint,
     last_key: TimePoint,
@@ -216,7 +222,7 @@ impl Core {
             has_focused_entry: false,
             caps_lock: false,
             caps_down: false,
-            latin_before_caps: false,
+            latin_before_caps: None,
             shift_down: 0,
             shift_at: TimePoint::ZERO,
             last_key: now,
@@ -333,6 +339,11 @@ impl Core {
         self.clear_recent_context();
         if let Some(e) = self.engine(lang) {
             e.forget();
+        }
+        if lang == Lang::Chinese {
+            if let Some(wb) = self.engines.get_mut(&Lang::Wubi) {
+                wb.reload();
+            }
         }
     }
 
@@ -720,8 +731,8 @@ impl Core {
     }
 
     pub fn end_latin(&mut self, lang: Lang) {
-        if lang == Lang::Chinese {
-            self.latin_before_caps = false;
+        if self.latin_before_caps == Some(lang) {
+            self.latin_before_caps = None;
         }
         if let Some(e) = self.engines.get_mut(&lang) {
             if e.latin() {
@@ -740,17 +751,18 @@ impl Core {
         self.caps_lock = on;
         self.caps_down = false;
         if !was_caps && on {
-            let zh_latin = self
-                .engines
-                .get_mut(&Lang::Chinese)
-                .is_some_and(|zh| zh.latin());
-            self.latin_before_caps = self.lang == Lang::Chinese && zh_latin;
+            let lang = self.lang;
+            let cur_latin =
+                is_chinese(lang) && self.engines.get_mut(&lang).is_some_and(|e| e.latin());
+            self.latin_before_caps = cur_latin.then_some(lang);
         } else if was_caps && !on {
-            let restore = self.latin_before_caps;
-            self.latin_before_caps = false;
-            if let Some(zh) = self.engines.get_mut(&Lang::Chinese) {
-                if zh.latin() != restore {
-                    zh.set_latin(restore);
+            let restore_lang = self.latin_before_caps.take();
+            for l in [Lang::Chinese, Lang::Wubi] {
+                let restore = restore_lang == Some(l);
+                if let Some(e) = self.engines.get_mut(&l) {
+                    if e.latin() != restore {
+                        e.set_latin(restore);
+                    }
                 }
             }
         }
@@ -1039,16 +1051,13 @@ impl Core {
             let was_caps = self.caps_lock;
             self.caps_lock = (k.mods & modifier::LOCK) == 0;
             if !was_caps && self.caps_lock {
-                let zh_latin = self
-                    .engines
-                    .get_mut(&Lang::Chinese)
-                    .is_some_and(|zh| zh.latin());
-                self.latin_before_caps = lang == Lang::Chinese && zh_latin;
+                let cur_latin =
+                    is_chinese(lang) && self.engines.get_mut(&lang).is_some_and(|e| e.latin());
+                self.latin_before_caps = cur_latin.then_some(lang);
             }
             let mut restore_latin = false;
             if was_caps && !self.caps_lock {
-                restore_latin = self.latin_before_caps;
-                self.latin_before_caps = false;
+                restore_latin = self.latin_before_caps.take() == Some(lang);
             }
             if !has_engine {
                 return false;
@@ -1057,7 +1066,7 @@ impl Core {
                 let e = self.engines.get_mut(&lang).unwrap();
                 let wl = e.latin();
                 let t = e.key(k);
-                if lang == Lang::Chinese {
+                if is_chinese(lang) {
                     e.set_latin(if self.caps_lock { true } else { restore_latin });
                 }
                 let nl = e.latin();
@@ -1066,7 +1075,7 @@ impl Core {
             };
             self.commit.push_str(&committed);
             self.observe_commit(&committed, "", false);
-            if lang == Lang::Chinese
+            if is_chinese(lang)
                 && self.readiness() == Readiness::Ready
                 && (self.caps_lock != was_caps || now_latin != was_latin)
             {
@@ -1080,15 +1089,13 @@ impl Core {
             let was_caps = self.caps_lock;
             self.caps_lock = (k.mods & modifier::LOCK) != 0;
             if !was_caps && self.caps_lock {
-                let zh_latin = self
-                    .engines
-                    .get_mut(&Lang::Chinese)
-                    .is_some_and(|zh| zh.latin());
-                self.latin_before_caps = lang == Lang::Chinese && zh_latin;
+                let cur_latin =
+                    is_chinese(lang) && self.engines.get_mut(&lang).is_some_and(|e| e.latin());
+                self.latin_before_caps = cur_latin.then_some(lang);
             } else if was_caps && !self.caps_lock {
-                let restore = self.latin_before_caps;
-                self.latin_before_caps = false;
-                if lang == Lang::Chinese {
+                let restore_lang = self.latin_before_caps.take();
+                if is_chinese(lang) {
+                    let restore = restore_lang == Some(lang);
                     if let Some(e) = self.engines.get_mut(&lang) {
                         e.set_latin(restore);
                     }
@@ -1116,8 +1123,7 @@ impl Core {
                 if armed == k.sym
                     && has_engine
                     && (k.mods & CANCEL_SHIFT_MODS) == 0
-                    && !(lang == Lang::Chinese
-                        && (self.caps_lock || (k.mods & modifier::LOCK) != 0))
+                    && !(is_chinese(lang) && (self.caps_lock || (k.mods & modifier::LOCK) != 0))
                     && elapsed <= SHIFT_TAP_LIMIT
                 {
                     let switches = self
@@ -1134,7 +1140,7 @@ impl Core {
                         };
                         self.commit.push_str(&committed);
                         self.observe_commit(&committed, "", false);
-                        self.notice = lang == Lang::Chinese;
+                        self.notice = is_chinese(lang);
                         return true;
                     }
                 }
@@ -1168,7 +1174,7 @@ impl Core {
                 return true;
             }
             // 简/繁 at any time, also in Chinese's English mode (#36).
-            if lang == Lang::Chinese
+            if is_chinese(lang)
                 && has_engine
                 && (k.sym == keysym::UPPER_F || k.sym == keysym::LOWER_F)
                 && chord == (modifier::CTRL | modifier::SHIFT)
@@ -1260,7 +1266,7 @@ impl Core {
             }
         }
 
-        if now_latin != was_latin && lang == Lang::Chinese {
+        if now_latin != was_latin && is_chinese(lang) {
             self.notice = true;
         }
         taken
@@ -1280,7 +1286,8 @@ impl Core {
             match lang {
                 Lang::English => "en",
                 Lang::Japanese => "あ",
-                Lang::Chinese => "中文",
+                Lang::Chinese => "中",
+                Lang::Wubi => "五",
             }
         } else {
             lang_name(lang)
@@ -1291,7 +1298,7 @@ impl Core {
                 let e = self.engines.get_mut(&lang).unwrap();
                 (e.latin(), e.alternate())
             };
-            if lang == Lang::Chinese && (e_latin || self.caps_lock) {
+            if is_chinese(lang) && (e_latin || self.caps_lock) {
                 if compact {
                     return if self.caps_lock { "ABC" } else { "abc" }.to_owned();
                 }
@@ -1389,7 +1396,7 @@ impl Core {
         let lang = self.lang;
         let caps = self.caps_lock;
         self.engine(lang)
-            .is_some_and(|e| e.latin() || (lang == Lang::Chinese && caps))
+            .is_some_and(|e| e.latin() || (is_chinese(lang) && caps))
     }
 
     pub fn alternate(&mut self) -> bool {
@@ -1407,6 +1414,17 @@ impl Core {
             e.set_alternate(on);
             e.take_commit()
         };
+        if is_chinese(lang) {
+            let other = if lang == Lang::Chinese {
+                Lang::Wubi
+            } else {
+                Lang::Chinese
+            };
+            if let Some(other_eng) = self.engines.get_mut(&other) {
+                other_eng.set_alternate(on);
+            }
+            self.settings.traditional = Some(on);
+        }
         self.commit.push_str(&committed);
         self.observe_commit(&committed, "", false);
     }
@@ -1448,6 +1466,15 @@ impl Core {
                     "zh"
                 }
             }
+            Lang::Wubi => {
+                if self.caps_lock {
+                    "wb-caps"
+                } else if e_latin {
+                    "wb-a"
+                } else {
+                    "wb"
+                }
+            }
             Lang::Japanese => {
                 if e_latin {
                     if self.caps_lock {
@@ -1471,6 +1498,7 @@ impl Core {
         for &l in &self.settings.languages {
             let icon = match l {
                 Lang::Chinese => "zh",
+                Lang::Wubi => "wb",
                 Lang::Japanese => "hira",
                 Lang::English => "en",
             };
@@ -1478,7 +1506,7 @@ impl Core {
         }
         items.push(MenuItem::separator());
         let label = match self.lang {
-            Lang::Chinese => {
+            Lang::Chinese | Lang::Wubi => {
                 if self.alternate() {
                     Some("繁 → 简\tCtrl+Shift+F")
                 } else {

@@ -1745,7 +1745,7 @@ fn compact_notice_pill_on_shift_tap_caps_lock_and_language_switch() {
         true,
     );
     assert_eq!(app.with_core(|c| c.language()), Lang::Chinese);
-    assert_eq!(sink.st.borrow().popup_updates[0].notice, "中文");
+    assert_eq!(sink.st.borrow().popup_updates[0].notice, "中");
 
     sink.st.borrow_mut().popup_updates.clear();
     session.on_key(
@@ -1785,7 +1785,7 @@ fn compact_notice_pill_on_shift_tap_caps_lock_and_language_switch() {
         false,
     );
     assert!(!app.with_core_mut(|c| c.latin()));
-    assert_eq!(sink.last_non_empty_notice(), "中文");
+    assert_eq!(sink.last_non_empty_notice(), "中");
 
     sink.st.borrow_mut().popup_updates.clear();
     session.on_key(
@@ -1823,7 +1823,7 @@ fn compact_notice_pill_on_shift_tap_caps_lock_and_language_switch() {
         wayland::KEY_STATE_RELEASED,
         false,
     );
-    assert_eq!(sink.last_non_empty_notice(), "中文");
+    assert_eq!(sink.last_non_empty_notice(), "中");
 
     sink.st.borrow_mut().popup_updates.clear();
     session.on_key(

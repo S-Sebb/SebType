@@ -11,7 +11,7 @@ use std::ops::Deref;
 use std::ptr;
 use std::rc::{Rc, Weak};
 
-use sebtype_core::Lang;
+use sebtype_core::is_chinese;
 
 use crate::app::{PanelUpdate, SebTypeApp};
 use crate::ffi::libc_sys;
@@ -1209,7 +1209,7 @@ impl XimTransportSink for XimServer {
         };
         let (lang, trad, icon) = self.app.with_core_mut(|c| {
             let l = c.language();
-            (l, l == Lang::Chinese && c.alternate(), c.icon())
+            (l, is_chinese(l) && c.alternate(), c.icon())
         });
         pc.show_update(
             PopupBackend::X11,

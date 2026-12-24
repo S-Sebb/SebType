@@ -7,7 +7,7 @@ use std::time::Duration;
 use sebtype_core::keycap;
 use sebtype_core::{
     char_sym, fuzzy, keysym, modifier, pack_expanded_grid, system_language_with, types_text,
-    Candidate, ChineseScheme, Chore, Core, Edit, Engine, ExpandedGridLayout, ExpandedGridMetrics,
+    Candidate, Chore, Core, Edit, Engine, ExpandedGridLayout, ExpandedGridMetrics,
     ExpandedGridState, ExpandedKeyKind, ExpandedRow, Field, Key, Lang, MenuItem, MenuItemKind,
     Preedit, RecentContext, Segment, Settings, TimePoint, EXPANDED_FETCH_COUNT, EXPANDED_MAX_COLS,
 };
@@ -298,12 +298,12 @@ fn win_space_toggles_home_and_last_other_language() {
     assert_eq!(h.core.language(), Lang::English);
     h.win_space(1);
     assert_eq!(h.core.language(), Lang::Chinese);
-    assert_eq!(h.core.take_notice(false), "中文");
+    assert_eq!(h.core.take_notice(false), "中文 (拼音)");
     assert_eq!(h.core.take_notice(false), "");
     h.shift_tap(SHIFT_L);
     assert_eq!(h.core.take_notice(true), "abc");
     h.shift_tap(SHIFT_L);
-    assert_eq!(h.core.take_notice(false), "中文");
+    assert_eq!(h.core.take_notice(false), "中文 (拼音)");
     h.win_space(1);
     assert_eq!(h.core.language(), Lang::English);
     assert_eq!(h.core.take_notice(true), "en");
@@ -436,7 +436,7 @@ fn switching_commits_what_is_typed_and_first_language_is_home() {
     h.win_space(1);
     assert_eq!(h.core.language(), Lang::English);
     assert_eq!(h.core.take_commit(), "ni");
-    assert_eq!(h.menu_labels(), vec!["中文", "English", "-"]);
+    assert_eq!(h.menu_labels(), vec!["中文 (拼音)", "English", "-"]);
     h.core
         .set_settings(Settings::parse("[Languages]\nOrder=ja\n"));
     assert_eq!(h.core.language(), Lang::Japanese);
@@ -641,7 +641,7 @@ fn chinese_caps_lock_is_deterministic_and_ignores_repeat() {
     assert!(!h.core.caps_lock());
     assert!(!h.core.latin());
     assert_eq!(h.core.icon(), "zh");
-    assert_eq!(h.core.take_notice(true), "中文");
+    assert_eq!(h.core.take_notice(true), "中");
 
     // Shift-English (abc) -> Caps Lock ON (ABC) -> Caps Lock OFF -> restores Shift-English (abc).
     h.shift_tap(SHIFT_L);
@@ -667,7 +667,7 @@ fn chinese_caps_lock_is_deterministic_and_ignores_repeat() {
 
     h.shift_tap(SHIFT_L);
     assert!(!h.core.latin());
-    assert_eq!(h.core.take_notice(true), "中文");
+    assert_eq!(h.core.take_notice(true), "中");
 
     // Caps Lock turned ON in English, then switching to Chinese and turning it OFF must NOT invert to abc.
     h.core.select_language(Lang::English);
@@ -681,7 +681,7 @@ fn chinese_caps_lock_is_deterministic_and_ignores_repeat() {
     assert!(!h.core.caps_lock());
     assert!(!h.core.latin());
     assert_eq!(h.core.icon(), "zh");
-    assert_eq!(h.core.take_notice(true), "中文");
+    assert_eq!(h.core.take_notice(true), "中");
 
     // Caps Lock turned OFF externally.
     h.tap(keysym::CAPS_LOCK, 0);
@@ -799,7 +799,7 @@ fn ctrl_shift_f_toggles_traditional_in_chinese_only() {
         h.menu_labels(),
         vec![
             "English",
-            "中文",
+            "中文 (拼音)",
             "日本語",
             "-",
             "繁 → 简\tCtrl+Shift+F",
@@ -852,7 +852,7 @@ fn popup_words_follow_system_language() {
     h.core.set_ui_language(Lang::Japanese);
     h.core.select_language(Lang::Chinese);
     h.shift_tap(SHIFT_L);
-    assert_eq!(h.core.take_notice(false), "中文（英字）");
+    assert_eq!(h.core.take_notice(false), "中文 (拼音)（英字）");
 }
 
 #[test]
@@ -865,7 +865,7 @@ fn a_language_that_is_not_ready_greys_its_key_and_says_so_once() {
     assert!(!h.tap(b'n' as u32, 0));
     assert_eq!(
         h.core.take_notice(true),
-        "中文 is getting ready: letters go in as typed"
+        "中文 (拼音) is getting ready: letters go in as typed"
     );
     assert!(!h.tap(b'i' as u32, 0));
     h.chord(modifier::CTRL, b'c' as u32);
@@ -879,7 +879,7 @@ fn a_language_that_is_not_ready_greys_its_key_and_says_so_once() {
     h.tap(b'h' as u32, 0);
     assert_eq!(
         h.core.take_notice(false),
-        "中文 is getting ready: letters go in as typed"
+        "中文 (拼音) is getting ready: letters go in as typed"
     );
 
     h.core.set_ui_language(Lang::Chinese);
@@ -959,7 +959,14 @@ fn alt_grave_switches_kana_before_typing_and_not_in_english() {
     assert_eq!(h.core.icon(), "hira");
     assert_eq!(
         h.menu_labels(),
-        vec!["English", "中文", "日本語", "-", "あ → ア\tAlt+`", "-"]
+        vec![
+            "English",
+            "中文 (拼音)",
+            "日本語",
+            "-",
+            "あ → ア\tAlt+`",
+            "-"
+        ]
     );
     h.chord(modifier::ALT, b'`' as u32);
     assert_eq!(h.core.icon(), "kata");
@@ -1403,42 +1410,150 @@ fn settings_keeps_only_options_that_are_set() {
 }
 
 #[test]
-fn settings_chinese_scheme_and_fuzzy_round_trip() {
-    assert_eq!(Settings::default().chinese_scheme, ChineseScheme::Pinyin);
+fn settings_wubi_order_legacy_migration_and_fuzzy_round_trip() {
+    assert_eq!(
+        Settings::default().languages,
+        vec![Lang::English, Lang::Chinese, Lang::Japanese]
+    );
     assert_eq!(
         Settings::default().serialize(),
         "[Languages]\nOrder=en,zh,ja\n"
     );
 
-    let wubi_conf = "[Languages]\nOrder=en,zh,ja\n[Chinese]\nScheme=wubi86\n";
-    let wubi = Settings::parse(wubi_conf);
-    assert_eq!(wubi.chinese_scheme, ChineseScheme::Wubi86);
-    assert_eq!(wubi.serialize(), wubi_conf);
+    // Explicit simultaneous Pinyin + Wubi round-trips cleanly.
+    let both_conf = "[Languages]\nOrder=en,zh,wb,ja\n";
+    let both = Settings::parse(both_conf);
+    assert_eq!(
+        both.languages,
+        vec![Lang::English, Lang::Chinese, Lang::Wubi, Lang::Japanese]
+    );
+    assert_eq!(both.serialize(), both_conf);
 
+    // Legacy [Chinese] Scheme=wubi86 migrates zh -> wb in-place when wb is absent, and omits Scheme on serialize.
+    let wubi = Settings::parse("[Languages]\nOrder=en,zh,ja\n[Chinese]\nScheme=wubi86\n");
     assert_eq!(
-        Settings::parse("[Chinese]\nScheme=Wubi86\n").chinese_scheme,
-        ChineseScheme::Wubi86
+        wubi.languages,
+        vec![Lang::English, Lang::Wubi, Lang::Japanese]
+    );
+    assert_eq!(wubi.serialize(), "[Languages]\nOrder=en,wb,ja\n");
+
+    // Case/whitespace tolerance on legacy Scheme=wubi86 without [Languages] section.
+    assert_eq!(
+        Settings::parse("[Chinese]\nScheme=Wubi86\n").languages,
+        vec![Lang::English, Lang::Wubi, Lang::Japanese]
     );
     assert_eq!(
-        Settings::parse("[Chinese]\nScheme= wubi86 \n").chinese_scheme,
-        ChineseScheme::Wubi86
+        Settings::parse("[Chinese]\nScheme= wubi86 \n").languages,
+        vec![Lang::English, Lang::Wubi, Lang::Japanese]
     );
+    // When wb is already listed alongside zh, legacy Scheme=wubi86 does not remove zh.
     assert_eq!(
-        Settings::parse("[Chinese]\nScheme=wubi\n").chinese_scheme,
-        ChineseScheme::Pinyin
+        Settings::parse("[Languages]\nOrder=en,zh,wb,ja\n[Chinese]\nScheme=wubi86\n").languages,
+        vec![Lang::English, Lang::Chinese, Lang::Wubi, Lang::Japanese]
+    );
+    // When zh was disabled, legacy Scheme=wubi86 does not add wb.
+    assert_eq!(
+        Settings::parse("[Languages]\nOrder=en,ja\n[Chinese]\nScheme=wubi86\n").languages,
+        vec![Lang::English, Lang::Japanese]
+    );
+    // Non-wubi86 Scheme values keep default zh.
+    assert_eq!(
+        Settings::parse("[Chinese]\nScheme=wubi\n").languages,
+        vec![Lang::English, Lang::Chinese, Lang::Japanese]
     );
     let py = Settings::parse("[Chinese]\nScheme=pinyin\n");
-    assert_eq!(py.chinese_scheme, ChineseScheme::Pinyin);
+    assert_eq!(
+        py.languages,
+        vec![Lang::English, Lang::Chinese, Lang::Japanese]
+    );
     assert_eq!(py.serialize(), "[Languages]\nOrder=en,zh,ja\n");
     assert_eq!(
-        Settings::parse("[Chinese]\nScheme=unknown\n").chinese_scheme,
-        ChineseScheme::Pinyin
+        Settings::parse("[Chinese]\nScheme=unknown\n").languages,
+        vec![Lang::English, Lang::Chinese, Lang::Japanese]
     );
 
     let fuzzy_conf = "[Languages]\nOrder=en,zh,ja\n[Chinese]\nFuzzy=z_zh,an_ang\n";
     let fz = Settings::parse(fuzzy_conf);
     assert_eq!(fz.fuzzy_pinyin, fuzzy::Z_ZH | fuzzy::AN_ANG);
     assert_eq!(fz.serialize(), fuzzy_conf);
+}
+
+#[test]
+fn wubi_icons_notices_shared_traditional_and_caps_isolation() {
+    let mut h = CoreHarness::new();
+    h.core
+        .set_settings(Settings::parse("[Languages]\nOrder=en,zh,wb,ja\n"));
+
+    // Distinct compact/full notices, icons, and shared sakura pink keycap skirt color.
+    h.core.select_language(Lang::Chinese);
+    assert_eq!(h.core.icon(), "zh");
+    assert_eq!(h.core.take_notice(true), "中");
+    h.core.select_language(Lang::Wubi);
+    assert_eq!(h.core.icon(), "wb");
+    assert_eq!(h.core.take_notice(true), "五");
+    h.core.announce();
+    assert_eq!(h.core.take_notice(false), "中文 (五笔)");
+    assert_eq!(keycap::base("wb"), keycap::base("zh"));
+    assert_eq!(keycap::base("wb-a"), keycap::base("zh-a"));
+    assert_eq!(keycap::base("wb-caps"), keycap::base("zh-caps"));
+    assert_eq!(keycap::base("wb-wait"), keycap::base("zh-wait"));
+    assert_eq!(keycap::base("wb-off"), keycap::base("zh-off"));
+
+    assert_eq!(
+        h.menu_labels(),
+        vec![
+            "English",
+            "中文 (拼音)",
+            "中文 (五笔)",
+            "日本語",
+            "-",
+            "简 → 繁\tCtrl+Shift+F",
+            "-"
+        ]
+    );
+
+    // Ctrl+Shift+F Traditional is shared across both Chinese (Pinyin) and Chinese (Wubi 86).
+    h.chord(modifier::CTRL | modifier::SHIFT, b'F' as u32);
+    assert!(h.core.alternate());
+    h.core.select_language(Lang::Chinese);
+    assert!(h.core.alternate());
+    h.chord(modifier::CTRL | modifier::SHIFT, b'f' as u32);
+    assert!(!h.core.alternate());
+    h.core.select_language(Lang::Wubi);
+    assert!(!h.core.alternate());
+    h.core.take_notice(true);
+
+    // Shift-tap and CapsLock work in Wubi and do not leak latin_before_caps across Pinyin <-> Wubi.
+    h.shift_tap(SHIFT_L);
+    assert!(h.core.latin());
+    assert_eq!(h.core.icon(), "wb-a");
+    assert_eq!(h.core.take_notice(true), "abc");
+    h.tap(keysym::CAPS_LOCK, 0);
+    assert_eq!(h.core.icon(), "wb-caps");
+    assert_eq!(h.core.take_notice(true), "ABC");
+    // Switch to Pinyin while CapsLock is ON -> Wubi's latin_before_caps must NOT leak to Pinyin!
+    h.core.select_language(Lang::Chinese);
+    h.core.take_notice(true);
+    assert_eq!(h.core.icon(), "zh-caps");
+    h.tap(keysym::CAPS_LOCK, modifier::LOCK);
+    assert!(!h.core.caps_lock());
+    assert!(!h.core.latin());
+    assert_eq!(h.core.icon(), "zh");
+    assert_eq!(h.core.take_notice(true), "中");
+
+    // Not-ready icons & notices for Wubi.
+    h.core.select_language(Lang::Wubi);
+    h.core.take_notice(false);
+    h.engine_state(Lang::Wubi).lock().unwrap().deploying = true;
+    assert_eq!(h.core.icon(), "wb-wait");
+    assert!(!h.tap(b'g' as u32, 0));
+    assert_eq!(
+        h.core.take_notice(true),
+        "中文 (五笔) is getting ready: letters go in as typed"
+    );
+    h.engine_state(Lang::Wubi).lock().unwrap().deploying = false;
+    h.engine_state(Lang::Wubi).lock().unwrap().loaded = false;
+    assert_eq!(h.core.icon(), "wb-off");
 }
 
 #[test]

@@ -13,6 +13,11 @@ pub const IDI_ZH_OFF: u16 = 109;
 pub const IDI_HIRA_WAIT: u16 = 110;
 pub const IDI_HIRA_OFF: u16 = 111;
 pub const IDI_EN: u16 = 112;
+pub const IDI_WB: u16 = 113;
+pub const IDI_WB_A: u16 = 114;
+pub const IDI_WB_CAPS: u16 = 115;
+pub const IDI_WB_WAIT: u16 = 116;
+pub const IDI_WB_OFF: u16 = 117;
 
 /// SebType's pig at the start of the Picnic candidate window (#94, #162).
 pub const IDR_PIG: u16 = 201;
@@ -25,12 +30,17 @@ pub const SEBTYPE_ICONS: &[(u16, &str)] = &[
     (IDI_ZH, "zh"),
     (IDI_ZH_A, "zh-a"),
     (IDI_ZH_CAPS, "zh-caps"),
+    (IDI_WB, "wb"),
+    (IDI_WB_A, "wb-a"),
+    (IDI_WB_CAPS, "wb-caps"),
     (IDI_HIRA, "hira"),
     (IDI_KATA, "kata"),
     (IDI_JA_A, "ja-a"),
     (IDI_JA_CAPS, "ja-caps"),
     (IDI_ZH_WAIT, "zh-wait"),
     (IDI_ZH_OFF, "zh-off"),
+    (IDI_WB_WAIT, "wb-wait"),
+    (IDI_WB_OFF, "wb-off"),
     (IDI_HIRA_WAIT, "hira-wait"),
     (IDI_HIRA_OFF, "hira-off"),
 ];

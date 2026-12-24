@@ -1,7 +1,7 @@
 //! Surrounding-text tracking, client preedit updates, and [`FrontendSink`] implementation
 //! for [`WaylandImSession`].
 
-use sebtype_core::{Field, Lang};
+use sebtype_core::{is_chinese, Field, Lang};
 
 use crate::app::{
     extract_surrounding_context, FrontendSink, PanelUpdate, SurroundingContext,
@@ -183,7 +183,7 @@ impl FrontendSink for WaylandImSession {
             let mut popup_update = u.clone();
             popup_update.preedit_in_panel = self
                 .app
-                .with_core(|c| c.language() == Lang::Chinese && c.settings().pinyin_row);
+                .with_core(|c| is_chinese(c.language()) && c.settings().pinyin_row);
             sink.on_popup_update(&popup_update);
         }
     }

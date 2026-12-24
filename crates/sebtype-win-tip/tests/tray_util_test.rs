@@ -7,16 +7,22 @@ use sebtype_core::{Lang, MenuItem, MenuItemKind};
 use sebtype_win_tip::tray_util::{
     build_english_tray_menu, build_lang_bar_menu, mode_label, parent_dir_of,
     resolve_install_exe_path, TrayMenuAction, MENU_ID_OPEN_CONFIGURATOR, MENU_ID_SWITCH_BASE,
-    MENU_ID_SWITCH_CHINESE, MENU_ID_SWITCH_JAPANESE,
+    MENU_ID_SWITCH_CHINESE, MENU_ID_SWITCH_JAPANESE, MENU_ID_SWITCH_WUBI,
 };
 
 #[test]
 fn mode_labels_all_states() {
-    assert_eq!(mode_label(Lang::Chinese, "zh"), "中文");
-    assert_eq!(mode_label(Lang::Chinese, "zh-a"), "中文 (English)");
-    assert_eq!(mode_label(Lang::Chinese, "zh-caps"), "中文 (CAPS)");
-    assert_eq!(mode_label(Lang::Chinese, "zh-wait"), "中文 (…)");
-    assert_eq!(mode_label(Lang::Chinese, "zh-off"), "中文 (!)");
+    assert_eq!(mode_label(Lang::Chinese, "zh"), "中文 (拼音)");
+    assert_eq!(mode_label(Lang::Chinese, "zh-a"), "中文 (拼音) (English)");
+    assert_eq!(mode_label(Lang::Chinese, "zh-caps"), "中文 (拼音) (CAPS)");
+    assert_eq!(mode_label(Lang::Chinese, "zh-wait"), "中文 (拼音) (…)");
+    assert_eq!(mode_label(Lang::Chinese, "zh-off"), "中文 (拼音) (!)");
+
+    assert_eq!(mode_label(Lang::Wubi, "wb"), "中文 (五笔)");
+    assert_eq!(mode_label(Lang::Wubi, "wb-a"), "中文 (五笔) (English)");
+    assert_eq!(mode_label(Lang::Wubi, "wb-caps"), "中文 (五笔) (CAPS)");
+    assert_eq!(mode_label(Lang::Wubi, "wb-wait"), "中文 (五笔) (…)");
+    assert_eq!(mode_label(Lang::Wubi, "wb-off"), "中文 (五笔) (!)");
 
     assert_eq!(mode_label(Lang::Japanese, "hira"), "日本語");
     assert_eq!(mode_label(Lang::Japanese, "kata"), "カタカナ");
@@ -25,10 +31,12 @@ fn mode_labels_all_states() {
     assert_eq!(mode_label(Lang::Japanese, "hira-wait"), "日本語 (…)");
     assert_eq!(mode_label(Lang::Japanese, "hira-off"), "日本語 (!)");
 
-    assert_eq!(mode_label(Lang::Chinese, ""), "中文");
+    assert_eq!(mode_label(Lang::Chinese, ""), "中文 (拼音)");
+    assert_eq!(mode_label(Lang::Wubi, ""), "中文 (五笔)");
     assert_eq!(mode_label(Lang::Japanese, ""), "日本語");
     assert_eq!(mode_label(Lang::Japanese, "en"), "日本語");
-    assert_eq!(mode_label(Lang::Chinese, "en"), "中文");
+    assert_eq!(mode_label(Lang::Chinese, "en"), "中文 (拼音)");
+    assert_eq!(mode_label(Lang::Wubi, "en"), "中文 (五笔)");
 }
 
 #[test]
@@ -214,38 +222,47 @@ fn build_lang_bar_menu_variants() {
 
 #[test]
 fn build_english_tray_menu_variants() {
-    let both = build_english_tray_menu(true, true, true);
-    assert_eq!(both.len(), 4);
-    assert_eq!(both[0].action, TrayMenuAction::SwitchToChinese);
-    assert_eq!(both[0].id, MENU_ID_SWITCH_CHINESE);
-    assert_eq!(both[1].action, TrayMenuAction::SwitchToJapanese);
-    assert_eq!(both[1].id, MENU_ID_SWITCH_JAPANESE);
-    assert_eq!(both[2].action, TrayMenuAction::Separator);
-    assert_eq!(both[2].id, 0);
-    assert_eq!(both[3].action, TrayMenuAction::OpenConfigurator);
-    assert_eq!(both[3].id, MENU_ID_OPEN_CONFIGURATOR);
+    let all = build_english_tray_menu(true, true, true, true);
+    assert_eq!(all.len(), 5);
+    assert_eq!(all[0].action, TrayMenuAction::SwitchToChinese);
+    assert_eq!(all[0].id, MENU_ID_SWITCH_CHINESE);
+    assert_eq!(all[1].action, TrayMenuAction::SwitchToWubi);
+    assert_eq!(all[1].id, MENU_ID_SWITCH_WUBI);
+    assert_eq!(all[2].action, TrayMenuAction::SwitchToJapanese);
+    assert_eq!(all[2].id, MENU_ID_SWITCH_JAPANESE);
+    assert_eq!(all[3].action, TrayMenuAction::Separator);
+    assert_eq!(all[3].id, 0);
+    assert_eq!(all[4].action, TrayMenuAction::OpenConfigurator);
+    assert_eq!(all[4].id, MENU_ID_OPEN_CONFIGURATOR);
 
-    let both_elev = build_english_tray_menu(true, true, false);
+    let both_elev = build_english_tray_menu(true, false, true, false);
     assert_eq!(both_elev.len(), 2);
     assert_eq!(both_elev[0].action, TrayMenuAction::SwitchToChinese);
     assert_eq!(both_elev[1].action, TrayMenuAction::SwitchToJapanese);
 
-    let zh_only = build_english_tray_menu(true, false, true);
+    let zh_only = build_english_tray_menu(true, false, false, true);
     assert_eq!(zh_only.len(), 3);
     assert_eq!(zh_only[0].action, TrayMenuAction::SwitchToChinese);
     assert_eq!(zh_only[1].action, TrayMenuAction::Separator);
     assert_eq!(zh_only[2].action, TrayMenuAction::OpenConfigurator);
 
-    let ja_only = build_english_tray_menu(false, true, true);
+    let wb_only = build_english_tray_menu(false, true, false, true);
+    assert_eq!(wb_only.len(), 3);
+    assert_eq!(wb_only[0].action, TrayMenuAction::SwitchToWubi);
+    assert_eq!(wb_only[0].id, MENU_ID_SWITCH_WUBI);
+    assert_eq!(wb_only[1].action, TrayMenuAction::Separator);
+    assert_eq!(wb_only[2].action, TrayMenuAction::OpenConfigurator);
+
+    let ja_only = build_english_tray_menu(false, false, true, true);
     assert_eq!(ja_only.len(), 3);
     assert_eq!(ja_only[0].action, TrayMenuAction::SwitchToJapanese);
     assert_eq!(ja_only[1].action, TrayMenuAction::Separator);
     assert_eq!(ja_only[2].action, TrayMenuAction::OpenConfigurator);
 
-    let none = build_english_tray_menu(false, false, true);
+    let none = build_english_tray_menu(false, false, false, true);
     assert_eq!(none.len(), 1);
     assert_eq!(none[0].action, TrayMenuAction::OpenConfigurator);
     assert_eq!(none[0].id, MENU_ID_OPEN_CONFIGURATOR);
 
-    assert!(build_english_tray_menu(false, false, false).is_empty());
+    assert!(build_english_tray_menu(false, false, false, false).is_empty());
 }

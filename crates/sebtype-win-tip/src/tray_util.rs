@@ -8,6 +8,7 @@ use sebtype_core::{Lang, MenuItem, MenuItemKind};
 pub const MENU_ID_OPEN_CONFIGURATOR: u32 = 1;
 pub const MENU_ID_SWITCH_CHINESE: u32 = 2;
 pub const MENU_ID_SWITCH_JAPANESE: u32 = 3;
+pub const MENU_ID_SWITCH_WUBI: u32 = 4;
 pub const MENU_ID_SWITCH_BASE: u32 = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +16,7 @@ pub enum TrayMenuAction {
     Separator,
     ServerSwitch,
     SwitchToChinese,
+    SwitchToWubi,
     SwitchToJapanese,
     OpenConfigurator,
 }
@@ -27,27 +29,30 @@ pub struct TrayMenuEntry {
     pub checked: bool,
 }
 
-/// Display text & tooltip for the Chinese / Japanese taskbar button reflecting active mode (#872).
+/// Display text & tooltip for the Chinese / Wubi / Japanese taskbar button reflecting active mode (#872).
 pub fn mode_label(lang: Lang, icon: &str) -> &'static str {
     match icon {
-        "zh-a" => "中文 (English)",
-        "zh-caps" => "中文 (CAPS)",
-        "zh-wait" => "中文 (…)",
-        "zh-off" => "中文 (!)",
-        "zh" => "中文",
+        "zh-a" => "中文 (拼音) (English)",
+        "zh-caps" => "中文 (拼音) (CAPS)",
+        "zh-wait" => "中文 (拼音) (…)",
+        "zh-off" => "中文 (拼音) (!)",
+        "zh" => "中文 (拼音)",
+        "wb-a" => "中文 (五笔) (English)",
+        "wb-caps" => "中文 (五笔) (CAPS)",
+        "wb-wait" => "中文 (五笔) (…)",
+        "wb-off" => "中文 (五笔) (!)",
+        "wb" => "中文 (五笔)",
         "kata" => "カタカナ",
         "ja-a" => "日本語 (English)",
         "ja-caps" => "日本語 (CAPS)",
         "hira-wait" => "日本語 (…)",
         "hira-off" => "日本語 (!)",
         "hira" => "日本語",
-        _ => {
-            if lang == Lang::Japanese {
-                "日本語"
-            } else {
-                "中文"
-            }
-        }
+        _ => match lang {
+            Lang::Japanese => "日本語",
+            Lang::Wubi => "中文 (五笔)",
+            Lang::Chinese | Lang::English => "中文 (拼音)",
+        },
     }
 }
 
@@ -95,6 +100,7 @@ pub fn build_lang_bar_menu(
 /// "Open SebType Configurator" when allowed for this host process.
 pub fn build_english_tray_menu(
     has_chinese: bool,
+    has_wubi: bool,
     has_japanese: bool,
     include_configurator: bool,
 ) -> Vec<TrayMenuEntry> {
@@ -103,7 +109,15 @@ pub fn build_english_tray_menu(
         entries.push(TrayMenuEntry {
             id: MENU_ID_SWITCH_CHINESE,
             action: TrayMenuAction::SwitchToChinese,
-            label: "Switch to 中文 (Chinese)".to_owned(),
+            label: "Switch to 中文 (拼音)".to_owned(),
+            checked: false,
+        });
+    }
+    if has_wubi {
+        entries.push(TrayMenuEntry {
+            id: MENU_ID_SWITCH_WUBI,
+            action: TrayMenuAction::SwitchToWubi,
+            label: "Switch to 中文 (五笔)".to_owned(),
             checked: false,
         });
     }
@@ -116,7 +130,7 @@ pub fn build_english_tray_menu(
         });
     }
     if include_configurator {
-        if has_chinese || has_japanese {
+        if has_chinese || has_wubi || has_japanese {
             entries.push(TrayMenuEntry {
                 id: 0,
                 action: TrayMenuAction::Separator,

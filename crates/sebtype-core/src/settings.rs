@@ -35,21 +35,6 @@ const FUZZY_NAMES: [(&str, u16); 12] = [
     ("uan_uang", fuzzy::UAN_UANG),
 ];
 
-/// 中文's input scheme: Pinyin (default) or Wubi 86 (#738).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum ChineseScheme {
-    #[default]
-    Pinyin,
-    Wubi86,
-}
-
-pub const fn chinese_scheme_id(scheme: ChineseScheme) -> &'static str {
-    match scheme {
-        ChineseScheme::Wubi86 => "wubi86",
-        ChineseScheme::Pinyin => "pinyin",
-    }
-}
-
 /// A personal dictionary's English word as Android's user dictionary holds it: its frequency
 /// (`1..=255`, `250` for a word added by hand), and the shortcut that offers it, if any (#380).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,8 +65,6 @@ pub struct Settings {
     pub emoji: Option<bool>,
     /// 中文's fuzzy pinyin pairs (bitfield of `fuzzy::*`), applied at runtime with zero redeploy.
     pub fuzzy_pinyin: u16,
-    /// 中文's input scheme: Pinyin (default) or Wubi 86 (#738).
-    pub chinese_scheme: ChineseScheme,
     /// 日本語's: a space is always half-width.
     pub half_width_space: Option<bool>,
     /// 中文's pinyin in a row at the top of the PCs' candidate window (#447); off, inline in app.
@@ -107,7 +90,6 @@ impl Default for Settings {
             full_width_punctuation: None,
             emoji: None,
             fuzzy_pinyin: 0,
-            chinese_scheme: ChineseScheme::Pinyin,
             half_width_space: None,
             pinyin_row: true,
             page_size: 6,
@@ -147,18 +129,11 @@ fn serialize_fuzzy(mask: u16) -> String {
     out
 }
 
-fn parse_chinese_scheme(value: &str) -> ChineseScheme {
-    if value.trim().eq_ignore_ascii_case("wubi86") {
-        ChineseScheme::Wubi86
-    } else {
-        ChineseScheme::Pinyin
-    }
-}
-
 impl Settings {
     pub fn parse(ini: &str) -> Self {
         let mut s = Self::default();
         let mut section = String::new();
+        let mut legacy_wubi = false;
         for raw_line in ini.lines() {
             let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
             if line.len() > 1 && line.starts_with('[') && line.ends_with(']') {
@@ -174,7 +149,7 @@ impl Settings {
                 "Languages" if key == "Order" => {
                     s.languages.clear();
                     for id in value.split(',') {
-                        for l in [Lang::English, Lang::Chinese, Lang::Japanese] {
+                        for l in [Lang::English, Lang::Chinese, Lang::Wubi, Lang::Japanese] {
                             if id == lang_id(l) && !s.languages.contains(&l) {
                                 s.languages.push(l);
                             }
@@ -189,7 +164,9 @@ impl Settings {
                     "FullWidthPunctuation" => s.full_width_punctuation = Some(flag(value)),
                     "Emoji" => s.emoji = Some(flag(value)),
                     "Fuzzy" => s.fuzzy_pinyin = parse_fuzzy(value),
-                    "Scheme" => s.chinese_scheme = parse_chinese_scheme(value),
+                    // Legacy pre-#918 [Chinese] Scheme=wubi86 read-side migration:
+                    // migrate zh -> wb in-place when wb is not already listed.
+                    "Scheme" => legacy_wubi = value.trim().eq_ignore_ascii_case("wubi86"),
                     _ => {}
                 },
                 "Japanese" if key == "HalfWidthSpace" => {
@@ -210,6 +187,11 @@ impl Settings {
                     s.learning = flag(value);
                 }
                 _ => {}
+            }
+        }
+        if legacy_wubi && !s.languages.contains(&Lang::Wubi) {
+            if let Some(pos) = s.languages.iter().position(|&l| l == Lang::Chinese) {
+                s.languages[pos] = Lang::Wubi;
             }
         }
         s
@@ -240,11 +222,6 @@ impl Settings {
         if self.fuzzy_pinyin != 0 {
             chinese.push_str("Fuzzy=");
             chinese.push_str(&serialize_fuzzy(self.fuzzy_pinyin));
-            chinese.push('\n');
-        }
-        if self.chinese_scheme != ChineseScheme::Pinyin {
-            chinese.push_str("Scheme=");
-            chinese.push_str(chinese_scheme_id(self.chinese_scheme));
             chinese.push('\n');
         }
         if !chinese.is_empty() {

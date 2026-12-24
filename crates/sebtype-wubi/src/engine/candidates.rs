@@ -157,16 +157,23 @@ impl WubiEngine {
             if let Some(ref recent) = self.recent {
                 for (i, sw) in session_weights.iter_mut().enumerate() {
                     let simp = &exact_dict[i].text;
-                    let mut w =
-                        recent.recency_weight(&self.recent_scope, simp, Some(Lang::Chinese));
+                    let mut w = recent
+                        .recency_weight(&self.recent_scope, simp, Some(Lang::Wubi))
+                        .max(recent.recency_weight(&self.recent_scope, simp, Some(Lang::Chinese)));
                     if self.traditional {
                         let trad = self.to_traditional(simp);
                         if trad != *simp {
-                            w = w.max(recent.recency_weight(
-                                &self.recent_scope,
-                                &trad,
-                                Some(Lang::Chinese),
-                            ));
+                            w = w
+                                .max(recent.recency_weight(
+                                    &self.recent_scope,
+                                    &trad,
+                                    Some(Lang::Wubi),
+                                ))
+                                .max(recent.recency_weight(
+                                    &self.recent_scope,
+                                    &trad,
+                                    Some(Lang::Chinese),
+                                ));
                         }
                     }
                     *sw = w;

@@ -60,7 +60,7 @@ def cjk(index, chars):
 
 
 FONTS = {
-    "sc": cjk(2, "中"),
+    "sc": cjk(2, "中五"),
     "jp": cjk(0, "あア"),
     "lat": TTFont(NUNITO),
 }
@@ -120,8 +120,11 @@ BADGE = {"wait": "#C2506A", "off": "#B03030"}
 STATES = {  # state: language, (font, text)
     "en": ("en", ("lat", "EN")),  # US layout
     "zh": ("zh", ("sc", "中")),
-    "zh-a": ("zh", ("lat", "a")),  # Chinese, English mode
+    "zh-a": ("zh", ("lat", "a")),  # Chinese (Pinyin), English mode
     "zh-caps": ("zh", ("lat", "A")),  # ... with Caps Lock
+    "wb": ("zh", ("sc", "五")),
+    "wb-a": ("zh", ("lat", "a")),  # Chinese (Wubi 86), English mode
+    "wb-caps": ("zh", ("lat", "A")),  # ... with Caps Lock
     "hira": ("ja", ("jp", "あ")),
     "kata": ("ja", ("jp", "ア")),
     "ja-a": ("ja", ("lat", "a")),  # Japanese, English mode
@@ -129,6 +132,8 @@ STATES = {  # state: language, (font, text)
     # Not ready (#275): the key in grey with a badge, "…" while preparing, "!" while unavailable.
     "zh-wait": ("grey", ("sc", "中")),
     "zh-off": ("grey", ("sc", "中")),
+    "wb-wait": ("grey", ("sc", "五")),
+    "wb-off": ("grey", ("sc", "五")),
     "hira-wait": ("grey", ("jp", "あ")),
     "hira-off": ("grey", ("jp", "あ")),
 }
@@ -136,7 +141,15 @@ SYMMETRIC = {"中", "A"}  # mirror-exact glyphs
 GLYPHS = {g: glyph(FONTS[g[0]], g[1]) for _, g in STATES.values()}
 
 # Glyph ink height as a share of the face's inner height (fixed across all sizes).
-HEIGHT = {"中": 0.80, "あ": 0.80, "ア": 0.78, "EN": 0.65, "A": 0.68, "a": 0.64}
+HEIGHT = {
+    "中": 0.80,
+    "五": 0.80,
+    "あ": 0.80,
+    "ア": 0.78,
+    "EN": 0.65,
+    "A": 0.68,
+    "a": 0.64,
+}
 
 # Windows' small icon at 100 % to 400 % (16 to 64 by 4, 48 and 56) and a 22 px Linux tray at 100 % to 300 %
 # (22, 28, 33, 39, 44, 55, 66), so neither scales one (#441).

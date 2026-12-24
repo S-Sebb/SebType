@@ -14,13 +14,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use sebtype_core::{
-    chinese_scheme_id, modifier, ChineseScheme, Chore, Core, Engine, Field, Lang, Settings,
-    EXPANDED_FETCH_COUNT,
-};
+use sebtype_core::{modifier, Chore, Core, Engine, Field, Lang, Settings, EXPANDED_FETCH_COUNT};
 use sebtype_japanese::{make_japanese, with_japanese_model, JapaneseModelPaths, JapanesePaths};
-use sebtype_lm::ZhLm;
-use sebtype_pinyin::{make_pinyin, with_chinese_model, ChineseModelPaths, PinyinPaths};
+use sebtype_lm::{Model, ZhLm};
+use sebtype_pinyin::{
+    make_pinyin, make_pinyin_from_dict, with_chinese_model, ChineseModelPaths, PinyinDict,
+    PinyinPaths,
+};
 use sebtype_wubi::{make_wubi, WubiPaths};
 
 use crate::gate::CoreGate;
@@ -30,8 +30,8 @@ use crate::rime_migrate;
 use crate::server_context::{
     apply_client_scope, apply_request_context, clear_client_scope_on_focus_out,
     clear_stale_context_on_switch, follow_language, handle_latin_request, handle_menu_request,
-    handle_state_request, is_shell_host_exe, is_taskbar_window_class, resolve_other_composer,
-    should_clear_on_take_over,
+    handle_state_request, is_shell_host_exe, is_taskbar_window_class, resolve_legacy_wubi_lang,
+    resolve_other_composer, should_clear_on_take_over,
 };
 use crate::win32::*;
 
@@ -326,13 +326,13 @@ struct WubiLm {
 }
 
 impl WubiLm {
-    fn new(path: String, threads: usize) -> Self {
+    fn new(model: Arc<Model>, threads: usize) -> Self {
         let st = Arc::new(WubiLmState {
             mu: Mutex::new(None),
             cancelled: AtomicBool::new(false),
         });
         let bg = Arc::clone(&st);
-        thread::spawn(move || match ZhLm::open(&path, threads, false, 0, 0) {
+        thread::spawn(move || match ZhLm::from_model(model, threads, false) {
             Ok(m) => {
                 if bg.cancelled.load(Ordering::Acquire) {
                     return;
@@ -342,7 +342,7 @@ impl WubiLm {
                     *guard = Some(m);
                 }
             }
-            Err(e) => note(&format!("中文: Wubi zh_lm load failed: {e}")),
+            Err(e) => note(&format!("中文 (五笔): Wubi zh_lm load failed: {e}")),
         });
         Self { st }
     }
@@ -366,35 +366,66 @@ impl Drop for WubiLm {
     }
 }
 
-/// Shared mutable metadata accessed both by `ServerState` and `Core::when_idle` chores (always
-/// locked inside `ServerState`'s mutex, so lock order is strictly `ServerState` -> `SharedConfig`).
+/// Shared mutable metadata and lazily-loaded Chinese assets accessed both by `ServerState` and
+/// `Core::when_idle` chores (lock order is strictly `ServerState` -> `SharedConfig`).
 #[derive(Clone)]
 struct SharedConfig {
     inner: Arc<Mutex<SharedConfigInner>>,
+    zh_dict: Arc<Mutex<Option<Arc<PinyinDict>>>>,
+    zh_model: Arc<Mutex<Option<Arc<Model>>>>,
 }
 
 struct SharedConfigInner {
-    active_chinese_scheme: ChineseScheme,
-    deferred_chinese_scheme: Option<ChineseScheme>,
     last_conf_stamp: FileStamp,
 }
 
 impl SharedConfig {
-    fn new(scheme: ChineseScheme, stamp: FileStamp) -> Self {
+    fn new(stamp: FileStamp) -> Self {
         Self {
             inner: Arc::new(Mutex::new(SharedConfigInner {
-                active_chinese_scheme: scheme,
-                deferred_chinese_scheme: None,
                 last_conf_stamp: stamp,
             })),
+            zh_dict: Arc::new(Mutex::new(None)),
+            zh_model: Arc::new(Mutex::new(None)),
         }
     }
 
-    fn active_scheme(&self) -> ChineseScheme {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .active_chinese_scheme
+    fn shared_zh_dict(&self) -> Option<Arc<PinyinDict>> {
+        let mut slot = self.zh_dict.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref dict) = *slot {
+            return Some(Arc::clone(dict));
+        }
+        let path = path_to_utf8(&exe_dir().join("zh.dict"));
+        if path.is_empty() {
+            return None;
+        }
+        let mut dict = PinyinDict::new();
+        if dict.open_file(&path, 0, 0) {
+            let arc = Arc::new(dict);
+            *slot = Some(Arc::clone(&arc));
+            Some(arc)
+        } else {
+            None
+        }
+    }
+
+    fn shared_zh_model(&self) -> Option<Arc<Model>> {
+        let mut slot = self.zh_model.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref model) = *slot {
+            return Some(Arc::clone(model));
+        }
+        let path = chinese_model_path();
+        if path.is_empty() {
+            return None;
+        }
+        let mut model = Model::new();
+        if model.open_file(&path, 0, 0) {
+            let arc = Arc::new(model);
+            *slot = Some(Arc::clone(&arc));
+            Some(arc)
+        } else {
+            None
+        }
     }
 }
 
@@ -413,72 +444,64 @@ fn make_engine(lang: Lang, shared: &SharedConfig) -> Option<Box<dyn Engine>> {
     if lang == Lang::Chinese {
         ensure_rime_migrated();
         let zh_dir = path_to_utf8(&chinese_user_dir());
-        let zh_dict = path_to_utf8(&exe_dir().join("zh.dict"));
-        let wb_dict = path_to_utf8(&exe_dir().join("wb86.dict"));
-        let scheme = shared.active_scheme();
-        let model = chinese_model_path();
-        let threads = lm_threads();
-
-        if scheme == ChineseScheme::Wubi86 {
-            let py = make_pinyin(&PinyinPaths {
-                dict_file: zh_dict,
-                dict_offset: 0,
-                dict_length: 0,
-                user_dir: zh_dir.clone(),
-                touch: false,
-            });
-            let mut py_opt = Some(py);
-            if !py_opt.as_mut().is_some_and(|e| e.available()) {
-                py_opt = None;
-            }
-            let lm_score = if !model.is_empty() {
-                let lm = WubiLm::new(model.clone(), threads);
-                Some(
-                    Box::new(move |ctx: &str, texts: &[String]| lm.score(ctx, texts))
-                        as sebtype_wubi::LmScorer,
-                )
-            } else {
-                None
-            };
-            note(if model.is_empty() {
-                "中文: Wubi 86 alone (no chinese.sblm)"
-            } else {
-                "中文: Wubi 86 with Pinyin fallback and zh_lm"
-            });
-            return Some(make_wubi(WubiPaths {
-                dict_file: wb_dict,
+        let pinyin = match shared.shared_zh_dict() {
+            Some(dict) => make_pinyin_from_dict(dict, &zh_dir, false),
+            None => make_pinyin(&PinyinPaths {
+                dict_file: String::new(),
                 dict_offset: 0,
                 dict_length: 0,
                 user_dir: zh_dir,
-                pinyin_fallback: py_opt,
-                lm_score,
-            }));
-        }
-
-        let pinyin = make_pinyin(&PinyinPaths {
-            dict_file: zh_dict,
-            dict_offset: 0,
-            dict_length: 0,
-            user_dir: zh_dir,
-            touch: false,
-        });
-        note(if model.is_empty() {
-            "中文: Pinyin alone (no chinese.sblm)"
+                touch: false,
+            }),
+        };
+        let shared_model = shared.shared_zh_model();
+        note(if shared_model.is_none() {
+            "中文 (拼音): Pinyin alone (no chinese.sblm)"
         } else {
-            "中文: with its model"
+            "中文 (拼音): with its model"
         });
-        if model.is_empty() {
+        let Some(shared_model) = shared_model else {
             return Some(pinyin);
-        }
+        };
         let paths = ChineseModelPaths {
-            model,
-            threads,
+            shared_model: Some(shared_model),
+            threads: lm_threads(),
             polling: false,
             next_words: false,
             field_text: false,
             ..ChineseModelPaths::default()
         };
         return Some(with_chinese_model(pinyin, paths, None));
+    }
+
+    if lang == Lang::Wubi {
+        ensure_rime_migrated();
+        let zh_dir = path_to_utf8(&chinese_user_dir());
+        let wb_dict = path_to_utf8(&exe_dir().join("wb86.dict"));
+        let mut py_opt = shared
+            .shared_zh_dict()
+            .map(|dict| make_pinyin_from_dict(dict, &zh_dir, false));
+        if !py_opt.as_mut().is_some_and(|e| e.available()) {
+            py_opt = None;
+        }
+        let lm_score = shared.shared_zh_model().map(|model| {
+            let lm = WubiLm::new(model, lm_threads());
+            Box::new(move |ctx: &str, texts: &[String]| lm.score(ctx, texts))
+                as sebtype_wubi::LmScorer
+        });
+        note(if lm_score.is_none() {
+            "中文 (五笔): Wubi 86 alone (no chinese.sblm)"
+        } else {
+            "中文 (五笔): Wubi 86 with Pinyin fallback and zh_lm"
+        });
+        return Some(make_wubi(WubiPaths {
+            dict_file: wb_dict,
+            dict_offset: 0,
+            dict_length: 0,
+            user_dir: zh_dir,
+            pinyin_fallback: py_opt,
+            lm_score,
+        }));
     }
 
     if lang == Lang::Japanese {
@@ -517,42 +540,6 @@ fn make_engine(lang: Lang, shared: &SharedConfig) -> Option<Box<dyn Engine>> {
     None
 }
 
-fn apply_pending_scheme_swap_core(core: &mut Core, shared: &SharedConfig) {
-    let want = core.settings().chinese_scheme;
-    {
-        let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if want == inner.active_chinese_scheme {
-            inner.deferred_chinese_scheme = None;
-            return;
-        }
-    }
-    let zh_composing = core.running(Lang::Chinese).is_some_and(|e| e.composing());
-    if zh_composing {
-        let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if inner.deferred_chinese_scheme != Some(want) {
-            inner.deferred_chinese_scheme = Some(want);
-            note(&format!(
-                "中文: scheme switch to {} deferred until composition ends",
-                chinese_scheme_id(want)
-            ));
-        }
-        return;
-    }
-    if let Some(zh) = core.running(Lang::Chinese) {
-        zh.save();
-        core.stop(Lang::Chinese);
-    }
-    {
-        let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.active_chinese_scheme = want;
-        inner.deferred_chinese_scheme = None;
-    }
-    note(&format!(
-        "中文: scheme switched to {}",
-        chinese_scheme_id(want)
-    ));
-}
-
 fn reload_settings_core(core: &mut Core, shared: &SharedConfig, force: bool) {
     let stamp = conf_stamp();
     let changed = {
@@ -567,7 +554,6 @@ fn reload_settings_core(core: &mut Core, shared: &SharedConfig, force: bool) {
         }
         core.set_settings(next);
     }
-    apply_pending_scheme_swap_core(core, shared);
 }
 
 fn deploy_core(core: &mut Core, shared: &SharedConfig) -> bool {
@@ -576,16 +562,11 @@ fn deploy_core(core: &mut Core, shared: &SharedConfig) -> bool {
         ensure_japanese_migrated();
     }
     reload_settings_core(core, shared, true);
-    let active_scheme = shared.active_scheme();
-    let zh_composing = core.running(Lang::Chinese).is_some_and(|e| e.composing());
-    if zh_composing && core.settings().chinese_scheme != active_scheme {
-        if let Some(ja) = core.running(Lang::Japanese) {
-            ja.save();
-            ja.deploy();
+    for l in [Lang::Chinese, Lang::Wubi] {
+        if core.settings().languages.contains(&l) {
+            let _ = core.engine(l);
         }
-        return migrated;
     }
-    let _ = core.engine(Lang::Chinese);
     if let Some(ja) = core.running(Lang::Japanese) {
         ja.save();
     }
@@ -680,24 +661,8 @@ impl ServerState {
         reload_settings_core(&mut self.core, &self.shared, force);
     }
 
-    fn apply_pending_scheme_swap(&mut self) {
-        apply_pending_scheme_swap_core(&mut self.core, &self.shared);
-    }
-
     fn deploy(&mut self) -> bool {
         deploy_core(&mut self.core, &self.shared)
-    }
-
-    fn forget_other_chinese_scheme(&self) -> String {
-        if self.shared.active_scheme() == ChineseScheme::Wubi86 {
-            return String::new();
-        }
-        let mut wb = make_wubi(WubiPaths {
-            user_dir: path_to_utf8(&chinese_user_dir()),
-            ..WubiPaths::default()
-        });
-        wb.forget();
-        wb.forget_error()
     }
 }
 
@@ -767,6 +732,7 @@ unsafe extern "system" fn on_foreground_window(
     let mut st = gate.lock();
     if st.focused_client != 0 && fg_pid != st.focused_client {
         st.core.end_latin(Lang::Chinese);
+        st.core.end_latin(Lang::Wubi);
         st.core.end_latin(Lang::Japanese);
         st.focused_client = fg_pid;
     }
@@ -844,34 +810,38 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
         ));
         return Reply::default();
     }
+    let raw_lang = q.lang;
+    let mut req = q.clone();
+    req.lang = resolve_legacy_wubi_lang(st.core.settings(), raw_lang);
+
     let _slow = SlowLogGuard {
-        op: q.op.to_u32(),
-        lang: crate::protocol::lang_to_u32(q.lang),
+        op: req.op.to_u32(),
+        lang: crate::protocol::lang_to_u32(req.lang),
         asked,
         started,
     };
 
-    if st.composer.ignores(q) {
-        return st.idle(q.lang);
+    if st.composer.ignores(&req) {
+        return st.idle(req.lang);
     }
-    if should_clear_on_take_over(&mut st.core, &st.composer, q) {
+    if should_clear_on_take_over(&mut st.core, &st.composer, &req) {
         st.core.clear();
     }
-    let reset = st.composer.resets(q);
-    let pid = client_pid(q, pipe);
+    let reset = st.composer.resets(&req);
+    let pid = client_pid(&req, pipe);
     let auth_pid = pipe::authenticated_pipe_pid(pipe);
     let mut taken = false;
     let mut commit = String::new();
     let mut extra_forget_error = String::new();
     let mut deploy_error = String::new();
 
-    match q.op {
+    match req.op {
         Op::Key => {
-            st.follow(q.lang);
-            st.follow_field(q.learning);
+            st.follow(req.lang);
+            st.follow_field(req.learning);
             if pid != 0 {
                 if st.focused_client != 0 && pid != st.focused_client {
-                    st.core.end_latin(q.lang);
+                    st.core.end_latin(req.lang);
                 }
                 st.focused_client = pid;
             }
@@ -881,17 +851,17 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
             let composing = st.core.running(lang).is_some_and(|e| e.composing());
             let will_set = st.core.field() != Field::Password
                 && !composing
-                && (q.has_before || !q.before.is_empty());
+                && (req.has_before || !req.before.is_empty());
             let mut owner = st.context_owner_pid;
             clear_stale_context_on_switch(&mut st.core, auth_pid, &mut owner, will_set);
             st.context_owner_pid = owner;
-            apply_request_context(&mut st.core, q);
-            taken = st.core.key(&q.key);
+            apply_request_context(&mut st.core, &req);
+            taken = st.core.key(&req.key);
         }
-        Op::Select => st.core.select(q.index),
-        Op::Page => st.core.change_page(q.next),
-        Op::SelectAt => st.core.select_expanded_candidate(q.index),
-        Op::HighlightAt => st.core.highlight_candidate(q.index),
+        Op::Select => st.core.select(req.index),
+        Op::Page => st.core.change_page(req.next),
+        Op::SelectAt => st.core.select_expanded_candidate(req.index),
+        Op::HighlightAt => st.core.highlight_candidate(req.index),
         Op::Candidates => {
             if !reset {
                 return Reply::default();
@@ -908,15 +878,15 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
             r.icon = st.core.icon();
             r.highlighted = st.core.highlighted();
             r.page_size = st.core.page_size();
-            let max_count = if q.count > 0 {
-                q.count.min(512)
+            let max_count = if req.count > 0 {
+                req.count.min(512)
             } else {
                 EXPANDED_FETCH_COUNT
             };
-            let (items, has_more) = st.core.candidate_window(q.index, max_count);
+            let (items, has_more) = st.core.candidate_window(req.index, max_count);
             r.page.items = items;
             r.has_more = has_more;
-            r.page.has_prev = q.index > 0;
+            r.page.has_prev = req.index > 0;
             r.page.has_next = r.has_more;
             r.refreshed = true;
             return r;
@@ -931,7 +901,7 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
                 ) {
                     st.focused_scope_pid = 0;
                 }
-                let mut r = st.idle(q.lang);
+                let mut r = st.idle(req.lang);
                 r.pending = true;
                 return r;
             }
@@ -943,18 +913,19 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
         Op::FocusIn => {
             {
                 let ServerState { core, composer, .. } = &mut *st;
-                resolve_other_composer(core, composer, q);
+                resolve_other_composer(core, composer, &req);
             }
             st.reload_settings(false);
-            st.follow_field(q.learning);
+            req.lang = resolve_legacy_wubi_lang(st.core.settings(), raw_lang);
+            st.follow_field(req.learning);
             st.core.cancel_shift();
-            if st.follow(q.lang) {
+            if st.follow(req.lang) {
                 st.composer.drop_owner();
             }
-            st.core.set_caps_lock((q.key.mods & modifier::LOCK) != 0);
+            st.core.set_caps_lock((req.key.mods & modifier::LOCK) != 0);
             if pid != 0 {
                 if st.focused_client != 0 && pid != st.focused_client {
-                    st.core.end_latin(q.lang);
+                    st.core.end_latin(req.lang);
                 }
                 st.focused_client = pid;
             }
@@ -962,35 +933,36 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
             st.focused_scope_pid = auth_pid;
             let lang = st.core.language();
             let will_set = st.core.field() != Field::Password
-                && q.has_before
+                && req.has_before
                 && st.core.running(lang).is_some_and(|e| !e.composing());
             let mut owner = st.context_owner_pid;
             clear_stale_context_on_switch(&mut st.core, auth_pid, &mut owner, will_set);
             st.context_owner_pid = owner;
-            apply_request_context(&mut st.core, q);
+            apply_request_context(&mut st.core, &req);
             st.core.take_notice(true);
         }
         Op::Language => {
             {
                 let ServerState { core, composer, .. } = &mut *st;
-                resolve_other_composer(core, composer, q);
+                resolve_other_composer(core, composer, &req);
             }
             st.reload_settings(false);
+            req.lang = resolve_legacy_wubi_lang(st.core.settings(), raw_lang);
             st.core.cancel_shift();
             if pid != 0 {
                 st.focused_client = pid;
             }
             apply_client_scope(&mut st.core, auth_pid);
             st.focused_scope_pid = auth_pid;
-            if st.core.language() != q.lang {
-                if !st.composer.mine(q) {
+            if st.core.language() != req.lang {
+                if !st.composer.mine(&req) {
                     st.core.clear();
                     st.composer.drop_owner();
                 }
-                st.core.select_language(q.lang);
+                st.core.select_language(req.lang);
             }
-            st.core.set_caps_lock((q.key.mods & modifier::LOCK) != 0);
-            st.core.end_latin(q.lang);
+            st.core.set_caps_lock((req.key.mods & modifier::LOCK) != 0);
+            st.core.end_latin(req.lang);
             st.core.take_notice(true);
         }
         Op::Menu => {
@@ -1000,7 +972,7 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
             apply_client_scope(&mut st.core, auth_pid);
             st.focused_scope_pid = auth_pid;
             let ServerState { core, composer, .. } = &mut *st;
-            handle_menu_request(core, composer, q);
+            handle_menu_request(core, composer, &req);
         }
         Op::Latin => {
             if pid != 0 {
@@ -1009,13 +981,13 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
             apply_client_scope(&mut st.core, auth_pid);
             st.focused_scope_pid = auth_pid;
             let ServerState { core, composer, .. } = &mut *st;
-            commit = handle_latin_request(core, composer, q);
+            commit = handle_latin_request(core, composer, &req);
         }
         Op::State => {
             let ServerState { core, composer, .. } = &mut *st;
-            handle_state_request(core, composer, q);
+            handle_state_request(core, composer, &req);
         }
-        Op::Ready => return st.idle(q.lang),
+        Op::Ready => return st.idle(req.lang),
         Op::Reset => {
             if reset {
                 st.core.clear();
@@ -1050,8 +1022,27 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
         }
         Op::Sync => {
             st.core.when_idle(Chore::Save, |core| {
-                let _ = core.engine(Lang::Chinese);
+                for l in [Lang::Chinese, Lang::Wubi] {
+                    if core.settings().languages.contains(&l) {
+                        let _ = core.engine(l);
+                    }
+                }
                 core.for_each_engine(|e| e.save());
+                let zh_dir = chinese_user_dir();
+                if core.running(Lang::Chinese).is_none() && zh_dir.join("zh_learned.wal").exists() {
+                    make_pinyin(&PinyinPaths {
+                        user_dir: path_to_utf8(&zh_dir),
+                        ..PinyinPaths::default()
+                    })
+                    .save();
+                }
+                if core.running(Lang::Wubi).is_none() && zh_dir.join("wb86_learned.wal").exists() {
+                    make_wubi(WubiPaths {
+                        user_dir: path_to_utf8(&zh_dir),
+                        ..WubiPaths::default()
+                    })
+                    .save();
+                }
                 if core.running(Lang::Japanese).is_none() {
                     let ja_dir = japanese_user_dir();
                     if ja_dir.join("ja_learned.wal").exists() {
@@ -1070,7 +1061,7 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
         }
         Op::Quit => {}
         Op::Forget => {
-            if q.lang == Lang::Japanese && st.core.running(Lang::Japanese).is_none() {
+            if req.lang == Lang::Japanese && st.core.running(Lang::Japanese).is_none() {
                 st.core.clear_recent_context();
                 let mut ja = make_japanese(&JapanesePaths {
                     dict_file: String::new(),
@@ -1082,11 +1073,27 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
                 });
                 ja.forget();
                 extra_forget_error = ja.forget_error();
-            } else {
-                st.core.forget_lang(q.lang);
-                if q.lang == Lang::Chinese {
-                    extra_forget_error = st.forget_other_chinese_scheme();
+            } else if req.lang == Lang::Chinese && st.core.running(Lang::Chinese).is_none() {
+                st.core.clear_recent_context();
+                let mut py = make_pinyin(&PinyinPaths {
+                    user_dir: path_to_utf8(&chinese_user_dir()),
+                    ..PinyinPaths::default()
+                });
+                py.forget();
+                extra_forget_error = py.forget_error();
+                if let Some(wb) = st.core.running(Lang::Wubi) {
+                    wb.reload();
                 }
+            } else if req.lang == Lang::Wubi && st.core.running(Lang::Wubi).is_none() {
+                st.core.clear_recent_context();
+                let mut wb = make_wubi(WubiPaths {
+                    user_dir: path_to_utf8(&chinese_user_dir()),
+                    ..WubiPaths::default()
+                });
+                wb.forget();
+                extra_forget_error = wb.forget_error();
+            } else {
+                st.core.forget_lang(req.lang);
             }
         }
         Op::Settings => st.reload_settings(true),
@@ -1094,10 +1101,9 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
     }
 
     let mut r = st.state(taken, commit);
-    st.apply_pending_scheme_swap();
-    r.settings = q.op == Op::Settings;
-    r.forgets = q.op == Op::Forget;
-    if let Some(e) = st.core.running(q.lang) {
+    r.settings = req.op == Op::Settings;
+    r.forgets = req.op == Op::Forget;
+    if let Some(e) = st.core.running(req.lang) {
         r.lang_busy = e.busy();
         r.forget_error = e.forget_error();
     }
@@ -1119,7 +1125,7 @@ fn serve(gate: Arc<CoreGate<ServerState>>, pipe: PipeHandle) {
         r.keeps = q.op != Op::Quit;
         *out = encode_reply(&r);
         let warm = if matches!(q.op, Op::Language | Op::FocusIn) {
-            q.lang
+            r.lang
         } else {
             Lang::English
         };
@@ -1282,7 +1288,7 @@ fn run_server() -> i32 {
 
     let initial = read_settings();
     let stamp = conf_stamp();
-    let shared = SharedConfig::new(initial.chinese_scheme, stamp);
+    let shared = SharedConfig::new(stamp);
     let factory_shared = shared.clone();
     let mut core = Core::with_default_clock(
         Box::new(move |lang| make_engine(lang, &factory_shared)),
@@ -1411,19 +1417,21 @@ fn run_offline_cli_op(q: &Request, arg: &str, _mutex: OwnedMutex) -> Result<(), 
     let zh_dir = path_to_utf8(&zh_dir_path);
     let mut err_str = String::new();
     if q.op == Op::Forget {
-        let mut py = make_pinyin(&PinyinPaths {
-            user_dir: zh_dir.clone(),
-            ..PinyinPaths::default()
-        });
-        py.forget();
-        err_str = py.forget_error();
-        let mut wb = make_wubi(WubiPaths {
-            user_dir: zh_dir,
-            ..WubiPaths::default()
-        });
-        wb.forget();
-        if err_str.is_empty() {
+        let forget_lang = resolve_legacy_wubi_lang(&read_settings(), q.lang);
+        if forget_lang == Lang::Wubi {
+            let mut wb = make_wubi(WubiPaths {
+                user_dir: zh_dir,
+                ..WubiPaths::default()
+            });
+            wb.forget();
             err_str = wb.forget_error();
+        } else {
+            let mut py = make_pinyin(&PinyinPaths {
+                user_dir: zh_dir,
+                ..PinyinPaths::default()
+            });
+            py.forget();
+            err_str = py.forget_error();
         }
     } else if q.op == Op::Sync {
         if zh_dir_path.join("zh_learned.wal").exists() {
@@ -1486,6 +1494,9 @@ pub fn main_entry() -> i32 {
     } else if arg.eq_ignore_ascii_case("/forget:zh") {
         q.op = Op::Forget;
         q.lang = Lang::Chinese;
+    } else if arg.eq_ignore_ascii_case("/forget:wb") {
+        q.op = Op::Forget;
+        q.lang = Lang::Wubi;
     } else if arg.eq_ignore_ascii_case("/forget:ja") {
         q.op = Op::Forget;
         q.lang = Lang::Japanese;

@@ -951,9 +951,17 @@ impl Chinese {
                         } else {
                             t.clone()
                         };
-                        let w1 = recent.recency_weight(&self.recent_scope, t, Some(Lang::Chinese));
+                        let w1 = recent
+                            .recency_weight(&self.recent_scope, t, Some(Lang::Chinese))
+                            .max(recent.recency_weight(&self.recent_scope, t, Some(Lang::Wubi)));
                         let w2 = if simp != *t {
-                            recent.recency_weight(&self.recent_scope, &simp, Some(Lang::Chinese))
+                            recent
+                                .recency_weight(&self.recent_scope, &simp, Some(Lang::Chinese))
+                                .max(recent.recency_weight(
+                                    &self.recent_scope,
+                                    &simp,
+                                    Some(Lang::Wubi),
+                                ))
                         } else {
                             0.0
                         };

@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::ptr;
 use std::rc::{Rc, Weak};
 
-use sebtype_core::{modifier, Lang};
+use sebtype_core::{is_chinese, modifier};
 
 use crate::app::{PanelUpdate, SebTypeApp};
 use crate::ffi::libc_sys;
@@ -882,7 +882,7 @@ impl WaylandContextSink for WaylandIm {
         };
         let (lang, trad, icon) = self.app.with_core_mut(|c| {
             let l = c.language();
-            (l, l == Lang::Chinese && c.alternate(), c.icon())
+            (l, is_chinese(l) && c.alternate(), c.icon())
         });
         pc.show_update(
             PopupBackend::Wayland,

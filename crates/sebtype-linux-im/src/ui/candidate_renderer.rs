@@ -264,7 +264,7 @@ fn font_for_language(lang: Lang, ui_lang: Lang, traditional: bool) -> FontSpec {
             pango_lang: b"ja-jp\0",
         };
     }
-    if lang == Lang::Chinese {
+    if matches!(lang, Lang::Chinese | Lang::Wubi) {
         if traditional {
             return FontSpec {
                 family: b"Noto Sans CJK TC, Noto Sans CJK SC, Noto Sans, Sans\0",
@@ -282,7 +282,7 @@ fn font_for_language(lang: Lang, ui_lang: Lang, traditional: bool) -> FontSpec {
             pango_lang: b"ja-jp\0",
         };
     }
-    if ui_lang == Lang::Chinese {
+    if matches!(ui_lang, Lang::Chinese | Lang::Wubi) {
         return FontSpec {
             family: b"Noto Sans CJK SC, Noto Sans, Sans\0",
             pango_lang: b"zh-cn\0",

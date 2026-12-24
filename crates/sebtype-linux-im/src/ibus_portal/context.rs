@@ -6,7 +6,7 @@ use std::rc::{Rc, Weak};
 #[cfg(has_system_libs)]
 use std::ptr;
 
-use sebtype_core::{Field, Lang};
+use sebtype_core::{is_chinese, Field, Lang};
 
 use crate::app::{FrontendSink, PanelUpdate, SurroundingContext};
 #[cfg(has_system_libs)]
@@ -397,7 +397,7 @@ impl FrontendSink for IbusContext {
         if let Some(portal) = self.portal.upgrade() {
             if let Some(popup) = portal.app().popup_controller() {
                 if popup.has_x11_popup() {
-                    return lang == Lang::Chinese && pinyin_row_setting;
+                    return is_chinese(lang) && pinyin_row_setting;
                 }
             }
         }
@@ -477,7 +477,7 @@ impl FrontendSink for IbusContext {
                     if popup.has_x11_popup() {
                         let (lang, trad, icon) = app.with_core_mut(|c| {
                             let l = c.language();
-                            (l, l == Lang::Chinese && c.alternate(), c.icon())
+                            (l, is_chinese(l) && c.alternate(), c.icon())
                         });
                         let caret = {
                             let st = self.state.borrow();

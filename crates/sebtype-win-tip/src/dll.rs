@@ -111,18 +111,27 @@ struct Profile {
     lang: LANGID,
     guid: &'static Guid,
     name: &'static str,
+    enabled_by_default: BOOL,
 }
 
 const K_PROFILES: &[Profile] = &[
     Profile {
         lang: K_LANG_ZH,
         guid: &K_PROFILE_ZH,
-        name: "中文",
+        name: "中文 (拼音)",
+        enabled_by_default: 1,
+    },
+    Profile {
+        lang: K_LANG_ZH,
+        guid: &K_PROFILE_WB,
+        name: "中文 (五笔)",
+        enabled_by_default: 0,
     },
     Profile {
         lang: K_LANG_JA,
         guid: &K_PROFILE_JA,
         name: "日本語",
+        enabled_by_default: 1,
     },
 ];
 
@@ -173,7 +182,7 @@ fn register_server() -> HRESULT {
                 0,
                 ptr::null_mut(),
                 0,
-                1,
+                p.enabled_by_default,
                 0,
             )
         };

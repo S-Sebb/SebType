@@ -29,22 +29,25 @@ fn icon_id(name: &str, lang: Lang) -> u16 {
     match name {
         "zh-a" => IDI_ZH_A,
         "zh-caps" => IDI_ZH_CAPS,
+        "wb-a" => IDI_WB_A,
+        "wb-caps" => IDI_WB_CAPS,
         "hira" => IDI_HIRA,
         "kata" => IDI_KATA,
         "ja-a" => IDI_JA_A,
         "ja-caps" => IDI_JA_CAPS,
         "zh-wait" => IDI_ZH_WAIT,
         "zh-off" => IDI_ZH_OFF,
+        "wb-wait" => IDI_WB_WAIT,
+        "wb-off" => IDI_WB_OFF,
         "hira-wait" => IDI_HIRA_WAIT,
         "hira-off" => IDI_HIRA_OFF,
+        "wb" => IDI_WB,
         "zh" => IDI_ZH,
-        _ => {
-            if lang == Lang::Japanese {
-                IDI_HIRA
-            } else {
-                IDI_ZH
-            }
-        }
+        _ => match lang {
+            Lang::Japanese => IDI_HIRA,
+            Lang::Wubi => IDI_WB,
+            Lang::Chinese | Lang::English => IDI_ZH,
+        },
     }
 }
 

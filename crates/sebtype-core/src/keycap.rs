@@ -6,9 +6,9 @@
 pub fn base(icon: &str) -> u32 {
     match icon {
         "en" => 0x8464d2,
-        "zh" | "zh-a" | "zh-caps" => 0xda5f7e,
+        "zh" | "zh-a" | "zh-caps" | "wb" | "wb-a" | "wb-caps" => 0xda5f7e,
         "hira" | "kata" | "ja-a" | "ja-caps" => 0xe98b1a,
-        "zh-wait" | "zh-off" | "hira-wait" | "hira-off" => 0xa09690,
+        "zh-wait" | "zh-off" | "wb-wait" | "wb-off" | "hira-wait" | "hira-off" => 0xa09690,
         _ => 0x5b331c,
     }
 }

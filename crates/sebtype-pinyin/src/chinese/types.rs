@@ -151,6 +151,7 @@ pub type DumpCallback = Arc<dyn Fn(&ChineseRankDump) + Send + Sync>;
 /// Configuration for wrapping a base Chinese engine with [`super::Chinese`].
 pub struct ChineseModelPaths {
     pub model: String,
+    pub shared_model: Option<Arc<sebtype_lm::Model>>,
     pub threads: usize,
     pub rank_delay: Duration,
     pub synchronous: bool,
@@ -172,6 +173,7 @@ impl Default for ChineseModelPaths {
     fn default() -> Self {
         Self {
             model: String::new(),
+            shared_model: None,
             threads: 1,
             rank_delay: Duration::ZERO,
             synchronous: false,
@@ -301,6 +303,7 @@ pub(super) struct Shared {
 
 pub(super) struct WorkerConfig {
     pub model: String,
+    pub shared_model: Option<Arc<sebtype_lm::Model>>,
     pub threads: usize,
     pub rank_delay: Duration,
     pub beam: i32,

@@ -24,6 +24,7 @@ fn enum_decoders_match_native_core_constants() {
     assert_eq!(decode_lang(0), Lang::English);
     assert_eq!(decode_lang(1), Lang::Chinese);
     assert_eq!(decode_lang(2), Lang::Japanese);
+    assert_eq!(decode_lang(3), Lang::Wubi);
     assert_eq!(decode_lang(99), Lang::English);
 
     assert_eq!(decode_field(0), Field::Text);
