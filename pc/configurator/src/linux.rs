@@ -251,7 +251,7 @@ pub fn langs() -> io::Result<Vec<(String, bool)>> {
     Ok(langs_from_conf(&text))
 }
 
-pub fn set_langs(langs: &[(String, bool)]) -> io::Result<()> {
+pub fn set_langs(langs: &[(String, bool)]) -> io::Result<Vec<(String, bool)>> {
     let on: Vec<&str> = langs
         .iter()
         .filter(|(_, on)| *on)
@@ -261,8 +261,8 @@ pub fn set_langs(langs: &[(String, bool)]) -> io::Result<()> {
     set_settings(|old| {
         let updated = conf::set_section(old, "Languages", &order);
         conf::strip_legacy_scheme(&updated)
-    })
-    .map(|_| ())
+    })?;
+    Ok(langs.to_vec())
 }
 
 /// One-time migration of legacy `[Chinese] Scheme=...` in `sebtype.conf` on Linux:

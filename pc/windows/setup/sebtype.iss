@@ -320,6 +320,21 @@ begin
       Result := True;
 end;
 
+// True when the caller explicitly passed /TASKS=... or /MERGETASKS=... on Setup's command line.
+function HasExplicitTasks: Boolean;
+var
+  I: Integer;
+  P: String;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+  begin
+    P := Uppercase(ParamStr(I));
+    if (Pos('/TASKS=', P) = 1) or (Pos('/MERGETASKS=', P) = 1) then
+      Result := True;
+  end;
+end;
+
 // Runs a setup.ps1 step; on failure says so (logged only in a silent run) and makes Setup's exit code 1.
 procedure Step(Name, Arguments, LogFile: String; AsOriginalUser: Boolean);
 var
@@ -554,7 +569,13 @@ begin
   if NoUserSteps then
     Exit;
   WizardForm.StatusLabel.Caption := CustomMessage('Account');
-  Step('-User', '-User -Languages ' + Chosen, '%LOCALAPPDATA%\SebType\setup.log', True);
+  // On an upgrade without an explicit /TASKS= override, omit -Languages so setup.ps1 -User carries
+  // forward the user's Chosen languages from setup.json (preserving Wubi enabled in Configurator or
+  // migrated from Scheme=wubi86) instead of reverting to Inno's stale saved tasks.
+  if WasInstalled and not HasExplicitTasks then
+    Step('-User', '-User', '%LOCALAPPDATA%\SebType\setup.log', True)
+  else
+    Step('-User', '-User -Languages ' + Chosen, '%LOCALAPPDATA%\SebType\setup.log', True);
 end;
 function GetCustomSetupExitCode: Integer;
 begin

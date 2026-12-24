@@ -337,11 +337,7 @@ fn recover_pending_ja_merge(ja_dir: &Path, bridge_mozc: &Path, pending: &Path) -
 /// `rime_ice.userdb.txt`, and `wb86_learned.userdb.txt`) from `bridge/sync/<dev>/` into
 /// `zh_dir/sync/<dev>/` (`zh_learned.txt`, `rime_ice.userdb.txt`, `wb86_learned.txt`) for
 /// `PinyinStore::reload()` and `WubiStore::reload()`. Returns `true` if any file changed.
-fn mirror_chinese_pulled_snapshots(
-    bridge: &Path,
-    zh_dir: &Path,
-    own_id: &str,
-) -> io::Result<bool> {
+fn mirror_chinese_pulled_snapshots(bridge: &Path, zh_dir: &Path, own_id: &str) -> io::Result<bool> {
     let mut changed = false;
     let Ok(devs) = fs::read_dir(bridge.join("sync")) else {
         return Ok(false);
@@ -386,7 +382,7 @@ fn export_chinese_own_snapshots(zh_dir: &Path, own_sync: &Path, own_id: &str) ->
     let snap = rime::export_learned_as_rime_userdb(own_id, &entries);
     crate::write_file(&own_sync.join("rime_ice.userdb.txt"), snap)?;
 
-    let wb_entries = rime::read_store_wubi_learned(zh_dir);
+    let wb_entries = rime::read_store_wubi_learned(zh_dir)?;
     let wb_dst = own_sync.join(rime::WUBI_SYNC_FILE);
     if !wb_entries.is_empty()
         || zh_dir.join(rime::WUBI_LEARNED_FORGOTTEN).is_file()
@@ -1238,6 +1234,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cleared, "# SebType wb86_learned 1\n");
+
+        // Unreadable wb86_learned.forgotten or wb86_learned.tsv aborts export instead of
+        // uploading forgotten words or overwriting an existing snapshot with empty data.
+        let bad_dir = d.join("bad-wubi/chinese");
+        let bad_sync = d.join("bad-wubi/sync");
+        fs::create_dir_all(&bad_dir).unwrap();
+        fs::create_dir_all(&bad_sync).unwrap();
+        let existing_snap = "# SebType wb86_learned 1\nggll\t保留词\t2\t1700000200\t0\n";
+        fs::write(bad_sync.join(rime::WUBI_SYNC_FILE), existing_snap).unwrap();
+        fs::write(bad_dir.join(rime::WUBI_LEARNED_FORGOTTEN), [0xff, 0xfe]).unwrap();
+        assert!(export_chinese_own_snapshots(&bad_dir, &bad_sync, "bad").is_err());
+        assert_eq!(
+            fs::read_to_string(bad_sync.join(rime::WUBI_SYNC_FILE)).unwrap(),
+            existing_snap
+        );
+        fs::remove_file(bad_dir.join(rime::WUBI_LEARNED_FORGOTTEN)).unwrap();
+        fs::write(bad_dir.join(rime::WUBI_LEARNED_TSV), [0xff, 0xfe]).unwrap();
+        assert!(export_chinese_own_snapshots(&bad_dir, &bad_sync, "bad").is_err());
+        assert_eq!(
+            fs::read_to_string(bad_sync.join(rime::WUBI_SYNC_FILE)).unwrap(),
+            existing_snap
+        );
 
         server.shutdown();
         fs::remove_dir_all(&d).unwrap();

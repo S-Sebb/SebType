@@ -1594,6 +1594,24 @@ pub fn parse_learned_tsv(content: &str) -> Vec<LearnedEntry> {
     out
 }
 
+fn try_read_learned_pair(dir: &Path, tsv: &str, wal: &str) -> io::Result<Vec<LearnedEntry>> {
+    let mut map: std::collections::BTreeMap<(String, String), LearnedEntry> =
+        std::collections::BTreeMap::new();
+    for e in parse_learned_tsv(&read_optional(&dir.join(tsv))?) {
+        let key = (e.code.clone(), e.text.clone());
+        match map.get(&key) {
+            Some(old) if old.last_time > e.last_time => {}
+            _ => {
+                map.insert(key, e);
+            }
+        }
+    }
+    for e in parse_learned_tsv(&read_optional(&dir.join(wal))?) {
+        map.insert((e.code.clone(), e.text.clone()), e);
+    }
+    Ok(map.into_values().collect())
+}
+
 fn read_learned_pair(dir: &Path, tsv: &str, wal: &str) -> Vec<LearnedEntry> {
     let mut map: std::collections::BTreeMap<(String, String), LearnedEntry> =
         std::collections::BTreeMap::new();
@@ -1624,12 +1642,13 @@ fn read_store_wubi_learned_raw(dir: &Path) -> Vec<LearnedEntry> {
 
 /// Reads this PC's learned Wubi 86 entries from `wb86_learned.tsv` + `wb86_learned.wal`,
 /// filtering out entries at or before the `wb86_learned.forgotten` local cutoff (`here`).
-pub fn read_store_wubi_learned(dir: &Path) -> Vec<LearnedEntry> {
-    let here = parse_forgotten(&read(&dir.join(WUBI_LEARNED_FORGOTTEN))).here;
-    read_learned_pair(dir, WUBI_LEARNED_TSV, WUBI_LEARNED_WAL)
-        .into_iter()
-        .filter(|e| e.last_time > here)
-        .collect()
+/// Propagates real I/O errors (treating only `NotFound` as absent) so sync export aborts
+/// instead of uploading forgotten words or overwriting the remote snapshot with an empty file.
+pub fn read_store_wubi_learned(dir: &Path) -> io::Result<Vec<LearnedEntry>> {
+    let here = parse_forgotten(&read_optional(&dir.join(WUBI_LEARNED_FORGOTTEN))?).here;
+    let mut entries = try_read_learned_pair(dir, WUBI_LEARNED_TSV, WUBI_LEARNED_WAL)?;
+    entries.retain(|e| e.last_time > here);
+    Ok(entries)
 }
 
 fn format_learned_tsv_with_header(header: &str, entries: &[LearnedEntry]) -> String {
@@ -1967,7 +1986,7 @@ mod tests {
         assert_eq!(wubi_store_learned(&d).unwrap().len(), 2);
 
         // Forget Wubi only: clears Wubi learned files and records wb86_learned.forgotten watermarks.
-        assert_eq!(read_store_wubi_learned(&d), vec![wb_entry]);
+        assert_eq!(read_store_wubi_learned(&d).unwrap(), vec![wb_entry]);
         assert_eq!(forget_wubi_store(&d).unwrap(), 2);
         assert!(!d.join(WUBI_LEARNED_TSV).exists());
         assert!(!d.join("sync/phone").join(WUBI_LOCAL_SYNC).exists());

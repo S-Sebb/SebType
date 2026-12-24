@@ -531,7 +531,7 @@ pub fn run(start: Start, lang: &str) -> Result<(), slint::PlatformError> {
                 let saved = if langs.is_empty() {
                     Ok(())
                 } else {
-                    platform::set_langs(&langs)
+                    platform::set_langs(&langs).map(|_| ())
                 }
                 .and_then(|_| common.save());
                 let _ = weak.upgrade_in_event_loop(move |win| {

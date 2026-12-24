@@ -81,6 +81,29 @@ struct Backup {
     learning: Option<bool>,
 }
 
+/// Canonical language IDs shown on the Languages page.
+const CANONICAL_LANGS: [&str; 4] = ["en", "zh", "wb", "ja"];
+
+/// Normalizes a non-empty backup language list so unknown/duplicate IDs are dropped and all four
+/// canonical languages (`en`, `zh`, `wb`, `ja`) remain present (appending any missing one off).
+fn normalize_backup_languages(languages: Vec<(String, bool)>) -> Vec<(String, bool)> {
+    if languages.is_empty() {
+        return languages;
+    }
+    let mut out: Vec<(String, bool)> = Vec::new();
+    for (id, on) in languages {
+        if CANONICAL_LANGS.contains(&id.as_str()) && !out.iter().any(|(e, _)| e == &id) {
+            out.push((id, on));
+        }
+    }
+    for id in CANONICAL_LANGS {
+        if !out.iter().any(|(e, _)| e == id) {
+            out.push((id.to_string(), false));
+        }
+    }
+    out
+}
+
 /// A backup's settings, learning from an older one's engine settings and migrating any legacy
 /// `chinese.scheme == "wubi86"` into `"wb"` in `languages` when `"wb"` is absent.
 fn parse_backup(text: &str) -> serde_json::Result<Backup> {
@@ -100,6 +123,7 @@ fn parse_backup(text: &str) -> serde_json::Result<Backup> {
             }
         }
     }
+    b.languages = normalize_backup_languages(b.languages);
     Ok(b)
 }
 
@@ -569,7 +593,7 @@ fn import() -> Result<Option<Backup>, Toast> {
     else {
         return Ok(None);
     };
-    let b = parse_backup(&std::fs::read_to_string(path).map_err(err)?).map_err(err)?;
+    let mut b = parse_backup(&std::fs::read_to_string(path).map_err(err)?).map_err(err)?;
     if b.sebtype_configurator != 1 {
         return Err(say(Msg::NotABackup));
     }
@@ -589,7 +613,7 @@ fn import() -> Result<Option<Backup>, Toast> {
     }
     platform::set_candidates(&b.candidates).map_err(err)?;
     if !b.languages.is_empty() {
-        platform::set_langs(&b.languages).map_err(err)?;
+        b.languages = platform::set_langs(&b.languages).map_err(err)?;
     }
     apply_learning(b.learning.unwrap_or(true)).map_err(err)?;
     Ok(Some(b))
@@ -1196,31 +1220,48 @@ fn main() -> Result<(), slint::PlatformError> {
         }));
     }
 
+    let lang_seq = std::sync::Arc::new(AtomicU64::new(0));
     s.on_set_lang({
-        let (ui, weak, run) = (ui.clone(), app.as_weak(), run.clone());
+        let (ui, weak, run, lang_seq) = (ui.clone(), app.as_weak(), run.clone(), lang_seq.clone());
         move |i, on| {
             let mut row = ui.langs.row_data(i as usize).unwrap();
             row.on = on;
             ui.langs.set_row_data(i as usize, row);
             refresh_langs(&weak.unwrap(), &ui);
             let list = langs(&ui);
+            let seq = lang_seq.fetch_add(1, Ordering::SeqCst) + 1;
+            let (weak, lang_seq) = (weak.clone(), lang_seq.clone());
             run(Box::new(move || {
-                platform::set_langs(&list)
-                    .map(|_| say(Msg::Applied))
-                    .map_err(err)
+                let actual = platform::set_langs(&list).map_err(err)?;
+                if actual != list {
+                    let _ = weak.upgrade_in_event_loop(move |app| {
+                        if lang_seq.load(Ordering::SeqCst) == seq {
+                            with_ui(|ui| set_langs_model(&app, ui, actual));
+                        }
+                    });
+                }
+                Ok(say(Msg::Applied))
             }));
         }
     });
     s.on_move_lang({
-        let (ui, run) = (ui.clone(), run.clone());
+        let (ui, weak, run, lang_seq) = (ui.clone(), app.as_weak(), run.clone(), lang_seq.clone());
         move |from, to| {
             let row = ui.langs.remove(from as usize);
             ui.langs.insert(to as usize, row);
             let list = langs(&ui);
+            let seq = lang_seq.fetch_add(1, Ordering::SeqCst) + 1;
+            let (weak, lang_seq) = (weak.clone(), lang_seq.clone());
             run(Box::new(move || {
-                platform::set_langs(&list)
-                    .map(|_| say(Msg::Applied))
-                    .map_err(err)
+                let actual = platform::set_langs(&list).map_err(err)?;
+                if actual != list {
+                    let _ = weak.upgrade_in_event_loop(move |app| {
+                        if lang_seq.load(Ordering::SeqCst) == seq {
+                            with_ui(|ui| set_langs_model(&app, ui, actual));
+                        }
+                    });
+                }
+                Ok(say(Msg::Applied))
             }));
         }
     });
@@ -1497,15 +1538,17 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
     s.on_import_settings({
-        let (weak, run) = (app.as_weak(), run.clone());
+        let (weak, run, lang_seq) = (app.as_weak(), run.clone(), lang_seq.clone());
         move || {
-            let weak = weak.clone();
+            let (weak, lang_seq) = (weak.clone(), lang_seq.clone());
             run(Box::new(move || {
                 let Some(b) = import()? else {
                     return Ok(say(Msg::None));
                 };
-                let _ =
-                    weak.upgrade_in_event_loop(move |app| reload_after_import(&app, b.languages));
+                let _ = weak.upgrade_in_event_loop(move |app| {
+                    lang_seq.fetch_add(1, Ordering::SeqCst);
+                    reload_after_import(&app, b.languages);
+                });
                 Ok(say(Msg::Imported))
             }));
         }
@@ -1723,16 +1766,29 @@ mod tests {
     }
 
     #[test]
-    fn a_legacy_wubi_backup_migrates_zh_to_wb() {
-        let legacy = r#"{"sebtype_configurator":1,"languages":[["en",true],["zh",true],["ja",true]],"chinese":{"scheme":"wubi86","traditional":true}}"#;
-        let b = super::parse_backup(legacy).unwrap();
-        assert!(b.chinese.traditional);
+    fn a_legacy_backup_keeps_all_four_languages_and_migrates_wubi() {
+        let legacy_pinyin = r#"{"sebtype_configurator":1,"languages":[["en",true],["zh",true],["ja",true]],"chinese":{"scheme":"pinyin","traditional":false}}"#;
+        let b_pinyin = super::parse_backup(legacy_pinyin).unwrap();
         assert_eq!(
-            b.languages,
+            b_pinyin.languages,
+            vec![
+                ("en".into(), true),
+                ("zh".into(), true),
+                ("ja".into(), true),
+                ("wb".into(), false),
+            ]
+        );
+
+        let legacy_wubi = r#"{"sebtype_configurator":1,"languages":[["en",true],["zh",true],["ja",true]],"chinese":{"scheme":"wubi86","traditional":true}}"#;
+        let b_wubi = super::parse_backup(legacy_wubi).unwrap();
+        assert!(b_wubi.chinese.traditional);
+        assert_eq!(
+            b_wubi.languages,
             vec![
                 ("en".into(), true),
                 ("wb".into(), true),
                 ("ja".into(), true),
+                ("zh".into(), false),
             ]
         );
     }

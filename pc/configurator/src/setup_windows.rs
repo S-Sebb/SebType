@@ -9,12 +9,12 @@
 
 use crate::setup_common::{
     compute_default_im_action, compute_removed_languages, compute_win_target_languages,
-    filter_sebtype_tips, format_win_languages, has_win_wb_tip, migrate_win_legacy_wubi_want,
-    parse_win_languages, parse_win_snapshot, plan_chinese_removal, remove_dir_if_empty,
-    remove_ja_words, remove_zh_words, restore_unsynced_words, sync_before_removal_with,
-    timestamp_now, update_check_task_xml, WinSetupState, WinSnapshot, WinUserPlan, WIN_CLSID,
-    WIN_EN_CLSID, WIN_EN_PROFILE, WIN_JA_PROFILE, WIN_MOZC_CLSID, WIN_TOGGLE_NAMES, WIN_WB_PROFILE,
-    WIN_WEASEL_CLSID, WIN_ZH_PROFILE,
+    filter_sebtype_tips, format_win_languages, parse_inno_selected_tasks, parse_win_languages,
+    parse_win_snapshot, plan_chinese_removal, remove_dir_if_empty, remove_ja_words,
+    remove_zh_words, resolve_win_user_want, restore_unsynced_words, sync_before_removal_with,
+    timestamp_now, update_check_task_xml, win_chosen_from_langs, PendingWinWant, WinSetupState,
+    WinSnapshot, WinUserPlan, WIN_CLSID, WIN_EN_CLSID, WIN_EN_PROFILE, WIN_JA_PROFILE,
+    WIN_MOZC_CLSID, WIN_TOGGLE_NAMES, WIN_WB_PROFILE, WIN_WEASEL_CLSID, WIN_ZH_PROFILE,
 };
 use std::{
     collections::BTreeMap,
@@ -817,6 +817,22 @@ pub(crate) fn enable_tsf_profile(id: &str) -> io::Result<()> {
     win32::reg_set_dword(HKEY_CURRENT_USER, &key, "Enable", 1)
 }
 
+const INNO_UNINST_KEY: &str =
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{5C1E7A52-3D8B-4F7E-9E0B-7B3B5A1C7354}_is1";
+const PENDING_WANT_FILE: &str = "pending-want.json";
+
+/// Reads Inno Setup's previously saved language tasks as a last-resort fallback when
+/// `--languages` was omitted and `setup.json` has no `Chosen` entries yet.
+fn inno_selected_tasks() -> Vec<String> {
+    win32::reg_get_string(
+        HKEY_LOCAL_MACHINE,
+        INNO_UNINST_KEY,
+        "Inno Setup: Selected Tasks",
+    )
+    .map(|raw| parse_inno_selected_tasks(&raw))
+    .unwrap_or_default()
+}
+
 /// Updates `%LOCALAPPDATA%\SebType\setup.json`'s `Chosen` array (`zh -> wb`) during legacy
 /// `Scheme=wubi86` migration outside `setup.ps1` so Ready checks and future upgrades keep `wb`.
 pub(crate) fn migrate_setup_json_zh_to_wb() -> io::Result<()> {
@@ -830,6 +846,21 @@ pub(crate) fn migrate_setup_json_zh_to_wb() -> io::Result<()> {
                 *c = "wb".to_string();
             }
         }
+        save_state(&paths.state_file, &state)?;
+    }
+    Ok(())
+}
+
+/// Persists Configurator's enabled languages into `%LOCALAPPDATA%\SebType\setup.json`'s `Chosen`
+/// array so future upgrades preserve Wubi and other keyboard selections.
+pub(crate) fn update_setup_json_chosen(langs: &[(String, bool)]) -> io::Result<()> {
+    let paths = UserPaths::resolve()?;
+    let Some(mut state) = load_state(&paths.state_file)? else {
+        return Ok(());
+    };
+    let next = win_chosen_from_langs(langs);
+    if state.chosen != next {
+        state.chosen = next;
         save_state(&paths.state_file, &state)?;
     }
     Ok(())
@@ -887,16 +918,20 @@ fn run_user_prepare(
     let effective_want = if undo {
         Vec::new()
     } else {
-        let (eff, migrated) = migrate_win_legacy_wubi_want(want, &conf_text, &snap.languages);
-        let already_has_wb =
-            !migrated && crate::conf::is_legacy_wubi(&conf_text) && has_win_wb_tip(&snap.languages);
-        if already_has_wb {
-            // User already has WIN_WB_TIP: strip legacy Scheme= now so user-apply stays consistent.
-            let _ = crate::write_file(
-                &paths.conf_file,
-                crate::conf::strip_legacy_scheme(&conf_text),
-            );
-        }
+        let eff = resolve_win_user_want(
+            want,
+            &state.chosen,
+            &inno_selected_tasks(),
+            &conf_text,
+            &snap.languages,
+        );
+        let pending = PendingWinWant {
+            raw: want.to_vec(),
+            effective: eff.clone(),
+        };
+        let pending_json = serde_json::to_string(&pending).map_err(|e| e.to_string())?;
+        fs::write(paths.state_dir.join(PENDING_WANT_FILE), pending_json)
+            .map_err(|e| e.to_string())?;
         eff
     };
 
@@ -1155,16 +1190,16 @@ fn run_user_apply(want: &[String], unsent: bool, redeploy: bool) -> Result<i32, 
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "setup.json missing before user-apply".to_string())?;
 
-    let conf_text = fs::read_to_string(&paths.conf_file).unwrap_or_default();
-    let effective_want: Vec<String> = if crate::conf::is_legacy_wubi(&conf_text)
-        && want.iter().any(|w| w == "zh")
-        && !want.iter().any(|w| w == "wb")
-    {
-        want.iter()
-            .map(|w| if w == "zh" { "wb".to_string() } else { w.clone() })
-            .collect()
-    } else {
-        want.to_vec()
+    let pending_file = paths.state_dir.join(PENDING_WANT_FILE);
+    let pending: Option<PendingWinWant> = fs::read_to_string(&pending_file)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok());
+    let effective_want = match pending {
+        Some(p) if p.raw == want => p.effective,
+        _ => {
+            let conf_text = fs::read_to_string(&paths.conf_file).unwrap_or_default();
+            resolve_win_user_want(want, &state.chosen, &inno_selected_tasks(), &conf_text, &[])
+        }
     };
 
     // Enable SebType TSF profiles for chosen languages
@@ -1255,6 +1290,7 @@ fn run_user_apply(want: &[String], unsent: bool, redeploy: bool) -> Result<i32, 
 
     state.chosen = effective_want.clone();
     save_state(&paths.state_file, &state).map_err(|e| e.to_string())?;
+    let _ = fs::remove_file(&pending_file);
     println!("user: done ({})", effective_want.join(","));
     Ok(if kept { 2 } else { 0 })
 }
@@ -1367,6 +1403,7 @@ fn run_user_undo(unsent: bool) -> Result<i32, String> {
     delete_task("SebType update check");
 
     for name in [
+        PENDING_WANT_FILE,
         "update.json",
         "updates",
         "sync.json",

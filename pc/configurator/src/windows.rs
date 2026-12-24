@@ -152,7 +152,7 @@ fn write_language_list(list: &[(String, String)]) -> io::Result<()> {
     powershell(&lines.join("; ")).map(|_| ())
 }
 
-pub fn set_langs(langs: &[(String, bool)]) -> io::Result<()> {
+pub fn set_langs(langs: &[(String, bool)]) -> io::Result<Vec<(String, bool)>> {
     for (id, on) in langs {
         if *on {
             crate::setup_windows::enable_tsf_profile(id)?;
@@ -160,7 +160,10 @@ pub fn set_langs(langs: &[(String, bool)]) -> io::Result<()> {
     }
     let list = language_list()?;
     let out = crate::setup_common::win_apply_langs(&list, langs);
-    write_language_list(&out)
+    write_language_list(&out)?;
+    let actual = crate::setup_common::win_langs_from_list(&out);
+    let _ = crate::setup_windows::update_setup_json_chosen(&actual);
+    Ok(actual)
 }
 
 /// One-time migration of legacy `[Chinese] Scheme=wubi86` on Windows:
