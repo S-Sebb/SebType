@@ -5,7 +5,7 @@ use std::ptr;
 
 use sebtype_core::{Core, Field, KeyRect, Keys, Lang, Layout, PersonalWord};
 
-use crate::env::{vm_handles, LocalRef, VmHandles};
+use crate::env::{base_vm_handles, BaseVmHandles, LocalRef};
 use crate::jni_sys::{
     JValue, Jboolean, JbooleanArray, Jbyte, JbyteArray, Jclass, Jfloat, JfloatArray, Jint,
     JintArray, Jlong, JlongArray, JniEnv, Jobject, JobjectArray, Jsize, Jstring, JNI_FALSE,
@@ -87,6 +87,44 @@ pub(crate) unsafe fn from_jstring(env: *mut JniEnv, s: Jstring) -> Option<String
         }
         let slice = std::slice::from_raw_parts(chars, len as usize);
         let out = utf16_to_string(slice);
+        (fns.release_string_chars)(env, s, chars);
+        Some(out)
+    }
+}
+
+/// Borrows a JNI string's UTF-16 code units without allocating or converting to UTF-8,
+/// invoking `f` and always calling `ReleaseStringChars`. Returns `None` on pending exception.
+///
+/// # Safety
+/// `env` must be a valid `JNIEnv*` for the current thread and `s` must be null or a valid `jstring`.
+pub(crate) unsafe fn with_jstring_utf16<R>(
+    env: *mut JniEnv,
+    s: Jstring,
+    f: impl FnOnce(&[u16]) -> R,
+) -> Option<R> {
+    if s.is_null() {
+        return Some(f(&[]));
+    }
+    // SAFETY: `env` and non-null `s` are valid JNI handles per caller contract; `chars` is always
+    // released before returning if non-null.
+    unsafe {
+        let fns = &*(*env).functions;
+        let len = (fns.get_string_length)(env, s);
+        if jni_has_exception(env) {
+            return None;
+        }
+        if len <= 0 {
+            return Some(f(&[]));
+        }
+        let chars = (fns.get_string_chars)(env, s, ptr::null_mut());
+        if chars.is_null() || jni_has_exception(env) {
+            if !chars.is_null() {
+                (fns.release_string_chars)(env, s, chars);
+            }
+            return None;
+        }
+        let slice = std::slice::from_raw_parts(chars, len as usize);
+        let out = f(slice);
         (fns.release_string_chars)(env, s, chars);
         Some(out)
     }
@@ -221,15 +259,15 @@ where
 /// Allocates and fills a raw `String[]` using the cached `java/lang/String` global ref.
 ///
 /// # Safety
-/// `env` must be a valid `JNIEnv*` and `JNI_OnLoad` must have initialized `VmHandles`.
+/// `env` must be a valid `JNIEnv*` and `JNI_OnLoad` must have initialized `BaseVmHandles`.
 pub(crate) unsafe fn to_jstring_array(env: *mut JniEnv, list: &[String]) -> JobjectArray {
-    // SAFETY: `vm_handles().string_class` is a live global ref to `java/lang/String`.
+    // SAFETY: `base_vm_handles().string_class` is a live global ref to `java/lang/String`.
     unsafe {
         to_jstring_array_with_class(
             env,
             list.len(),
             list.iter().map(String::as_str),
-            vm_handles().string_class,
+            base_vm_handles().string_class,
         )
     }
 }
@@ -395,7 +433,7 @@ pub(crate) unsafe fn build_state_with_handles(
     env: *mut JniEnv,
     core: &mut Core,
     taken: bool,
-    h: &VmHandles,
+    h: &BaseVmHandles,
 ) -> Jobject {
     let commit = core.take_commit();
     let edit = core.take_edit();
@@ -523,13 +561,13 @@ pub(crate) unsafe fn build_state_with_handles(
     }
 }
 
-/// Builds a `NativeState` object using the process-global cached [`VmHandles`].
+/// Builds a `NativeState` object using the process-global cached [`BaseVmHandles`].
 ///
 /// # Safety
-/// `env` must be a valid `JNIEnv*` and `JNI_OnLoad` must have initialized `VmHandles`.
+/// `env` must be a valid `JNIEnv*` and `JNI_OnLoad` must have initialized `BaseVmHandles`.
 pub(crate) unsafe fn build_state(env: *mut JniEnv, core: &mut Core, taken: bool) -> Jobject {
-    // SAFETY: `vm_handles()` holds valid process-global class refs and constructor IDs.
-    unsafe { build_state_with_handles(env, core, taken, vm_handles()) }
+    // SAFETY: `base_vm_handles()` holds valid process-global class refs and constructor IDs.
+    unsafe { build_state_with_handles(env, core, taken, base_vm_handles()) }
 }
 
 /// Reads a Java `byte[]` into a `Vec<u8>`. Returns `None` if a Java exception became pending.

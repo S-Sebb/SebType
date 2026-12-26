@@ -124,6 +124,16 @@ impl EngineTextModel {
         out
     }
 
+    /// Zero-allocation auto-capitalisation check scanning backwards over `(before_u16, preedit)`.
+    pub fn should_capitalise(&self, caps_flags: i32) -> bool {
+        crate::text_rules::should_capitalise_u16_and_tail(
+            &self.before_u16,
+            &self.preedit,
+            caps_flags,
+            true,
+        )
+    }
+
     fn drop_units(&mut self, n: i32) {
         if n <= 0 {
             return;

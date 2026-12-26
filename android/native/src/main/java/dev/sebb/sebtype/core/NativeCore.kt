@@ -7,6 +7,11 @@ import android.os.Message
 import android.os.Process
 import java.util.concurrent.CountDownLatch
 
+internal object NativeLib {
+    init { System.loadLibrary("sebtype") }
+    fun ensureLoaded() {}
+}
+
 /**
  * The phone's way into SebType's core (core/ in the repository, the PCs' engine code): one process-wide
  * Core with 中文 (SebType's PinyinEngine + Chinese model), 日本語 (SebType's KanaKanjiEngine + Japanese model)
@@ -18,13 +23,16 @@ import java.util.concurrent.CountDownLatch
  * comes. Calls run in the order they are posted and their results show in that order, so keys typed faster
  * than the engines answer are neither lost nor reordered.
  */
-internal object NativeLib {
-    init { System.loadLibrary("sebtype") }
-    fun ensureLoaded() {}
-}
-
 object NativeCore {
-    init { NativeLib.ensureLoaded() }
+    init {
+        NativeLib.ensureLoaded()
+        check(initNativeCore()) { "Failed to register NativeCore JNI methods" }
+    }
+
+    /** Ensures `libsebtype.so` and `NativeCore` JNI registrations are initialized eagerly. */
+    fun ensureLoaded() {}
+
+    @JvmStatic private external fun initNativeCore(): Boolean
 
     private val engine by lazy { Handler(HandlerThread("SebTypeEngine", Process.THREAD_PRIORITY_DISPLAY).apply { start() }.looper) }
     // Results come as asynchronous messages (#310): a key's press redraws the keyboard, and the frame it

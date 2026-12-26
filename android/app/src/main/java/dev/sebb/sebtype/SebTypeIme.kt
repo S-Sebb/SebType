@@ -315,6 +315,12 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         Engines.saveWubi(this)
         Engines.saveJapanese()
         Engines.saveEnglish()
+        waiting.cancel()
+        waiting.destroy()
+        keys.forget()
+        keys.destroy()
+        multiTap.destroy()
+        NativeCore.post { engineText.destroy() }
         clipboard.stop()
         super.onDestroy()
     }

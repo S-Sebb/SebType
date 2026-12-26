@@ -10,7 +10,7 @@ pub mod utf;
 mod chinese;
 mod english;
 mod env;
-pub mod ime;
+mod ime;
 mod japanese;
 mod lifecycle;
 mod marshal;
@@ -29,6 +29,7 @@ pub use crate::english::{
     Java_dev_sebb_sebtype_core_NativeCore_setEnglishOptions,
     Java_dev_sebb_sebtype_core_NativeCore_setEnglishPaths,
 };
+pub use crate::ime::Java_dev_sebb_sebtype_core_NativeIme_initNativeIme;
 pub use crate::japanese::{
     Java_dev_sebb_sebtype_core_NativeCore_japaneseState,
     Java_dev_sebb_sebtype_core_NativeCore_setJapaneseDict,
@@ -39,8 +40,9 @@ pub use crate::lifecycle::{
     Java_dev_sebb_sebtype_core_NativeCore_clear, Java_dev_sebb_sebtype_core_NativeCore_configure,
     Java_dev_sebb_sebtype_core_NativeCore_deploy, Java_dev_sebb_sebtype_core_NativeCore_flush,
     Java_dev_sebb_sebtype_core_NativeCore_flushInput, Java_dev_sebb_sebtype_core_NativeCore_forget,
-    Java_dev_sebb_sebtype_core_NativeCore_forgetError, Java_dev_sebb_sebtype_core_NativeCore_key,
-    Java_dev_sebb_sebtype_core_NativeCore_keyAt,
+    Java_dev_sebb_sebtype_core_NativeCore_forgetError,
+    Java_dev_sebb_sebtype_core_NativeCore_initNativeCore,
+    Java_dev_sebb_sebtype_core_NativeCore_key, Java_dev_sebb_sebtype_core_NativeCore_keyAt,
     Java_dev_sebb_sebtype_core_NativeCore_moreCandidates,
     Java_dev_sebb_sebtype_core_NativeCore_moveCursor,
     Java_dev_sebb_sebtype_core_NativeCore_running, Java_dev_sebb_sebtype_core_NativeCore_save,

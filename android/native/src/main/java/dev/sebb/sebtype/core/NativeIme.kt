@@ -10,7 +10,12 @@ package dev.sebb.sebtype.core
  * a host-compiled `libsebtype.so` directly.
  */
 object NativeIme {
-    init { NativeLib.ensureLoaded() }
+    init {
+        NativeLib.ensureLoaded()
+        check(initNativeIme()) { "Failed to register NativeIme JNI methods" }
+    }
+
+    @JvmStatic private external fun initNativeIme(): Boolean
 
     // --- Layout parsing, geometry & hit-testing ---
 
@@ -104,6 +109,7 @@ object NativeIme {
     @JvmStatic external fun keysDone(handle: Long, id: Long)
     @JvmStatic external fun keysReread(handle: Long): LongArray
     @JvmStatic external fun keysForget(handle: Long)
+    @JvmStatic external fun keysDestroy(handle: Long)
 
     @JvmStatic external fun engineTextCreate(): Long
     @JvmStatic external fun engineTextRead(handle: Long, text: String)
@@ -120,6 +126,7 @@ object NativeIme {
     @JvmStatic external fun engineTextPreedit(handle: Long): String
     @JvmStatic external fun engineTextGet(handle: Long): String
     @JvmStatic external fun engineTextShouldCapitalise(handle: Long, capsFlags: Int): Boolean
+    @JvmStatic external fun engineTextDestroy(handle: Long)
 
     // --- WaitingKeys, language/shift rules & 9-key multi-tap ---
 
@@ -153,6 +160,7 @@ object NativeIme {
     @JvmStatic external fun waitingCancel(handle: Long)
     @JvmStatic external fun waitingDrainStep(handle: Long, ready: Boolean): ByteArray
     @JvmStatic external fun waitingEndFeedStep(handle: Long)
+    @JvmStatic external fun waitingDestroy(handle: Long)
 
     @JvmStatic external fun multiTapCreate(timeoutMs: Long): Long
     @JvmStatic external fun multiTapTap(
@@ -164,6 +172,7 @@ object NativeIme {
         targetId: Long,
     ): String?
     @JvmStatic external fun multiTapReset(handle: Long)
+    @JvmStatic external fun multiTapDestroy(handle: Long)
 
     // --- Emoji catalog, word lookup, search & recents ---
 
@@ -172,6 +181,7 @@ object NativeIme {
     @JvmStatic external fun emojiWordCandidates(word: String): Array<String>?
     @JvmStatic external fun emojiParseByNameHandle(content: String): Long
     @JvmStatic external fun emojiHandleWordCandidates(handle: Long, word: String): Array<String>
+    @JvmStatic external fun emojiIndexDestroy(handle: Long)
     @JvmStatic external fun emojiLoadCatalog(content: String): ByteArray
     @JvmStatic external fun emojiSetGlyphSupport(mask: BooleanArray)
     @JvmStatic external fun emojiTrimCatalog()

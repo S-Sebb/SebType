@@ -272,6 +272,9 @@ impl EmojiCatalog {
 
     /// Encodes the catalog into a compact little-endian byte stream for single-call JNI transfer.
     ///
+    /// Search keys stay exclusively in Rust (production search runs in [`EmojiCatalog::search_indices`]),
+    /// avoiding ~30k duplicate Kotlin `String` allocations when opening the Emoji picker.
+    ///
     /// Format:
     /// - `group_count: u32`
     /// - For each group:
@@ -282,9 +285,8 @@ impl EmojiCatalog {
     ///     - `text`: `u16` len + UTF-8
     ///     - `name_en`, `name_zh`, `name_ja`: each `u16` len + UTF-8
     ///     - `tone_count: u16` + each `tone` (`u16` len + UTF-8)
-    ///     - `key_count: u16` + each `key` (`u16` len + UTF-8)
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.flat.len() * 96);
+        let mut out = Vec::with_capacity(self.flat.len() * 48);
         out.extend_from_slice(&(self.groups.len() as u32).to_le_bytes());
         for g in &self.groups {
             push_str_u16(&mut out, &g.name);
@@ -298,10 +300,6 @@ impl EmojiCatalog {
                 out.extend_from_slice(&(item.tones.len() as u16).to_le_bytes());
                 for t in &item.tones {
                     push_str_u16(&mut out, t);
-                }
-                out.extend_from_slice(&(item.keys.len() as u16).to_le_bytes());
-                for k in &item.keys {
-                    push_str_u16(&mut out, k);
                 }
             }
         }

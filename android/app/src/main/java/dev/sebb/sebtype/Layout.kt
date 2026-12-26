@@ -7,7 +7,22 @@ import java.nio.ByteOrder
 
 /**
  * SebType's key layouts, in JSON files in assets/layouts/ (one per page), parsed in Rust
- * (`sebtype-ime-core::layout`, #923 Phase 4A).
+ * (`sebtype-ime-core::layout`, #923 Phase 4A). A page is rows of keys, ten key-widths across.
+ * A key is a string (the character it types and shows) or an object:
+ *
+ *  - `text`: what it types; `label`: what it shows, when that differs (中文's `，` types `,` so Rime makes
+ *    it full- or half-width);
+ *  - `code`: a key that does something else (shift, delete, symbols, symbols2, digits, letters, globe, space,
+ *    enter; keyboards: the pads' globe, which opens Android's keyboard chooser at a tap, #411);
+ *  - `pink`: a text key drawn like the function keys (the punctuation beside the space bar);
+ *  - `width` in key-widths (1 by default); `gap`: empty space of that width, no key;
+ *  - `hint`: the small character in its corner; `more`: what a long press offers, the first one picked
+ *    unless the finger moves;
+ *  - `currency`: the language's currency sign ($, or ¥ in 中文 and 日本語) instead of a fixed text;
+ *  - `en`, `zh`, `ja`: what differs in that language, over the rest (the punctuation keys).
+ *
+ * The three languages share one letters page, so their keys are in the same places by construction (#10).
+ * A row may set `height` in rows (the number row is 0.9 of one).
  */
 class Layout(
     val name: String,

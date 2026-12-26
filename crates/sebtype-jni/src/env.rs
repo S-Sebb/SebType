@@ -10,32 +10,69 @@ use crate::jni_sys::{
     JavaVm, Jclass, JmethodId, JniEnv, Jobject, JNI_FALSE, JNI_OK, JNI_VERSION_1_6,
 };
 
-/// Process-global JNI references and method IDs resolved once during [`crate::JNI_OnLoad`].
-pub(crate) struct VmHandles {
+/// Process-global JNI class/method handles that depend ONLY on `java.lang.String` and
+/// `NativeState`, safe to resolve during `JNI_OnLoad` without triggering `NativeCore` or
+/// `NativeIme` class initialization (preventing `<clinit>` AB-BA deadlocks).
+pub(crate) struct BaseVmHandles {
     pub(crate) vm: *mut JavaVm,
-    pub(crate) native_core: Jclass,
     pub(crate) string_class: Jclass,
     pub(crate) native_state_class: Jclass,
     pub(crate) native_state_init: JmethodId,
+}
+
+// SAFETY: `JavaVM*`, JNI global refs, and `jmethodID`s are process-global and thread-safe in JNI.
+unsafe impl Send for BaseVmHandles {}
+// SAFETY: `JavaVM*`, JNI global refs, and `jmethodID`s are immutable after `JNI_OnLoad`.
+unsafe impl Sync for BaseVmHandles {}
+
+/// Process-global `NativeCore` callback handles resolved inside `NativeCore.initNativeCore`
+/// on the thread that already owns `NativeCore.<clinit>`.
+pub(crate) struct CoreCallbacks {
+    pub(crate) native_core: Jclass,
     pub(crate) english_ready: JmethodId,
     pub(crate) chinese_ready: JmethodId,
     pub(crate) japanese_ready: JmethodId,
 }
 
-// SAFETY: `JavaVM*`, JNI global refs, and `jmethodID`s are process-global and thread-safe in JNI.
-unsafe impl Send for VmHandles {}
-// SAFETY: `JavaVM*`, JNI global refs, and `jmethodID`s are immutable after `JNI_OnLoad` and safe to share across threads.
-unsafe impl Sync for VmHandles {}
+// SAFETY: JNI global refs and `jmethodID`s are process-global and thread-safe in JNI.
+unsafe impl Send for CoreCallbacks {}
+// SAFETY: Immutable once published via `OnceLock`.
+unsafe impl Sync for CoreCallbacks {}
 
-static VM: OnceLock<VmHandles> = OnceLock::new();
+static BASE_VM: OnceLock<BaseVmHandles> = OnceLock::new();
+static CORE_CB: OnceLock<CoreCallbacks> = OnceLock::new();
 
-pub(crate) fn set_vm_handles(handles: VmHandles) {
-    let _ = VM.set(handles);
+pub(crate) fn set_base_vm_handles(env: *mut JniEnv, handles: BaseVmHandles) {
+    if let Err(extra) = BASE_VM.set(handles) {
+        // SAFETY: `env` is valid and `extra` owns freshly created global refs not published.
+        unsafe {
+            let fns = &*(*env).functions;
+            (fns.delete_global_ref)(env, extra.string_class);
+            (fns.delete_global_ref)(env, extra.native_state_class);
+        }
+    }
 }
 
 #[inline]
-pub(crate) fn vm_handles() -> &'static VmHandles {
-    VM.get().expect("JNI_OnLoad must run before native calls")
+pub(crate) fn base_vm_handles() -> &'static BaseVmHandles {
+    BASE_VM
+        .get()
+        .expect("JNI_OnLoad must run before native calls")
+}
+
+pub(crate) fn set_core_callbacks(env: *mut JniEnv, callbacks: CoreCallbacks) {
+    if let Err(extra) = CORE_CB.set(callbacks) {
+        // SAFETY: `env` is valid and `extra.native_core` is an unpublished global ref.
+        unsafe {
+            let fns = &*(*env).functions;
+            (fns.delete_global_ref)(env, extra.native_core);
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn core_callbacks_initialized() -> bool {
+    CORE_CB.get().is_some()
 }
 
 /// RAII wrapper around a JNI local reference that calls `DeleteLocalRef` on drop
@@ -137,7 +174,7 @@ impl Drop for AttachedEnv {
     fn drop(&mut self) {
         let env = self.0.get();
         if !env.is_null() {
-            if let Some(h) = VM.get() {
+            if let Some(h) = BASE_VM.get() {
                 // SAFETY: `h.vm` is a valid process-global `JavaVM*` cached by `JNI_OnLoad`,
                 // and `ATTACHED` is only populated when this thread was attached by us.
                 unsafe {
@@ -154,8 +191,11 @@ thread_local! {
     static ATTACHED: AttachedEnv = const { AttachedEnv(Cell::new(ptr::null_mut())) };
 }
 
-fn call_from_worker(method: fn(&VmHandles) -> JmethodId) {
-    let Some(h) = VM.get() else {
+fn call_from_worker(method: fn(&CoreCallbacks) -> JmethodId) {
+    let Some(base) = BASE_VM.get() else {
+        return;
+    };
+    let Some(cb) = CORE_CB.get() else {
         return;
     };
     let env = ATTACHED.with(|slot| {
@@ -163,18 +203,19 @@ fn call_from_worker(method: fn(&VmHandles) -> JmethodId) {
         if !cached.is_null() {
             return cached;
         }
-        // SAFETY: `h.vm` is a valid `JavaVM*` cached by `JNI_OnLoad`; `get_env` and
+        // SAFETY: `base.vm` is a valid `JavaVM*` cached by `JNI_OnLoad`; `get_env` and
         // `attach_current_thread` operate on the current OS thread.
         unsafe {
-            let vfns = &*(*h.vm).functions;
+            let vfns = &*(*base.vm).functions;
             let mut existing: *mut c_void = ptr::null_mut();
-            if (vfns.get_env)(h.vm, &mut existing, JNI_VERSION_1_6) == JNI_OK && !existing.is_null()
+            if (vfns.get_env)(base.vm, &mut existing, JNI_VERSION_1_6) == JNI_OK
+                && !existing.is_null()
             {
                 // Already attached by caller/ART — do NOT register for detach.
                 return existing as *mut JniEnv;
             }
             let mut attached: *mut JniEnv = ptr::null_mut();
-            if (vfns.attach_current_thread)(h.vm, &mut attached, ptr::null_mut()) != JNI_OK
+            if (vfns.attach_current_thread)(base.vm, &mut attached, ptr::null_mut()) != JNI_OK
                 || attached.is_null()
             {
                 return ptr::null_mut();
@@ -186,11 +227,11 @@ fn call_from_worker(method: fn(&VmHandles) -> JmethodId) {
     if env.is_null() {
         return;
     }
-    // SAFETY: `env` is attached for the current thread, `h.native_core` is a live global class
-    // ref, and `method(h)` is a valid static `()V` method ID on `NativeCore`.
+    // SAFETY: `env` is attached for the current thread, `cb.native_core` is a live global class
+    // ref, and `method(cb)` is a valid static `()V` method ID on `NativeCore`.
     unsafe {
         let fns = &*(*env).functions;
-        (fns.call_static_void_method_a)(env, h.native_core, method(h), ptr::null());
+        (fns.call_static_void_method_a)(env, cb.native_core, method(cb), ptr::null());
         if (fns.exception_check)(env) != JNI_FALSE {
             (fns.exception_clear)(env);
         }

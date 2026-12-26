@@ -17,14 +17,13 @@ use sebtype_ime_core::layout::{
     parse_layout, roll_action, rows_height, slid_to_packed, slides, KeyCode, RectBox,
 };
 use sebtype_ime_core::text_rules::{
-    is_non_sentence_period, is_only_caps_prefix, should_capitalise, should_capitalise_utf8,
+    is_non_sentence_period_utf16, is_only_caps_prefix_utf16, should_capitalise_utf16,
 };
 use sebtype_ime_core::waiting_keys::{
     encode_drain_step, end_typing, english_letter, globe_target, last_other, on_language,
     without_english_shift, NineKeyMultiTapState, WaitingKey, WaitingQueue,
 };
 
-use crate::env::LocalRef;
 use crate::jni_sys::{
     Jboolean, JbooleanArray, JbyteArray, Jclass, Jfloat, JfloatArray, Jint, JintArray, Jlong,
     JlongArray, JniEnv, JniNativeMethod, JobjectArray, Jstring, JNI_FALSE, JNI_OK, JNI_TRUE,
@@ -32,7 +31,7 @@ use crate::jni_sys::{
 use crate::marshal::{
     from_jboolean_array, from_jbyte_array, from_jfloat_array, from_jint_array, from_jstring,
     jni_has_exception, to_jbyte_array, to_jfloat_array, to_jint_array, to_jlong_array, to_jstring,
-    to_jstring_array,
+    to_jstring_array, with_jstring_utf16,
 };
 
 #[derive(Default)]
@@ -61,6 +60,18 @@ fn lock_ime() -> std::sync::MutexGuard<'static, ImeStateStore> {
         .get_or_init(|| Mutex::new(ImeStateStore::default()))
         .lock()
         .unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+pub(crate) fn live_handle_counts() -> (usize, usize, usize, usize, usize) {
+    let st = lock_ime();
+    (
+        st.keys.len(),
+        st.engine_texts.len(),
+        st.waiting_queues.len(),
+        st.multi_taps.len(),
+        st.emoji_by_name_handles.len(),
+    )
 }
 
 #[inline]
@@ -518,15 +529,12 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_shouldCapitalise(
     offset: Jint,
     at_start: Jboolean,
 ) -> Jboolean {
-    let Some(s) = (unsafe { from_jstring(env, text) }) else {
-        return JNI_FALSE;
+    let res = unsafe {
+        with_jstring_utf16(env, text, |u16s| {
+            should_capitalise_utf16(u16s, caps_flags_v, offset, at_start != JNI_FALSE)
+        })
     };
-    to_jbool(should_capitalise(
-        &s,
-        caps_flags_v,
-        offset,
-        at_start != JNI_FALSE,
-    ))
+    to_jbool(res.unwrap_or(false))
 }
 
 /// JNI entrypoint for `dev.sebb.sebtype.core.NativeIme`.
@@ -541,10 +549,12 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_isNonSentencePerio
     dot_index: Jint,
     at_start: Jboolean,
 ) -> Jboolean {
-    let Some(s) = (unsafe { from_jstring(env, text) }) else {
-        return JNI_FALSE;
+    let res = unsafe {
+        with_jstring_utf16(env, text, |u16s| {
+            is_non_sentence_period_utf16(u16s, dot_index, at_start != JNI_FALSE)
+        })
     };
-    to_jbool(is_non_sentence_period(&s, dot_index, at_start != JNI_FALSE))
+    to_jbool(res.unwrap_or(false))
 }
 
 /// JNI entrypoint for `dev.sebb.sebtype.core.NativeIme`.
@@ -557,10 +567,8 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_isOnlyCapsPrefix(
     _cls: Jclass,
     text: Jstring,
 ) -> Jboolean {
-    let Some(s) = (unsafe { from_jstring(env, text) }) else {
-        return JNI_FALSE;
-    };
-    to_jbool(is_only_caps_prefix(&s))
+    let res = unsafe { with_jstring_utf16(env, text, is_only_caps_prefix_utf16) };
+    to_jbool(res.unwrap_or(false))
 }
 
 // ---- Keys & EngineText ----
@@ -683,6 +691,20 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_keysForget(
     if let Some(k) = st.keys.get_mut(&(handle as u64)) {
         k.forget();
     }
+}
+
+/// JNI entrypoint for `dev.sebb.sebtype.core.NativeIme`.
+///
+/// # Safety
+/// Standard JNI entrypoint called by the JVM with valid `env` and handle arguments.
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_keysDestroy(
+    _env: *mut JniEnv,
+    _cls: Jclass,
+    handle: Jlong,
+) {
+    let mut st = lock_ime();
+    st.keys.remove(&(handle as u64));
 }
 
 /// JNI entrypoint for `dev.sebb.sebtype.core.NativeIme`.
@@ -854,11 +876,25 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_engineTextShouldCa
         return JNI_FALSE;
     }
     let st = lock_ime();
-    let res = st.engine_texts.get(&(handle as u64)).is_some_and(|m| {
-        let full = m.full_text();
-        should_capitalise_utf8(&full, caps_flags_v, full.len(), true)
-    });
+    let res = st
+        .engine_texts
+        .get(&(handle as u64))
+        .is_some_and(|m| m.should_capitalise(caps_flags_v));
     to_jbool(res)
+}
+
+/// JNI entrypoint for `dev.sebb.sebtype.core.NativeIme`.
+///
+/// # Safety
+/// Standard JNI entrypoint called by the JVM with valid `env` and handle arguments.
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_engineTextDestroy(
+    _env: *mut JniEnv,
+    _cls: Jclass,
+    handle: Jlong,
+) {
+    let mut st = lock_ime();
+    st.engine_texts.remove(&(handle as u64));
 }
 
 // ---- WaitingKeys, Language/Shift Rules & MultiTap ----
@@ -1233,6 +1269,20 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_waitingEndFeedStep
 /// # Safety
 /// Standard JNI entrypoint called by the JVM with valid `env` and handle arguments.
 #[no_mangle]
+pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_waitingDestroy(
+    _env: *mut JniEnv,
+    _cls: Jclass,
+    handle: Jlong,
+) {
+    let mut st = lock_ime();
+    st.waiting_queues.remove(&(handle as u64));
+}
+
+/// JNI entrypoint for `dev.sebb.sebtype.core.NativeIme`.
+///
+/// # Safety
+/// Standard JNI entrypoint called by the JVM with valid `env` and handle arguments.
+#[no_mangle]
 pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_multiTapCreate(
     _env: *mut JniEnv,
     _cls: Jclass,
@@ -1299,6 +1349,20 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_multiTapReset(
     if let Some(mt) = st.multi_taps.get_mut(&(handle as u64)) {
         mt.reset();
     }
+}
+
+/// JNI entrypoint for `dev.sebb.sebtype.core.NativeIme`.
+///
+/// # Safety
+/// Standard JNI entrypoint called by the JVM with valid `env` and handle arguments.
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_multiTapDestroy(
+    _env: *mut JniEnv,
+    _cls: Jclass,
+    handle: Jlong,
+) {
+    let mut st = lock_ime();
+    st.multi_taps.remove(&(handle as u64));
 }
 
 // ---- Emoji Catalog, Lookup, Search & Recents ----
@@ -1401,6 +1465,20 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_emojiHandleWordCan
             .unwrap_or_default()
     };
     unsafe { to_jstring_array(env, &list) }
+}
+
+/// JNI entrypoint for `dev.sebb.sebtype.core.NativeIme`.
+///
+/// # Safety
+/// Standard JNI entrypoint called by the JVM with valid `env` and handle arguments.
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_emojiIndexDestroy(
+    _env: *mut JniEnv,
+    _cls: Jclass,
+    handle: Jlong,
+) {
+    let mut st = lock_ime();
+    st.emoji_by_name_handles.remove(&(handle as u64));
 }
 
 /// JNI entrypoint for `dev.sebb.sebtype.core.NativeIme`.
@@ -1544,11 +1622,28 @@ const fn m(name: &'static CStr, sig: &'static CStr, fn_ptr: *const c_void) -> Jn
     }
 }
 
-/// Registers all `dev.sebb.sebtype.core.NativeIme` native methods during `JNI_OnLoad`.
+/// Registers all `dev.sebb.sebtype.core.NativeIme` native methods on the provided `cls`.
+/// Called from `NativeIme.<clinit>` on the thread that already holds `NativeIme`'s class lock,
+/// avoiding any cross-class initialization dependency with `NativeCore`.
 ///
 /// # Safety
-/// `env` must be a valid `JNIEnv*` with no pending exception.
-pub(crate) unsafe fn register_native_ime(env: *mut JniEnv) -> bool {
+/// Standard JNI entrypoint called by the JVM with valid `env` and `NativeIme` class `cls`.
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_initNativeIme(
+    env: *mut JniEnv,
+    cls: Jclass,
+) -> Jboolean {
+    if cls.is_null() {
+        return JNI_FALSE;
+    }
+    to_jbool(unsafe { register_native_ime_with_class(env, cls) })
+}
+
+/// Registers all `NativeIme` native methods directly on `cls` (acquiring zero global refs).
+///
+/// # Safety
+/// `env` must be a valid `JNIEnv*` with no pending exception and `cls` must be a valid class ref.
+pub(crate) unsafe fn register_native_ime_with_class(env: *mut JniEnv, cls: Jclass) -> bool {
     let methods = [
         m(
             c"parseLayout",
@@ -1691,6 +1786,11 @@ pub(crate) unsafe fn register_native_ime(env: *mut JniEnv) -> bool {
             Java_dev_sebb_sebtype_core_NativeIme_keysForget as *const c_void,
         ),
         m(
+            c"keysDestroy",
+            c"(J)V",
+            Java_dev_sebb_sebtype_core_NativeIme_keysDestroy as *const c_void,
+        ),
+        m(
             c"engineTextCreate",
             c"()J",
             Java_dev_sebb_sebtype_core_NativeIme_engineTextCreate as *const c_void,
@@ -1729,6 +1829,11 @@ pub(crate) unsafe fn register_native_ime(env: *mut JniEnv) -> bool {
             c"engineTextShouldCapitalise",
             c"(JI)Z",
             Java_dev_sebb_sebtype_core_NativeIme_engineTextShouldCapitalise as *const c_void,
+        ),
+        m(
+            c"engineTextDestroy",
+            c"(J)V",
+            Java_dev_sebb_sebtype_core_NativeIme_engineTextDestroy as *const c_void,
         ),
         m(
             c"withoutEnglishShift",
@@ -1826,6 +1931,11 @@ pub(crate) unsafe fn register_native_ime(env: *mut JniEnv) -> bool {
             Java_dev_sebb_sebtype_core_NativeIme_waitingEndFeedStep as *const c_void,
         ),
         m(
+            c"waitingDestroy",
+            c"(J)V",
+            Java_dev_sebb_sebtype_core_NativeIme_waitingDestroy as *const c_void,
+        ),
+        m(
             c"multiTapCreate",
             c"(J)J",
             Java_dev_sebb_sebtype_core_NativeIme_multiTapCreate as *const c_void,
@@ -1839,6 +1949,11 @@ pub(crate) unsafe fn register_native_ime(env: *mut JniEnv) -> bool {
             c"multiTapReset",
             c"(J)V",
             Java_dev_sebb_sebtype_core_NativeIme_multiTapReset as *const c_void,
+        ),
+        m(
+            c"multiTapDestroy",
+            c"(J)V",
+            Java_dev_sebb_sebtype_core_NativeIme_multiTapDestroy as *const c_void,
         ),
         m(
             c"emojiLoadByName",
@@ -1864,6 +1979,11 @@ pub(crate) unsafe fn register_native_ime(env: *mut JniEnv) -> bool {
             c"emojiHandleWordCandidates",
             c"(JLjava/lang/String;)[Ljava/lang/String;",
             Java_dev_sebb_sebtype_core_NativeIme_emojiHandleWordCandidates as *const c_void,
+        ),
+        m(
+            c"emojiIndexDestroy",
+            c"(J)V",
+            Java_dev_sebb_sebtype_core_NativeIme_emojiIndexDestroy as *const c_void,
         ),
         m(
             c"emojiLoadCatalog",
@@ -1899,16 +2019,7 @@ pub(crate) unsafe fn register_native_ime(env: *mut JniEnv) -> bool {
 
     unsafe {
         let fns = &*(*env).functions;
-        let Some(cls) = LocalRef::from_raw(
-            env,
-            (fns.find_class)(env, c"dev/sebb/sebtype/core/NativeIme".as_ptr()),
-        ) else {
-            return false;
-        };
-        if jni_has_exception(env) {
-            return false;
-        }
-        (fns.register_natives)(env, cls.as_raw(), methods.as_ptr(), methods.len() as Jint) == JNI_OK
+        (fns.register_natives)(env, cls, methods.as_ptr(), methods.len() as Jint) == JNI_OK
             && !jni_has_exception(env)
     }
 }

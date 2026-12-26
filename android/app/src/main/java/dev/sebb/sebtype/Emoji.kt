@@ -21,17 +21,26 @@ import java.util.concurrent.atomic.AtomicBoolean
  * recents ordering live in Rust (`sebtype-ime-core::emoji`, #923 Phase 4A).
  */
 object Emoji {
-    class Item(val text: String, private val names: Array<String>, val tones: List<String>, keywords: List<String>, val face: Boolean, precomputedKeys: List<String>? = null) {
+    class Item(val text: String, private val names: Array<String>, val tones: List<String>, keywords: List<String>, val face: Boolean) {
         /** Its name in [Texts.language]'s order: English, 中文, 日本語 */
         fun name(language: Int) = names.getOrElse(language) { names[0] }
 
-        /** What a search finds it by: its names and keywords in all three languages, in lower case */
-        val keys: List<String> = precomputedKeys ?: (names.asList() + keywords).map { it.lowercase() }.distinct()
+        /** What ad-hoc JVM search finds it by (lazy so production picker never allocates ~30k key strings). */
+        val keys: List<String> by lazy(LazyThreadSafetyMode.NONE) {
+            (names.asList() + keywords).map { it.lowercase() }.distinct()
+        }
     }
 
     class Group(val name: String, val items: List<Item>)
 
-    internal class NameIndex(val handle: Long)
+    internal class NameIndex(val handle: Long) : AutoCloseable {
+        private var closed = false
+        override fun close() {
+            if (closed) return
+            closed = true
+            NativeIme.emojiIndexDestroy(handle)
+        }
+    }
 
     @Volatile private var groups: List<Group>? = null
     @Volatile private var flatItems: List<Item>? = null
@@ -183,9 +192,7 @@ object Emoji {
                 val names = arrayOf(readStr(buf), readStr(buf), readStr(buf))
                 val toneCount = buf.short.toInt() and 0xFFFF
                 val tones = if (toneCount == 0) emptyList() else List(toneCount) { readStr(buf) }
-                val keyCount = buf.short.toInt() and 0xFFFF
-                val keys = if (keyCount == 0) emptyList() else List(keyCount) { readStr(buf) }
-                val item = Item(text, names, tones, emptyList(), face, precomputedKeys = keys)
+                val item = Item(text, names, tones, emptyList(), face)
                 allFlat.add(item)
                 val supported = face || paint.hasGlyph(text)
                 mask.add(supported)

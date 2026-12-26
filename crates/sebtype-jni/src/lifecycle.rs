@@ -16,8 +16,10 @@ use crate::english::{
     Java_dev_sebb_sebtype_core_NativeCore_setEnglishOptions,
     Java_dev_sebb_sebtype_core_NativeCore_setEnglishPaths,
 };
-use crate::env::{platform, set_vm_handles, vm_handles, GlobalRef, LocalRef, VmHandles};
-use crate::ime::register_native_ime;
+use crate::env::{
+    base_vm_handles, core_callbacks_initialized, platform, set_base_vm_handles, set_core_callbacks,
+    BaseVmHandles, CoreCallbacks, GlobalRef, LocalRef,
+};
 use crate::japanese::{
     Java_dev_sebb_sebtype_core_NativeCore_japaneseState,
     Java_dev_sebb_sebtype_core_NativeCore_setJapaneseDict,
@@ -582,7 +584,7 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeCore_moreCandidates(
             env,
             all.len(),
             all.iter().map(|c| c.text.as_str()),
-            vm_handles().string_class,
+            base_vm_handles().string_class,
         )
     }
 }
@@ -790,39 +792,21 @@ const fn native_method(
     }
 }
 
-/// Resolves and caches all required `NativeCore` / `NativeState` class refs and method IDs,
-/// registering `methods` on `NativeCore`. Any failure releases every acquired local and global ref.
+/// Resolves and caches `java.lang.String` and `NativeState` class refs and constructor ID
+/// during `JNI_OnLoad`. Deliberately avoids looking up `NativeCore` or `NativeIme` so `JNI_OnLoad`
+/// never triggers their `<clinit>` (preventing multi-threaded startup deadlocks).
+/// Any failure releases every acquired local and global ref cleanly.
 ///
 /// # Safety
-/// `env` must be a valid `JNIEnv*` for the current thread and `methods` must contain valid C
-/// strings and matching JNI function pointers.
-pub(crate) unsafe fn init_vm_handles(
+/// `env` must be a valid `JNIEnv*` for the current thread.
+pub(crate) unsafe fn init_base_vm_handles(
     java_vm: *mut JavaVm,
     env: *mut JniEnv,
-    methods: &[JniNativeMethod],
-) -> Option<VmHandles> {
+) -> Option<BaseVmHandles> {
     // SAFETY: `env` is valid per caller contract; `LocalRef` and `GlobalRef` RAII guards release
     // all acquired references on any early error return without leaking.
     unsafe {
         let fns = &*(*env).functions;
-
-        let cls = LocalRef::from_raw(
-            env,
-            (fns.find_class)(env, c"dev/sebb/sebtype/core/NativeCore".as_ptr()),
-        )?;
-        if jni_has_exception(env) {
-            return None;
-        }
-        if (fns.register_natives)(env, cls.as_raw(), methods.as_ptr(), methods.len() as Jint)
-            != JNI_OK
-            || jni_has_exception(env)
-        {
-            return None;
-        }
-        let native_core = GlobalRef::from_raw(env, (fns.new_global_ref)(env, cls.as_raw()))?;
-        if jni_has_exception(env) {
-            return None;
-        }
 
         let str_cls = LocalRef::from_raw(env, (fns.find_class)(env, c"java/lang/String".as_ptr()))?;
         if jni_has_exception(env) {
@@ -857,43 +841,67 @@ pub(crate) unsafe fn init_vm_handles(
             return None;
         }
 
-        let english_ready = (fns.get_static_method_id)(
-            env,
-            cls.as_raw(),
-            c"englishReady".as_ptr(),
-            c"()V".as_ptr(),
-        );
+        Some(BaseVmHandles {
+            vm: java_vm,
+            string_class: string_class.into_raw(),
+            native_state_class: native_state_class.into_raw(),
+            native_state_init,
+        })
+    }
+}
+
+/// Registers `NativeCore` native methods on the provided `cls` and caches its worker callback
+/// method IDs. Called from `NativeCore.initNativeCore()` on the thread that already holds
+/// `NativeCore.<clinit>`, breaking any cross-class initialization cycle. Any failure releases
+/// all acquired global refs cleanly.
+///
+/// # Safety
+/// `env` must be a valid `JNIEnv*`, `cls` must be a valid `dev/sebb/sebtype/core/NativeCore`
+/// class reference, and `methods` must contain valid C strings and matching function pointers.
+pub(crate) unsafe fn init_core_callbacks(
+    env: *mut JniEnv,
+    cls: Jclass,
+    methods: &[JniNativeMethod],
+) -> Option<CoreCallbacks> {
+    if cls.is_null() {
+        return None;
+    }
+    // SAFETY: `env` and `cls` are valid per caller contract; `GlobalRef` RAII releases
+    // `native_core` if any subsequent lookup or `RegisterNatives` call fails.
+    unsafe {
+        let fns = &*(*env).functions;
+
+        if (fns.register_natives)(env, cls, methods.as_ptr(), methods.len() as Jint) != JNI_OK
+            || jni_has_exception(env)
+        {
+            return None;
+        }
+
+        let native_core = GlobalRef::from_raw(env, (fns.new_global_ref)(env, cls))?;
+        if jni_has_exception(env) {
+            return None;
+        }
+
+        let english_ready =
+            (fns.get_static_method_id)(env, cls, c"englishReady".as_ptr(), c"()V".as_ptr());
         if english_ready.is_null() || jni_has_exception(env) {
             return None;
         }
 
-        let chinese_ready = (fns.get_static_method_id)(
-            env,
-            cls.as_raw(),
-            c"chineseReady".as_ptr(),
-            c"()V".as_ptr(),
-        );
+        let chinese_ready =
+            (fns.get_static_method_id)(env, cls, c"chineseReady".as_ptr(), c"()V".as_ptr());
         if chinese_ready.is_null() || jni_has_exception(env) {
             return None;
         }
 
-        let japanese_ready = (fns.get_static_method_id)(
-            env,
-            cls.as_raw(),
-            c"japaneseReady".as_ptr(),
-            c"()V".as_ptr(),
-        );
+        let japanese_ready =
+            (fns.get_static_method_id)(env, cls, c"japaneseReady".as_ptr(), c"()V".as_ptr());
         if japanese_ready.is_null() || jni_has_exception(env) {
             return None;
         }
 
-        // Local refs (`state_cls`, `str_cls`, `cls`) drop automatically at scope exit.
-        Some(VmHandles {
-            vm: java_vm,
+        Some(CoreCallbacks {
             native_core: native_core.into_raw(),
-            string_class: string_class.into_raw(),
-            native_state_class: native_state_class.into_raw(),
-            native_state_init,
             english_ready,
             chinese_ready,
             japanese_ready,
@@ -901,27 +909,19 @@ pub(crate) unsafe fn init_vm_handles(
     }
 }
 
-/// JVM library load hook: redirects Android `stderr` to logcat, registers all `NativeCore`
-/// native methods, and caches process-global class/method handles.
+/// Registers all `NativeCore` native methods and caches worker-thread callbacks on `cls`.
+/// Invoked from `NativeCore.<clinit>` after `libsebtype.so` loads.
 ///
 /// # Safety
-/// Called once by the JVM with a valid `java_vm` pointer when loading `libsebtype.so`.
+/// Standard JNI entrypoint called by the JVM with valid `env` and `NativeCore` class `cls`.
 #[no_mangle]
-pub unsafe extern "C" fn JNI_OnLoad(java_vm: *mut JavaVm, _reserved: *mut c_void) -> Jint {
-    if java_vm.is_null() {
-        return JNI_ERR;
+pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeCore_initNativeCore(
+    env: *mut JniEnv,
+    cls: Jclass,
+) -> Jboolean {
+    if core_callbacks_initialized() {
+        return JNI_TRUE;
     }
-    platform::stderr_to_log();
-
-    // SAFETY: `java_vm` is non-null and guaranteed valid by the JVM `JNI_OnLoad` contract.
-    let env = unsafe {
-        let vfns = &*(*java_vm).functions;
-        let mut env_void: *mut c_void = ptr::null_mut();
-        if (vfns.get_env)(java_vm, &mut env_void, JNI_VERSION_1_6) != JNI_OK || env_void.is_null() {
-            return JNI_ERR;
-        }
-        env_void as *mut JniEnv
-    };
 
     let methods = [
         native_method(
@@ -1136,15 +1136,41 @@ pub unsafe extern "C" fn JNI_OnLoad(java_vm: *mut JavaVm, _reserved: *mut c_void
         ),
     ];
 
-    // SAFETY: `env` was obtained from `java_vm` for the current thread and `methods` contains
-    // valid static C strings and matching JNI entrypoints.
-    let Some(handles) = (unsafe { init_vm_handles(java_vm, env, &methods) }) else {
-        return JNI_ERR;
+    // SAFETY: `env` and `cls` are valid JNI handles provided by `NativeCore.<clinit>`.
+    let Some(callbacks) = (unsafe { init_core_callbacks(env, cls, &methods) }) else {
+        return JNI_FALSE;
     };
-    set_vm_handles(handles);
-    // SAFETY: `env` is valid with no pending exception.
-    if !unsafe { register_native_ime(env) } {
+    set_core_callbacks(env, callbacks);
+    JNI_TRUE
+}
+
+/// JVM library load hook: redirects Android `stderr` to logcat and caches `java.lang.String`
+/// and `NativeState` handles without touching `NativeCore` or `NativeIme` (each registers its
+/// own natives from its own `<clinit>`).
+///
+/// # Safety
+/// Called once by the JVM with a valid `java_vm` pointer when loading `libsebtype.so`.
+#[no_mangle]
+pub unsafe extern "C" fn JNI_OnLoad(java_vm: *mut JavaVm, _reserved: *mut c_void) -> Jint {
+    if java_vm.is_null() {
         return JNI_ERR;
     }
+    platform::stderr_to_log();
+
+    // SAFETY: `java_vm` is non-null and guaranteed valid by the JVM `JNI_OnLoad` contract.
+    let env = unsafe {
+        let vfns = &*(*java_vm).functions;
+        let mut env_void: *mut c_void = ptr::null_mut();
+        if (vfns.get_env)(java_vm, &mut env_void, JNI_VERSION_1_6) != JNI_OK || env_void.is_null() {
+            return JNI_ERR;
+        }
+        env_void as *mut JniEnv
+    };
+
+    // SAFETY: `env` was obtained from `java_vm` for the current thread.
+    let Some(handles) = (unsafe { init_base_vm_handles(java_vm, env) }) else {
+        return JNI_ERR;
+    };
+    set_base_vm_handles(env, handles);
     JNI_VERSION_1_6
 }

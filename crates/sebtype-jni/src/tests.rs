@@ -12,18 +12,33 @@ use sebtype_core::{Core, Field, Key, Keys, Lang, PersonalWord, Settings};
 use sebtype_pinyin::PinyinPaths;
 
 use crate::chinese::Java_dev_sebb_sebtype_core_NativeCore_setWubiDict;
-use crate::env::VmHandles;
+use crate::env::BaseVmHandles;
 use crate::ime::{
-    register_native_ime, Java_dev_sebb_sebtype_core_NativeIme_classifyField,
+    live_handle_counts, register_native_ime_with_class,
+    Java_dev_sebb_sebtype_core_NativeIme_classifyField,
+    Java_dev_sebb_sebtype_core_NativeIme_emojiIndexDestroy,
+    Java_dev_sebb_sebtype_core_NativeIme_emojiParseByNameHandle,
+    Java_dev_sebb_sebtype_core_NativeIme_engineTextCreate,
+    Java_dev_sebb_sebtype_core_NativeIme_engineTextDestroy,
+    Java_dev_sebb_sebtype_core_NativeIme_engineTextEnter,
+    Java_dev_sebb_sebtype_core_NativeIme_engineTextShouldCapitalise,
+    Java_dev_sebb_sebtype_core_NativeIme_keysCreate,
+    Java_dev_sebb_sebtype_core_NativeIme_keysDestroy,
+    Java_dev_sebb_sebtype_core_NativeIme_multiTapCreate,
+    Java_dev_sebb_sebtype_core_NativeIme_multiTapDestroy,
     Java_dev_sebb_sebtype_core_NativeIme_parseLayout,
     Java_dev_sebb_sebtype_core_NativeIme_shouldCapitalise,
+    Java_dev_sebb_sebtype_core_NativeIme_waitingCreate,
+    Java_dev_sebb_sebtype_core_NativeIme_waitingDestroy,
 };
 use crate::jni_sys::{
     JValue, Jarray, Jboolean, JbooleanArray, Jbyte, JbyteArray, Jchar, Jclass, Jfloat, JfloatArray,
     Jint, JintArray, Jlong, JlongArray, JmethodId, JniEnv, JniNativeInterface, JniNativeMethod,
     Jobject, JobjectArray, Jsize, Jstring, JNI_FALSE, JNI_OK, JNI_TRUE,
 };
-use crate::lifecycle::{init_vm_handles, Java_dev_sebb_sebtype_core_NativeCore_setContext};
+use crate::lifecycle::{
+    init_base_vm_handles, init_core_callbacks, Java_dev_sebb_sebtype_core_NativeCore_setContext,
+};
 use crate::marshal::{
     build_state_with_handles, decode_field, decode_keys, decode_lang, extract_english_options,
     to_jstring_array_with_class,
@@ -897,15 +912,11 @@ fn build_state_and_jstring_array_bail_on_oom_without_calling_further_jni() {
     reset_mock();
     MOCK.with(|m| m.borrow_mut().fail_new_string_on_call = Some(1));
     let mut core = Core::with_default_clock(Box::new(|_| None), Settings::default());
-    let handles = VmHandles {
+    let handles = BaseVmHandles {
         vm: ptr::null_mut(),
-        native_core: 0x1 as Jclass,
         string_class: 0x2 as Jclass,
         native_state_class: 0x3 as Jclass,
         native_state_init: 0x4 as JmethodId,
-        english_ready: 0x5 as JmethodId,
-        chinese_ready: 0x6 as JmethodId,
-        japanese_ready: 0x7 as JmethodId,
     };
     // SAFETY: Mock `JniEnv` and synthetic `VmHandles` are used only by the mock vtable.
     let state_obj = unsafe { build_state_with_handles(&mut env, &mut core, true, &handles) };
@@ -924,17 +935,25 @@ fn init_vm_handles_bails_and_frees_refs_on_missing_callback_method() {
     let vtable = make_mock_vtable();
     let mut env = JniEnv { functions: &vtable };
 
+    // 1. Base VM handle initialization must NOT touch NativeCore or NativeIme (no <clinit> cycle),
+    //    and succeeds with exactly 2 global refs (String + NativeState) and 0 leaked local refs.
+    let base = unsafe { init_base_vm_handles(ptr::null_mut(), &mut env) };
+    assert!(base.is_some());
+    MOCK.with(|m| {
+        let st = m.borrow();
+        assert_eq!(st.live_locals, 0);
+        assert_eq!(st.live_globals, 2);
+    });
+
+    // 2. Core callback initialization frees its global ref on missing callback method.
+    reset_mock();
+    let cls = MOCK.with(|m| m.borrow_mut().alloc_local(MockObj::Class));
     MOCK.with(|m| m.borrow_mut().fail_static_method_name = Some("englishReady"));
-    // SAFETY: Mock `JniEnv` is backed by `make_mock_vtable()`.
-    let res = unsafe { init_vm_handles(ptr::null_mut(), &mut env, &[]) };
+    let res = unsafe { init_core_callbacks(&mut env, cls, &[]) };
     assert!(res.is_none());
     MOCK.with(|m| {
         let st = m.borrow();
         assert!(st.pending_exception, "NoSuchMethodError must stay pending");
-        assert_eq!(
-            st.live_locals, 0,
-            "local refs must be cleaned up on failure"
-        );
         assert_eq!(
             st.live_globals, 0,
             "global refs must be cleaned up on failure"
@@ -1302,12 +1321,17 @@ fn native_ime_registration_and_jni_entrypoints_clean() {
     let vt = make_mock_vtable();
     let mut env = JniEnv { functions: &vt };
 
+    let cls = MOCK.with(|m| m.borrow_mut().alloc_local(MockObj::Class));
     // SAFETY: `env` points to the mock vtable with all required JNI functions wired.
-    let ok = unsafe { register_native_ime(&mut env) };
+    let ok = unsafe { register_native_ime_with_class(&mut env, cls) };
     assert!(ok);
-    MOCK.with(|m| assert_eq!(m.borrow().live_locals, 0));
+    MOCK.with(|m| {
+        assert_eq!(m.borrow().live_globals, 0);
+        // Only the synthetic `cls` local allocated above should exist.
+        assert_eq!(m.borrow().live_locals, 1);
+    });
 
-    // Exercise parseLayout, classifyField, and shouldCapitalise across mock JNI.
+    // Exercise parseLayout, classifyField, and zero-copy shouldCapitalise across mock JNI.
     let name = MOCK.with(|m| {
         m.borrow_mut()
             .alloc_local(MockObj::Str("letters".encode_utf16().collect()))
@@ -1365,4 +1389,56 @@ fn native_ime_registration_and_jni_entrypoints_clean() {
         )
     };
     assert_eq!(cap, JNI_FALSE);
+
+    // Exercise create -> use -> destroy for every stateful handle type and verify zero leaks.
+    let before_counts = live_handle_counts();
+    unsafe {
+        let kh = Java_dev_sebb_sebtype_core_NativeIme_keysCreate(&mut env, ptr::null_mut());
+        let eh = Java_dev_sebb_sebtype_core_NativeIme_engineTextCreate(&mut env, ptr::null_mut());
+        let hello = MOCK.with(|m| {
+            m.borrow_mut()
+                .alloc_local(MockObj::Str("Hello. ".encode_utf16().collect()))
+        });
+        Java_dev_sebb_sebtype_core_NativeIme_engineTextEnter(&mut env, ptr::null_mut(), eh, hello);
+        assert_eq!(
+            Java_dev_sebb_sebtype_core_NativeIme_engineTextShouldCapitalise(
+                &mut env,
+                ptr::null_mut(),
+                eh,
+                sebtype_ime_core::field_kind::TYPE_TEXT_FLAG_CAP_SENTENCES,
+            ),
+            JNI_TRUE
+        );
+        let wh = Java_dev_sebb_sebtype_core_NativeIme_waitingCreate(&mut env, ptr::null_mut());
+        let mh =
+            Java_dev_sebb_sebtype_core_NativeIme_multiTapCreate(&mut env, ptr::null_mut(), 750);
+        let sample = MOCK.with(|m| {
+            m.borrow_mut().alloc_local(MockObj::Str(
+                "# Smileys\n😀\tgrin\t笑\t笑".encode_utf16().collect(),
+            ))
+        });
+        let ih = Java_dev_sebb_sebtype_core_NativeIme_emojiParseByNameHandle(
+            &mut env,
+            ptr::null_mut(),
+            sample,
+        );
+
+        assert_eq!(
+            live_handle_counts(),
+            (
+                before_counts.0 + 1,
+                before_counts.1 + 1,
+                before_counts.2 + 1,
+                before_counts.3 + 1,
+                before_counts.4 + 1,
+            )
+        );
+
+        Java_dev_sebb_sebtype_core_NativeIme_keysDestroy(&mut env, ptr::null_mut(), kh);
+        Java_dev_sebb_sebtype_core_NativeIme_engineTextDestroy(&mut env, ptr::null_mut(), eh);
+        Java_dev_sebb_sebtype_core_NativeIme_waitingDestroy(&mut env, ptr::null_mut(), wh);
+        Java_dev_sebb_sebtype_core_NativeIme_multiTapDestroy(&mut env, ptr::null_mut(), mh);
+        Java_dev_sebb_sebtype_core_NativeIme_emojiIndexDestroy(&mut env, ptr::null_mut(), ih);
+    }
+    assert_eq!(live_handle_counts(), before_counts);
 }

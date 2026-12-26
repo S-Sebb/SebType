@@ -10,6 +10,7 @@ import dev.sebb.sebtype.core.NativeState
 class Keys {
     private val handle = NativeIme.keysCreate()
     private val callbacks = HashMap<Long, (Key) -> Unit>()
+    private var destroyed = false
 
     /** An engine result asked for now: it may write to the field until the engine reads it again */
     inner class Asked(internal val reads: Int)
@@ -45,6 +46,14 @@ class Keys {
         callbacks.clear()
         NativeIme.keysForget(handle)
     }
+
+    /** Releases the native sequence-tracker handle (idempotent). */
+    fun destroy() {
+        if (destroyed) return
+        destroyed = true
+        callbacks.clear()
+        NativeIme.keysDestroy(handle)
+    }
 }
 
 /**
@@ -53,6 +62,7 @@ class Keys {
  */
 class EngineText {
     private val handle = NativeIme.engineTextCreate()
+    private var destroyed = false
 
     /** What the engine has typed after the last result, in the field's composing text */
     var preedit = ""
@@ -84,4 +94,12 @@ class EngineText {
 
     /** The text a letter typed now follows */
     override fun toString() = NativeIme.engineTextGet(handle)
+
+    /** Releases the native shadow-text buffer (idempotent; call on the engine thread). */
+    fun destroy() {
+        if (destroyed) return
+        destroyed = true
+        preedit = ""
+        NativeIme.engineTextDestroy(handle)
+    }
 }

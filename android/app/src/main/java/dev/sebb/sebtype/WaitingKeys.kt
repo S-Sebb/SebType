@@ -6,8 +6,20 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * The keyboard's one serial dispatcher for input (#351). Pure queue state, reading reconstruction,
- * and language/shift/end-typing rules live in Rust (`sebtype-ime-core::waiting_keys`, #923 Phase 4A).
+ * The keyboard's one serial dispatcher for input (#351). THE RULE: every input action goes through it,
+ * keys and the globe ([hold]), edits that wait for the engine ([switch]) and everything else that reaches the
+ * engine or the field ([run]: chips, gestures, candidates, the action bar's language, pastes from a search…).
+ * While anything is queued or an edit is pending, an action is appended; otherwise it runs at once, as if
+ * there were no queue. A new action that skips it can overtake keys still waiting and land in the wrong order.
+ *
+ * - Keys typed in 中文 while Rime starts wait for [ready]; what comes after them waits too.
+ * - An edit (the keyboard's finishTyping: paste, undo, a search opening or closing) resets the engine and
+ *   waits for it; what comes meanwhile waits, since the reset would drop it.
+ * - A new field or search, or the keyboard closing, [cancel]s everything queued, edits included, and an edit
+ *   already started does nothing when it finishes: nothing lands in a field that was left.
+ *
+ * Pure queue state, reading reconstruction, and language/shift/end-typing rules live in Rust
+ * (`sebtype-ime-core::waiting_keys`, #923 Phase 4A).
  */
 class WaitingKeys(
     /** Whether a waiting key can be fed now: not while 中文 is starting */
@@ -32,6 +44,7 @@ class WaitingKeys(
     private var nextId = 0L
     private val actions = HashMap<Long, () -> Unit>()
     private val switches = HashMap<Long, ((() -> Unit) -> Unit) -> Unit>()
+    private var destroyed = false
 
     /** Whether an action running now is in input order (either nothing is waiting, or it is running as part of draining). */
     val idle get() = NativeIme.waitingIdle(handle)
@@ -143,6 +156,15 @@ class WaitingKeys(
 
     /** What the keys would leave as 中文's reading: letters/9-key digits add to it, Delete takes one off, anything else ends it. */
     fun reading() = NativeIme.waitingReading(handle)
+
+    /** Releases the native queue handle and drops pending closures (idempotent). */
+    fun destroy() {
+        if (destroyed) return
+        destroyed = true
+        actions.clear()
+        switches.clear()
+        NativeIme.waitingDestroy(handle)
+    }
 }
 
 private fun encodeShift(userShift: Boolean?): Int = when (userShift) {
@@ -168,18 +190,30 @@ fun englishLetter(text: String, userShift: Boolean?, fieldCapital: () -> Boolean
 /** What an edit that ends typing (the keyboard's finishTyping) asks of the engine first */
 enum class EndTyping { NOTHING, FLUSH, CLEAR, UNDO }
 
-/** [EndTyping] for [lang], with the engine [composing] or not (#379). */
+/**
+ * [EndTyping] for [lang], with the engine [composing] or not. 日本語's Undo is Mozc's own, as today's app's (#379):
+ * a conversion just committed comes back as its reading, and one being typed goes back a step, so nothing is
+ * flushed before it. Otherwise what is typed goes in (中文's pinyin is dropped) and the app does the edit.
+ */
 fun endTyping(lang: Int, composing: Boolean, undo: Boolean) =
     EndTyping.entries[NativeIme.endTyping(lang, composing, undo)]
 
-/** The language 🌐's tap goes to from [lang], of those on in globe [order] (#526). */
+/**
+ * The language 🌐's tap goes to from [lang], of those on in globe [order]. [quick] (#526): English ⇄ the [last]
+ * other language used, wherever English is in the order (Win+Space on the PCs toggles the first one instead),
+ * the first other one on until one was used. Off, or with English off: the next one in the order.
+ */
 fun globeTarget(order: List<Int>, lang: Int, quick: Boolean, last: Int): Int =
     NativeIme.globeTarget(order.toIntArray(), lang, quick, last)
 
-/** The other language 🌐's tap returns to after a switch [from] one language [to] another (#526). */
+/**
+ * The other language 🌐's tap returns to after a switch [from] one language [to] another: the one switched to, or
+ * else the one left, so a 日本語 kept from before the quick switch (no [last] saved yet) is the one after it, or
+ * else the [last] one.
+ */
 fun lastOther(from: Int, to: Int, last: Int): Int =
     NativeIme.lastOther(from, to, last)
 
-/** [lang] if it is on in [order], else English, or with English off the first one on (#526). */
+/** [lang] if it is on in [order], else English, or with English off the first one on */
 fun onLanguage(lang: Int, order: List<Int>): Int =
     NativeIme.onLanguage(lang, order.toIntArray())

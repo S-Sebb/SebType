@@ -1,6 +1,7 @@
 package dev.sebb.sebtype
 
 import android.app.Application
+import dev.sebb.sebtype.core.NativeCore
 import dev.sebb.sebtype.data.Migration
 import dev.sebb.sebtype.data.Prefs
 import dev.sebb.sebtype.sync.CrashReports
@@ -11,6 +12,8 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         CrashReports.install(this)
+        // Eagerly initialize libsebtype.so and NativeCore on the main thread before background sync starts.
+        NativeCore.ensureLoaded()
         // Before anything reads the data it moves.
         Migration.run(this)
         Prefs.watch(this)

@@ -9,7 +9,6 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import dev.sebb.sebtype.core.NativeIme
-import java.util.IdentityHashMap
 
 /**
  * The vertical scrollable sidebar on the left of SebType's 9-key (T9 / 九宫格) layout (#739).
@@ -172,15 +171,41 @@ class NineKeyMultiTap(timeoutMs: Long = TIMEOUT_MS) {
     data class Step(val text: String, val replacePrevious: Boolean)
 
     private val handle = NativeIme.multiTapCreate(timeoutMs)
-    private val targetIds = IdentityHashMap<Any, Long>()
+    private var lastTarget: Any? = null
+    private var lastTargetId = 0L
     private var nextTargetId = 0L
+    private var destroyed = false
 
     fun tap(digit: Char, upper: Boolean, nowMs: Long, includeDigit: Boolean = true, target: Any? = null): Step? {
-        val targetId = if (target == null) 0L else targetIds.getOrPut(target) { ++nextTargetId }
+        val targetId = when {
+            target == null -> {
+                lastTarget = null
+                lastTargetId = 0L
+                0L
+            }
+            target === lastTarget -> lastTargetId
+            else -> (++nextTargetId).also {
+                lastTarget = target
+                lastTargetId = it
+            }
+        }
         val encoded = NativeIme.multiTapTap(handle, digit.code, upper, nowMs, includeDigit, targetId) ?: return null
         if (encoded.length < 2) return null
         return Step(encoded.substring(1), replacePrevious = encoded[0] == 'R')
     }
 
-    fun reset() = NativeIme.multiTapReset(handle)
+    fun reset() {
+        lastTarget = null
+        lastTargetId = 0L
+        NativeIme.multiTapReset(handle)
+    }
+
+    /** Releases the native multi-tap state handle and any retained target reference (idempotent). */
+    fun destroy() {
+        if (destroyed) return
+        destroyed = true
+        lastTarget = null
+        lastTargetId = 0L
+        NativeIme.multiTapDestroy(handle)
+    }
 }
