@@ -645,8 +645,10 @@ mod tests {
 
     #[test]
     fn reads_snappy_sstable_and_wal_with_updates_and_deletions() {
-        let d = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("target/test-tmp/leveldb-{}", std::process::id()));
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/test-tmp/leveldb-{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
 

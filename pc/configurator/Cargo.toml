@@ -6,6 +6,7 @@ publish = false
 description = "SebType Configurator: SebType's settings on Linux and Windows (#72)"
 
 [dependencies]
+sebtype-client = { path = "../../crates/sebtype-client" }
 # Only the winit backend: no Qt, one small binary on both systems. OpenGL draws.
 slint = { version = "1.18", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "accessibility"] }
 serde = { version = "1", features = ["derive"] }

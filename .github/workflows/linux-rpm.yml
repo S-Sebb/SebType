@@ -24,6 +24,9 @@ on:
       - crates/sebtype-android-test/src/**
       - crates/sebtype-bench/Cargo.toml
       - crates/sebtype-bench/src/**
+      - crates/sebtype-client/Cargo.toml
+      - crates/sebtype-client/build.rs
+      - crates/sebtype-client/src/**
       - crates/sebtype-core/Cargo.toml
       - crates/sebtype-core/src/**
       - crates/sebtype-data/Cargo.toml

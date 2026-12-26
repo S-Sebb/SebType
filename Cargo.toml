@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/sebtype-android-test",
     "crates/sebtype-bench",
+    "crates/sebtype-client",
     "crates/sebtype-core",
     "crates/sebtype-data",
     "crates/sebtype-english",

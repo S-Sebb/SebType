@@ -3,14 +3,7 @@
 // sebtype.conf, then the engine is redeployed, restarted or told.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-mod conf;
-mod leveldb;
-mod migrate;
-mod mozc;
-mod patch;
-mod proto;
 mod proxy;
-mod rime;
 mod setup;
 mod setup_common;
 #[cfg(target_os = "linux")]
@@ -20,6 +13,11 @@ mod setup_windows;
 mod sync;
 mod sync_client;
 mod update;
+
+pub use sebtype_client::{
+    backup::{self, parse_backup, Backup},
+    conf, leveldb, migrate, mozc, patch, proto, rime, write_file, Candidates,
+};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -32,7 +30,6 @@ mod windows;
 #[cfg(windows)]
 use windows as platform;
 
-use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{
     rc::Rc,
@@ -44,105 +41,6 @@ use std::{
 };
 
 slint::include_modules!();
-
-/// The candidate window's look, as the platform draws it (page size is Rime's, in rime::Chinese).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Candidates {
-    pub vertical: bool,
-    pub font_size: i32,
-    pub picnic: bool,
-    /// 中文's pinyin in a row at the window's top (#447); off, it is in the app's text.
-    pub pinyin_row: bool,
-}
-impl Default for Candidates {
-    fn default() -> Self {
-        Candidates {
-            vertical: false,
-            font_size: 0,
-            picnic: false,
-            pinyin_row: true,
-        }
-    }
-}
-
-/// What Export settings writes and Import settings reads.
-#[derive(Default, Serialize, Deserialize)]
-#[serde(default)]
-struct Backup {
-    sebtype_configurator: u32,
-    languages: Vec<(String, bool)>,
-    chinese: rime::Chinese,
-    japanese: mozc::Japanese,
-    candidates: Candidates,
-    chinese_words: Vec<rime::Word>,
-    japanese_words: Vec<mozc::Word>,
-    /// The Privacy switch (#374). A backup from before it has it as chinese.learn and japanese.learn.
-    learning: Option<bool>,
-}
-
-/// Canonical language IDs shown on the Languages page.
-const CANONICAL_LANGS: [&str; 4] = ["en", "zh", "wb", "ja"];
-
-/// Normalizes a non-empty backup language list so unknown/duplicate IDs are dropped and all four
-/// canonical languages (`en`, `zh`, `wb`, `ja`) remain present (appending any missing one off).
-fn normalize_backup_languages(languages: Vec<(String, bool)>) -> Vec<(String, bool)> {
-    if languages.is_empty() {
-        return languages;
-    }
-    let mut out: Vec<(String, bool)> = Vec::new();
-    for (id, on) in languages {
-        if CANONICAL_LANGS.contains(&id.as_str()) && !out.iter().any(|(e, _)| e == &id) {
-            out.push((id, on));
-        }
-    }
-    for id in CANONICAL_LANGS {
-        if !out.iter().any(|(e, _)| e == id) {
-            out.push((id.to_string(), false));
-        }
-    }
-    out
-}
-
-/// A backup's settings, learning from an older one's engine settings and migrating any legacy
-/// `chinese.scheme == "wubi86"` into `"wb"` in `languages` when `"wb"` is absent.
-fn parse_backup(text: &str) -> serde_json::Result<Backup> {
-    let v: serde_json::Value = serde_json::from_str(text)?;
-    let old = ["chinese", "japanese"]
-        .iter()
-        .find_map(|e| v[e]["learn"].as_bool());
-    let legacy_wubi = v["chinese"]["scheme"]
-        .as_str()
-        .is_some_and(|s| s.eq_ignore_ascii_case("wubi86"));
-    let mut b: Backup = serde_json::from_value(v)?;
-    b.learning = b.learning.or(old);
-    if legacy_wubi && !b.languages.iter().any(|(id, _)| id == "wb") {
-        for (id, _) in &mut b.languages {
-            if id == "zh" {
-                *id = "wb".into();
-            }
-        }
-    }
-    b.languages = normalize_backup_languages(b.languages);
-    Ok(b)
-}
-
-/// Writes `data` unless the file already holds it; true when it wrote. Through a file renamed over it, so a
-/// write cut off leaves the old file whole: never one cut short.
-pub fn write_file(path: &std::path::Path, data: impl AsRef<[u8]>) -> std::io::Result<bool> {
-    let data = data.as_ref();
-    if std::fs::read(path).ok().as_deref() == Some(data) {
-        return Ok(false);
-    }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".sebtype-tmp");
-    std::fs::write(&tmp, data)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(true)
-}
 
 fn lang_row(id: &str, on: bool) -> Lang {
     Lang { id: id.into(), on }
@@ -556,22 +454,6 @@ fn edited<W: PartialEq + Send + 'static>(
         }
     });
     refused.map_or(Ok(()), |m| Err(say(m)))
-}
-
-/// Puts new at i as the only entry of its word: a word edited into one already there takes that one's
-/// place. remove takes out the others.
-fn put_in_place<T>(
-    all: &mut Vec<T>,
-    mut i: usize,
-    new: T,
-    same: impl Fn(&T, &T) -> bool,
-    mut remove: impl FnMut(&mut Vec<T>, usize),
-) {
-    all[i] = new;
-    while let Some(j) = (0..all.len()).find(|&j| j != i && same(&all[j], &all[i])) {
-        remove(all, j);
-        i -= usize::from(j < i);
-    }
 }
 
 fn export(backup: Backup, file: String) -> Result<Toast, Toast> {
@@ -1724,74 +1606,6 @@ fn reload_after_import(app: &AppWindow, languages: Vec<(String, bool)>) {
 mod tests {
     use super::catalog;
     use std::{fs, path::Path};
-
-    /// Learning goes in a backup and comes back (#374), from an older one's chinese.learn and japanese.learn too.
-    #[test]
-    fn a_backup_keeps_learning() {
-        let parse = |text: &str| super::parse_backup(text).unwrap().learning;
-        for on in [false, true] {
-            let b = super::Backup {
-                sebtype_configurator: 1,
-                learning: Some(on),
-                ..Default::default()
-            };
-            assert_eq!(parse(&serde_json::to_string(&b).unwrap()), Some(on));
-        }
-        let old = |learn| {
-            format!(
-                r#"{{"sebtype_configurator":1,"chinese":{{"traditional":true,"learn":{learn}}},"japanese":{{"half_width_space":true,"learn":{learn}}}}}"#
-            )
-        };
-        let b = super::parse_backup(&old(false)).unwrap();
-        assert_eq!(b.learning, Some(false));
-        assert!(b.chinese.traditional && b.japanese.half_width_space);
-        assert_eq!(parse(&old(true)), Some(true));
-        // Japanese only (no Rime folder when it was made).
-        let ja = r#"{"sebtype_configurator":1,"japanese":{"learn":false}}"#;
-        assert_eq!(parse(ja), Some(false));
-        assert_eq!(parse(r#"{"sebtype_configurator":1}"#), None);
-    }
-
-    /// 中文's pinyin row (#447) is on unless a backup turned it off, also in one from before it.
-    #[test]
-    fn a_backup_keeps_the_pinyin_row() {
-        let row = |text: &str| super::parse_backup(text).unwrap().candidates.pinyin_row;
-        assert!(row(
-            r#"{"sebtype_configurator":1,"candidates":{"picnic":true}}"#
-        ));
-        assert!(row(r#"{"sebtype_configurator":1}"#));
-        assert!(!row(
-            r#"{"sebtype_configurator":1,"candidates":{"pinyin_row":false}}"#
-        ));
-    }
-
-    #[test]
-    fn a_legacy_backup_keeps_all_four_languages_and_migrates_wubi() {
-        let legacy_pinyin = r#"{"sebtype_configurator":1,"languages":[["en",true],["zh",true],["ja",true]],"chinese":{"scheme":"pinyin","traditional":false}}"#;
-        let b_pinyin = super::parse_backup(legacy_pinyin).unwrap();
-        assert_eq!(
-            b_pinyin.languages,
-            vec![
-                ("en".into(), true),
-                ("zh".into(), true),
-                ("ja".into(), true),
-                ("wb".into(), false),
-            ]
-        );
-
-        let legacy_wubi = r#"{"sebtype_configurator":1,"languages":[["en",true],["zh",true],["ja",true]],"chinese":{"scheme":"wubi86","traditional":true}}"#;
-        let b_wubi = super::parse_backup(legacy_wubi).unwrap();
-        assert!(b_wubi.chinese.traditional);
-        assert_eq!(
-            b_wubi.languages,
-            vec![
-                ("en".into(), true),
-                ("wb".into(), true),
-                ("ja".into(), true),
-                ("zh".into(), false),
-            ]
-        );
-    }
 
     /// What the window shows the same in every language: names, keys, licences and the sample candidates.
     #[rustfmt::skip]
