@@ -1,0 +1,289 @@
+//! Headless UI, navigation, IME composition, responsive layout, Setup Wizard, chrome, and
+//! localization tests running via `App::headless_runtime` (zero display server required).
+
+use rune::a11y::Action as A11yAction;
+use rune::{Clause, Env, Ime, Key, KeyEvent, Mods, Runtime, SecretInput, TextEdit};
+
+use crate::build_app;
+use crate::i18n::{CATALOG, Locale, tr_by_en};
+use crate::model::{
+    ConfirmDialog, FormFactor, Page, ReadyCheck, SetupStep, SubPage, SyncCheck, UiEvent, UiState,
+};
+
+fn headless(state: UiState, size: (f32, f32), scale: f32) -> Runtime<UiState> {
+    let mut rt = build_app(state, size, "sebtype-configurator")
+        .headless_runtime(size, Env::new(false, scale));
+    rt.frame(0.0);
+    rt
+}
+
+fn click(rt: &mut Runtime<UiState>, key: &str) {
+    let (x, y) = rt
+        .find(key)
+        .unwrap_or_else(|| panic!("expected element key {key:?} to be present"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.frame(0.35);
+}
+
+#[test]
+fn i18n_catalog_is_complete_and_placeholders_match() {
+    assert!(CATALOG.len() > 140, "expected full catalog");
+    for &(en, zh, ja) in CATALOG {
+        assert!(!en.is_empty(), "empty English key");
+        assert!(!zh.is_empty(), "missing zh translation for {en:?}");
+        assert!(!ja.is_empty(), "missing ja translation for {en:?}");
+        let en_ph = en.matches("{}").count();
+        assert_eq!(
+            zh.matches("{}").count(),
+            en_ph,
+            "zh placeholder mismatch for {en:?}: {zh:?}"
+        );
+        assert_eq!(
+            ja.matches("{}").count(),
+            en_ph,
+            "ja placeholder mismatch for {en:?}: {ja:?}"
+        );
+        assert_eq!(tr_by_en(Locale::ZhHans, en), zh);
+        assert_eq!(tr_by_en(Locale::Ja, en), ja);
+    }
+    assert_eq!(Locale::from_tag("en_US.UTF-8"), Locale::En);
+    assert_eq!(Locale::from_tag("zh_CN.UTF-8"), Locale::ZhHans);
+    assert_eq!(Locale::from_tag("zh_TW.UTF-8"), Locale::ZhHant);
+    assert_eq!(Locale::from_tag("zh-Hant"), Locale::ZhHant);
+    assert_eq!(Locale::from_tag("ja_JP.UTF-8"), Locale::Ja);
+    assert_eq!(Locale::ZhHant.bcp47(), "zh-Hant");
+    assert_eq!(Locale::Ja.bcp47(), "ja");
+}
+
+#[test]
+fn configurator_pages_subpages_and_confirm_modals() {
+    let mut rt = headless(
+        UiState::demo(FormFactor::Desktop, Locale::En, Page::Languages),
+        (980.0, 700.0),
+        2.0,
+    );
+    assert!(rt.presented("window-body").is_some());
+    assert!(rt.presented("window-edges").is_some());
+    assert!(rt.presented("desktop-titlebar").is_some());
+    assert!(rt.presented("configurator-sidebar").is_some());
+    assert!(rt.presented("languages-list-card").is_some());
+
+    // Toggle Wubi 86 on -> emits SetLang for index 3
+    assert!(rt.accessibility_action("lang-switch-wb", A11yAction::Click, None));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.langs[3].on);
+    assert!(
+        rt.state
+            .events
+            .contains(&UiEvent::SetLang { index: 3, on: true })
+    );
+
+    // Reorder language via up button -> emits MoveLang
+    click(&mut rt, "lang-up-zh");
+    assert_eq!(rt.state.langs[0].id, "zh");
+    assert!(
+        rt.state
+            .events
+            .contains(&UiEvent::MoveLang { from: 1, to: 0 })
+    );
+
+    // Navigate to Fuzzy Pinyin subpage (below the initial scroll fold -> invoke via a11y) and back
+    assert!(rt.accessibility_action("nav-fuzzy-pinyin", A11yAction::Click, None));
+    rt.frame(0.35);
+    assert_eq!(rt.state.sub, SubPage::FuzzyPinyin);
+    assert!(rt.presented("fuzzy-card").is_some());
+    click(&mut rt, "subpage-back");
+    assert_eq!(rt.state.sub, SubPage::None);
+
+    // Navigate to Keyboard, Theme, Privacy, Sync, About
+    click(&mut rt, "nav-keyboard");
+    assert_eq!(rt.state.page, Page::Keyboard);
+    assert!(rt.presented("keyboard-candidates-card").is_some());
+    click(&mut rt, "kb-font-inc");
+    assert_eq!(rt.state.font_size, 15);
+    assert!(rt.state.events.contains(&UiEvent::CandidatesChanged));
+
+    click(&mut rt, "nav-theme");
+    assert_eq!(rt.state.page, Page::Theme);
+    click(&mut rt, "theme-choice-system");
+    assert!(!rt.state.picnic);
+    assert!(rt.state.events.contains(&UiEvent::ThemeChanged));
+
+    click(&mut rt, "nav-privacy");
+    assert_eq!(rt.state.page, Page::Privacy);
+    click(&mut rt, "privacy-forget-wb");
+    assert_eq!(rt.state.confirm, Some(ConfirmDialog::Forget("wb".into())));
+    assert!(rt.presented("confirm-modal-card").is_some());
+    // Escape closes confirmation modal
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    rt.frame(0.2);
+    assert_eq!(rt.state.confirm, None);
+    // Confirming Forget emits Forget("zh")
+    click(&mut rt, "privacy-forget-zh");
+    click(&mut rt, "confirm-modal-confirm");
+    assert!(rt.state.events.contains(&UiEvent::Forget("zh".into())));
+
+    click(&mut rt, "nav-sync");
+    assert_eq!(rt.state.page, Page::Sync);
+    assert!(rt.state.events.contains(&UiEvent::OpenedSyncPage));
+    assert!(rt.presented("sync-main-card").is_some());
+    click(&mut rt, "sync-open-login");
+    assert_eq!(rt.state.sub, SubPage::SyncLogin);
+    assert!(rt.presented("sync-login-card").is_some());
+
+    click(&mut rt, "nav-about");
+    assert_eq!(rt.state.page, Page::About);
+    assert!(rt.state.events.contains(&UiEvent::OpenedAboutPage));
+    assert!(rt.presented("about-hero-card").is_some());
+    assert!(rt.presented("about-update-notes").is_some());
+}
+
+#[test]
+fn ime_preedit_clauses_and_commit_work_in_personal_words_input() {
+    let mut s = UiState::demo(FormFactor::Desktop, Locale::Ja, Page::Languages);
+    s.open_sub(SubPage::JaWords);
+    let mut rt = headless(s, (980.0, 700.0), 2.0);
+
+    let (x, y) = rt.find("ja-add-reading").expect("ja-add-reading input");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+
+    let ime_area = rt.window_ime_area();
+    assert!(
+        ime_area.is_some(),
+        "focused Personal Words text_input must publish IME cursor area"
+    );
+    assert!(ime_area.unwrap()[3] > 0.0);
+
+    // Send Japanese preedit with target clause and commit
+    let preedit = "せぶたいぷ";
+    let split = "せぶ".len();
+    rt.ime(Ime::Preedit(
+        preedit.to_string(),
+        Some((split, preedit.len())),
+        vec![
+            Clause::new(0..split),
+            Clause::new(split..preedit.len()).target(),
+        ],
+    ));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.edit_ja_add_reading.preedit().map(|(s, _)| s),
+        Some(preedit)
+    );
+    assert_eq!(rt.state.edit_ja_add_reading.preedit_clauses().len(), 2);
+    assert!(rt.state.edit_ja_add_reading.preedit_clauses()[1].is_target());
+
+    rt.ime(Ime::Commit("せぶたいぷ".to_string()));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.edit_ja_add_reading.is_composing());
+    assert_eq!(rt.state.edit_ja_add_reading.text, "せぶたいぷ");
+
+    // Focus word field and commit kanji
+    let (wx, wy) = rt.find("ja-add-word").expect("ja-add-word input");
+    rt.pointer_down(wx, wy);
+    rt.pointer_up(wx, wy);
+    rt.frame(1.0 / 60.0);
+    rt.ime(Ime::Commit("背豚入力".to_string()));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.edit_ja_add_word.text, "背豚入力");
+
+    click(&mut rt, "ja-add-btn");
+    assert!(rt.state.events.iter().any(|e| matches!(
+        e,
+        UiEvent::AddJaWord { reading, word, pos: 0 } if reading == "せぶたいぷ" && word == "背豚入力"
+    )));
+}
+
+#[test]
+fn setup_wizard_plain_preview_sync_busy_and_ready_checks() {
+    let mut s = UiState::new_setup(FormFactor::Desktop, Locale::En);
+    s.setup.step = SetupStep::Common;
+    let mut rt = headless(s, (640.0, 620.0), 2.0);
+    assert!(rt.presented("setup-common-card").is_some());
+    assert!(!rt.state.is_plain());
+
+    // Switch to System style -> live switches wizard into plain mode (#471)
+    click(&mut rt, "setup-theme-1");
+    assert!(!rt.state.setup.picnic);
+    assert!(rt.state.is_plain());
+
+    // Switch back to Picnic
+    click(&mut rt, "setup-theme-0");
+    assert!(rt.state.setup.picnic);
+    assert!(!rt.state.is_plain());
+
+    // Sync step: fields become disabled while sync_busy is true (#631)
+    rt.update(|st, _| {
+        st.setup.step = SetupStep::Sync;
+        st.setup.edit_sync_server = TextEdit::new("sync.example.com");
+        st.setup.edit_sync_user = TextEdit::new("alice");
+        st.setup.edit_sync_password = SecretInput::new("secret");
+        st.setup.sync_busy = true;
+    });
+    rt.frame(0.35);
+    assert!(rt.presented("setup-sync-card").is_some());
+    // Clicking submit while busy must NOT emit SetupSaveSync
+    rt.state.events.clear();
+    click(&mut rt, "setup-sync-submit");
+    assert!(rt.state.events.is_empty());
+
+    // Ready step with failed check renders Fix button & emits SetupFix(0)
+    rt.update(|st, _| {
+        st.setup.sync_busy = false;
+        st.setup.sync_check = SyncCheck::None;
+        st.setup.step = SetupStep::Ready;
+        st.setup.ready = false;
+        st.setup.ready_checks = vec![ReadyCheck {
+            kind: 0,
+            ok: false,
+            own: false,
+            file: String::new(),
+            line: 0,
+            text: String::new(),
+        }];
+    });
+    rt.frame(0.35);
+    click(&mut rt, "setup-check-fix-0");
+    assert!(rt.state.events.contains(&UiEvent::SetupFix(0)));
+}
+
+#[test]
+fn desktop_chrome_maximized_opaque_and_mobile_narrow_navigation() {
+    // Opaque RDP fallback mode keeps WindowBody & TitleBar without transparent drop shadow
+    let mut s = UiState::demo(FormFactor::Desktop, Locale::En, Page::Languages);
+    s.opaque_chrome = true;
+    let mut rt = headless(s, (900.0, 640.0), 1.0);
+    assert!(rt.presented("window-body").is_some());
+    assert!(rt.presented("window-edges").is_some());
+    assert!(rt.presented("desktop-titlebar").is_some());
+
+    // Maximizing removes outer resize edges cleanly
+    rt.set_maximized(true);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.presented("window-edges").is_none());
+    let (tb_rect, _) = rt
+        .presented("desktop-titlebar")
+        .expect("maximized titlebar");
+    assert!(tb_rect[0].abs() < 0.5 && tb_rect[1].abs() < 0.5);
+    assert!((tb_rect[2] - 900.0).abs() < 1.0);
+
+    // Mobile narrow layout stacks section list -> page -> back with zero desktop chrome
+    let mut m = UiState::demo(FormFactor::Mobile, Locale::En, Page::Languages);
+    m.narrow_page_open = false;
+    let mut mrt = headless(m, (412.0, 860.0), 2.0);
+    assert!(mrt.presented("desktop-titlebar").is_none());
+    assert!(mrt.presented("window-body").is_none());
+    assert!(mrt.presented("configurator-sidebar").is_some());
+    click(&mut mrt, "nav-sync");
+    assert!(mrt.state.narrow_page_open);
+    assert!(mrt.presented("sync-main-card").is_some());
+    click(&mut mrt, "configurator-back");
+    assert!(!mrt.state.narrow_page_open);
+}

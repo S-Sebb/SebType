@@ -11,7 +11,7 @@ cd "$root"
 cargo build --release -p sebtype-configurator --features update-test >&2
 cp -f target/release/sebtype-configurator target/release/sebtype-configurator-update-test
 cargo build --release -p sebtype-configurator -p sebtype-sync -p sebtype-tools >&2
-tests=$(cargo test --release -p sebtype-configurator --features ui-test --no-run --message-format=json | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p')
+tests=$(cargo test --release -p sebtype-configurator --no-run --message-format=json | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p')
 cp -f "$tests" target/release/sebtype-configurator-test
 # setup-ime.sh rebuilds a Configurator older than its sources, and a fake account (test-setup-ime.sh) has
 # nothing to rebuild with: this one is current.

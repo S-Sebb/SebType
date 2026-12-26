@@ -30,7 +30,7 @@ check() {
 # Preflight
 command -v uvx >/dev/null || { echo "preflight: uvx missing (used to run ShellCheck)"; exit 1; }
 app=../../target/release/sebtype-configurator
-if [[ -x $app && -z $(find ../configurator ../../crates/sebtype-client ../../Cargo.toml ../../Cargo.lock -path ../configurator/target -prune -o -type f -newer "$app" -print -quit) ]]; then :
+if [[ -x $app && -z $(find ../configurator ../../crates/sebtype-client ../../crates/sebtype-ui ../../Cargo.toml ../../Cargo.lock -path ../configurator/target -prune -o -type f -newer "$app" -print -quit) ]]; then :
 elif ! ../../tools/build.sh 30 "configurator build for test-setup-ime" pc/configurator/build.sh > /dev/null 2> "$out/test-setup-ime-configurator-build.log"; then
   echo "preflight: the SebType Configurator does not build (see $out/test-setup-ime-configurator-build.log)"; exit 1
 fi

@@ -12,14 +12,6 @@ use std::{
 };
 
 pub const SYSTEM: &str = "Linux";
-/// Noto's CJK font in the window's language, so 日本語 gets Japanese kanji shapes.
-pub fn ui_font(lang: &str) -> &'static str {
-    if lang == "ja" {
-        "Noto Sans CJK JP"
-    } else {
-        "Noto Sans CJK SC"
-    }
-}
 
 /// SebType's languages, as its settings name them.
 const LANGS: [&str; 4] = ["en", "zh", "wb", "ja"];

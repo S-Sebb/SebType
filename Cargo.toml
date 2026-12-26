@@ -14,6 +14,7 @@ members = [
     "crates/sebtype-lm",
     "crates/sebtype-pinyin",
     "crates/sebtype-tools",
+    "crates/sebtype-ui",
     "crates/sebtype-win-server",
     "crates/sebtype-win-tip",
     "crates/sebtype-win-tip/dll",

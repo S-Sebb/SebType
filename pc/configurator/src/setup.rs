@@ -6,6 +6,35 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use crate::{platform, rime, sync, Candidates};
+use sebtype_ui::i18n::Locale;
+use sebtype_ui::model::{
+    FormFactor, InstallPhase as UiInstallPhase, ReadyCheck, SetupStep, SyncCheck, UiEvent, UiState,
+};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc, Arc, Mutex, OnceLock,
+};
+
+struct SetupTurnHook {
+    ev_tx: mpsc::Sender<Vec<UiEvent>>,
+    cur_step: Arc<Mutex<SetupStep>>,
+    fixing_active: Arc<AtomicBool>,
+}
+
+static SETUP_TURN_HOOK: OnceLock<SetupTurnHook> = OnceLock::new();
+
+fn drain_setup_events(state: &mut UiState) {
+    state.track_credential_edits();
+    if let Some(hook) = SETUP_TURN_HOOK.get() {
+        *hook.cur_step.lock().unwrap_or_else(|e| e.into_inner()) = state.setup.step;
+        hook.fixing_active
+            .store(state.setup.fixing.is_some(), Ordering::Relaxed);
+        let evs = state.drain_events();
+        if !evs.is_empty() {
+            let _ = hook.ev_tx.send(evs);
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -16,11 +45,33 @@ pub enum Step {
     Ready = 4,
 }
 
+impl From<Step> for SetupStep {
+    fn from(s: Step) -> Self {
+        match s {
+            Step::Welcome => Self::Welcome,
+            Step::Installing => Self::Installing,
+            Step::Common => Self::Common,
+            Step::Sync => Self::Sync,
+            Step::Ready => Self::Ready,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstallPhase {
     Packages = 0,
     UserSetup = 1,
     Failed = 2,
+}
+
+impl From<&InstallPhase> for UiInstallPhase {
+    fn from(p: &InstallPhase) -> Self {
+        match p {
+            InstallPhase::Packages => Self::Packages,
+            InstallPhase::UserSetup => Self::UserSetup,
+            InstallPhase::Failed => Self::Failed,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +100,7 @@ impl WizardState {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn start_install(&mut self) {
         self.step = Step::Installing;
         self.install_phase = InstallPhase::Packages;
@@ -82,6 +134,7 @@ impl WizardState {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn skip_sync(&mut self) {
         if self.step == Step::Sync {
             self.sync_signed_in = false;
@@ -118,9 +171,6 @@ pub fn done() -> bool {
     )
 }
 
-/// Setups before the record (0.3.0 and earlier) count as done when they left a choice of the wizard's
-/// last two pages behind: a candidate window style chosen (Common settings' Next on Windows; Picnic, the
-/// default, on Linux) or a sync login.
 fn done_from(record: Option<&str>, candidates_chosen: bool, sync_login: bool) -> bool {
     match record {
         Some(r) => r.trim() == "done",
@@ -150,7 +200,6 @@ pub struct Common {
     pub page_size: i32,
     pub picnic: bool,
     pub vertical: bool,
-    // The rest of the Configurator's settings, saved back as they were.
     chinese: rime::Chinese,
     candidates: Candidates,
 }
@@ -160,7 +209,6 @@ impl Common {
         Self::load_for(false)
     }
 
-    /// An update over an earlier SebType keeps its candidate window as it is, chosen or not.
     pub fn load_for(update: bool) -> Self {
         Self::from(
             platform::chinese_settings(),
@@ -169,7 +217,6 @@ impl Common {
         )
     }
 
-    /// Picnic until the person has chosen a candidate window style (#471).
     fn from(chinese: rime::Chinese, candidates: Candidates, chosen: bool) -> Self {
         Common {
             traditional: chinese.traditional,
@@ -181,7 +228,6 @@ impl Common {
         }
     }
 
-    /// The Configurator's Chinese settings and candidate window, with this page's choices in them.
     fn applied(&self) -> (rime::Chinese, Candidates) {
         let chinese = rime::Chinese {
             traditional: self.traditional,
@@ -201,7 +247,6 @@ impl Common {
         crate::save_candidates(&chinese, &candidates)
     }
 
-    /// Windows Setup's page reads and sends them as `key=value` (main's `--common-settings`).
     pub fn to_lines(&self) -> String {
         let b = |on: bool| u8::from(on);
         format!(
@@ -213,7 +258,6 @@ impl Common {
         )
     }
 
-    /// These settings with the `key=value`s given changed; others are ignored.
     pub fn with(mut self, pairs: &[String]) -> Self {
         for (key, value) in pairs.iter().filter_map(|p| p.split_once('=')) {
             match key {
@@ -232,29 +276,19 @@ impl Common {
 
 /// What the last page checks (#445): each row is done, or says what is left with a button that does it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // each system makes only its own
+#[allow(dead_code)]
 pub enum Need {
-    /// Linux: sebtype-im runs under KWin. The button runs SebType's setup for this account again.
     InputMethod,
-    /// Linux: KDE's session started with XMODIFIERS and without a global IM module, which only a login
-    /// gives the apps it starts (X11 apps reach SebType through XMODIFIERS). The button logs out.
     LogIn,
-    /// Linux: a global `*_IM_MODULE` or stale `XMODIFIERS=@im=fcitx` line, which SebType leaves to the
-    /// person (pc/linux/README.md). The button turns it off in user files or opens system files.
     ImModule {
         file: std::path::PathBuf,
         line: usize,
         text: String,
     },
-    /// Windows: each 中文 and 日本語 in the language list has SebType's text service. The button adds it.
     Languages,
-    /// Linux: leftover `fcitx5-autostart` / `/etc/profile.d/fcitx5.sh` or a running `fcitx5` process
-    /// competing with standalone `sebtype-im` after upgrading from 0.4.x (#789).
     ConflictAutostart,
 }
 
-/// This check's rows, with those an earlier one showed and this one doesn't find any more kept, done, in
-/// their place: a step stays on the page, ticked, once the person has done it.
 pub fn keep_done(before: &[(Need, bool)], mut now: Vec<(Need, bool)>) -> Vec<(Need, bool)> {
     for (i, (need, _)) in before.iter().enumerate() {
         if !now.iter().any(|(n, _)| n == need) {
@@ -264,7 +298,6 @@ pub fn keep_done(before: &[(Need, bool)], mut now: Vec<(Need, bool)>) -> Vec<(Ne
     now
 }
 
-/// A path in the home folder as `~/…`, which fits the page.
 fn home_short(path: &std::path::Path) -> String {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     match home.as_deref().and_then(|h| path.strip_prefix(h).ok()) {
@@ -273,8 +306,7 @@ fn home_short(path: &std::path::Path) -> String {
     }
 }
 
-/// The page's rows, as SetupState's ready-checks shows them.
-fn ready_rows(checks: &[(Need, bool)], _lang: &str) -> Vec<crate::ReadyCheck> {
+fn ready_rows(checks: &[(Need, bool)]) -> Vec<ReadyCheck> {
     checks
         .iter()
         .map(|(need, ok)| {
@@ -287,29 +319,27 @@ fn ready_rows(checks: &[(Need, bool)], _lang: &str) -> Vec<crate::ReadyCheck> {
                 Need::Languages => (3, String::new(), 0, String::new()),
                 Need::ConflictAutostart => (4, String::new(), 0, String::new()),
             };
-            // A line in the person's own file is turned off by the button; a system file opens.
             let own = matches!(need, Need::ImModule { file, .. }
                 if std::fs::OpenOptions::new().append(true).open(file).is_ok());
-            crate::ReadyCheck {
+            ReadyCheck {
                 kind,
                 ok: *ok,
                 own,
-                file: file.into(),
+                file,
                 line,
-                text: text.into(),
+                text,
             }
         })
         .collect()
 }
 
-/// Inline validation for the Account Sync server field: empty is allowed (no error shown before
-/// typing); non-empty must normalize to a valid https:// (or localhost http://) address.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn server_input_valid(server: &str) -> bool {
     let trimmed = server.trim();
     trimmed.is_empty() || sync::normalize_server(trimmed).is_some()
 }
 
-/// True when all three Account Sync fields are filled and the server address is valid.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn can_submit_sync(server: &str, user: &str, password: &str) -> bool {
     !server.trim().is_empty()
         && !user.trim().is_empty()
@@ -325,17 +355,13 @@ impl WizardLauncher {
     pub const APP_ID: &'static str = "sebtype-setup";
 
     pub fn write(data: &std::path::Path) -> std::io::Result<Self> {
-        const PIG: &[u8] = include_bytes!(
-            "../../../android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png"
-        );
         let icon = data.join("sebtype/setup-icon.png");
         let desktop = data.join(format!("applications/{}.desktop", Self::APP_ID));
-        let made = WizardLauncher(vec![desktop.clone(), icon.clone()]); // removes what was written if one fails
+        let made = WizardLauncher(vec![desktop.clone(), icon.clone()]);
         for p in &made.0 {
             std::fs::create_dir_all(p.parent().unwrap())?;
         }
-        std::fs::write(&icon, PIG)?;
-        // Exec=true: an application entry needs one, and NoDisplay keeps it out of the menus.
+        std::fs::write(&icon, sebtype_ui::art::MASCOT_PNG)?;
         std::fs::write(
             &desktop,
             format!(
@@ -366,389 +392,434 @@ pub enum Start {
     AfterInstall,
 }
 
-pub fn run(start: Start, lang: &str) -> Result<(), slint::PlatformError> {
-    use crate::{platform, Chrome, SetupState, SetupWindow, SyncCheck};
-    use slint::ComponentHandle;
-    use std::{cell::RefCell, process::Command, rc::Rc};
+fn apply_common_to_ui(st: &mut UiState, common: &Common, langs: &[(String, bool)]) {
+    let on = |id: &str| langs.iter().any(|(i, on)| i == id && *on);
+    st.setup.lang_en = on("en");
+    st.setup.lang_zh = on("zh");
+    st.setup.lang_wb = on("wb");
+    st.setup.lang_ja = on("ja");
+    st.setup.traditional = common.traditional;
+    st.setup.page_size = common.page_size;
+    st.setup.picnic = common.picnic;
+    st.setup.vertical = common.vertical;
+}
 
+pub fn run(start: Start, loc: Locale) {
     let after_install = matches!(start, Start::AfterInstall);
-    // Windows Setup says so; Linux's installer hasn't run yet.
     #[cfg(target_os = "linux")]
     let update = platform::installed_configurator().exists();
     #[cfg(not(target_os = "linux"))]
     let update = std::env::args().any(|a| a == "--upgrade");
-    // Over a setup this account finished, an install only upgrades (#703).
     let upgrade = update && done();
-    let state = Rc::new(RefCell::new(WizardState::new()));
+
+    let mut wizard = WizardState::new();
     if after_install {
-        // Only the languages page is Setup's own. An upgrade's Setup showed none: no window unless a check
-        // needs one.
-        state.borrow_mut().step = if !upgrade {
+        wizard.step = if !upgrade {
             mark("started");
             Step::Common
         } else if ready_after_upgrade() {
-            return Ok(());
+            return;
         } else {
             Step::Ready
         };
     }
+
     #[cfg(target_os = "linux")]
     let _launcher = WizardLauncher::write(&platform::data()).ok();
-    crate::select_backend()?;
-    #[cfg(target_os = "linux")]
-    slint::set_xdg_app_id(WizardLauncher::APP_ID)?;
-    let win = SetupWindow::new()?;
-    crate::apply_chrome(&win.global::<Chrome>());
-    let _ = slint::select_bundled_translation(lang);
 
-    let sync_ui = |win: &SetupWindow, st: &WizardState| {
-        let g = win.global::<SetupState>();
-        g.set_step(st.step as i32);
-        g.set_install_phase(st.install_phase.clone() as i32);
-        g.set_install_error(st.install_error.clone().unwrap_or_default().into());
-        g.set_open_configurator(st.open_configurator);
+    let mut initial = UiState::new_setup(FormFactor::Desktop, loc);
+    initial.opaque_chrome = sebtype_ui::desktop::prefer_opaque_chrome();
+    initial.setup.step = wizard.step.into();
+    initial.setup.install_phase = (&wizard.install_phase).into();
+    initial.setup.open_configurator = wizard.open_configurator;
+    initial.setup.upgrade = upgrade;
+
+    if after_install {
+        initial.setup.first_step = SetupStep::Common;
+        initial.setup.show_langs = false;
+        apply_common_to_ui(&mut initial, &Common::load_for(update), &[]);
+    }
+
+    // For screenshots (pc/configurator/test.sh): --step N opens that step; --theme picnic|system sets style.
+    let cli_step: Option<i32> = std::env::args()
+        .position(|a| a == "--step")
+        .and_then(|i| std::env::args().nth(i + 1)?.parse().ok());
+    if let Some(step_i) = cli_step {
+        apply_common_to_ui(
+            &mut initial,
+            &Common::load(),
+            &platform::langs().unwrap_or_default(),
+        );
+        initial.setup.step = SetupStep::from_index(step_i);
+    }
+    if let Some(theme) = std::env::args().skip_while(|a| a != "--theme").nth(1) {
+        initial.setup.picnic = theme != "system";
+    }
+
+    let auto_start_install =
+        cli_step.is_none() && upgrade && matches!(start, Start::Install { .. });
+    let started_file = match &start {
+        Start::Install { started_file, .. } => started_file.clone(),
+        Start::AfterInstall => None,
+    };
+    #[cfg(target_os = "linux")]
+    let installer_path = match &start {
+        Start::Install { installer, .. } => Some(installer.clone()),
+        Start::AfterInstall => None,
     };
 
-    let g = win.global::<SetupState>();
-    g.set_ui_font(platform::ui_font(lang).into());
-    sync_ui(&win, &state.borrow());
-    if after_install {
-        g.set_first_step(Step::Common as i32);
-        g.set_show_langs(false);
-        show_common(&win, &Common::load_for(update), &[]);
-    }
-    // An upgrade's pages are the install and, if a check needs something, the last: no step count.
-    g.set_upgrade(upgrade);
+    let (ev_tx, ev_rx) = mpsc::channel::<Vec<UiEvent>>();
+    let cur_step = Arc::new(Mutex::new(initial.setup.step));
+    let fixing_active = Arc::new(AtomicBool::new(false));
+    let _ = SETUP_TURN_HOOK.set(SetupTurnHook {
+        ev_tx: ev_tx.clone(),
+        cur_step: cur_step.clone(),
+        fixing_active: fixing_active.clone(),
+    });
 
-    g.on_server_valid(|server| server_input_valid(&server));
-    g.on_can_submit(|server, user, password| can_submit_sync(&server, &user, &password));
+    let app = sebtype_ui::build_app(initial, (620.0, 600.0), WizardLauncher::APP_ID)
+        .args(std::iter::empty::<String>())
+        .turn_scope(|_| {}, drain_setup_events);
+    let handle = app.handle();
 
-    #[cfg(target_os = "linux")]
-    if let Start::Install { installer, .. } = &start {
-        let installer = installer.clone();
-        g.on_start_install({
-            let weak = win.as_weak();
-            let state = state.clone();
-            move || {
-                {
-                    let mut st = state.borrow_mut();
-                    st.start_install();
-                    if let Some(win) = weak.upgrade() {
-                        let g = win.global::<SetupState>();
-                        g.set_step(st.step as i32);
-                        g.set_install_phase(st.install_phase.clone() as i32);
-                        g.set_install_error("".into());
-                    }
-                }
-                let weak_bg = weak.clone();
-                let installer_bg = installer.clone();
-                std::thread::spawn(move || {
-                    if let Err(e) = platform::run_root_installer(&installer_bg) {
-                        let msg = e.to_string();
-                        let _ = weak_bg.upgrade_in_event_loop(move |win| {
-                            let g = win.global::<SetupState>();
-                            g.set_install_phase(InstallPhase::Failed as i32);
-                            g.set_install_error(msg.into());
-                        });
-                        return;
-                    }
-                    let _ = weak_bg.upgrade_in_event_loop(move |win| {
-                        win.global::<SetupState>()
-                            .set_install_phase(InstallPhase::UserSetup as i32);
-                    });
-                    match platform::run_user_setup() {
-                        Ok(()) if upgrade => {
-                            let ready = ready_after_upgrade();
-                            let _ = weak_bg.upgrade_in_event_loop(move |win| {
-                                if ready {
-                                    let _ = slint::quit_event_loop();
-                                } else {
-                                    win.global::<SetupState>().set_step(Step::Ready as i32);
-                                }
-                            });
-                        }
-                        Ok(()) => {
-                            mark("started");
-                            let (common, langs) = (
-                                Common::load_for(update),
-                                platform::langs().unwrap_or_default(),
-                            );
-                            let _ = weak_bg.upgrade_in_event_loop(move |win| {
-                                let g = win.global::<SetupState>();
-                                g.set_install_error("".into());
-                                show_common(&win, &common, &langs);
-                                g.set_step(Step::Common as i32);
-                            });
-                        }
-                        Err(e) => {
-                            let msg = e.to_string();
-                            let _ = weak_bg.upgrade_in_event_loop(move |win| {
-                                let g = win.global::<SetupState>();
-                                g.set_install_phase(InstallPhase::Failed as i32);
-                                g.set_install_error(msg.into());
-                            });
-                        }
-                    }
+    let checks = Arc::new(Mutex::new(Vec::<(Need, bool)>::new()));
+    let checking = Arc::new(AtomicBool::new(false));
+
+    let trigger_recheck = {
+        let handle = handle.clone();
+        let checks = checks.clone();
+        let checking = checking.clone();
+        move || {
+            if checking.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let (h, checks, checking) = (handle.clone(), checks.clone(), checking.clone());
+            std::thread::spawn(move || {
+                let rows = {
+                    let mut c = checks.lock().unwrap_or_else(|e| e.into_inner());
+                    *c = keep_done(&c, platform::ready_checks());
+                    ready_rows(&c)
+                };
+                checking.store(false, Ordering::SeqCst);
+                let ready = rows.iter().all(|r| r.ok);
+                h.update(move |st, _| {
+                    st.setup.ready = ready;
+                    st.setup.ready_checks = rows;
                 });
+            });
+        }
+    };
+
+    if cli_step.is_some() || *cur_step.lock().unwrap() == SetupStep::Ready {
+        trigger_recheck();
+    }
+    if auto_start_install {
+        let _ = ev_tx.send(vec![UiEvent::SetupStartInstall]);
+    }
+
+    // Periodic 2-second ready recheck while Step::Ready is shown and no fix is running.
+    let stop_ticker = Arc::new(AtomicBool::new(false));
+    {
+        let stop = stop_ticker.clone();
+        let cur_step = cur_step.clone();
+        let fixing_active = fixing_active.clone();
+        let ev_tx = ev_tx.clone();
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                if *cur_step.lock().unwrap_or_else(|e| e.into_inner()) == SetupStep::Ready
+                    && !fixing_active.load(Ordering::Relaxed)
+                {
+                    let _ = ev_tx.send(vec![UiEvent::SetupRecheck]);
+                }
             }
         });
     }
 
-    g.on_save_common({
-        let weak = win.as_weak();
-        move || {
-            let Some(win) = weak.upgrade() else { return };
-            let g = win.global::<SetupState>();
-            let common = Common {
-                traditional: g.get_traditional(),
-                page_size: g.get_page_size(),
-                picnic: g.get_picnic(),
-                vertical: g.get_vertical(),
-                ..Common::load_for(update)
-            };
-            // The languages in their order, each on or off as the page shows it; none where Windows
-            // Setup's own page set them.
-            let langs: Vec<(String, bool)> = if !g.get_show_langs() {
-                Vec::new()
-            } else {
-                platform::langs().unwrap_or_default()
-            }
-            .into_iter()
-            .map(|(id, _)| {
-                let on = match id.as_str() {
-                    "en" => g.get_lang_en(),
-                    "zh" => g.get_lang_zh(),
-                    "wb" => g.get_lang_wb(),
-                    "ja" => g.get_lang_ja(),
-                    _ => false,
-                };
-                (id, on)
-            })
-            .collect();
-            g.set_common_busy(true);
-            let weak = weak.clone();
-            std::thread::spawn(move || {
-                let saved = if langs.is_empty() {
-                    Ok(())
-                } else {
-                    platform::set_langs(&langs).map(|_| ())
-                }
-                .and_then(|_| common.save());
-                let _ = weak.upgrade_in_event_loop(move |win| {
-                    let g = win.global::<SetupState>();
-                    g.set_common_busy(false);
-                    match saved {
-                        Ok(()) => {
-                            g.set_common_error("".into());
-                            // A login saved since (in the Configurator, after quitting setup) isn't asked for again.
-                            if sync::load().enabled {
-                                mark("done");
-                                g.set_step(Step::Ready as i32);
-                            } else {
-                                g.set_step(Step::Sync as i32);
+    // Controller thread handling Setup Wizard UiEvents.
+    {
+        let h = handle.clone();
+        let checks = checks.clone();
+        let recheck_fn = trigger_recheck.clone();
+        std::thread::spawn(move || {
+            while let Ok(events) = ev_rx.recv() {
+                for ev in events {
+                    match ev {
+                        UiEvent::SetupStartInstall => {
+                            #[cfg(target_os = "linux")]
+                            if let Some(installer_bg) = installer_path.clone() {
+                                h.update(|st, _| {
+                                    st.setup.step = SetupStep::Installing;
+                                    st.setup.install_phase = UiInstallPhase::Packages;
+                                    st.setup.install_error.clear();
+                                });
+                                let h_bg = h.clone();
+                                std::thread::spawn(move || {
+                                    if let Err(e) = platform::run_root_installer(&installer_bg) {
+                                        let msg = e.to_string();
+                                        h_bg.update(move |st, _| {
+                                            st.setup.install_phase = UiInstallPhase::Failed;
+                                            st.setup.install_error = msg;
+                                        });
+                                        return;
+                                    }
+                                    h_bg.update(|st, _| {
+                                        st.setup.install_phase = UiInstallPhase::UserSetup;
+                                    });
+                                    match platform::run_user_setup() {
+                                        Ok(()) if upgrade => {
+                                            let ready = ready_after_upgrade();
+                                            if ready {
+                                                h_bg.quit();
+                                            } else {
+                                                h_bg.update(|st, _| {
+                                                    st.setup.step = SetupStep::Ready;
+                                                });
+                                            }
+                                        }
+                                        Ok(()) => {
+                                            mark("started");
+                                            let (common, langs) = (
+                                                Common::load_for(update),
+                                                platform::langs().unwrap_or_default(),
+                                            );
+                                            h_bg.update(move |st, _| {
+                                                st.setup.install_error.clear();
+                                                apply_common_to_ui(st, &common, &langs);
+                                                st.setup.step = SetupStep::Common;
+                                            });
+                                        }
+                                        Err(e) => {
+                                            let msg = e.to_string();
+                                            h_bg.update(move |st, _| {
+                                                st.setup.install_phase = UiInstallPhase::Failed;
+                                                st.setup.install_error = msg;
+                                            });
+                                        }
+                                    }
+                                });
                             }
                         }
-                        Err(e) => g.set_common_error(e.to_string().into()),
-                    }
-                });
-            });
-        }
-    });
-
-    g.on_skip_sync({
-        let weak = win.as_weak();
-        let state = state.clone();
-        move || {
-            let mut st = state.borrow_mut();
-            st.step = Step::Sync;
-            st.skip_sync();
-            mark("done");
-            if let Some(win) = weak.upgrade() {
-                let g = win.global::<SetupState>();
-                g.set_sync_error("".into());
-                g.set_step(Step::Ready as i32);
-            }
-        }
-    });
-
-    g.on_save_sync({
-        let weak = win.as_weak();
-        move |server, user, password| {
-            let Some(server) = sync::normalize_server(&server) else {
-                if let Some(win) = weak.upgrade() {
-                    win.global::<SetupState>()
-                        .set_sync_error("An https:// address".into());
-                }
-                return;
-            };
-            let (user, password) = (user.trim().to_string(), password.to_string());
-            let Some(win) = weak.upgrade() else { return };
-            let g = win.global::<SetupState>();
-            // After a check that failed, Save anyway: the login is kept without another check.
-            let check_first = matches!(g.get_sync_check(), SyncCheck::None | SyncCheck::Connected);
-            g.set_sync_busy(true);
-            g.set_sync_error("".into());
-            if check_first {
-                g.set_sync_check(SyncCheck::Checking);
-            }
-            let weak_bg = weak.clone();
-            std::thread::spawn(move || {
-                if check_first {
-                    let check = sync::check(&server, &user, &password);
-                    if check != sync::Check::Connected {
-                        let _ = weak_bg.upgrade_in_event_loop(move |win| {
-                            let g = win.global::<SetupState>();
-                            g.set_sync_busy(false);
-                            g.set_sync_check(crate::sync_check(Some(check)));
-                        });
-                        return;
-                    }
-                    // The tick shows a moment before the page moves on (or says why saving failed).
-                    let _ = weak_bg.upgrade_in_event_loop(|win| {
-                        win.global::<SetupState>()
-                            .set_sync_check(SyncCheck::Connected);
-                    });
-                    std::thread::sleep(std::time::Duration::from_millis(1500));
-                }
-                let res = sync::save_login(server, user, &password);
-                let _ = weak_bg.upgrade_in_event_loop(move |win| {
-                    let g = win.global::<SetupState>();
-                    g.set_sync_busy(false);
-                    match res {
-                        Ok(_) => {
+                        UiEvent::SetupSaveCommon => {
+                            let (tx, rx) = mpsc::channel();
+                            h.update(move |st, _| {
+                                st.setup.common_busy = true;
+                                let _ = tx.send((
+                                    st.setup.show_langs,
+                                    st.setup.lang_en,
+                                    st.setup.lang_zh,
+                                    st.setup.lang_wb,
+                                    st.setup.lang_ja,
+                                    st.setup.traditional,
+                                    st.setup.page_size,
+                                    st.setup.picnic,
+                                    st.setup.vertical,
+                                ));
+                            });
+                            if let Ok((
+                                show_langs,
+                                lang_en,
+                                lang_zh,
+                                lang_wb,
+                                lang_ja,
+                                traditional,
+                                page_size,
+                                picnic,
+                                vertical,
+                            )) = rx.recv()
+                            {
+                                let h_bg = h.clone();
+                                let recheck = recheck_fn.clone();
+                                std::thread::spawn(move || {
+                                    let common = Common {
+                                        traditional,
+                                        page_size,
+                                        picnic,
+                                        vertical,
+                                        ..Common::load_for(update)
+                                    };
+                                    let langs: Vec<(String, bool)> = if !show_langs {
+                                        Vec::new()
+                                    } else {
+                                        platform::langs().unwrap_or_default()
+                                    }
+                                    .into_iter()
+                                    .map(|(id, _)| {
+                                        let on = match id.as_str() {
+                                            "en" => lang_en,
+                                            "zh" => lang_zh,
+                                            "wb" => lang_wb,
+                                            "ja" => lang_ja,
+                                            _ => false,
+                                        };
+                                        (id, on)
+                                    })
+                                    .collect();
+                                    let saved = if langs.is_empty() {
+                                        Ok(())
+                                    } else {
+                                        platform::set_langs(&langs).map(|_| ())
+                                    }
+                                    .and_then(|_| common.save());
+                                    match saved {
+                                        Ok(()) => {
+                                            let already_synced = sync::load().enabled;
+                                            if already_synced {
+                                                mark("done");
+                                            }
+                                            h_bg.update(move |st, _| {
+                                                st.setup.common_busy = false;
+                                                st.setup.common_error.clear();
+                                                st.setup.step = if already_synced {
+                                                    SetupStep::Ready
+                                                } else {
+                                                    SetupStep::Sync
+                                                };
+                                            });
+                                            if already_synced {
+                                                recheck();
+                                            }
+                                        }
+                                        Err(e) => {
+                                            let msg = e.to_string();
+                                            h_bg.update(move |st, _| {
+                                                st.setup.common_busy = false;
+                                                st.setup.common_error = msg;
+                                            });
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                        UiEvent::SetupSkipSync => {
                             mark("done");
-                            g.set_sync_error("".into());
-                            g.set_step(Step::Ready as i32);
+                            h.update(|st, _| {
+                                st.setup.sync_error.clear();
+                                st.setup.step = SetupStep::Ready;
+                            });
+                            recheck_fn();
                         }
-                        Err(e) => {
-                            g.set_sync_error(e.into());
+                        UiEvent::SetupSaveSync {
+                            server,
+                            user,
+                            password,
+                        } => {
+                            let Some(server) = sync::normalize_server(&server) else {
+                                h.update(|st, _| {
+                                    st.setup.sync_error = "An https:// address".into();
+                                });
+                                continue;
+                            };
+                            let user = user.trim().to_string();
+                            let (tx, rx) = mpsc::channel();
+                            h.update(move |st, _| {
+                                let check_first = matches!(
+                                    st.setup.sync_check,
+                                    SyncCheck::None | SyncCheck::Connected
+                                );
+                                st.setup.sync_busy = true;
+                                st.setup.sync_error.clear();
+                                if check_first {
+                                    st.setup.sync_check = SyncCheck::Checking;
+                                }
+                                let _ = tx.send(check_first);
+                            });
+                            let Ok(check_first) = rx.recv() else {
+                                continue;
+                            };
+                            let h_bg = h.clone();
+                            let recheck = recheck_fn.clone();
+                            std::thread::spawn(move || {
+                                if check_first {
+                                    let check = sync::check(&server, &user, &password);
+                                    if check != sync::Check::Connected {
+                                        let sc = crate::sync_check(Some(check));
+                                        h_bg.update(move |st, _| {
+                                            st.setup.sync_busy = false;
+                                            st.setup.sync_check = sc;
+                                        });
+                                        return;
+                                    }
+                                    h_bg.update(|st, _| {
+                                        st.setup.sync_check = SyncCheck::Connected;
+                                    });
+                                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                                }
+                                let res = sync::save_login(server, user, &password);
+                                match res {
+                                    Ok(_) => {
+                                        mark("done");
+                                        h_bg.update(|st, _| {
+                                            st.setup.sync_busy = false;
+                                            st.setup.sync_error.clear();
+                                            st.setup.step = SetupStep::Ready;
+                                        });
+                                        recheck();
+                                    }
+                                    Err(e) => {
+                                        h_bg.update(move |st, _| {
+                                            st.setup.sync_busy = false;
+                                            st.setup.sync_error = e;
+                                        });
+                                    }
+                                }
+                            });
                         }
+                        UiEvent::SetupFinish => {
+                            let (tx, rx) = mpsc::channel();
+                            h.update(move |st, _| {
+                                let _ = tx.send(st.setup.open_configurator);
+                            });
+                            if rx.recv().unwrap_or(false) {
+                                #[cfg(target_os = "linux")]
+                                let bin = platform::installed_configurator();
+                                #[cfg(not(target_os = "linux"))]
+                                let bin = std::env::current_exe().unwrap_or_default();
+                                let _ = std::process::Command::new(bin).spawn();
+                            }
+                            h.quit();
+                        }
+                        UiEvent::SetupRecheck => {
+                            recheck_fn();
+                        }
+                        UiEvent::SetupFix(i) => {
+                            let need = checks
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .get(i)
+                                .map(|(n, _)| n.clone());
+                            let Some(need) = need else { continue };
+                            h.update(move |st, _| {
+                                st.setup.fixing = Some(i);
+                                st.setup.ready_error.clear();
+                            });
+                            let h_bg = h.clone();
+                            let recheck = recheck_fn.clone();
+                            std::thread::spawn(move || {
+                                let done = platform::fix(&need).map_err(|e| e.to_string());
+                                h_bg.update(move |st, _| {
+                                    st.setup.fixing = None;
+                                    st.setup.ready_error = done.err().unwrap_or_default();
+                                });
+                                recheck();
+                            });
+                        }
+                        _ => {}
                     }
-                });
-            });
-        }
-    });
-
-    g.on_finish({
-        let weak = win.as_weak();
-        move || {
-            if let Some(win) = weak.upgrade() {
-                if win.global::<SetupState>().get_open_configurator() {
-                    #[cfg(target_os = "linux")]
-                    let bin = platform::installed_configurator();
-                    #[cfg(not(target_os = "linux"))]
-                    let bin = std::env::current_exe().unwrap_or_default();
-                    let _ = Command::new(bin).spawn();
                 }
             }
-            let _ = slint::quit_event_loop();
-        }
-    });
-
-    // The last page checks what SebType needs while it shows (#445): the page's timer asks every few
-    // seconds, one check at a time, off the window's thread (Windows' takes PowerShell a second).
-    let checks = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(Need, bool)>::new()));
-    let checking = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let recheck = {
-        let weak = win.as_weak();
-        let (checks, checking) = (checks.clone(), checking.clone());
-        let lang = lang.to_string();
-        move || {
-            use std::sync::atomic::Ordering;
-            if checking.swap(true, Ordering::SeqCst) {
-                return;
-            }
-            let (weak, checks, checking, lang) =
-                (weak.clone(), checks.clone(), checking.clone(), lang.clone());
-            std::thread::spawn(move || {
-                let rows = {
-                    let mut c = checks.lock().unwrap();
-                    *c = keep_done(&c, platform::ready_checks());
-                    ready_rows(&c, &lang)
-                };
-                checking.store(false, Ordering::SeqCst);
-                let _ = weak.upgrade_in_event_loop(move |win| {
-                    let g = win.global::<SetupState>();
-                    g.set_ready(rows.iter().all(|r| r.ok));
-                    g.set_ready_checks(Rc::new(slint::VecModel::from(rows)).into());
-                });
-            });
-        }
-    };
-    g.on_recheck(recheck.clone());
-    g.on_fix({
-        let weak = win.as_weak();
-        move |i| {
-            let Some(need) = checks
-                .lock()
-                .unwrap()
-                .get(i as usize)
-                .map(|(n, _)| n.clone())
-            else {
-                return;
-            };
-            let Some(win) = weak.upgrade() else { return };
-            let g = win.global::<SetupState>();
-            g.set_fixing(i);
-            g.set_ready_error("".into());
-            let weak = weak.clone();
-            std::thread::spawn(move || {
-                let done = platform::fix(&need).map_err(|e| e.to_string());
-                let _ = weak.upgrade_in_event_loop(move |win| {
-                    let g = win.global::<SetupState>();
-                    g.set_fixing(-1);
-                    g.set_ready_error(done.err().unwrap_or_default().into());
-                    g.invoke_recheck();
-                });
-            });
-        }
-    });
-
-    // For screenshots (pc/configurator/test.sh): --step N opens that step, Common settings as installed;
-    // --theme picnic or system shows it in that style.
-    if let Some(step) = std::env::args()
-        .position(|a| a == "--step")
-        .and_then(|i| std::env::args().nth(i + 1)?.parse().ok())
-    {
-        show_common(
-            &win,
-            &Common::load(),
-            &platform::langs().unwrap_or_default(),
-        );
-        g.set_step(step);
-        recheck();
-    } else if upgrade && matches!(start, Start::Install { .. }) {
-        // An upgrade on Linux starts installing at once: Welcome's only button is Install (#703).
-        g.invoke_start_install();
-    }
-    if let Some(theme) = std::env::args().skip_while(|a| a != "--theme").nth(1) {
-        g.set_picnic(theme != "system");
+        });
     }
 
-    win.show()?;
-    if let Start::Install {
-        started_file: Some(path),
-        ..
-    } = &start
-    {
+    if let Some(path) = started_file {
         let _ = std::fs::write(path, "1");
     }
-    slint::run_event_loop()
-}
 
-/// The Common settings page shows these values.
-fn show_common(win: &crate::SetupWindow, common: &Common, langs: &[(String, bool)]) {
-    use slint::ComponentHandle;
-    let g = win.global::<crate::SetupState>();
-    let on = |id: &str| langs.iter().any(|(i, on)| i == id && *on);
-    g.set_lang_en(on("en"));
-    g.set_lang_zh(on("zh"));
-    g.set_lang_wb(on("wb"));
-    g.set_lang_ja(on("ja"));
-    g.set_traditional(common.traditional);
-    g.set_page_size(common.page_size);
-    g.set_picnic(common.picnic);
-    g.set_vertical(common.vertical);
+    app.run();
+    stop_ticker.store(true, Ordering::Relaxed);
 }
 
 #[cfg(test)]
@@ -798,8 +869,6 @@ mod tests {
         assert!(st.sync_signed_in);
     }
 
-    /// #703: an upgrade skips the wizard only over a setup this account finished; one from before the
-    /// record counts as finished when it left a choice behind.
     #[test]
     fn setup_done() {
         assert!(done_from(Some("done"), false, false));
@@ -824,7 +893,6 @@ mod tests {
         assert_eq!(st.install_phase, InstallPhase::Failed);
         assert_eq!(st.install_error.as_deref(), Some("cancelled"));
 
-        // Retry resets error and restarts from Packages.
         st.start_install();
         assert_eq!(st.install_phase, InstallPhase::Packages);
         assert_eq!(st.install_error, None);
@@ -840,8 +908,6 @@ mod tests {
         assert!(!st.sync_signed_in);
     }
 
-    /// #444: the page shows the installed defaults (6 per page, 简体), Next without a change writes nothing new,
-    /// and its choices reach sebtype.conf while the Configurator's other settings stay.
     #[test]
     fn common_settings_page_writes_the_settings() {
         let candidates = Candidates {
@@ -853,7 +919,6 @@ mod tests {
         let conf = String::new();
         let page = Common::from(crate::conf::chinese(&conf), candidates.clone(), true);
         assert_eq!((page.traditional, page.page_size), (false, 6));
-        // Picnic until a style is chosen (#471); a chosen System style stays.
         let system = Candidates {
             picnic: false,
             ..candidates.clone()
@@ -897,8 +962,6 @@ mod tests {
         );
     }
 
-    /// #445: a step the person did stays on the last page, ticked, in its place; the page is ready once
-    /// every row is.
     #[test]
     fn a_done_step_stays_ticked() {
         let module = |line| Need::ImModule {
@@ -925,7 +988,7 @@ mod tests {
         );
         assert_eq!(now[1], (module(3), true));
         assert_eq!(now.len(), 4);
-        let rows = ready_rows(&now, "en");
+        let rows = ready_rows(&now);
         assert_eq!(
             rows.iter().map(|r| (r.kind, r.ok)).collect::<Vec<_>>(),
             [(0, true), (2, true), (2, false), (1, false)]
@@ -955,44 +1018,55 @@ mod tests {
         assert!(can_submit_sync("https://sync.example.com", "alice", " "));
     }
 
-    #[cfg(feature = "ui-test")]
     #[test]
     fn sync_fields_are_greyed_while_the_check_and_save_run() {
-        use crate::{SetupState, SetupWindow};
-        use i_slint_backend_testing::ElementHandle;
-        use slint::platform::{PointerEventButton, WindowEvent};
-        use slint::ComponentHandle;
-        i_slint_backend_testing::init_no_event_loop();
-        let win = SetupWindow::new().unwrap();
-        win.show().unwrap();
-        let g = win.global::<SetupState>();
-        g.set_step(Step::Sync as i32);
-        // The field, not the Text above it of the same words.
-        let field = |label| {
-            ElementHandle::find_by_accessible_label(&win, label)
-                .find(|e| e.accessible_value().is_some())
-                .unwrap()
-        };
-        let value = |label| field(label).accessible_value().unwrap();
-        // Focused before the check starts, then typed into and set (as a screen reader does) meanwhile.
-        let edit = |label| {
-            win.window()
-                .dispatch_event(WindowEvent::KeyPressed { text: "a".into() });
-            win.window()
-                .dispatch_event(WindowEvent::KeyReleased { text: "a".into() });
-            field(label).set_accessible_value(value(label).to_string() + "b");
-        };
-        for label in ["Server address", "Username", "Password"] {
-            field(label).mock_single_click(PointerEventButton::Left);
-            g.set_sync_busy(true);
-            edit(label);
-            assert_eq!(field(label).accessible_enabled(), Some(false), "{label}");
-            assert_eq!(value(label), "", "{label} edited while busy");
-            g.set_sync_busy(false);
-            field(label).mock_single_click(PointerEventButton::Left);
-            edit(label);
-            assert_eq!(field(label).accessible_enabled(), Some(true), "{label}");
-            assert_eq!(value(label), "ab", "{label} not editable again");
+        use sebtype_ui::rune::{Env, Key, KeyEvent, Mods};
+
+        let mut s = UiState::new_setup(FormFactor::Desktop, Locale::En);
+        s.setup.step = SetupStep::Sync;
+        let mut rt = sebtype_ui::build_app(s, (620.0, 600.0), WizardLauncher::APP_ID)
+            .headless_runtime((620.0, 600.0), Env::new(false, 2.0));
+        rt.frame(0.0);
+
+        for key in [
+            "setup-sync-server",
+            "setup-sync-user",
+            "setup-sync-password",
+        ] {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+
+            rt.update(|st, _| st.setup.sync_busy = true);
+            rt.frame(1.0 / 60.0);
+            rt.key(KeyEvent {
+                key: Key::Text("a".into()),
+                mods: Mods::default(),
+            });
+            rt.frame(1.0 / 60.0);
+            match key {
+                "setup-sync-server" => assert_eq!(rt.state.setup.edit_sync_server.text, ""),
+                "setup-sync-user" => assert_eq!(rt.state.setup.edit_sync_user.text, ""),
+                _ => assert!(rt.state.setup.sync_password_string().is_empty()),
+            }
+
+            rt.update(|st, _| st.setup.sync_busy = false);
+            rt.frame(1.0 / 60.0);
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            rt.key(KeyEvent {
+                key: Key::Text("b".into()),
+                mods: Mods::default(),
+            });
+            rt.frame(1.0 / 60.0);
+            match key {
+                "setup-sync-server" => assert_eq!(rt.state.setup.edit_sync_server.text, "b"),
+                "setup-sync-user" => assert_eq!(rt.state.setup.edit_sync_user.text, "b"),
+                _ => assert_eq!(rt.state.setup.sync_password_string(), "b"),
+            }
         }
     }
 }

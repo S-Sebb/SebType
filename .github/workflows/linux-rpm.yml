@@ -49,6 +49,11 @@ on:
       - crates/sebtype-pinyin/src/**
       - crates/sebtype-tools/Cargo.toml
       - crates/sebtype-tools/src/**
+      - crates/sebtype-ui/Cargo.toml
+      - crates/sebtype-ui/build.rs
+      - crates/sebtype-ui/src/**
+      - crates/sebtype-ui/assets/**
+      - crates/sebtype-ui/examples/**
       - crates/sebtype-win-server/Cargo.toml
       - crates/sebtype-win-server/src/**
       - crates/sebtype-win-tip/Cargo.toml
@@ -148,6 +153,7 @@ jobs:
         with:
           path: |
             ${{ env.WORK }}/cargo/registry
+            ${{ env.WORK }}/cargo/git
             ${{ env.WORK }}/configurator-target
           key: linux-configurator-deps-${{ steps.inputs.outputs.builder_hash }}-${{ steps.inputs.outputs.configurator_deps_hash }}
           restore-keys: linux-configurator-deps-${{ steps.inputs.outputs.builder_hash }}-
@@ -186,6 +192,7 @@ jobs:
         with:
           path: |
             ${{ env.WORK }}/cargo/registry
+            ${{ env.WORK }}/cargo/git
             ${{ env.WORK }}/configurator-target
           key: linux-configurator-deps-${{ steps.inputs.outputs.builder_hash }}-${{ steps.inputs.outputs.configurator_deps_hash }}
 

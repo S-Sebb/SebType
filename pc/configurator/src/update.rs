@@ -1,11 +1,11 @@
-//! PC update transport, download, elevation helper, Slint release-notes styling, and desktop
+//! PC update transport, download, elevation helper, release-notes conversion, and desktop
 //! notifications (#422, #764, #766, #768, #862) over [`sebtype_client::update`].
 
 use crate::platform;
 use sebtype_client::update::notify_once;
 pub use sebtype_client::update::{
     apply_check, format_download_progress, newer, now, parse, parse_notes, parse_release, sha256,
-    sha256_file, should_auto_refresh, Asset, Available, NoteLine, NoteSpan, Update, API, DOWNLOADS,
+    sha256_file, should_auto_refresh, Asset, Available, NoteLine, Update, API, DOWNLOADS,
 };
 use std::{
     fs,
@@ -30,50 +30,33 @@ pub fn save(u: &Update) -> io::Result<()> {
     sebtype_client::update::save_in(&file(), u)
 }
 
-fn escape_markdown(text: &str, out: &mut String) {
-    for c in text.chars() {
-        if c.is_ascii_punctuation() {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-}
-
-/// Converts parsed inline bold and code spans to Slint StyledText without interpreting raw HTML or
-/// other markdown. Inline code spans have their backticks stripped and render in the normal body
-/// font (preserving bold inside `**...**`) so CJK glyphs like `睡醒` aren't shrunk into a smaller
-/// fallback monospace font (#764).
-pub fn spans_to_styled_text(spans: &[NoteSpan]) -> slint::StyledText {
-    let mut md = String::new();
-    let mut i = 0;
-    while i < spans.len() {
-        let bold = spans[i].bold;
-        let mut run = String::new();
-        while i < spans.len() && spans[i].bold == bold {
-            run.push_str(&spans[i].text);
-            i += 1;
-        }
-        if bold {
-            let trimmed = run.trim();
-            if trimmed.is_empty() {
-                escape_markdown(&run, &mut md);
-            } else {
-                let start = run.find(trimmed).unwrap();
-                let end = start + trimmed.len();
-                md.push_str(&run[..start]);
-                md.push_str("**");
-                escape_markdown(trimmed, &mut md);
-                md.push_str("**");
-                md.push_str(&run[end..]);
-            }
-        } else {
-            escape_markdown(&run, &mut md);
-        }
-    }
-    slint::StyledText::from_markdown(&md).unwrap_or_else(|_| {
-        let plain: String = spans.iter().map(|s| s.text.as_str()).collect();
-        slint::StyledText::from_plain_text(&plain)
-    })
+/// Converts parsed release notes into `sebtype_ui::model::NoteLine` blocks (preserving inline bold
+/// spans while stripping raw backticks so CJK glyphs stay in the body font, #764).
+pub fn to_ui_notes(markdown: &str) -> Vec<sebtype_ui::model::NoteLine> {
+    parse_notes(markdown)
+        .into_iter()
+        .map(|line| match line {
+            NoteLine::Heading(h) => sebtype_ui::model::NoteLine::Heading(h),
+            NoteLine::Bullet(spans) => sebtype_ui::model::NoteLine::Bullet(
+                spans
+                    .into_iter()
+                    .map(|s| sebtype_ui::model::NoteSpan {
+                        text: s.text,
+                        bold: s.bold,
+                    })
+                    .collect(),
+            ),
+            NoteLine::Text(spans) => sebtype_ui::model::NoteLine::Text(
+                spans
+                    .into_iter()
+                    .map(|s| sebtype_ui::model::NoteSpan {
+                        text: s.text,
+                        bold: s.bold,
+                    })
+                    .collect(),
+            ),
+        })
+        .collect()
 }
 
 /// A test's release served on this PC: `http://127.0.0.1:<port>/<path>`, nothing else (no other host,
@@ -1024,7 +1007,7 @@ mod tests {
     }
 
     #[test]
-    fn spans_to_styled_text_renders_bold_and_code_safely() {
+    fn to_ui_notes_preserves_bold_and_strips_backticks_safely() {
         let md = "\
 ### New
 - **Automatic updates.** Checks GitHub once a day.
@@ -1032,24 +1015,28 @@ mod tests {
 - Words like `睡醒` and **`--update`** render without raw backticks.
 <b>Raw HTML</b> and `<i>html in code</i>` stay safe.
 ";
-        for line in parse_notes(md) {
-            if let NoteLine::Bullet(spans) | NoteLine::Text(spans) = line {
-                let plain: String = spans.iter().map(|s| s.text.as_str()).collect();
-                let styled = spans_to_styled_text(&spans);
-                if spans.iter().any(|s| s.bold) {
-                    assert_ne!(styled, slint::StyledText::from_plain_text(&plain));
-                } else {
-                    assert_eq!(styled, slint::StyledText::from_plain_text(&plain));
-                }
-            }
+        let notes = to_ui_notes(md);
+        assert_eq!(notes.len(), 5);
+        assert_eq!(notes[0], sebtype_ui::model::NoteLine::Heading("New".into()));
+        if let sebtype_ui::model::NoteLine::Bullet(spans) = &notes[1] {
+            assert!(spans
+                .iter()
+                .any(|s| s.bold && s.text.contains("Automatic updates.")));
+        } else {
+            panic!("expected bullet at index 1");
+        }
+        if let sebtype_ui::model::NoteLine::Bullet(spans) = &notes[3] {
+            let plain: String = spans.iter().map(|s| s.text.as_str()).collect();
+            assert!(!plain.contains('`'));
+            assert!(plain.contains("睡醒"));
+            assert!(spans.iter().any(|s| s.bold && s.text == "--update"));
+        } else {
+            panic!("expected bullet at index 3");
         }
         let adjacent = parse_inline("**foo`bar`**");
         let plain: String = adjacent.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(plain, "foobar");
-        assert_ne!(
-            spans_to_styled_text(&adjacent),
-            slint::StyledText::from_plain_text(&plain)
-        );
+        assert!(adjacent.iter().all(|s| s.bold));
     }
 
     #[test]

@@ -12,14 +12,6 @@ use std::{
 };
 
 pub const SYSTEM: &str = "Windows";
-/// Windows' UI font for the window's language, so 日本語 gets Japanese kanji shapes.
-pub fn ui_font(lang: &str) -> &'static str {
-    if lang == "ja" {
-        "Yu Gothic UI"
-    } else {
-        "Microsoft YaHei UI"
-    }
-}
 const NO_WINDOW: u32 = 0x0800_0000; // CREATE_NO_WINDOW: no console flashes up for helper programs
 /// SebType's text services: English passthrough, 中文 (拼音), 中文 (五笔), and 日本語 profiles.
 #[cfg(test)]

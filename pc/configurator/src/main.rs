@@ -24,176 +24,47 @@ mod linux;
 #[cfg(target_os = "linux")]
 use linux as platform;
 #[cfg(windows)]
-mod win_chrome;
-#[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 use windows as platform;
 
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use sebtype_ui::i18n::{Locale, Strs};
+use sebtype_ui::model::{
+    FormFactor, FuzzyItem, JaWordItem, LangItem, Msg, Page, SubPage, SyncCheck, SyncStatus,
+    UiEvent, UiState, UpdateStatus, ZhWordItem,
+};
+use sebtype_ui::rune::{AppHandle, FileDialogOptions, TextEdit};
 use std::{
-    rc::Rc,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc, Mutex,
+        mpsc, Arc, Mutex, OnceLock,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-slint::include_modules!();
+static CONFIGURATOR_EV_TX: OnceLock<mpsc::Sender<Vec<UiEvent>>> = OnceLock::new();
 
-fn lang_row(id: &str, on: bool) -> Lang {
-    Lang { id: id.into(), on }
-}
-
-/// Custom title bar settings (#439, #847): Wayland and Windows get SebType's own title bar;
-/// Linux X11 keeps the system's frame, which shows the pig.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ChromeConfig {
-    pub frameless: bool,
-    pub forget_minimized: bool,
-}
-
-fn chrome_config_for(is_linux: bool, is_windows: bool, has_wayland: bool) -> ChromeConfig {
-    let wayland = is_linux && has_wayland;
-    ChromeConfig {
-        frameless: wayland || is_windows,
-        // Only Wayland lacks un-minimize notifications; on Windows, resetting `minimized = false`
-        // calls `ShowWindow(SW_RESTORE)` and would pop the window back up 500 ms after minimize.
-        forget_minimized: wayland,
+fn drain_configurator_events(state: &mut UiState) {
+    state.track_credential_edits();
+    let evs = state.drain_events();
+    if !evs.is_empty() {
+        if let Some(tx) = CONFIGURATOR_EV_TX.get() {
+            let _ = tx.send(evs);
+        }
     }
 }
 
-pub(crate) fn chrome_config() -> ChromeConfig {
-    chrome_config_for(
-        cfg!(target_os = "linux"),
-        cfg!(windows),
-        std::env::var_os("WAYLAND_DISPLAY").is_some(),
-    )
-}
-
-pub(crate) fn apply_chrome(chrome: &Chrome) {
-    let cfg = chrome_config();
-    chrome.set_frameless(cfg.frameless);
-    chrome.set_forget_minimized(cfg.forget_minimized);
-}
-
-pub(crate) fn select_backend() -> Result<(), slint::PlatformError> {
-    #[cfg(windows)]
-    {
-        win_chrome::select_backend()
-    }
-    #[cfg(not(windows))]
-    {
-        slint::BackendSelector::new().select()
-    }
-}
-
-fn language() -> &'static str {
+pub(crate) fn locale() -> Locale {
     let system = sys_locale::get_locale().unwrap_or_default();
-    ["zh", "ja"]
-        .into_iter()
-        .find(|l| system.starts_with(l))
-        .unwrap_or("en")
-}
-/// msgid → msgstr of a .po file.
-fn catalog(po: &str) -> std::collections::BTreeMap<String, String> {
-    let unquote = |l: &str| {
-        l.trim()
-            .trim_matches('"')
-            .replace("\\\"", "\"")
-            .replace("\\\\", "\\")
-    };
-    let (mut map, mut id, mut text, mut in_id) = (
-        std::collections::BTreeMap::new(),
-        String::new(),
-        String::new(),
-        false,
-    );
-    for line in po.lines().chain(["msgid \"\""]) {
-        if let Some(rest) = line.strip_prefix("msgid ") {
-            if !id.is_empty() {
-                map.insert(std::mem::take(&mut id), std::mem::take(&mut text));
-            }
-            (id, text, in_id) = (unquote(rest), String::new(), true);
-        } else if let Some(rest) = line.strip_prefix("msgstr ") {
-            (text, in_id) = (unquote(rest), false);
-        } else if line.starts_with('"') {
-            if in_id {
-                id += &unquote(line)
-            } else {
-                text += &unquote(line)
-            }
-        }
-    }
-    map
+    Locale::from_tag(&system)
 }
 
-/// A window string in the window's language, for text shown outside it (the update's notification): the
-/// same translations, from lang/.
-fn tr(english: &str) -> String {
-    let po = match language() {
-        "zh" => include_str!("../lang/zh/LC_MESSAGES/sebtype-configurator.po"),
-        "ja" => include_str!("../lang/ja/LC_MESSAGES/sebtype-configurator.po"),
-        _ => return english.into(),
-    };
-    catalog(po)
-        .remove(english)
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| english.into())
+/// A window string in the window's language, for text shown outside it (the update's notification).
+pub(crate) fn tr(english: &str) -> String {
+    sebtype_ui::i18n::tr_by_en(locale(), english)
 }
 
-struct Ui {
-    langs: Rc<VecModel<Lang>>,
-    fuzzy: Rc<VecModel<Fuzzy>>,
-    zh_words: Rc<VecModel<ZhWord>>,
-    ja_words: Rc<VecModel<JaWord>>,
-    // My words as the lists show them, with what else each entry has: Edit and Delete change the file
-    // only while it still holds them (rime::edit_word).
-    zh_shown: std::cell::RefCell<Vec<rime::Word>>,
-    ja_shown: std::cell::RefCell<Vec<mozc::Word>>,
-}
-
-thread_local! {
-    static TOAST: slint::Timer = slint::Timer::default();
-}
-
-/// What a change did, worded by the window (app.slint), and the file or error it names.
 type Toast = (Msg, String);
-
-fn toast(app: &AppWindow, (msg, arg): Toast) {
-    let state = app.global::<State>();
-    state.set_toast(msg);
-    state.set_toast_arg(arg.into());
-    let weak = app.as_weak();
-    TOAST.with(|t| {
-        t.start(
-            slint::TimerMode::SingleShot,
-            Duration::from_millis(2600),
-            move || {
-                if let Some(app) = weak.upgrade() {
-                    app.global::<State>().set_toast(Msg::None);
-                }
-            },
-        )
-    });
-}
-
-type Job = Box<dyn FnOnce() -> Result<Toast, Toast> + Send>;
-
-/// Runs jobs one after another off the window's thread, and shows each one's outcome.
-fn worker(weak: slint::Weak<AppWindow>) -> mpsc::Sender<Job> {
-    let (tx, rx) = mpsc::channel::<Job>();
-    std::thread::spawn(move || {
-        for job in rx {
-            let (Ok(t) | Err(t)) = job();
-            if t.0 != Msg::None {
-                let _ = weak.upgrade_in_event_loop(move |app| toast(&app, t));
-            }
-        }
-    });
-    tx
-}
 
 fn say(msg: Msg) -> Toast {
     (msg, String::new())
@@ -202,30 +73,114 @@ fn err(e: impl std::fmt::Display) -> Toast {
     (Msg::Failed, e.to_string())
 }
 
-fn chinese(s: &State, ui: &Ui) -> rime::Chinese {
-    rime::Chinese {
-        traditional: s.get_zh_script() == 1,
-        full_width_punctuation: s.get_zh_full_punct(),
-        emoji: s.get_zh_emoji(),
-        fuzzy: ui.fuzzy.iter().map(|f| f.on).collect(),
-        page_size: s.get_page_size(),
+static TOAST_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn toast(handle: &AppHandle<UiState>, (msg, arg): Toast) {
+    if msg == Msg::None {
+        return;
     }
+    let gen = TOAST_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    handle.update(move |st, _| {
+        st.toast = msg;
+        st.toast_arg = arg;
+    });
+    let h = handle.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(2600));
+        if TOAST_GEN.load(Ordering::SeqCst) == gen {
+            h.update(|st, _| {
+                st.toast = Msg::None;
+                st.toast_arg.clear();
+            });
+        }
+    });
 }
-fn japanese(s: &State) -> mozc::Japanese {
-    mozc::Japanese {
-        half_width_space: s.get_ja_half_space(),
+
+type Job = Box<dyn FnOnce() -> Result<Toast, Toast> + Send>;
+
+/// Runs jobs one after another off the window's thread, and shows each one's outcome.
+fn worker(handle: AppHandle<UiState>) -> mpsc::Sender<Job> {
+    let (tx, rx) = mpsc::channel::<Job>();
+    std::thread::spawn(move || {
+        for job in rx {
+            let (Ok(t) | Err(t)) = job();
+            if t.0 != Msg::None {
+                toast(&handle, t);
+            }
+        }
+    });
+    tx
+}
+
+/// Shared mirror of the controller's authoritative settings & shown word lists so background jobs
+/// have exact snapshots even across optimistic UI mutations.
+#[derive(Clone)]
+struct ControllerMirror {
+    langs: Vec<(String, bool)>,
+    chinese: rime::Chinese,
+    japanese: mozc::Japanese,
+    candidates: Candidates,
+    learn: bool,
+    zh_shown: Vec<rime::Word>,
+    ja_shown: Vec<mozc::Word>,
+}
+
+impl ControllerMirror {
+    fn from_platform() -> Self {
+        let (rime_dir, mozc_dir) = (platform::rime_dir(), platform::mozc_dir());
+        Self {
+            langs: vec![
+                ("en".into(), true),
+                ("zh".into(), true),
+                ("ja".into(), true),
+                ("wb".into(), false),
+            ],
+            chinese: platform::chinese_settings(),
+            japanese: platform::japanese_settings(),
+            candidates: platform::candidates(),
+            learn: platform::learning() && !migrate::old_learning_off(&rime_dir, &mozc_dir),
+            zh_shown: platform::zh_words(),
+            ja_shown: platform::ja_words(),
+        }
     }
-}
-fn candidates(s: &State) -> Candidates {
-    Candidates {
-        vertical: s.get_vertical(),
-        font_size: s.get_font_size(),
-        picnic: s.get_picnic(),
-        pinyin_row: s.get_pinyin_row(),
+
+    fn apply_to_ui(&self, st: &mut UiState) {
+        st.zh_available = platform::zh_available();
+        st.ja_available = platform::ja_available();
+        st.zh_traditional = self.chinese.traditional;
+        st.zh_full_punct = self.chinese.full_width_punctuation;
+        st.zh_emoji = self.chinese.emoji;
+        st.page_size = self.chinese.page_size;
+        st.learn = self.learn;
+        st.ja_half_space = self.japanese.half_width_space;
+        st.fuzzy = (0..rime::FUZZY.len())
+            .map(|i| FuzzyItem {
+                label: rime::fuzzy_label(i),
+                on: self.chinese.fuzzy.get(i).copied().unwrap_or(false),
+            })
+            .collect();
+        st.zh_words = self
+            .zh_shown
+            .iter()
+            .map(|w| ZhWordItem {
+                word: w.word.clone(),
+                code: w.pinyin.clone(),
+            })
+            .collect();
+        st.ja_words = self
+            .ja_shown
+            .iter()
+            .map(|w| JaWordItem {
+                reading: w.reading.clone(),
+                word: w.word.clone(),
+                pos: w.pos,
+            })
+            .collect();
+        st.vertical = self.candidates.vertical;
+        st.font_size = self.candidates.font_size;
+        st.picnic = self.candidates.picnic;
+        st.pinyin_row = self.candidates.pinyin_row;
     }
-}
-fn langs(ui: &Ui) -> Vec<(String, bool)> {
-    ui.langs.iter().map(|l| (l.id.to_string(), l.on)).collect()
 }
 
 fn apply_chinese(c: rime::Chinese) -> Result<Toast, Toast> {
@@ -235,13 +190,15 @@ fn apply_chinese(c: rime::Chinese) -> Result<Toast, Toast> {
     }
     Ok(say(Msg::Applied))
 }
+
 /// The Keyboard page's candidate settings, and setup's Common settings page's (#444): Chinese page
 /// size, then the window's look in the platform's.
-fn save_candidates(c: &rime::Chinese, k: &Candidates) -> std::io::Result<()> {
+pub(crate) fn save_candidates(c: &rime::Chinese, k: &Candidates) -> std::io::Result<()> {
     platform::save_chinese_settings(c)?;
     platform::set_candidates(k)?;
     Ok(())
 }
+
 fn apply_japanese(j: mozc::Japanese) -> Result<Toast, Toast> {
     if platform::save_japanese_settings(&j).map_err(err)? {
         platform::restart_mozc();
@@ -257,6 +214,7 @@ fn apply_learning(on: bool) -> std::io::Result<()> {
     platform::set_learning(on)?;
     drop_old_learning()
 }
+
 /// The engines read their settings again once typing is idle, as a sync's pull has them do (#373): a
 /// start of the Configurator, or a scheduled sync, keeps what is being typed.
 fn drop_old_learning() -> std::io::Result<()> {
@@ -271,6 +229,7 @@ fn drop_old_learning() -> std::io::Result<()> {
         },
     )
 }
+
 fn migrate_chinese_store_locked() -> std::io::Result<bool> {
     sync::words_locked(|| {
         migrate::migrate_rime_to_store(
@@ -326,155 +285,85 @@ fn migrate_learning() -> std::io::Result<()> {
     learn_res
 }
 
-fn set_langs_model(app: &AppWindow, ui: &Ui, list: Vec<(String, bool)>) {
-    ui.langs.set_vec(
-        list.iter()
-            .map(|(id, on)| lang_row(id, *on))
-            .collect::<Vec<_>>(),
-    );
-    refresh_langs(app, ui);
-    app.global::<State>().set_langs_ready(true);
+fn set_langs_in_ui(
+    handle: &AppHandle<UiState>,
+    mirror: &Arc<Mutex<ControllerMirror>>,
+    list: Vec<(String, bool)>,
+) {
+    if let Ok(mut m) = mirror.lock() {
+        m.langs = list.clone();
+    }
+    handle.update(move |st, _| {
+        st.langs = list
+            .into_iter()
+            .map(|(id, on)| LangItem { id, on })
+            .collect();
+        st.langs_ready = true;
+    });
 }
-fn refresh_langs(app: &AppWindow, ui: &Ui) {
-    app.global::<State>()
-        .set_langs_on(ui.langs.iter().filter(|l| l.on).count() as i32);
-}
-fn refresh_fuzzy(app: &AppWindow, ui: &Ui) {
-    let on: Vec<String> = ui
-        .fuzzy
-        .iter()
-        .filter(|f| f.on)
-        .map(|f| f.label.to_string())
+
+fn show_zh_in_ui(
+    handle: &AppHandle<UiState>,
+    mirror: &Arc<Mutex<ControllerMirror>>,
+    words: Vec<rime::Word>,
+) {
+    if let Ok(mut m) = mirror.lock() {
+        m.zh_shown = words.clone();
+    }
+    let items: Vec<ZhWordItem> = words
+        .into_iter()
+        .map(|w| ZhWordItem {
+            word: w.word,
+            code: w.pinyin,
+        })
         .collect();
-    app.global::<State>()
-        .set_fuzzy_summary(on.join(" · ").into());
+    handle.update(move |st, _| {
+        st.zh_words = items;
+    });
 }
 
-/// Reads every setting from the engines' files into the window.
-fn load(app: &AppWindow, ui: &Ui) {
-    let s = app.global::<State>();
-    let (rime_dir, mozc_dir) = (platform::rime_dir(), platform::mozc_dir());
-    s.set_zh_available(platform::zh_available());
-    s.set_ja_available(platform::ja_available());
-    let c = platform::chinese_settings();
-    let j = platform::japanese_settings();
-    s.set_zh_script(i32::from(c.traditional));
-    s.set_zh_full_punct(c.full_width_punctuation);
-    s.set_zh_emoji(c.emoji);
-    // Keep the loaded page size unclamped (e.g. PageSize=10) so saving unrelated Chinese settings
-    // never clobbers a custom page size outside the segmented control's 5..=9 presets.
-    s.set_page_size(c.page_size);
-    // Off too while an older Configurator's learning off stays (its migration failed).
-    s.set_learn(platform::learning() && !migrate::old_learning_off(&rime_dir, &mozc_dir));
-    s.set_ja_half_space(j.half_width_space);
-    ui.fuzzy.set_vec(
-        (0..rime::FUZZY.len())
-            .map(|i| Fuzzy {
-                label: rime::fuzzy_label(i).into(),
-                on: c.fuzzy[i],
-            })
-            .collect::<Vec<_>>(),
-    );
-    refresh_fuzzy(app, ui);
-    show_words(ui);
-    let k = platform::candidates();
-    s.set_vertical(k.vertical);
-    s.set_font_size(k.font_size);
-    s.set_picnic(k.picnic);
-    s.set_pinyin_row(k.pinyin_row);
-}
-
-/// Shows My words as the files hold them now.
-fn show_words(ui: &Ui) {
-    show_zh(ui, platform::zh_words());
-    show_ja(ui, platform::ja_words());
-}
-
-fn show_zh(ui: &Ui, words: Vec<rime::Word>) {
-    ui.zh_words.set_vec(
-        words
-            .iter()
-            .map(|w| ZhWord {
-                word: w.word.as_str().into(),
-                code: w.pinyin.as_str().into(),
-            })
-            .collect::<Vec<_>>(),
-    );
-    *ui.zh_shown.borrow_mut() = words;
-}
-
-fn show_ja(ui: &Ui, words: Vec<mozc::Word>) {
-    ui.ja_words.set_vec(
-        words
-            .iter()
-            .map(|w| JaWord {
-                reading: w.reading.as_str().into(),
-                word: w.word.as_str().into(),
-                pos: w.pos as i32,
-            })
-            .collect::<Vec<_>>(),
-    );
-    *ui.ja_shown.borrow_mut() = words;
+fn show_ja_in_ui(
+    handle: &AppHandle<UiState>,
+    mirror: &Arc<Mutex<ControllerMirror>>,
+    words: Vec<mozc::Word>,
+) {
+    if let Ok(mut m) = mirror.lock() {
+        m.ja_shown = words.clone();
+    }
+    let items: Vec<JaWordItem> = words
+        .into_iter()
+        .map(|w| JaWordItem {
+            reading: w.reading,
+            word: w.word,
+            pos: w.pos,
+        })
+        .collect();
+    handle.update(move |st, _| {
+        st.ja_words = items;
+    });
 }
 
 /// The outcome of a Delete in the file: when My words had changed since they were shown, nothing
 /// was saved, and the lists show them as they are now.
-fn saved_or_reload(weak: &slint::Weak<AppWindow>, saved: bool) -> Result<(), Toast> {
+fn saved_or_reload(
+    handle: &AppHandle<UiState>,
+    mirror: &Arc<Mutex<ControllerMirror>>,
+    saved: bool,
+) -> Result<(), Toast> {
     if saved {
         return Ok(());
     }
-    let _ = weak.upgrade_in_event_loop(|_| with_ui(show_words));
+    show_zh_in_ui(handle, mirror, platform::zh_words());
+    show_ja_in_ui(handle, mirror, platform::ja_words());
     Err(say(Msg::WordsChanged))
 }
 
-/// The outcome of an Edit in the file, for the window: saved, the list written shows and the editor
-/// closes. Otherwise the lists show My words as they are now and the editor stays open, with its draft,
-/// on the row edited, for Save to try again; when that row is gone, the draft goes into Add (to_add).
-fn edited<W: PartialEq + Send + 'static>(
-    weak: &slint::Weak<AppWindow>,
-    outcome: Result<Vec<W>, Vec<W>>,
-    old: W,
-    show: fn(&Ui, Vec<W>),
-    set_editing: fn(&State, i32),
-    to_add: impl FnOnce(&State) + Send + 'static,
-) -> Result<(), Toast> {
-    let (list, row, refused) = match outcome {
-        Ok(list) => (list, -1, None),
-        Err(now) => match now.iter().position(|w| *w == old) {
-            Some(k) => (now, k as i32, Some(Msg::WordsChanged)),
-            None => (now, -1, Some(Msg::WordGone)),
-        },
-    };
-    let _ = weak.upgrade_in_event_loop(move |app| {
-        let s = app.global::<State>();
-        with_ui(|ui| show(ui, list));
-        set_editing(&s, row);
-        if refused == Some(Msg::WordGone) {
-            to_add(&s);
-        }
-    });
-    refused.map_or(Ok(()), |m| Err(say(m)))
-}
-
-fn export(backup: Backup, file: String) -> Result<Toast, Toast> {
-    let Some(path) = rfd::FileDialog::new()
-        .set_file_name(file)
-        .add_filter("JSON", &["json"])
-        .save_file()
-    else {
-        return Ok(say(Msg::None));
-    };
+fn export_to_path(backup: Backup, path: std::path::PathBuf) -> Result<Toast, Toast> {
     std::fs::write(&path, serde_json::to_string_pretty(&backup).map_err(err)?).map_err(err)?;
     Ok((Msg::Exported, path.display().to_string()))
 }
 
-fn import() -> Result<Option<Backup>, Toast> {
-    let Some(path) = rfd::FileDialog::new()
-        .add_filter("JSON", &["json"])
-        .pick_file()
-    else {
-        return Ok(None);
-    };
+fn import_from_path(path: std::path::PathBuf) -> Result<Backup, Toast> {
     let mut b = parse_backup(&std::fs::read_to_string(path).map_err(err)?).map_err(err)?;
     if b.sebtype_configurator != 1 {
         return Err(say(Msg::NotABackup));
@@ -498,42 +387,42 @@ fn import() -> Result<Option<Backup>, Toast> {
         b.languages = platform::set_langs(&b.languages).map_err(err)?;
     }
     apply_learning(b.learning.unwrap_or(true)).map_err(err)?;
-    Ok(Some(b))
+    Ok(b)
 }
 
-/// Shows sync's switch, its status line and the login.
-fn show_sync(app: &AppWindow, s: &sync::Sync, syncing: bool) {
-    let st = app.global::<State>();
-    st.set_sync_on(s.enabled);
-    st.set_sync_server(s.server.trim_start_matches("https://").into());
-    st.set_sync_user(s.user.as_str().into());
-    st.set_sync_at(
-        chrono::DateTime::from_timestamp(s.at, 0)
-            .map(|t| {
-                t.with_timezone(&chrono::Local)
-                    .format("%Y-%m-%d %H:%M")
-                    .to_string()
-            })
-            .unwrap_or_default()
-            .into(),
-    );
-    st.set_sync_status(match (s.enabled, syncing, s.status) {
+/// Applies sync's switch, status line, and saved login onto [`UiState`].
+fn apply_sync_to_ui(st: &mut UiState, s: &sync::Sync, syncing: bool) {
+    st.sync_on = s.enabled;
+    st.sync_server = s.server.trim_start_matches("https://").to_string();
+    st.sync_user = s.user.clone();
+    st.sync_at = chrono::DateTime::from_timestamp(s.at, 0)
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default();
+    st.sync_status = match (s.enabled, syncing, s.status) {
         (false, _, _) => SyncStatus::Off,
         (true, true, _) => SyncStatus::Syncing,
         (true, false, sync::Status::NotYet) => SyncStatus::NotYet,
         (true, false, sync::Status::Synced) => SyncStatus::Synced,
         (true, false, sync::Status::Offline) => SyncStatus::Offline,
         (true, false, sync::Status::LoginFailed) => SyncStatus::LoginFailed,
-    });
+    };
 }
 
-fn sync_check(c: Option<sync::Check>) -> SyncCheck {
+fn show_sync(handle: &AppHandle<UiState>, s: sync::Sync, syncing: bool) {
+    handle.update(move |st, _| apply_sync_to_ui(st, &s, syncing));
+}
+
+pub(crate) fn sync_check(c: Option<sync::Check>) -> SyncCheck {
     match c {
         None => SyncCheck::None,
         Some(sync::Check::Connected) => SyncCheck::Connected,
         Some(sync::Check::LoginFailed) => SyncCheck::LoginFailed,
         Some(sync::Check::Unreachable) => SyncCheck::Unreachable,
-        Some(sync::Check::NotSebType) => SyncCheck::NotSebtype,
+        Some(sync::Check::NotSebType) => SyncCheck::NotSebType,
         Some(sync::Check::Tls) => SyncCheck::Tls,
     }
 }
@@ -541,26 +430,23 @@ fn sync_check(c: Option<sync::Check>) -> SyncCheck {
 /// Runs a sync step off the window's thread (a sync can take a while, so not on the settings' worker),
 /// then syncs if sync is on, showing "Syncing…" meanwhile.
 fn sync_job(
-    weak: slint::Weak<AppWindow>,
+    handle: AppHandle<UiState>,
     step: impl FnOnce() -> Result<sync::Sync, String> + Send + 'static,
 ) {
     std::thread::spawn(move || {
         let s = match step() {
             Ok(s) => s,
             Err(e) => {
-                let s = sync::load();
-                let _ = weak.upgrade_in_event_loop(move |app| {
-                    show_sync(&app, &s, false);
-                    toast(&app, err(e));
-                });
+                show_sync(&handle, sync::load(), false);
+                toast(&handle, err(e));
                 return;
             }
         };
-        let shown = s.clone();
-        let _ = weak.upgrade_in_event_loop(move |app| show_sync(&app, &shown, shown.enabled));
-        if s.enabled {
+        let enabled = s.enabled;
+        show_sync(&handle, s, enabled);
+        if enabled {
             let s = sync::run(false).unwrap_or_else(|s| s);
-            let _ = weak.upgrade_in_event_loop(move |app| show_sync(&app, &s, false));
+            show_sync(&handle, s, false);
         }
     });
 }
@@ -587,7 +473,6 @@ fn save_check_if_current_with(
     Some(u)
 }
 
-/// Saves a fresh check result only if `UPDATE_OP` still equals `gen`, serialized under `UPDATE_SAVE_LOCK`.
 fn save_check_if_current(gen: u64, found: Option<&update::Available>) -> Option<update::Update> {
     save_check_if_current_with(gen, found, update::load, update::save)
 }
@@ -603,140 +488,98 @@ fn save_update_auto_with(
     save(&u)
 }
 
-/// Persists the "Check for updates automatically" toggle under `UPDATE_SAVE_LOCK` so an in-flight
-/// background refresh can never overwrite the user's choice on disk.
 fn save_update_auto(auto: bool) -> std::io::Result<()> {
     save_update_auto_with(auto, update::load, update::save)
 }
 
-fn build_update_notes(markdown: &str) -> Vec<UpdateNote> {
-    update::parse_notes(markdown)
-        .into_iter()
-        .map(|line| match line {
-            update::NoteLine::Heading(h) => UpdateNote {
-                kind: 0,
-                heading: h.into(),
-                body: Default::default(),
-            },
-            update::NoteLine::Bullet(spans) => UpdateNote {
-                kind: 1,
-                heading: Default::default(),
-                body: update::spans_to_styled_text(&spans),
-            },
-            update::NoteLine::Text(spans) => UpdateNote {
-                kind: 2,
-                heading: Default::default(),
-                body: update::spans_to_styled_text(&spans),
-            },
+fn apply_update_metadata_to_ui(st: &mut UiState, u: &update::Update) -> Option<String> {
+    st.update_checked = chrono::DateTime::from_timestamp(u.checked, 0)
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
         })
-        .collect()
-}
-
-/// Syncs About's update metadata (version, release notes, last-checked time) without changing
-/// `update_status` or `update_auto` (the user's toggle is owned by the UI and saved via `save_update_auto`).
-fn apply_update_metadata(app: &AppWindow, u: &update::Update) -> Option<String> {
-    let st = app.global::<State>();
-    st.set_update_checked(
-        chrono::DateTime::from_timestamp(u.checked, 0)
-            .map(|t| {
-                t.with_timezone(&chrono::Local)
-                    .format("%Y-%m-%d %H:%M")
-                    .to_string()
-            })
-            .unwrap_or_default()
-            .into(),
-    );
-    st.set_update_installed(platform::installed_version().into());
-    // An update installed since the check isn't newer any more.
-    let newer = update::newer(&platform::installed_version(), &u.latest);
-    st.set_update_version(newer.clone().unwrap_or_default().into());
-    let notes = if newer.is_some() {
-        build_update_notes(&u.notes)
+        .unwrap_or_default();
+    let installed = platform::installed_version();
+    st.update_installed = installed.clone();
+    let newer = update::newer(&installed, &u.latest);
+    st.update_version = newer.clone().unwrap_or_default();
+    st.update_notes = if newer.is_some() {
+        update::to_ui_notes(&u.notes)
     } else {
         Vec::new()
     };
-    st.set_update_notes(ModelRc::new(VecModel::from(notes)));
     newer
 }
 
-/// The About page's update section, from the last check.
-fn show_update(app: &AppWindow, u: &update::Update) {
-    let newer = apply_update_metadata(app, u);
-    let st = app.global::<State>();
-    st.set_update_progress(0.0);
-    st.set_update_progress_text(Default::default());
-    st.set_update_awaiting_uac(false);
-    st.set_update_error(Default::default());
-    st.set_update_status(match (newer, u.checked) {
+fn apply_update_to_ui(st: &mut UiState, u: &update::Update) {
+    let newer = apply_update_metadata_to_ui(st, u);
+    st.update_progress = 0.0;
+    st.update_progress_text.clear();
+    st.update_awaiting_uac = false;
+    st.update_error.clear();
+    st.update_status = match (newer, u.checked) {
         (Some(_), _) => UpdateStatus::Available,
         (None, 0) => UpdateStatus::None,
         (None, _) => UpdateStatus::UpToDate,
-    });
+    };
 }
 
-fn is_update_busy(status: UpdateStatus) -> bool {
-    matches!(
-        status,
-        UpdateStatus::Checking
-            | UpdateStatus::Downloading
-            | UpdateStatus::Installing
-            | UpdateStatus::Installed
-    )
-}
-
-fn set_update_status_now(app: &AppWindow, status: UpdateStatus, error: String) {
-    let st = app.global::<State>();
-    st.set_update_status(status);
-    st.set_update_error(error.into());
+fn set_update_status_in_ui(st: &mut UiState, status: UpdateStatus, error: String) {
+    st.update_status = status;
+    st.update_error = error;
     if status != UpdateStatus::Downloading {
-        st.set_update_progress(0.0);
-        st.set_update_progress_text(Default::default());
+        st.update_progress = 0.0;
+        st.update_progress_text.clear();
     }
     if status != UpdateStatus::Installing {
-        st.set_update_awaiting_uac(false);
+        st.update_awaiting_uac = false;
     }
 }
 
-fn set_update_status(weak: &slint::Weak<AppWindow>, status: UpdateStatus, error: String) {
-    let _ = weak.upgrade_in_event_loop(move |app| set_update_status_now(&app, status, error));
+fn set_update_status(handle: &AppHandle<UiState>, status: UpdateStatus, error: String) {
+    handle.update(move |st, _| set_update_status_in_ui(st, status, error));
 }
 
 /// Check now, off the window's thread.
-fn check_updates(weak: slint::Weak<AppWindow>) {
-    if let Some(app) = weak.upgrade() {
-        if is_update_busy(app.global::<State>().get_update_status()) {
+fn check_updates(handle: AppHandle<UiState>, update_status: Arc<Mutex<UpdateStatus>>) {
+    {
+        let mut cur = update_status.lock().unwrap_or_else(|e| e.into_inner());
+        if cur.is_busy() {
             return;
         }
-        set_update_status_now(&app, UpdateStatus::Checking, String::new());
-    } else {
-        set_update_status(&weak, UpdateStatus::Checking, String::new());
+        *cur = UpdateStatus::Checking;
     }
+    set_update_status(&handle, UpdateStatus::Checking, String::new());
     let gen = UPDATE_OP.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || match update::check() {
         Ok(found) => {
             if let Some(u) = save_check_if_current(gen, found.as_ref()) {
-                let _ = weak.upgrade_in_event_loop(move |app| {
+                let status_ref = update_status.clone();
+                handle.update(move |st, _| {
                     if UPDATE_OP.load(Ordering::SeqCst) == gen {
-                        show_update(&app, &u);
+                        apply_update_to_ui(st, &u);
+                        *status_ref.lock().unwrap_or_else(|e| e.into_inner()) = st.update_status;
                     }
                 });
             }
         }
         Err(e) => {
             if UPDATE_OP.load(Ordering::SeqCst) == gen {
-                set_update_status(&weak, UpdateStatus::Offline, e);
+                *update_status.lock().unwrap_or_else(|e| e.into_inner()) = UpdateStatus::Offline;
+                set_update_status(&handle, UpdateStatus::Offline, e);
             }
         }
     });
 }
 
-/// Silent background refresh when opening About (#765): updates cached release version and notes
-/// without flashing Checking… or wiping out cached release info when offline.
-fn refresh_updates(weak: slint::Weak<AppWindow>) {
-    let Some(app) = weak.upgrade() else { return };
-    let status = app.global::<State>().get_update_status();
-    if is_update_busy(status) || status == UpdateStatus::Failed {
-        return;
+/// Silent background refresh when opening About (#765).
+fn refresh_updates(handle: AppHandle<UiState>, update_status: Arc<Mutex<UpdateStatus>>) {
+    {
+        let cur = *update_status.lock().unwrap_or_else(|e| e.into_inner());
+        if cur.is_busy() || cur == UpdateStatus::Failed {
+            return;
+        }
     }
     if !update::should_auto_refresh(&update::load(), update::now()) {
         return;
@@ -750,13 +593,14 @@ fn refresh_updates(weak: slint::Weak<AppWindow>) {
         UPDATE_REFRESH_IN_FLIGHT.store(false, Ordering::SeqCst);
         if let Ok(found) = res {
             if let Some(u) = save_check_if_current(gen, found.as_ref()) {
-                let _ = weak.upgrade_in_event_loop(move |app| {
-                    let cur = app.global::<State>().get_update_status();
+                let status_ref = update_status.clone();
+                handle.update(move |st, _| {
                     if UPDATE_OP.load(Ordering::SeqCst) == gen
-                        && !is_update_busy(cur)
-                        && cur != UpdateStatus::Failed
+                        && !st.update_status.is_busy()
+                        && st.update_status != UpdateStatus::Failed
                     {
-                        show_update(&app, &u);
+                        apply_update_to_ui(st, &u);
+                        *status_ref.lock().unwrap_or_else(|e| e.into_inner()) = st.update_status;
                     }
                 });
             }
@@ -764,109 +608,105 @@ fn refresh_updates(weak: slint::Weak<AppWindow>) {
     });
 }
 
-/// Update…: the release's files, checked, then the system's installer with its admin prompt. On Windows
-/// Setup replaces this exe, so the window closes once Setup has started.
-fn install_update(weak: slint::Weak<AppWindow>) {
-    if let Some(app) = weak.upgrade() {
-        if is_update_busy(app.global::<State>().get_update_status()) {
+/// Update…: download verified release assets, then run the system installer.
+fn install_update(handle: AppHandle<UiState>, update_status: Arc<Mutex<UpdateStatus>>) {
+    {
+        let mut cur = update_status.lock().unwrap_or_else(|e| e.into_inner());
+        if cur.is_busy() {
             return;
         }
-        let st = app.global::<State>();
-        st.set_update_progress(0.0);
-        st.set_update_progress_text(Default::default());
-        set_update_status_now(&app, UpdateStatus::Downloading, String::new());
-    } else {
-        set_update_status(&weak, UpdateStatus::Downloading, String::new());
+        *cur = UpdateStatus::Downloading;
     }
+    set_update_status(&handle, UpdateStatus::Downloading, String::new());
     let gen = UPDATE_OP.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
         let available = match update::check() {
             Ok(Some(a)) => a,
             Ok(None) => {
                 if let Some(saved) = save_check_if_current(gen, None) {
-                    let _ = weak.upgrade_in_event_loop(move |app| {
+                    let status_ref = update_status.clone();
+                    handle.update(move |st, _| {
                         if UPDATE_OP.load(Ordering::SeqCst) == gen {
-                            show_update(&app, &saved);
+                            apply_update_to_ui(st, &saved);
+                            *status_ref.lock().unwrap_or_else(|e| e.into_inner()) =
+                                st.update_status;
                         }
                     });
                 }
                 return;
             }
             Err(e) => {
-                set_update_status(&weak, UpdateStatus::Failed, e);
+                *update_status.lock().unwrap_or_else(|e| e.into_inner()) = UpdateStatus::Failed;
+                set_update_status(&handle, UpdateStatus::Failed, e);
                 return;
             }
         };
-        // Immediately sync the UI and saved cache with the freshly fetched release (#765).
         if let Some(saved) = save_check_if_current(gen, Some(&available)) {
-            let _ = weak.upgrade_in_event_loop(move |app| {
+            handle.update(move |st, _| {
                 if UPDATE_OP.load(Ordering::SeqCst) == gen {
-                    apply_update_metadata(&app, &saved);
+                    apply_update_metadata_to_ui(st, &saved);
                 }
             });
         }
         let installed = (|| {
             let dir = update::private_dir().map_err(|e| e.to_string())?;
-            let weak_progress = weak.clone();
+            let h_prog = handle.clone();
             let installed =
                 update::download_with_progress(&available.assets, &dir, move |done, total| {
                     let (frac, text) = update::format_download_progress(done, total);
-                    let _ = weak_progress.upgrade_in_event_loop(move |app| {
-                        if UPDATE_OP.load(Ordering::SeqCst) == gen {
-                            let st = app.global::<State>();
-                            if st.get_update_status() == UpdateStatus::Downloading {
-                                st.set_update_progress(frac);
-                                st.set_update_progress_text(text.into());
-                            }
+                    h_prog.update(move |st, _| {
+                        if UPDATE_OP.load(Ordering::SeqCst) == gen
+                            && st.update_status == UpdateStatus::Downloading
+                        {
+                            st.update_progress = frac;
+                            st.update_progress_text = text;
                         }
                     });
                 })
                 .and_then(|paths| {
-                    set_update_status(&weak, UpdateStatus::Installing, String::new());
-                    let weak_uac = weak.clone();
+                    *update_status.lock().unwrap_or_else(|e| e.into_inner()) =
+                        UpdateStatus::Installing;
+                    set_update_status(&handle, UpdateStatus::Installing, String::new());
+                    let h_uac = handle.clone();
                     platform::install_update(&paths, move || {
-                        let _ = weak_uac.upgrade_in_event_loop(move |app| {
-                            if UPDATE_OP.load(Ordering::SeqCst) == gen {
-                                let st = app.global::<State>();
-                                if st.get_update_status() == UpdateStatus::Installing {
-                                    st.set_update_awaiting_uac(true);
-                                }
+                        h_uac.update(move |st, _| {
+                            if UPDATE_OP.load(Ordering::SeqCst) == gen
+                                && st.update_status == UpdateStatus::Installing
+                            {
+                                st.update_awaiting_uac = true;
                             }
                         });
                     })
                     .map_err(|e| e.to_string())
                 });
-            // Windows' update goes on after this window closes, and removes the download once Setup has
-            // its own copy (update-user.ps1); a failed one leaves it here.
             if cfg!(not(windows)) || installed.is_err() {
                 let _ = std::fs::remove_dir_all(&dir);
             }
             installed
         })();
         match installed {
-            Err(e) => set_update_status(&weak, UpdateStatus::Failed, e),
-            Ok(()) if cfg!(windows) => {
-                let _ = slint::quit_event_loop();
+            Err(e) => {
+                *update_status.lock().unwrap_or_else(|e| e.into_inner()) = UpdateStatus::Failed;
+                set_update_status(&handle, UpdateStatus::Failed, e);
             }
-            Ok(()) => show_installed(&weak),
+            Ok(()) if cfg!(windows) => {
+                handle.quit();
+            }
+            Ok(()) => {
+                *update_status.lock().unwrap_or_else(|e| e.into_inner()) = UpdateStatus::Installed;
+                set_update_status(&handle, UpdateStatus::Installed, String::new());
+            }
         }
     });
 }
 
-/// After an update installed.
-fn show_installed(weak: &slint::Weak<AppWindow>) {
-    set_update_status(weak, UpdateStatus::Installed, String::new());
-}
-
-fn main() -> Result<(), slint::PlatformError> {
+fn main() {
     // Which sources the Linux RPM built it from (linux/versions.sh, configurator_sources; "dev" elsewhere).
     if std::env::args().any(|a| a == "--sources") {
         println!("{}", option_env!("SEBTYPE_SOURCES").unwrap_or("dev"));
-        return Ok(());
+        return;
     }
     // Linux & Windows account setup, migration, backup, and undo subcommands (#870 Phase 2).
-    // Handled before migrate_* so --dry-run, --undo-*, -User -Save, and -Machine never mutate
-    // settings as a side effect.
     #[cfg(target_os = "linux")]
     if let Some(i) = std::env::args().position(|a| a == "--setup-linux") {
         let args: Vec<String> = std::env::args().skip(i + 1).collect();
@@ -877,14 +717,11 @@ fn main() -> Result<(), slint::PlatformError> {
         let args: Vec<String> = std::env::args().skip(i + 1).collect();
         std::process::exit(setup_windows::run_cli(&args));
     }
-    // Disk-only one-time Rime / Mozc -> native store migration called from sebtype-im startup
-    // (linux/src/daemon/app.cpp): touches no D-Bus so it can never deadlock the starting daemon.
+    // Disk-only one-time Rime / Mozc -> native store migration called from sebtype-im startup.
     if std::env::args().any(|a| a == "--migrate-stores" || a == "--migrate-chinese-store") {
         let res = migrate_stores_locked();
         std::process::exit(i32::from(res.is_err()));
     }
-    // Setup's step on an install or upgrade (pc/linux/setup-ime.sh, pc/windows/setup/setup.ps1): --migrate
-    // only migrates, and exits 1 if that failed.
     #[cfg(target_os = "linux")]
     if let Err(e) = platform::migrate_classicui() {
         eprintln!("candidates migration: {e}");
@@ -899,12 +736,9 @@ fn main() -> Result<(), slint::PlatformError> {
     if std::env::args().any(|a| a == "--migrate") {
         std::process::exit(i32::from(migrated.is_err()));
     }
-    // The schedule's sync (platform::schedule), and Setup's before it deletes learned words: no window.
-    // Exit 1 when the sync was due and didn't go through: Setup then keeps the words (setup.ps1).
     if let Some(a) = std::env::args().find(|a| a == "--sync" || a == "--sync-before-removal") {
         std::process::exit(sync::run(a == "--sync-before-removal").map_or(1, |_| 0));
     }
-    // The schedule's daily update check (#422, sebtype-update.timer, the "SebType update check" task).
     if std::env::args().any(|a| a == "--check-updates") {
         std::process::exit(update::scheduled().map_or_else(
             |e| {
@@ -914,12 +748,10 @@ fn main() -> Result<(), slint::PlatformError> {
             |_| 0,
         ));
     }
-    // The network trigger's: plans a sync soon (#377).
     #[cfg(target_os = "linux")]
     if std::env::args().any(|a| a == "--network-changed") {
         std::process::exit(sync::network_changed().map_or(1, |_| 0));
     }
-    // For tests without a window (pc/windows/setup/test-forget.ps1, #375): Privacy's Forget for zh, wb, or ja.
     if let Some(i) = std::env::args().position(|a| a == "--forget") {
         let forgot = match std::env::args().nth(i + 1).as_deref() {
             Some("zh") => platform::forget_rime(),
@@ -937,8 +769,6 @@ fn main() -> Result<(), slint::PlatformError> {
             |_| 0,
         ));
     }
-    // For tests without a window (pc/linux/test-setup-ime.sh, pc/windows/setup/test-private.ps1): the
-    // Privacy page's learning switch, --learning on or off.
     if let Some(i) = std::env::args().position(|a| a == "--learning") {
         let on = std::env::args().nth(i + 1).as_deref() == Some("on");
         std::process::exit(match apply_learning(on) {
@@ -949,8 +779,6 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         });
     }
-    // For tests without a window (pc/windows/setup/test.ps1): the server, username and password on
-    // stdin, one per line, saved as Server and login's Save does.
     if std::env::args().any(|a| a == "--save-login") {
         let mut lines = std::io::stdin().lines().map_while(Result::ok);
         let mut line = || lines.next().unwrap_or_default();
@@ -966,9 +794,6 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         });
     }
-    // Common settings (#444) as the person who started Windows Setup: `--common-settings get <file>` writes
-    // what the setup wizard shows first, `--common-settings set [--upgrade] key=value…` saves them where
-    // Setup runs silently (#471).
     if let Some(i) = std::env::args().position(|a| a == "--common-settings") {
         let args: Vec<String> = std::env::args().skip(i + 1).collect();
         let done = match args.first().map(String::as_str) {
@@ -1000,71 +825,47 @@ fn main() -> Result<(), slint::PlatformError> {
             .position(|a| a == "--started-file")
             .and_then(|j| std::env::args().nth(j + 1))
             .map(std::path::PathBuf::from);
-        return setup::run(
+        setup::run(
             setup::Start::Install {
                 installer: std::path::PathBuf::from(installer),
                 started_file,
             },
-            language(),
+            locale(),
         );
+        return;
     }
-    // Windows Setup's pages after its file copy (#471), in Setup's language: `--setup-after-install
-    // [--lang en|zh|ja]`.
+    // Windows Setup's pages after its file copy (#471): `--setup-after-install [--lang en|zh|ja]`.
     if std::env::args().any(|a| a == "--setup-after-install") {
-        let lang = std::env::args()
+        let loc = std::env::args()
             .skip_while(|a| a != "--lang")
             .nth(1)
-            .and_then(|l| ["en", "zh", "ja"].into_iter().find(|&k| k == l))
-            .unwrap_or_else(language);
-        return setup::run(setup::Start::AfterInstall, lang);
+            .map(|l| Locale::from_tag(&l))
+            .unwrap_or_else(locale);
+        setup::run(setup::Start::AfterInstall, loc);
+        return;
     }
-    // Wayland matches the window to its launcher (and icon) by this id: sebtype-configurator.desktop.
-    select_backend()?;
-    slint::set_xdg_app_id("sebtype-configurator")?;
-    let app = AppWindow::new()?;
-    apply_chrome(&app.global::<Chrome>());
-    let lang = language();
-    let _ = slint::select_bundled_translation(lang);
-    let ui = Rc::new(Ui {
-        langs: Rc::new(VecModel::default()),
-        fuzzy: Rc::new(VecModel::default()),
-        zh_words: Rc::new(VecModel::default()),
-        ja_words: Rc::new(VecModel::default()),
-        zh_shown: Default::default(),
-        ja_shown: Default::default(),
-    });
-    let s = app.global::<State>();
-    s.set_version(env!("SEBTYPE_VERSION").into());
-    s.set_system(platform::SYSTEM.into());
-    s.set_ui_font(platform::ui_font(lang).into());
-    s.set_langs(ModelRc::from(ui.langs.clone()));
-    s.set_fuzzy(ModelRc::from(ui.fuzzy.clone()));
-    s.set_zh_words(ModelRc::from(ui.zh_words.clone()));
-    s.set_ja_words(ModelRc::from(ui.ja_words.clone()));
-    ui.langs.set_vec(vec![
-        lang_row("en", true),
-        lang_row("zh", true),
-        lang_row("ja", true),
-        lang_row("wb", false),
-    ]);
-    load(&app, &ui);
-    show_sync(&app, &sync::load(), false);
-    if sync::load().enabled {
+
+    run_configurator();
+}
+
+fn run_configurator() {
+    let loc = locale();
+    let mirror = Arc::new(Mutex::new(ControllerMirror::from_platform()));
+    let mut initial = UiState::new(FormFactor::Desktop, loc);
+    initial.opaque_chrome = sebtype_ui::desktop::prefer_opaque_chrome();
+    initial.version = env!("SEBTYPE_VERSION").into();
+    initial.system = platform::SYSTEM.into();
+    mirror.lock().unwrap().apply_to_ui(&mut initial);
+
+    let initial_sync = sync::load();
+    apply_sync_to_ui(&mut initial, &initial_sync, false);
+    if initial_sync.enabled {
         std::thread::spawn(sync::refresh_schedule);
     }
-    UI.with(|u| *u.borrow_mut() = Some(ui.clone()));
-    // The schedule syncs while the window is open too: its outcome shows up here.
-    let sync_refresh = slint::Timer::default();
-    sync_refresh.start(slint::TimerMode::Repeated, Duration::from_secs(10), {
-        let weak = app.as_weak();
-        move || {
-            if let Some(app) = weak.upgrade() {
-                if app.global::<State>().get_sync_status() != SyncStatus::Syncing {
-                    show_sync(&app, &sync::load(), false);
-                }
-            }
-        }
-    });
+
+    let initial_update = update::load();
+    initial.update_auto = initial_update.auto;
+    apply_update_to_ui(&mut initial, &initial_update);
 
     // For screenshots and tests: --page N (0 Languages … 5 About) and --sub N open that screen.
     let args: Vec<String> = std::env::args().collect();
@@ -1073,176 +874,256 @@ fn main() -> Result<(), slint::PlatformError> {
             .position(|a| a == name)
             .and_then(|i| args.get(i + 1)?.parse().ok())
     };
-    let nav = app.global::<Nav>();
     if let Some(p) = arg("--page") {
-        nav.set_page(p);
+        initial.page = Page::from_index(p);
     }
-    if let Some(p) = arg("--sub") {
-        nav.set_sub(p);
+    if let Some(s) = arg("--sub") {
+        initial.open_sub(SubPage::from_page_and_sub(initial.page, s));
     }
-    // The update's notification (#422): the About page, opened after its status is set below.
     let from_notification = args.iter().any(|a| a == "--update");
+    if from_notification {
+        initial.page = Page::About;
+        initial.sub = SubPage::None;
+    }
 
-    let jobs = worker(app.as_weak());
-    let run = {
-        let jobs = jobs.clone();
-        move |job: Job| {
-            let _ = jobs.send(job);
-        }
-    };
+    let start_page = initial.page;
+    let start_has_sync_user = !initial.sync_user.is_empty();
+    let update_status = Arc::new(Mutex::new(initial.update_status));
 
-    // The language list can take a second to read on Windows (PowerShell), so it comes in after the window.
+    let (ev_tx, ev_rx) = mpsc::channel::<Vec<UiEvent>>();
+    let _ = CONFIGURATOR_EV_TX.set(ev_tx.clone());
+
+    let app = sebtype_ui::build_app(initial, (940.0, 680.0), "sebtype-configurator")
+        .args(std::iter::empty::<String>())
+        .turn_scope(|_| {}, drain_configurator_events);
+    let handle = app.handle();
+
+    let jobs = worker(handle.clone());
+
+    // Load the platform language list off the UI thread (Windows PowerShell can take ~1s).
     {
-        let weak = app.as_weak();
-        run(Box::new(move || {
+        let h = handle.clone();
+        let m = mirror.clone();
+        let _ = jobs.send(Box::new(move || {
             let list = platform::langs().map_err(err)?;
-            let _ = weak
-                .upgrade_in_event_loop(move |app| with_ui(|ui| set_langs_model(&app, ui, list)));
+            set_langs_in_ui(&h, &m, list);
             Ok(say(Msg::None))
         }));
     }
 
-    let lang_seq = std::sync::Arc::new(AtomicU64::new(0));
-    s.on_set_lang({
-        let (ui, weak, run, lang_seq) = (ui.clone(), app.as_weak(), run.clone(), lang_seq.clone());
-        move |i, on| {
-            let mut row = ui.langs.row_data(i as usize).unwrap();
-            row.on = on;
-            ui.langs.set_row_data(i as usize, row);
-            refresh_langs(&weak.unwrap(), &ui);
-            let list = langs(&ui);
+    // Trigger initial page side effects (Sync connection check / About update check or refresh).
+    if from_notification {
+        match platform::update_error() {
+            Some(e) => {
+                *update_status.lock().unwrap_or_else(|e| e.into_inner()) = UpdateStatus::Failed;
+                set_update_status(&handle, UpdateStatus::Failed, e);
+            }
+            None => check_updates(handle.clone(), update_status.clone()),
+        }
+    } else if start_page == Page::About {
+        refresh_updates(handle.clone(), update_status.clone());
+    } else if start_page == Page::Sync && start_has_sync_user {
+        let _ = ev_tx.send(vec![UiEvent::OpenedSyncPage]);
+    }
+
+    // Periodic 10s sync status refresh while the window is open.
+    let stop_refresh = Arc::new(AtomicBool::new(false));
+    {
+        let stop = stop_refresh.clone();
+        let h = handle.clone();
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_secs(10));
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let s = sync::load();
+                h.update(move |st, _| {
+                    if st.sync_status != SyncStatus::Syncing {
+                        apply_sync_to_ui(st, &s, false);
+                    }
+                });
+            }
+        });
+    }
+
+    // Main controller event thread handling every UiEvent emitted by sebtype-ui.
+    {
+        let h = handle.clone();
+        let m = mirror.clone();
+        let update_status = update_status.clone();
+        let lang_seq = Arc::new(AtomicU64::new(0));
+        let checked_at = Arc::new(Mutex::new(None::<Instant>));
+        let sync_checking = Arc::new(AtomicBool::new(false));
+
+        std::thread::spawn(move || {
+            while let Ok(events) = ev_rx.recv() {
+                for ev in events {
+                    handle_event(
+                        ev,
+                        &h,
+                        &m,
+                        &jobs,
+                        &lang_seq,
+                        &checked_at,
+                        &sync_checking,
+                        &update_status,
+                        loc,
+                    );
+                }
+            }
+        });
+    }
+
+    app.run();
+    stop_refresh.store(true, Ordering::Relaxed);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_event(
+    ev: UiEvent,
+    handle: &AppHandle<UiState>,
+    mirror: &Arc<Mutex<ControllerMirror>>,
+    jobs: &mpsc::Sender<Job>,
+    lang_seq: &Arc<AtomicU64>,
+    checked_at: &Arc<Mutex<Option<Instant>>>,
+    sync_checking: &Arc<AtomicBool>,
+    update_status: &Arc<Mutex<UpdateStatus>>,
+    loc: Locale,
+) {
+    let run = |job: Job| {
+        let _ = jobs.send(job);
+    };
+    match ev {
+        UiEvent::CloseWindow => {}
+        UiEvent::OpenedSyncPage | UiEvent::CheckConnection => {
+            let recent = checked_at
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(5));
+            if recent || sync_checking.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            handle.update(|st, _| st.sync_check = SyncCheck::Checking);
+            let h = handle.clone();
+            let checking = sync_checking.clone();
+            std::thread::spawn(move || {
+                let check = sync::check_saved();
+                checking.store(false, Ordering::SeqCst);
+                let sc = sync_check(check);
+                h.update(move |st, _| st.sync_check = sc);
+            });
+        }
+        UiEvent::OpenedAboutPage => {
+            refresh_updates(handle.clone(), update_status.clone());
+        }
+        UiEvent::SetLang { index, on } => {
+            let list = {
+                let mut m = mirror.lock().unwrap();
+                if let Some(row) = m.langs.get_mut(index) {
+                    row.1 = on;
+                }
+                m.langs.clone()
+            };
             let seq = lang_seq.fetch_add(1, Ordering::SeqCst) + 1;
-            let (weak, lang_seq) = (weak.clone(), lang_seq.clone());
+            let (h, m, lang_seq) = (handle.clone(), mirror.clone(), lang_seq.clone());
             run(Box::new(move || {
                 let actual = platform::set_langs(&list).map_err(err)?;
-                if actual != list {
-                    let _ = weak.upgrade_in_event_loop(move |app| {
-                        if lang_seq.load(Ordering::SeqCst) == seq {
-                            with_ui(|ui| set_langs_model(&app, ui, actual));
-                        }
-                    });
+                if actual != list && lang_seq.load(Ordering::SeqCst) == seq {
+                    set_langs_in_ui(&h, &m, actual);
                 }
                 Ok(say(Msg::Applied))
             }));
         }
-    });
-    s.on_move_lang({
-        let (ui, weak, run, lang_seq) = (ui.clone(), app.as_weak(), run.clone(), lang_seq.clone());
-        move |from, to| {
-            let row = ui.langs.remove(from as usize);
-            ui.langs.insert(to as usize, row);
-            let list = langs(&ui);
+        UiEvent::MoveLang { from, to } => {
+            let list = {
+                let mut m = mirror.lock().unwrap();
+                if from < m.langs.len() && to < m.langs.len() {
+                    let row = m.langs.remove(from);
+                    m.langs.insert(to, row);
+                }
+                m.langs.clone()
+            };
             let seq = lang_seq.fetch_add(1, Ordering::SeqCst) + 1;
-            let (weak, lang_seq) = (weak.clone(), lang_seq.clone());
+            let (h, m, lang_seq) = (handle.clone(), mirror.clone(), lang_seq.clone());
             run(Box::new(move || {
                 let actual = platform::set_langs(&list).map_err(err)?;
-                if actual != list {
-                    let _ = weak.upgrade_in_event_loop(move |app| {
-                        if lang_seq.load(Ordering::SeqCst) == seq {
-                            with_ui(|ui| set_langs_model(&app, ui, actual));
-                        }
-                    });
+                if actual != list && lang_seq.load(Ordering::SeqCst) == seq {
+                    set_langs_in_ui(&h, &m, actual);
                 }
                 Ok(say(Msg::Applied))
             }));
         }
-    });
-    s.on_zh_changed({
-        let (ui, weak, run) = (ui.clone(), app.as_weak(), run.clone());
-        move || {
-            let c = chinese(&weak.unwrap().global::<State>(), &ui);
+        UiEvent::ZhChanged => {
+            let h = handle.clone();
+            let m = mirror.clone();
+            let (tx, rx) = mpsc::channel();
+            h.update(move |st, _| {
+                let _ = tx.send((
+                    st.zh_traditional,
+                    st.zh_full_punct,
+                    st.zh_emoji,
+                    st.page_size,
+                    st.fuzzy.iter().map(|f| f.on).collect::<Vec<_>>(),
+                ));
+            });
+            if let Ok((trad, punct, emoji, page_size, fuzzy)) = rx.recv() {
+                let c = {
+                    let mut guard = m.lock().unwrap();
+                    guard.chinese = rime::Chinese {
+                        traditional: trad,
+                        full_width_punctuation: punct,
+                        emoji,
+                        fuzzy,
+                        page_size,
+                    };
+                    guard.chinese.clone()
+                };
+                run(Box::new(move || apply_chinese(c)));
+            }
+        }
+        UiEvent::FuzzyChanged { index, on } => {
+            let c = {
+                let mut m = mirror.lock().unwrap();
+                if let Some(slot) = m.chinese.fuzzy.get_mut(index) {
+                    *slot = on;
+                }
+                m.chinese.clone()
+            };
             run(Box::new(move || apply_chinese(c)));
         }
-    });
-    s.on_fuzzy_changed({
-        let (ui, weak, run) = (ui.clone(), app.as_weak(), run.clone());
-        move |i, on| {
-            let mut row = ui.fuzzy.row_data(i as usize).unwrap();
-            row.on = on;
-            ui.fuzzy.set_row_data(i as usize, row);
-            let app = weak.unwrap();
-            refresh_fuzzy(&app, &ui);
-            let c = chinese(&app.global::<State>(), &ui);
-            run(Box::new(move || apply_chinese(c)));
-        }
-    });
-    s.on_learn_changed({
-        let (weak, run) = (app.as_weak(), run.clone());
-        move || {
-            let on = weak.unwrap().global::<State>().get_learn();
-            run(Box::new(move || {
-                apply_learning(on).map_err(err)?;
-                Ok(say(Msg::Applied))
-            }));
-        }
-    });
-    s.on_ja_changed({
-        let (weak, run) = (app.as_weak(), run.clone());
-        move || {
-            let j = japanese(&weak.unwrap().global::<State>());
-            run(Box::new(move || apply_japanese(j)));
-        }
-    });
-    s.on_candidates_changed({
-        let (ui, weak, run) = (ui.clone(), app.as_weak(), run.clone());
-        move || {
-            let app = weak.unwrap();
-            let (c, k) = (
-                chinese(&app.global::<State>(), &ui),
-                candidates(&app.global::<State>()),
-            );
-            run(Box::new(move || {
-                save_candidates(&c, &k)
-                    .map(|_| say(Msg::Applied))
-                    .map_err(err)
-            }));
-        }
-    });
-    s.on_theme_changed({
-        let (weak, run) = (app.as_weak(), run.clone());
-        move || {
-            let k = candidates(&weak.unwrap().global::<State>());
-            run(Box::new(move || {
-                platform::set_candidates(&k)
-                    .map(|_| say(Msg::ThemeNextTime))
-                    .map_err(err)
-            }));
-        }
-    });
-    s.on_add_zh_word({
-        let (ui, weak, run) = (ui.clone(), app.as_weak(), run.clone());
-        move |word, code| {
+        UiEvent::AddZhWord { word, code } => {
             let pinyin = rime::normalize_pinyin(&code);
             if !rime::valid_word(&word, &pinyin) {
-                toast(&weak.unwrap(), say(Msg::PinyinLettersOnly));
-                return false;
+                toast(handle, say(Msg::PinyinLettersOnly));
+                return;
             }
             let w = rime::Word {
                 word: word.trim().into(),
                 pinyin,
                 ..Default::default()
             };
-            let mut all = ui.zh_shown.borrow().clone();
+            let mut all = mirror.lock().unwrap().zh_shown.clone();
             all.push(w.clone());
-            show_zh(&ui, all);
-            let weak = weak.clone();
+            show_zh_in_ui(handle, mirror, all);
+            handle.update(|st, _| {
+                st.edit_zh_add_word = TextEdit::new("");
+                st.edit_zh_add_code = TextEdit::new("");
+            });
+            let (h, m) = (handle.clone(), mirror.clone());
             run(Box::new(move || {
                 let all = sync::words_locked(|| platform::add_zh_word(w))
                     .and_then(|r| r)
                     .map_err(err)?;
-                let _ = weak.upgrade_in_event_loop(|_| with_ui(|ui| show_zh(ui, all)));
+                show_zh_in_ui(&h, &m, all);
                 platform::redeploy_rime().map_err(err)?;
                 Ok(say(Msg::SavedZh))
             }));
-            true
         }
-    });
-    s.on_edit_zh_word({
-        let (ui, weak, run) = (ui.clone(), app.as_weak(), run.clone());
-        move |i, word, code| {
+        UiEvent::EditZhWord { index, word, code } => {
             let pinyin = rime::normalize_pinyin(&code);
             if !rime::valid_word(&word, &pinyin) {
-                toast(&weak.unwrap(), say(Msg::PinyinLettersOnly));
+                toast(handle, say(Msg::PinyinLettersOnly));
                 return;
             }
             let new = rime::Word {
@@ -1250,141 +1131,226 @@ fn main() -> Result<(), slint::PlatformError> {
                 pinyin,
                 ..Default::default()
             };
-            let (shown, i) = (ui.zh_shown.borrow().clone(), i as usize);
-            let weak = weak.clone();
+            let shown = mirror.lock().unwrap().zh_shown.clone();
+            if index >= shown.len() {
+                return;
+            }
+            let old = shown[index].clone();
+            let (h, m) = (handle.clone(), mirror.clone());
             run(Box::new(move || {
                 let draft = new.clone();
-                let outcome = sync::words_locked(|| platform::edit_zh_word(&shown, i, new))
+                let outcome = sync::words_locked(|| platform::edit_zh_word(&shown, index, new))
                     .and_then(|r| r)
                     .map_err(err)?;
-                edited(
-                    &weak,
-                    outcome,
-                    shown[i].clone(),
-                    show_zh,
-                    |s, row| s.set_zh_editing(row),
-                    move |s| {
-                        s.set_zh_add_word(draft.word.into());
-                        s.set_zh_add_code(draft.pinyin.into());
+                let (list, row, refused) = match outcome {
+                    Ok(list) => (list, None, None),
+                    Err(now) => match now.iter().position(|w| *w == old) {
+                        Some(k) => (now, Some(k), Some(Msg::WordsChanged)),
+                        None => (now, None, Some(Msg::WordGone)),
                     },
-                )?;
+                };
+                show_zh_in_ui(&h, &m, list);
+                h.update(move |st, _| {
+                    st.zh_editing = row;
+                    if refused == Some(Msg::WordGone) {
+                        st.edit_zh_add_word = TextEdit::new(draft.word);
+                        st.edit_zh_add_code = TextEdit::new(draft.pinyin);
+                    }
+                });
+                if let Some(msg) = refused {
+                    return Err(say(msg));
+                }
                 platform::redeploy_rime().map_err(err)?;
                 Ok(say(Msg::SavedZh))
             }));
         }
-    });
-    s.on_remove_zh_word({
-        let (ui, weak, run) = (ui.clone(), app.as_weak(), run.clone());
-        move |i| {
-            let (shown, i) = (ui.zh_shown.borrow().clone(), i as usize);
+        UiEvent::RemoveZhWord(index) => {
+            let shown = mirror.lock().unwrap().zh_shown.clone();
+            if index >= shown.len() {
+                return;
+            }
             let mut all = shown.clone();
-            rime::take_out(&mut all, i);
-            show_zh(&ui, all);
-            let weak = weak.clone();
+            rime::take_out(&mut all, index);
+            show_zh_in_ui(handle, mirror, all);
+            let (h, m) = (handle.clone(), mirror.clone());
             run(Box::new(move || {
-                let saved = sync::words_locked(|| platform::remove_zh_word(&shown, i))
+                let saved = sync::words_locked(|| platform::remove_zh_word(&shown, index))
                     .and_then(|r| r)
                     .map_err(err)?;
-                saved_or_reload(&weak, saved)?;
+                saved_or_reload(&h, &m, saved)?;
                 platform::redeploy_rime().map_err(err)?;
                 Ok(say(Msg::DeletedZh))
             }));
         }
-    });
-    s.on_add_ja_word({
-        let (ui, weak, run) = (ui.clone(), app.as_weak(), run.clone());
-        move |reading, word, pos| {
+        UiEvent::JaChanged => {
+            let h = handle.clone();
+            let m = mirror.clone();
+            let (tx, rx) = mpsc::channel();
+            h.update(move |st, _| {
+                let _ = tx.send(st.ja_half_space);
+            });
+            if let Ok(half_width_space) = rx.recv() {
+                let j = mozc::Japanese { half_width_space };
+                m.lock().unwrap().japanese = j.clone();
+                run(Box::new(move || apply_japanese(j)));
+            }
+        }
+        UiEvent::AddJaWord { reading, word, pos } => {
             if !mozc::valid_word(&reading, &word) {
-                toast(&weak.unwrap(), say(Msg::ReadingHiraganaOnly));
-                return false;
+                toast(handle, say(Msg::ReadingHiraganaOnly));
+                return;
             }
             let w = mozc::Word {
-                reading: reading.into(),
+                reading,
                 word: word.trim().into(),
-                pos: pos as usize,
+                pos,
                 ..Default::default()
             };
-            let mut all = ui.ja_shown.borrow().clone();
+            let mut all = mirror.lock().unwrap().ja_shown.clone();
             all.push(w.clone());
-            show_ja(&ui, all);
-            let weak = weak.clone();
+            show_ja_in_ui(handle, mirror, all);
+            handle.update(|st, _| {
+                st.edit_ja_add_reading = TextEdit::new("");
+                st.edit_ja_add_word = TextEdit::new("");
+            });
+            let (h, m) = (handle.clone(), mirror.clone());
             run(Box::new(move || {
                 let all = sync::words_locked(|| platform::add_ja_word(w))
                     .and_then(|r| r)
                     .map_err(err)?;
-                let _ = weak.upgrade_in_event_loop(|_| with_ui(|ui| show_ja(ui, all)));
+                show_ja_in_ui(&h, &m, all);
                 platform::restart_mozc();
                 Ok(say(Msg::SavedJa))
             }));
-            true
         }
-    });
-    s.on_edit_ja_word({
-        let (ui, weak, run) = (ui.clone(), app.as_weak(), run.clone());
-        move |i, reading, word, pos| {
+        UiEvent::EditJaWord {
+            index,
+            reading,
+            word,
+            pos,
+        } => {
             if !mozc::valid_word(&reading, &word) {
-                toast(&weak.unwrap(), say(Msg::ReadingHiraganaOnly));
+                toast(handle, say(Msg::ReadingHiraganaOnly));
                 return;
             }
             let new = mozc::Word {
-                reading: reading.into(),
+                reading,
                 word: word.trim().into(),
-                pos: pos as usize,
+                pos,
                 ..Default::default()
             };
-            let (shown, i) = (ui.ja_shown.borrow().clone(), i as usize);
-            let weak = weak.clone();
+            let shown = mirror.lock().unwrap().ja_shown.clone();
+            if index >= shown.len() {
+                return;
+            }
+            let old = shown[index].clone();
+            let (h, m) = (handle.clone(), mirror.clone());
             run(Box::new(move || {
                 let draft = new.clone();
-                let outcome = sync::words_locked(|| platform::edit_ja_word(&shown, i, new))
+                let outcome = sync::words_locked(|| platform::edit_ja_word(&shown, index, new))
                     .and_then(|r| r)
                     .map_err(err)?;
-                edited(
-                    &weak,
-                    outcome,
-                    shown[i].clone(),
-                    show_ja,
-                    |s, row| s.set_ja_editing(row),
-                    move |s| {
-                        s.set_ja_add_reading(draft.reading.into());
-                        s.set_ja_add_word(draft.word.into());
-                        s.set_ja_add_pos(draft.pos as i32);
+                let (list, row, refused) = match outcome {
+                    Ok(list) => (list, None, None),
+                    Err(now) => match now.iter().position(|w| *w == old) {
+                        Some(k) => (now, Some(k), Some(Msg::WordsChanged)),
+                        None => (now, None, Some(Msg::WordGone)),
                     },
-                )?;
+                };
+                show_ja_in_ui(&h, &m, list);
+                h.update(move |st, _| {
+                    st.ja_editing = row;
+                    if refused == Some(Msg::WordGone) {
+                        st.edit_ja_add_reading = TextEdit::new(draft.reading);
+                        st.edit_ja_add_word = TextEdit::new(draft.word);
+                        st.ja_add_pos = draft.pos;
+                    }
+                });
+                if let Some(msg) = refused {
+                    return Err(say(msg));
+                }
                 platform::restart_mozc();
                 Ok(say(Msg::SavedJa))
             }));
         }
-    });
-    s.on_word_matches(|query, word, code| {
-        let q = query.trim().to_lowercase();
-        let pinyin = rime::normalize_pinyin(&q); // "xiao ming" finds xiaoming
-        q.is_empty()
-            || word.to_lowercase().contains(&q)
-            || code.to_lowercase().contains(&q)
-            || (!pinyin.is_empty() && code.contains(&pinyin))
-    });
-    s.on_remove_ja_word({
-        let (ui, weak, run) = (ui.clone(), app.as_weak(), run.clone());
-        move |i| {
-            let (shown, i) = (ui.ja_shown.borrow().clone(), i as usize);
+        UiEvent::RemoveJaWord(index) => {
+            let shown = mirror.lock().unwrap().ja_shown.clone();
+            if index >= shown.len() {
+                return;
+            }
             let mut all = shown.clone();
-            all.remove(i);
-            show_ja(&ui, all);
-            let weak = weak.clone();
+            all.remove(index);
+            show_ja_in_ui(handle, mirror, all);
+            let (h, m) = (handle.clone(), mirror.clone());
             run(Box::new(move || {
-                let saved = sync::words_locked(|| platform::remove_ja_word(&shown, i))
+                let saved = sync::words_locked(|| platform::remove_ja_word(&shown, index))
                     .and_then(|r| r)
                     .map_err(err)?;
-                saved_or_reload(&weak, saved)?;
+                saved_or_reload(&h, &m, saved)?;
                 platform::restart_mozc();
                 Ok(say(Msg::Deleted))
             }));
         }
-    });
-    s.on_forget({
-        let run = run.clone();
-        move |lang| {
+        UiEvent::CandidatesChanged => {
+            let (tx, rx) = mpsc::channel();
+            handle.update(move |st, _| {
+                let _ = tx.send((
+                    st.page_size,
+                    Candidates {
+                        vertical: st.vertical,
+                        font_size: st.font_size,
+                        picnic: st.picnic,
+                        pinyin_row: st.pinyin_row,
+                    },
+                ));
+            });
+            if let Ok((page_size, k)) = rx.recv() {
+                let c = {
+                    let mut m = mirror.lock().unwrap();
+                    m.chinese.page_size = page_size;
+                    m.candidates = k.clone();
+                    m.chinese.clone()
+                };
+                run(Box::new(move || {
+                    save_candidates(&c, &k)
+                        .map(|_| say(Msg::Applied))
+                        .map_err(err)
+                }));
+            }
+        }
+        UiEvent::ThemeChanged => {
+            let (tx, rx) = mpsc::channel();
+            handle.update(move |st, _| {
+                let _ = tx.send(Candidates {
+                    vertical: st.vertical,
+                    font_size: st.font_size,
+                    picnic: st.picnic,
+                    pinyin_row: st.pinyin_row,
+                });
+            });
+            if let Ok(k) = rx.recv() {
+                mirror.lock().unwrap().candidates = k.clone();
+                run(Box::new(move || {
+                    platform::set_candidates(&k)
+                        .map(|_| say(Msg::ThemeNextTime))
+                        .map_err(err)
+                }));
+            }
+        }
+        UiEvent::LearnChanged => {
+            let (tx, rx) = mpsc::channel();
+            handle.update(move |st, _| {
+                let _ = tx.send(st.learn);
+            });
+            if let Ok(on) = rx.recv() {
+                mirror.lock().unwrap().learn = on;
+                run(Box::new(move || {
+                    apply_learning(on).map_err(err)?;
+                    Ok(say(Msg::Applied))
+                }));
+            }
+        }
+        UiEvent::Forget(lang) => {
             run(Box::new(move || {
                 let n = match lang.as_str() {
                     "zh" => platform::forget_rime(),
@@ -1399,309 +1365,201 @@ fn main() -> Result<(), slint::PlatformError> {
                 }))
             }));
         }
-    });
-    s.on_export_settings({
-        let (ui, weak, run) = (ui.clone(), app.as_weak(), run.clone());
-        move || {
-            let app = weak.unwrap();
-            let st = app.global::<State>();
+        UiEvent::ExportSettings => {
+            let m = mirror.lock().unwrap().clone();
             let b = Backup {
                 sebtype_configurator: 1,
-                languages: langs(&ui),
-                chinese: chinese(&st, &ui),
-                japanese: japanese(&st),
-                candidates: candidates(&st),
-                chinese_words: ui.zh_shown.borrow().clone(),
+                languages: m.langs,
+                chinese: m.chinese,
+                japanese: m.japanese,
+                candidates: m.candidates,
+                chinese_words: m.zh_shown,
                 japanese_words: platform::ja_words(),
-                learning: Some(st.get_learn()),
+                learning: Some(m.learn),
             };
-            let file = st.get_backup_file().into();
-            run(Box::new(move || export(b, file)));
-        }
-    });
-    s.on_import_settings({
-        let (weak, run, lang_seq) = (app.as_weak(), run.clone(), lang_seq.clone());
-        move || {
-            let (weak, lang_seq) = (weak.clone(), lang_seq.clone());
-            run(Box::new(move || {
-                let Some(b) = import()? else {
-                    return Ok(say(Msg::None));
-                };
-                let _ = weak.upgrade_in_event_loop(move |app| {
-                    lang_seq.fetch_add(1, Ordering::SeqCst);
-                    reload_after_import(&app, b.languages);
+            let file = Strs::new(loc).backup_file();
+            let jobs = jobs.clone();
+            let h_err = handle.clone();
+            handle.update(move |_st, tx| {
+                let mut opts = FileDialogOptions::new().filter("JSON", &["json"]);
+                opts.file_name = Some(file);
+                tx.save_file(opts, move |_st: &mut UiState, res, _| match res {
+                    Ok(Some(path)) => {
+                        let _ = jobs.send(Box::new(move || export_to_path(b, path)));
+                    }
+                    Ok(None) => {}
+                    Err(e) => toast(&h_err, err(e)),
                 });
-                Ok(say(Msg::Imported))
-            }));
+            });
         }
-    });
-    s.on_sync_toggled({
-        let weak = app.as_weak();
-        move |on| {
-            sync_job(weak.clone(), move || {
+        UiEvent::ImportSettings => {
+            let (h, m, lang_seq, jobs) = (
+                handle.clone(),
+                mirror.clone(),
+                lang_seq.clone(),
+                jobs.clone(),
+            );
+            let h_err = handle.clone();
+            handle.update(move |_st, tx| {
+                let opts = FileDialogOptions::new().filter("JSON", &["json"]);
+                tx.open_file(opts, move |_st: &mut UiState, res, _| match res {
+                    Ok(Some(path)) => {
+                        let _ = jobs.send(Box::new(move || {
+                            let b = import_from_path(path)?;
+                            lang_seq.fetch_add(1, Ordering::SeqCst);
+                            let fresh = ControllerMirror::from_platform();
+                            let langs = b.languages;
+                            {
+                                let mut guard = m.lock().unwrap();
+                                *guard = fresh.clone();
+                                if !langs.is_empty() {
+                                    guard.langs = langs.clone();
+                                }
+                            }
+                            h.update(move |st, _| {
+                                fresh.apply_to_ui(st);
+                                if !langs.is_empty() {
+                                    st.langs = langs
+                                        .into_iter()
+                                        .map(|(id, on)| LangItem { id, on })
+                                        .collect();
+                                    st.langs_ready = true;
+                                }
+                            });
+                            Ok(say(Msg::Imported))
+                        }));
+                    }
+                    Ok(None) => {}
+                    Err(e) => toast(&h_err, err(e)),
+                });
+            });
+        }
+        UiEvent::SyncToggled(on) => {
+            sync_job(handle.clone(), move || {
                 sync::set_enabled(on).map_err(|e| e.to_string())
-            })
+            });
         }
-    });
-    // When the saved login's state was last set: Sync & backup, opened again just after a login was checked
-    // or saved, doesn't check it again (nor read the keyring before the save has written it).
-    let checked_at = std::sync::Arc::new(std::sync::Mutex::new(None::<std::time::Instant>));
-    s.on_save_login({
-        let weak = app.as_weak();
-        let checked_at = checked_at.clone();
-        move |server, user, password| {
+        UiEvent::SaveLogin {
+            server,
+            user,
+            password,
+        } => {
             let Some(server) = sync::normalize_server(&server) else {
-                return false;
+                handle.update(|st, _| st.login_invalid = true);
+                return;
             };
-            *checked_at.lock().unwrap() = Some(std::time::Instant::now());
-            let (user, password) = (user.trim().to_string(), password.to_string());
-            sync_job(weak.clone(), move || {
+            *checked_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+            let user = user.trim().to_string();
+            sync_job(handle.clone(), move || {
                 sync::save_login(server, user, &password)
             });
-            true
         }
-    });
-    s.on_check_login({
-        let weak = app.as_weak();
-        let checked_at = checked_at.clone();
-        move |server, user, password| {
+        UiEvent::CheckLogin {
+            server,
+            user,
+            password,
+        } => {
             let Some(server) = sync::normalize_server(&server) else {
-                return false;
+                handle.update(|st, _| st.login_invalid = true);
+                return;
             };
-            let (user, password) = (user.trim().to_string(), password.to_string());
-            if let Some(app) = weak.upgrade() {
-                app.global::<State>().set_login_check(SyncCheck::Checking);
-            }
-            let (weak, checked_at) = (weak.clone(), checked_at.clone());
-            let shown = (server.clone(), user.clone(), password.clone());
+            let user = user.trim().to_string();
+            handle.update(|st, _| st.login_check = SyncCheck::Checking);
+            let (h, checked_at) = (handle.clone(), checked_at.clone());
             std::thread::spawn(move || {
                 let check = sync::check(&server, &user, &password);
-                let _ = weak.upgrade_in_event_loop(move |app| {
-                    let st = app.global::<State>();
-                    // Edited meanwhile, or left: this check is no one's now.
-                    let nav = app.global::<Nav>();
-                    if st.get_login_check() != SyncCheck::Checking
-                        || nav.get_page() != 4
-                        || nav.get_sub() != 1
+                let sc = sync_check(Some(check));
+                let h_job = h.clone();
+                h.update(move |st, _| {
+                    if st.login_check != SyncCheck::Checking
+                        || st.page != Page::Sync
+                        || st.sub != SubPage::SyncLogin
                     {
                         return;
                     }
-                    st.set_login_check(sync_check(Some(check)));
+                    st.login_check = sc;
                     if check == sync::Check::Connected {
-                        let (server, user, password) = shown;
-                        *checked_at.lock().unwrap() = Some(std::time::Instant::now());
-                        st.set_sync_check(SyncCheck::Connected);
-                        st.set_login_check(SyncCheck::None);
-                        nav.set_sub(0);
-                        sync_job(app.as_weak(), move || {
-                            sync::save_login(server, user, &password)
-                        });
+                        *checked_at.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(Instant::now());
+                        st.sync_check = SyncCheck::Connected;
+                        st.login_check = SyncCheck::None;
+                        st.edit_login_password = sebtype_ui::rune::SecretInput::new("");
+                        st.sub = SubPage::None;
+                        sync_job(h_job, move || sync::save_login(server, user, &password));
                     }
                 });
             });
-            true
         }
-    });
-    s.on_check_connection({
-        let weak = app.as_weak();
-        move || {
-            let Some(app) = weak.upgrade() else { return };
-            let st = app.global::<State>();
-            let recent = checked_at
-                .lock()
-                .unwrap()
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(5));
-            if st.get_sync_check() == SyncCheck::Checking || recent {
-                return;
-            }
-            st.set_sync_check(SyncCheck::Checking);
-            let weak = weak.clone();
-            std::thread::spawn(move || {
-                let check = sync::check_saved();
-                let _ = weak.upgrade_in_event_loop(move |app| {
-                    app.global::<State>().set_sync_check(sync_check(check));
-                });
-            });
-        }
-    });
-    s.on_delete_on_server({
-        let weak = app.as_weak();
-        move || {
-            let weak = weak.clone();
+        UiEvent::DeleteOnServer => {
+            let h = handle.clone();
             std::thread::spawn(move || {
                 let deleted = sync::delete_on_server();
-                let s = sync::load();
-                let _ = weak.upgrade_in_event_loop(move |app| {
-                    show_sync(&app, &s, false);
-                    toast(
-                        &app,
-                        say(if deleted {
-                            Msg::SyncDeleted
-                        } else {
-                            Msg::SyncDeleteFailed
-                        }),
-                    );
-                });
+                show_sync(&h, sync::load(), false);
+                toast(
+                    &h,
+                    say(if deleted {
+                        Msg::SyncDeleted
+                    } else {
+                        Msg::SyncDeleteFailed
+                    }),
+                );
             });
         }
-    });
-    s.on_open_help(|| platform::open_url("https://github.com/S-Sebb/SebType/issues"));
-
-    let initial_update = update::load();
-    s.set_update_auto(initial_update.auto);
-    show_update(&app, &initial_update);
-    s.on_update_auto_changed({
-        let weak = app.as_weak();
-        move || {
-            let auto = weak.unwrap().global::<State>().get_update_auto();
-            let saved = save_update_auto(auto);
-            if let (Some(app), Err(e)) = (weak.upgrade(), saved) {
-                toast(&app, err(e));
+        UiEvent::OpenHelp => platform::open_url("https://github.com/S-Sebb/SebType/issues"),
+        UiEvent::UpdateAutoChanged => {
+            let (tx, rx) = mpsc::channel();
+            handle.update(move |st, _| {
+                let _ = tx.send(st.update_auto);
+            });
+            if let Ok(auto) = rx.recv() {
+                if let Err(e) = save_update_auto(auto) {
+                    toast(handle, err(e));
+                }
             }
         }
-    });
-    s.on_check_updates({
-        let weak = app.as_weak();
-        move || check_updates(weak.clone())
-    });
-    s.on_refresh_updates({
-        let weak = app.as_weak();
-        move || refresh_updates(weak.clone())
-    });
-    s.on_install_update({
-        let weak = app.as_weak();
-        move || install_update(weak.clone())
-    });
-    if from_notification {
-        // after an update, what of it didn't work (Windows: its own side runs on after this window closed)
-        match platform::update_error() {
-            Some(e) => set_update_status_now(&app, UpdateStatus::Failed, e),
-            None => check_updates(app.as_weak()),
+        UiEvent::CheckUpdates => {
+            check_updates(handle.clone(), update_status.clone());
         }
-        nav.set_page(5);
+        UiEvent::InstallUpdate => {
+            install_update(handle.clone(), update_status.clone());
+        }
+        UiEvent::SetupStartInstall
+        | UiEvent::SetupSaveCommon
+        | UiEvent::SetupSaveSync { .. }
+        | UiEvent::SetupSkipSync
+        | UiEvent::SetupFinish
+        | UiEvent::SetupRecheck
+        | UiEvent::SetupFix(_) => {}
     }
-
-    app.run()
-}
-
-thread_local! {
-    // The window's models, for results that come back from the worker thread.
-    static UI: std::cell::RefCell<Option<Rc<Ui>>> = const { std::cell::RefCell::new(None) };
-}
-
-fn with_ui(f: impl FnOnce(&Ui)) {
-    UI.with(|u| f(u.borrow().as_ref().unwrap()));
-}
-
-fn reload_after_import(app: &AppWindow, languages: Vec<(String, bool)>) {
-    with_ui(|ui| {
-        load(app, ui);
-        if !languages.is_empty() {
-            set_langs_model(app, ui, languages);
-        }
-    });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::catalog;
-    use std::{fs, path::Path};
-
-    /// What the window shows the same in every language: names, keys, licences and the sample candidates.
-    #[rustfmt::skip]
-    const SAME_IN_EVERY_LANGUAGE: &[&str] = &[
-        "SebType", "English", "中文", "中文 (拼音)", "中文 (五笔)", "日本語", " · 中文", " · 日本語", "zh", "wb", "ja",
-        "Windows", "简体", "繁體", "Picnic",
-        "Nunito", "Win+Space", "Shift", "Alt+`", "Ctrl+Shift+F", "日本語 あ ↔ ア", "中文 简 ↔ 繁", "Win+V",
-        "Klipper", "A−", "A+", "小明", "xiaoming", "せぶ → SebType", "ni hao", "你好", "你号", "拟好", "你", "呢", "泥", "尼",
-        "妮", "倪",
-        "SebType Pinyin · Wubi 86 (zh.dict · wb86.dict)", "SebType Japanese (ja.dict)",
-        "CC-BY-SA-4.0 · LGPL-3.0+", "CC-BY-SA-4.0 · BSD-3-Clause · Apache-2.0",
-        "SIL Open Font License 1.1", ".json", "sync.example.com",
-        // The Picnic box's page arrows, drawn (pages.slint).
-        "M8.5 0L15.5 7L8.5 14", "M15.5 0L8.5 7L15.5 14",
-    ];
-
-    /// The string literals of a .slint file that the window can show, each with whether it is the
-    /// English of an @tr.
-    fn literals(src: &str) -> Vec<(String, bool)> {
-        let (mut out, mut rest) = (vec![], src);
-        while let Some(i) = rest.find(['"', '/']) {
-            if rest[i..].starts_with("//") {
-                rest = rest[i..].find('\n').map_or("", |n| &rest[i + n..]);
-                continue;
-            }
-            if rest[i..].starts_with('/') {
-                rest = &rest[i + 1..];
-                continue;
-            }
-            let before = rest[..i].trim_end();
-            let (mut s, mut chars, mut end) =
-                (String::new(), rest[i + 1..].char_indices(), rest.len());
-            while let Some((j, c)) = chars.next() {
-                match c {
-                    '\\' => s.extend(chars.next().map(|(_, e)| e)),
-                    '"' => {
-                        end = i + 2 + j;
-                        break;
-                    }
-                    c => s.push(c),
-                }
-            }
-            if !["import", "from", "@image-url("]
-                .iter()
-                .any(|k| before.ends_with(k))
-            {
-                out.push((s, before.ends_with("@tr(")));
-            }
-            rest = &rest[end..];
-        }
-        out
-    }
+    use sebtype_ui::i18n::{Locale, CATALOG};
+    use sebtype_ui::model::{FormFactor, Page, SubPage, UiEvent, UiState};
+    use sebtype_ui::rune::{Clause, Env, Ime};
 
     #[test]
     fn every_string_is_translated() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let (mut english, mut untranslated) = (vec![], vec![]);
-        for f in fs::read_dir(dir.join("ui")).unwrap() {
-            let path = f.unwrap().path();
-            if path.extension().is_some_and(|e| e == "slint") {
-                for (s, tr) in literals(&fs::read_to_string(&path).unwrap()) {
-                    if tr {
-                        if !english.contains(&s) {
-                            english.push(s);
-                        }
-                    } else if s.chars().any(char::is_alphabetic)
-                        && !SAME_IN_EVERY_LANGUAGE.contains(&s.as_str())
-                    {
-                        untranslated.push(format!("{}: {s:?} is not in @tr", path.display()));
-                    }
-                }
-            }
-        }
         assert!(
-            english.len() > 100,
-            "found only {} @tr strings",
-            english.len()
+            CATALOG.len() > 140,
+            "expected complete translation catalog, found {}",
+            CATALOG.len()
         );
-        for lang in ["zh", "ja"] {
-            let po = dir.join(format!("lang/{lang}/LC_MESSAGES/sebtype-configurator.po"));
-            let cat = catalog(&fs::read_to_string(&po).unwrap());
-            for s in &english {
-                let t = cat.get(s).map_or("", String::as_str);
-                if t.is_empty() {
-                    untranslated.push(format!("{lang}: {s:?} has no translation"));
-                } else if t.matches("{}").count() != s.matches("{}").count() {
-                    untranslated.push(format!("{lang}: {t:?} has other {{}} than {s:?}"));
-                }
-            }
-            untranslated.extend(
-                cat.keys()
-                    .filter(|k| !english.contains(k))
-                    .map(|k| format!("{lang}: {k:?} is no longer in the window")),
+        for &(en, zh, ja) in CATALOG {
+            assert!(!zh.is_empty(), "zh missing translation for {en:?}");
+            assert!(!ja.is_empty(), "ja missing translation for {en:?}");
+            assert_eq!(
+                zh.matches("{}").count(),
+                en.matches("{}").count(),
+                "zh placeholder mismatch for {en:?}"
+            );
+            assert_eq!(
+                ja.matches("{}").count(),
+                en.matches("{}").count(),
+                "ja placeholder mismatch for {en:?}"
             );
         }
-        assert!(untranslated.is_empty(), "\n{}", untranslated.join("\n"));
     }
 
     #[test]
@@ -1728,7 +1586,6 @@ mod tests {
         };
 
         let gen = super::UPDATE_OP.fetch_add(1, super::Ordering::SeqCst) + 1;
-        // User toggles auto off before the in-flight refresh saves: refresh preserves auto=false.
         super::save_update_auto_with(false, load.clone(), save.clone()).unwrap();
         let fresh = crate::update::Available {
             version: "0.4.1".into(),
@@ -1745,7 +1602,6 @@ mod tests {
         assert_eq!(saved.latest, "0.4.1");
         assert!(!load().auto);
 
-        // Stale generation never overwrites newer saved metadata on disk.
         let newer_gen = super::UPDATE_OP.fetch_add(1, super::Ordering::SeqCst) + 1;
         assert_ne!(gen, newer_gen);
         let stale = crate::update::Available {
@@ -1758,127 +1614,39 @@ mod tests {
     }
 
     #[test]
-    fn chrome_config_for_platforms() {
-        assert_eq!(
-            super::chrome_config_for(true, false, true),
-            super::ChromeConfig {
-                frameless: true,
-                forget_minimized: true,
-            }
-        );
-        assert_eq!(
-            super::chrome_config_for(true, false, false),
-            super::ChromeConfig {
-                frameless: false,
-                forget_minimized: false,
-            }
-        );
-        assert_eq!(
-            super::chrome_config_for(false, true, false),
-            super::ChromeConfig {
-                frameless: true,
-                forget_minimized: false,
-            }
-        );
-        // Even if WAYLAND_DISPLAY leaks into a Windows environment, Windows never runs the
-        // Wayland minimize-reset timer.
-        assert_eq!(
-            super::chrome_config_for(false, true, true),
-            super::ChromeConfig {
-                frameless: true,
-                forget_minimized: false,
-            }
-        );
-        assert_eq!(
-            super::chrome_config_for(false, false, false),
-            super::ChromeConfig {
-                frameless: false,
-                forget_minimized: false,
-            }
-        );
-    }
+    fn frameless_window_controls_and_ime_in_headless_rune() {
+        let mut s = UiState::demo(FormFactor::Desktop, Locale::En, Page::Languages);
+        s.open_sub(SubPage::ZhWords);
+        let mut rt = sebtype_ui::build_app(s, (940.0, 680.0), "sebtype-configurator")
+            .headless_runtime((940.0, 680.0), Env::new(false, 2.0));
+        rt.frame(0.0);
 
-    #[cfg(feature = "ui-test")]
-    #[test]
-    fn frameless_window_controls_and_minimize_timer() {
-        use crate::{AppWindow, Chrome, SetupWindow};
-        use i_slint_backend_testing::ElementHandle;
-        use slint::platform::PointerEventButton;
-        use slint::ComponentHandle;
-        use std::time::Duration;
+        // Frameless Picnic title bar exposes Minimize, Maximize, and Close controls
+        assert!(rt.presented("titlebar-minimize").is_some());
+        assert!(rt.presented("titlebar-maximize").is_some());
+        assert!(rt.presented("titlebar-close").is_some());
 
-        i_slint_backend_testing::init_no_event_loop();
+        // IME preedit + commit works in Personal Words text_input
+        let (x, y) = rt.find("zh-add-word").expect("zh-add-word field");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.window_ime_area().is_some());
+        rt.ime(Ime::Preedit(
+            "nihao".into(),
+            Some((0, 5)),
+            vec![Clause::new(0..5).target()],
+        ));
+        rt.frame(1.0 / 60.0);
+        rt.ime(Ime::Commit("你好".into()));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.edit_zh_add_word.text, "你好");
 
-        // AppWindow: Windows config (frameless = true, forget_minimized = false) stays minimized
-        // after 600 ms; Wayland config (forget_minimized = true) resets after 500 ms.
-        let app = AppWindow::new().unwrap();
-        let chrome = app.global::<Chrome>();
-        chrome.set_frameless(true);
-        chrome.set_forget_minimized(false);
-        app.show().unwrap();
-
-        let min_btn = ElementHandle::find_by_accessible_label(&app, "Minimize")
-            .next()
-            .expect("Minimize button visible when frameless");
-        min_btn.mock_single_click(PointerEventButton::Left);
-        assert!(app.window().is_minimized());
-        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
-        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(600));
-        assert!(
-            app.window().is_minimized(),
-            "Windows frameless window must stay minimized instead of popping back up"
-        );
-
-        app.window().set_minimized(false);
-        chrome.set_forget_minimized(true);
-        min_btn.mock_single_click(PointerEventButton::Left);
-        assert!(app.window().is_minimized());
-        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
-        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(600));
-        assert!(
-            !app.window().is_minimized(),
-            "Wayland frameless window must clear minimized after 500 ms"
-        );
-
-        let max_btn = ElementHandle::find_by_accessible_label(&app, "Maximize")
-            .next()
-            .expect("Maximize button visible when frameless");
-        max_btn.mock_single_click(PointerEventButton::Left);
-        assert!(chrome.get_maximized());
-        let restore_btn = ElementHandle::find_by_accessible_label(&app, "Restore")
-            .next()
-            .expect("Restore button shown while maximized");
-        restore_btn.mock_single_click(PointerEventButton::Left);
-        assert!(!chrome.get_maximized());
-
-        // SetupWindow: same Windows vs Wayland minimize-timer behavior.
-        let setup = SetupWindow::new().unwrap();
-        let chrome = setup.global::<Chrome>();
-        chrome.set_frameless(true);
-        chrome.set_forget_minimized(false);
-        setup.show().unwrap();
-
-        let setup_min = ElementHandle::find_by_accessible_label(&setup, "Minimize")
-            .next()
-            .expect("SetupWindow Minimize button visible when frameless");
-        setup_min.mock_single_click(PointerEventButton::Left);
-        assert!(setup.window().is_minimized());
-        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
-        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(600));
-        assert!(
-            setup.window().is_minimized(),
-            "Windows SetupWindow must stay minimized"
-        );
-
-        setup.window().set_minimized(false);
-        chrome.set_forget_minimized(true);
-        setup_min.mock_single_click(PointerEventButton::Left);
-        assert!(setup.window().is_minimized());
-        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
-        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(600));
-        assert!(
-            !setup.window().is_minimized(),
-            "Wayland SetupWindow must clear minimized after 500 ms"
-        );
+        // Close button emits CloseWindow
+        let (cx, cy) = rt.find("titlebar-close").expect("titlebar-close");
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.events.contains(&UiEvent::CloseWindow));
     }
 }

@@ -25,7 +25,7 @@ Summary:        SebType: standalone English, 中文 and 日本語 input method
 # ja.dict CC-BY-SA-4.0 with Apache-2.0, BSD-3-Clause, mecab-ipadic, Public Domain, Unicode-3.0 upstream notices
 # (data/japanese/LICENSE); the Chinese and Japanese models CC-BY-SA-4.0;
 # the Configurator's crates their own. Zero GPL-only or LGPL-2.1 code.
-License:        MIT and LGPL-3.0-or-later and BSD-3-Clause and Unicode-3.0 and Public Domain and mecab-ipadic and Apache-2.0 and CC-BY-SA-4.0
+License:        MIT and LGPL-3.0-or-later and BSD-3-Clause and Unicode-3.0 and Public Domain and mecab-ipadic and Apache-2.0 and CC-BY-SA-4.0 and OFL-1.1
 URL:            https://github.com/S-Sebb/SebType
 
 # versions.sh's SEBTYPE_SOURCES, packed by build.sh
@@ -187,7 +187,7 @@ else
   # the build.
   tree=$(CARGO_HOME=%{cache_root}/cargo cargo tree --locked --offline --manifest-path pc/configurator/Cargo.toml \
     -e normal,no-proc-macro --target x86_64-unknown-linux-gnu --prefix none -f '{p}') || exit 1
-  crates=$(sed -E 's/^([^ ]+) v([^ ]+).*/  \1 \2/' <<<"$tree" | sort -u | grep -vE '^  sebtype-(configurator|client) ')
+  crates=$(sed -E 's/^([^ ]+) v([^ ]+).*/  \1 \2/' <<<"$tree" | sort -u | grep -vE '^  sebtype-(configurator|client|ui) ')
   [[ -n $crates ]] || { echo "cargo tree listed none of the Configurator's crates"; exit 1; }
   # grep's status 1: no crate is missing.
   missing=$(grep -vxFf configurator-crates-LICENSE <<<"$crates") || (($? == 1)) || exit 1
