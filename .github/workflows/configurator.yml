@@ -29,7 +29,7 @@ jobs:
       # Compute input hash before Rust cache/build creates target/.
       - id: inputs
         run: |
-          "hash=${{ hashFiles('VERSION', 'Cargo.toml', 'Cargo.lock', 'pc/configurator/**', '!pc/configurator/target/**', 'sync-server/**', 'pc/windows/setup/start-setup.ps1', 'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png', 'android/app/src/main/res/font/sebtype_nunito_extrabold.ttf', 'art/make-icon.py', 'art/icon.png', '.github/workflows/configurator.yml') }}" >> $env:GITHUB_OUTPUT
+          "hash=${{ hashFiles('VERSION', 'Cargo.toml', 'Cargo.lock', 'crates/sebtype-client/**', 'pc/configurator/**', '!pc/configurator/target/**', 'sync-server/**', 'pc/windows/setup/start-setup.ps1', 'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png', 'android/app/src/main/res/font/sebtype_nunito_extrabold.ttf', 'art/make-icon.py', 'art/icon.png', '.github/workflows/configurator.yml') }}" >> $env:GITHUB_OUTPUT
       - uses: actions/cache/restore@v4
         id: built
         with:
@@ -58,6 +58,8 @@ jobs:
         run: |
           cargo test --profile ci-test --locked -p sebtype-sync
           if ($LASTEXITCODE) { throw "sebtype-sync tests failed ($LASTEXITCODE)" }
+          cargo test --profile ci-test --locked -p sebtype-client
+          if ($LASTEXITCODE) { throw "sebtype-client tests failed ($LASTEXITCODE)" }
           cargo test --profile ci-test --locked -p sebtype-configurator --features ui-test
           if ($LASTEXITCODE) { throw "sebtype-configurator tests failed ($LASTEXITCODE)" }
       # The tests' build (#422), which takes a release served on 127.0.0.1: fast non-LTO ci-test profile (#727).
@@ -82,7 +84,7 @@ jobs:
       - id: licence-inputs
         if: steps.built.outputs.cache-hit != 'true'
         run: |
-          "hash=${{ hashFiles('Cargo.toml', 'Cargo.lock', 'pc/configurator/Cargo.toml', 'pc/configurator/about.toml', 'pc/configurator/about.hbs') }}" >> $env:GITHUB_OUTPUT
+          "hash=${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/sebtype-client/Cargo.toml', 'pc/configurator/Cargo.toml', 'pc/configurator/about.toml', 'pc/configurator/about.hbs') }}" >> $env:GITHUB_OUTPUT
       - uses: actions/cache/restore@v4
         id: licences
         if: steps.built.outputs.cache-hit != 'true'
@@ -116,7 +118,7 @@ jobs:
           $crates = cargo tree --locked --offline --manifest-path pc/configurator/Cargo.toml -e normal,no-proc-macro --target x86_64-pc-windows-msvc --prefix none -f '{p}'
           if ($LASTEXITCODE) { throw "cargo tree failed ($LASTEXITCODE)" }
           $crates = $crates | ForEach-Object { $_ -replace '^(\S+) v(\S+).*', '  $1 $2' } | Sort-Object -Unique |
-            Where-Object { $_ -notlike '  sebtype-configurator *' }
+            Where-Object { $_ -notlike '  sebtype-configurator *' -and $_ -notlike '  sebtype-client *' }
           if (-not $crates) { throw "cargo tree listed none of the Configurator's crates" }
           $missing = $crates | Where-Object { $_ -cnotin $listed }
           if ($missing) { throw "crates without a licence text: $missing" }

@@ -1,11 +1,12 @@
-//! Updates (#422): the latest GitHub release against the installed version, once a day from the setup's
-//! schedule (`--check-updates`: a systemd user timer on Linux, a Task Scheduler task on Windows) and
-//! from the About page's Check now. A newer release shows a notification once; installing it is the
-//! person's click (the About page's Update…) and the system's admin prompt. The state is update.json in
-//! SebType's folder: the switch, and the last check's outcome.
+//! PC update transport, download, elevation helper, Slint release-notes styling, and desktop
+//! notifications (#422, #764, #766, #768, #862) over [`sebtype_client::update`].
 
 use crate::platform;
-use serde::{Deserialize, Serialize};
+use sebtype_client::update::notify_once;
+pub use sebtype_client::update::{
+    apply_check, format_download_progress, newer, now, parse, parse_notes, parse_release, sha256,
+    sha256_file, should_auto_refresh, Asset, Available, NoteLine, NoteSpan, Update, API, DOWNLOADS,
+};
 use std::{
     fs,
     io::{self, BufWriter, Read, Write},
@@ -14,254 +15,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-const API: &str = "https://api.github.com/repos/S-Sebb/SebType/releases/latest";
-const DOWNLOADS: &str = "https://github.com/S-Sebb/SebType/releases/download/";
-
 /// The installed version: SebType's one version (VERSION, #420), built in.
 pub const BUILT: &str = env!("SEBTYPE_VERSION");
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Update {
-    /// The Configurator's "Check for updates automatically".
-    pub auto: bool,
-    /// When the last check went through, in seconds since 1970.
-    pub checked: i64,
-    /// The newer release it found ("" when none was newer).
-    pub latest: String,
-    /// The release notes (GitHub release body) of `latest` ("" when none).
-    pub notes: String,
-    /// The release the daily check has notified: each one is offered once.
-    pub notified: String,
-}
-impl Default for Update {
-    fn default() -> Self {
-        Self {
-            auto: true,
-            checked: 0,
-            latest: String::new(),
-            notes: String::new(),
-            notified: String::new(),
-        }
-    }
-}
 
 fn file() -> PathBuf {
     platform::sebtype_dir().join("update.json")
 }
+
 pub fn load() -> Update {
-    fs::read_to_string(file())
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
-}
-pub fn save(u: &Update) -> std::io::Result<()> {
-    crate::write_file(&file(), serde_json::to_string_pretty(u)?).map(|_| ())
+    sebtype_client::update::load_in(&file())
 }
 
-pub type Version = (u64, u64, u64);
-
-/// A release tag's version: `v` and plain MAJOR.MINOR.PATCH only. The tags from before SebType's own
-/// numbers (`v0.1.30-sebtype.N`, FUTO's) and pre-releases are none.
-pub fn parse(tag: &str) -> Option<Version> {
-    let mut n = tag.strip_prefix('v').unwrap_or(tag).split('.').map(|p| {
-        (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| p.parse().ok())
-            .flatten()
-    });
-    let v = (n.next()??, n.next()??, n.next()??);
-    n.next().is_none().then_some(v)
-}
-
-/// The release's version when it is newer than the installed one.
-pub fn newer(installed: &str, tag: &str) -> Option<String> {
-    let v = parse(tag)?;
-    (parse(installed).is_none_or(|i| v > i)).then(|| format!("{}.{}.{}", v.0, v.1, v.2))
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct Asset {
-    pub name: String,
-    pub size: u64,
-    pub browser_download_url: String,
-    /// GitHub's checksum of the file, "sha256:<hex>".
-    #[serde(default)]
-    pub digest: Option<String>,
-}
-#[derive(Debug, Deserialize)]
-struct Release {
-    tag_name: String,
-    #[serde(default)]
-    body: Option<String>,
-    #[serde(default)]
-    assets: Vec<Asset>,
-}
-
-/// A newer release found on GitHub, with the files this PC installs and its release notes.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Available {
-    pub version: String,
-    pub assets: Vec<Asset>,
-    pub notes: String,
-}
-
-/// One styled run inside a release-notes line (#428, #764).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NoteSpan {
-    pub text: String,
-    pub bold: bool,
-    pub code: bool,
-}
-
-/// One block of a GitHub release's body, parsed without HTML (#428).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NoteLine {
-    Heading(String),
-    Bullet(Vec<NoteSpan>),
-    Text(Vec<NoteSpan>),
-}
-
-/// Parses GitHub release notes markdown into headings (`#`/`##`/`###`), bullets (`- `/` * `),
-/// and plain lines with inline `**bold**` and `` `code` `` spans. Untrusted HTML or other markdown stays plain text.
-pub fn parse_notes(markdown: &str) -> Vec<NoteLine> {
-    let mut out = Vec::new();
-    for raw in markdown.lines() {
-        let line = raw.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if let Some(rest) = line
-            .strip_prefix("### ")
-            .or_else(|| line.strip_prefix("## "))
-            .or_else(|| line.strip_prefix("# "))
-        {
-            let text = rest.trim();
-            if !text.is_empty() {
-                out.push(NoteLine::Heading(text.to_string()));
-            }
-        } else if let Some(rest) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
-            let text = rest.trim();
-            if !text.is_empty() {
-                out.push(NoteLine::Bullet(parse_inline(text)));
-            }
-        } else {
-            out.push(NoteLine::Text(parse_inline(line)));
-        }
-    }
-    out
-}
-
-fn push_span(spans: &mut Vec<NoteSpan>, text: &str, bold: bool, code: bool) {
-    if text.is_empty() {
-        return;
-    }
-    if let Some(last) = spans.last_mut() {
-        if last.bold == bold && last.code == code {
-            last.text.push_str(text);
-            return;
-        }
-    }
-    spans.push(NoteSpan {
-        text: text.to_string(),
-        bold,
-        code,
-    });
-}
-
-fn parse_inline_code(text: &str, bold: bool, spans: &mut Vec<NoteSpan>) {
-    let mut i = 0;
-    let mut plain_start = 0;
-    while i < text.len() {
-        let Some(open_rel) = text[i..].find('`') else {
-            break;
-        };
-        let open = i + open_rel;
-        let Some(close_rel) = text[open + 1..].find('`') else {
-            break;
-        };
-        let close = open + 1 + close_rel;
-        if close == open + 1 {
-            i = close + 1;
-            continue;
-        }
-        push_span(spans, &text[plain_start..open], bold, false);
-        push_span(spans, &text[open + 1..close], bold, true);
-        i = close + 1;
-        plain_start = i;
-    }
-    if plain_start < text.len() {
-        push_span(spans, &text[plain_start..], bold, false);
-    }
-}
-
-/// Finds the matching `**` for an opening `**` at `start`, skipping over matched `` `...` `` spans.
-fn find_bold_close(text: &str, mut i: usize) -> Option<usize> {
-    while i < text.len() {
-        let next_bold = text[i..].find("**").map(|p| i + p);
-        let next_code = text[i..].find('`').map(|p| i + p);
-        match (next_bold, next_code) {
-            (Some(b), Some(c)) if c < b => {
-                if let Some(end_rel) = text[c + 1..].find('`') {
-                    i = c + 1 + end_rel + 1;
-                } else {
-                    return Some(b);
-                }
-            }
-            (Some(b), _) => return Some(b),
-            (None, _) => return None,
-        }
-    }
-    None
-}
-
-pub fn parse_inline(text: &str) -> Vec<NoteSpan> {
-    let mut spans = Vec::new();
-    let mut i = 0;
-    let mut plain_start = 0;
-    while i < text.len() {
-        let next_bold = text[i..].find("**").map(|p| i + p);
-        let next_code = text[i..].find('`').map(|p| i + p);
-        let pick_code = match (next_bold, next_code) {
-            (None, None) => break,
-            (Some(b), Some(c)) => c < b,
-            (None, Some(_)) => true,
-            (Some(_), None) => false,
-        };
-        if pick_code {
-            let c = next_code.unwrap();
-            let Some(close_rel) = text[c + 1..].find('`') else {
-                i = c + 1;
-                continue;
-            };
-            let close = c + 1 + close_rel;
-            if close == c + 1 {
-                i = close + 1;
-                continue;
-            }
-            push_span(&mut spans, &text[plain_start..c], false, false);
-            push_span(&mut spans, &text[c + 1..close], false, true);
-            i = close + 1;
-            plain_start = i;
-        } else {
-            let b = next_bold.unwrap();
-            let Some(close) = find_bold_close(text, b + 2) else {
-                i = b + 2;
-                continue;
-            };
-            if close == b + 2 {
-                i = close + 2;
-                continue;
-            }
-            push_span(&mut spans, &text[plain_start..b], false, false);
-            parse_inline_code(&text[b + 2..close], true, &mut spans);
-            i = close + 2;
-            plain_start = i;
-        }
-    }
-    if plain_start < text.len() {
-        push_span(&mut spans, &text[plain_start..], false, false);
-    }
-    spans
+pub fn save(u: &Update) -> io::Result<()> {
+    sebtype_client::update::save_in(&file(), u)
 }
 
 fn escape_markdown(text: &str, out: &mut String) {
@@ -310,177 +76,8 @@ pub fn spans_to_styled_text(spans: &[NoteSpan]) -> slint::StyledText {
     })
 }
 
-/// The asset's SHA-256 from the release, which the install is bound to: an asset without one isn't
-/// installed.
-pub fn sha256(a: &Asset) -> Result<String, String> {
-    a.digest
-        .as_deref()
-        .and_then(|d| d.strip_prefix("sha256:"))
-        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-        .map(str::to_ascii_lowercase)
-        .ok_or_else(|| format!("{}: the release gives no SHA-256", a.name))
-}
-
-/// Pure-Rust FIPS 180-4 SHA-256 hasher (zero external dependencies).
-struct Sha256 {
-    state: [u32; 8],
-    buf: [u8; 64],
-    buf_len: usize,
-    total_len: u64,
-}
-
-impl Sha256 {
-    const H0: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
-
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
-        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
-        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
-        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
-        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
-        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
-        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
-        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
-        0xc67178f2,
-    ];
-
-    fn new() -> Self {
-        Self {
-            state: Self::H0,
-            buf: [0; 64],
-            buf_len: 0,
-            total_len: 0,
-        }
-    }
-
-    fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
-        let mut w = [0u32; 64];
-        for (slot, chunk) in w.iter_mut().zip(block.as_chunks::<4>().0) {
-            *slot = u32::from_be_bytes(*chunk);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
-        for (&ki, &wi) in Self::K.iter().zip(&w) {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let t1 = h
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(ki)
-                .wrapping_add(wi);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = s0.wrapping_add(maj);
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(t1);
-            d = c;
-            c = b;
-            b = a;
-            a = t1.wrapping_add(t2);
-        }
-        for (s, v) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
-            *s = s.wrapping_add(v);
-        }
-    }
-
-    fn update(&mut self, mut data: &[u8]) {
-        self.total_len = self.total_len.wrapping_add(data.len() as u64);
-        if self.buf_len > 0 {
-            let take = (64 - self.buf_len).min(data.len());
-            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
-            self.buf_len += take;
-            data = &data[take..];
-            if self.buf_len == 64 {
-                Self::compress(&mut self.state, &self.buf);
-                self.buf_len = 0;
-            }
-        }
-        let (chunks, rem) = data.as_chunks::<64>();
-        for block in chunks {
-            Self::compress(&mut self.state, block);
-        }
-        if !rem.is_empty() {
-            self.buf[..rem.len()].copy_from_slice(rem);
-            self.buf_len = rem.len();
-        }
-    }
-
-    fn finalize_hex(mut self) -> String {
-        let bits = self.total_len.wrapping_mul(8);
-        self.buf[self.buf_len] = 0x80;
-        self.buf_len += 1;
-        if self.buf_len > 56 {
-            self.buf[self.buf_len..64].fill(0);
-            Self::compress(&mut self.state, &self.buf);
-            self.buf_len = 0;
-        }
-        self.buf[self.buf_len..56].fill(0);
-        self.buf[56..64].copy_from_slice(&bits.to_be_bytes());
-        Self::compress(&mut self.state, &self.buf);
-        let mut hex = String::with_capacity(64);
-        for word in self.state {
-            use std::fmt::Write;
-            let _ = write!(&mut hex, "{word:08x}");
-        }
-        hex
-    }
-}
-
-impl std::io::Write for Sha256 {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.update(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-pub(crate) fn sha256_bytes(data: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(data);
-    h.finalize_hex()
-}
-
-pub fn sha256_file(path: &Path) -> std::io::Result<String> {
-    let mut h = Sha256::new();
-    std::io::copy(&mut fs::File::open(path)?, &mut h)?;
-    Ok(h.finalize_hex())
-}
-
-/// What this PC installs from a release of `version`, or nothing when the release lacks it.
-/// Windows: SebType-setup-<version>.exe. Linux: SebType-setup-<version>-linux-<arch>.sh (#427).
-pub fn wanted(assets: &[Asset], version: &str, windows: bool, arch: &str) -> Vec<Asset> {
-    let name = if windows {
-        format!("SebType-setup-{version}.exe")
-    } else {
-        format!("SebType-setup-{version}-linux-{arch}.sh")
-    };
-    assets
-        .iter()
-        .filter(|a| !a.name.contains(['/', '\\']) && !a.name.starts_with('.'))
-        .find(|a| a.name == name)
-        .cloned()
-        .into_iter()
-        .collect()
-}
-
-/// A test's release served on this PC: http://127.0.0.1:<port>/<path>, nothing else (no other host, no
-/// user part). Its assets then come from the same server.
+/// A test's release served on this PC: `http://127.0.0.1:<port>/<path>`, nothing else (no other host,
+/// no user part). Its assets then come from the same server.
 #[cfg(any(test, feature = "update-test"))]
 fn local(url: &str) -> Option<(String, String)> {
     let (authority, _) = url.strip_prefix("http://")?.split_once('/')?;
@@ -489,8 +86,8 @@ fn local(url: &str) -> Option<(String, String)> {
         .then(|| (url.to_string(), format!("http://127.0.0.1:{port}/")))
 }
 
-/// Where releases come from: GitHub. Only the tests' builds (the update-test feature, pc/configurator/
-/// build.sh) take SEBTYPE_UPDATE_URL, a release served on this PC.
+/// Where releases come from: GitHub. Only the tests' builds (the `update-test` feature,
+/// `pc/configurator/build.sh`) take `SEBTYPE_UPDATE_URL`, a release served on this PC.
 fn source() -> (String, String) {
     #[cfg(any(test, feature = "update-test"))]
     if let Some(s) = std::env::var("SEBTYPE_UPDATE_URL")
@@ -856,8 +453,6 @@ where
             String::from_utf8_lossy(&buf).trim().to_string()
         });
 
-        // Wait until curl flushes the final response header block to `-D` (happens before body
-        // streaming begins) or exits.
         let mut exited_early: Option<std::process::ExitStatus> = None;
         let head = loop {
             if let Ok(h) = read_header_file(header_file.path()) {
@@ -986,25 +581,6 @@ fn latest_release() -> Result<Vec<u8>, String> {
     Ok(body)
 }
 
-fn parse_release(
-    json: &[u8],
-    installed: &str,
-    windows: bool,
-    arch: &str,
-) -> Result<Option<Available>, String> {
-    let r: Release = serde_json::from_slice(json).map_err(|e| format!("GitHub's answer: {e}"))?;
-    let Some(version) = newer(installed, &r.tag_name) else {
-        return Ok(None);
-    };
-    let assets = wanted(&r.assets, &version, windows, arch);
-    let notes = r.body.as_deref().map(str::trim).unwrap_or("").to_string();
-    Ok((!assets.is_empty()).then_some(Available {
-        version,
-        assets,
-        notes,
-    }))
-}
-
 /// The newer release and what this PC would install from it, or None when the installed one is current.
 /// A release without this PC's files counts as none.
 pub fn check() -> Result<Option<Available>, String> {
@@ -1019,7 +595,7 @@ pub fn check() -> Result<Option<Available>, String> {
 
 /// A new folder for one install's downloads, which only this account can use: in updates_dir (the
 /// account's runtime folder on Linux, SebType's on Windows), where older ones are removed.
-pub fn private_dir() -> std::io::Result<PathBuf> {
+pub fn private_dir() -> io::Result<PathBuf> {
     let parent = platform::updates_dir();
     fs::create_dir_all(&parent)?;
     for old in fs::read_dir(&parent)?.flatten() {
@@ -1040,21 +616,6 @@ pub fn private_dir() -> std::io::Result<PathBuf> {
 
 /// A downloaded file and the SHA-256 it was checked against, which the install checks again.
 pub type Download = (PathBuf, String);
-
-/// Formats live download progress as `(fraction 0.0..=1.0, "42% · 32.1 / 76.4 MB")` (#766).
-pub fn format_download_progress(downloaded: u64, total: u64) -> (f32, String) {
-    if total == 0 {
-        return (0.0, String::new());
-    }
-    let clamped = downloaded.min(total);
-    let frac = (clamped as f64 / total as f64).clamp(0.0, 1.0) as f32;
-    let pct = (clamped.saturating_mul(100) / total).min(100);
-    let mb = |b: u64| b as f64 / 1_048_576.0;
-    (
-        frac,
-        format!("{pct}% · {:.1} / {:.1} MB", mb(clamped), mb(total)),
-    )
-}
 
 /// Downloads the assets into dir while reporting `(downloaded_bytes, total_bytes)` progress (#766).
 /// Preserves every integrity check: host prefix, exact byte size, and SHA-256.
@@ -1143,38 +704,6 @@ pub fn download_with_progress(
     Ok(results)
 }
 
-/// Minimum seconds between automatic background update refreshes when opening the About page (#765).
-pub const AUTO_REFRESH_SECS: i64 = 60;
-
-pub fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
-}
-
-/// Whether opening About should trigger a silent background check against GitHub (#765).
-pub fn should_auto_refresh(u: &Update, current_time: i64) -> bool {
-    u.auto
-        && (u.checked <= 0
-            || current_time < u.checked
-            || current_time - u.checked >= AUTO_REFRESH_SECS)
-}
-
-/// Applies a fresh GitHub check result to cached `Update` metadata in place (#765).
-pub fn apply_check(u: &mut Update, found: Option<&Available>, checked: i64) {
-    u.checked = checked;
-    match found {
-        Some(a) => {
-            u.latest = a.version.clone();
-            u.notes = a.notes.clone();
-        }
-        None => {
-            u.latest.clear();
-            u.notes.clear();
-        }
-    }
-}
-
 /// Saves a fresh GitHub check result into `update.json` and returns the updated state (#765).
 pub fn save_check(found: Option<&Available>) -> Update {
     let mut u = load();
@@ -1193,11 +722,6 @@ pub fn check_and_save() -> Result<Option<String>, String> {
 /// Waits for `update-user.ps1` to finish pre-UAC steps and report `"approved"`, `"cancelled"`, or
 /// `"error: ..."` on stdout while draining stderr so errors are never discarded and Configurator
 /// never wedges on `Installing…` (#768).
-///
-/// `pre_uac_timeout` bounds only the phase before `update-user.ps1` prints `"elevating"` (stopping
-/// the server and `setup.ps1 -User -Save`). Once `"elevating"` arrives, UAC is on screen and we
-/// wait for its outcome without killing the helper mid-elevation so an approved installer can never
-/// race with retry/cleanup.
 #[cfg(any(windows, test))]
 pub fn await_approval(
     child: &mut std::process::Child,
@@ -1290,13 +814,11 @@ pub fn await_approval(
 
     let collect_stderr = || -> String {
         if has_stderr {
-            // Bounded wait so a grandchild inheriting the stderr handle can never hang error recovery.
             let _ = stderr_done_rx.recv_timeout(Duration::from_millis(250));
         }
         stderr_buf.lock().map(|g| g.clone()).unwrap_or_default()
     };
 
-    // Phase 1: pre-UAC steps are bounded by `pre_uac_timeout`.
     let first = match rx.recv_timeout(pre_uac_timeout) {
         Ok(msg) => msg,
         Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -1313,7 +835,6 @@ pub fn await_approval(
         Err(mpsc::RecvTimeoutError::Disconnected) => Ok(None),
     };
 
-    // Phase 2: once `"elevating"` arrives, notify UI and wait for the UAC decision without killing the helper.
     let outcome = match first {
         Ok(Some(ref l)) if l == "elevating" => {
             on_elevating();
@@ -1326,11 +847,7 @@ pub fn await_approval(
     };
 
     match outcome {
-        Ok(Some(ref l)) if l == "approved" => {
-            // Do not wait for child exit or stderr EOF: update-user.ps1 keeps running Setup
-            // after this window closes so Setup can replace sebtype-configurator.exe.
-            Ok(())
-        }
+        Ok(Some(ref l)) if l == "approved" => Ok(()),
         Ok(Some(ref l)) if l == "cancelled" => {
             let _ = reap(child, false);
             Err(io::Error::other(
@@ -1389,96 +906,11 @@ pub fn scheduled() -> Result<(), String> {
     })
 }
 
-/// Nothing while the switch is off, also when it was turned off during the check; a newer release is
-/// notified once: kept as notified when the notification is shown (`shown`), so one that failed is
-/// tried again the next day.
-fn notify_once(
-    load: impl Fn() -> Update,
-    save: impl Fn(&Update) -> std::io::Result<()>,
-    check: impl FnOnce() -> Result<Option<String>, String>,
-    notify: impl FnOnce(&str, &mut dyn FnMut()) -> Result<(), String>,
-) -> Result<(), String> {
-    if !load().auto {
-        return Ok(());
-    }
-    let Some(v) = check()? else {
-        return Ok(());
-    };
-    let u = load();
-    if !u.auto || u.notified == v {
-        return Ok(());
-    }
-    let mut saved = Ok(());
-    notify(&v, &mut || {
-        let mut u = load();
-        u.notified = v.clone();
-        saved = save(&u).map_err(|e| e.to_string());
-    })?;
-    saved
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_newer_plain_version_is_offered() {
-        assert_eq!(newer("0.1.0", "v0.2.0").as_deref(), Some("0.2.0"));
-        assert_eq!(newer("0.1.9", "v0.1.10").as_deref(), Some("0.1.10"));
-        assert_eq!(newer("0.1.0", "v0.1.0"), None);
-        assert_eq!(newer("0.2.0", "v0.1.5"), None);
-    }
-
-    /// The tags from before SebType's own numbers (#420) are never newer than 0.1.0, nor are pre-releases.
-    #[test]
-    fn old_sebtype_tags_and_prereleases_are_skipped() {
-        assert_eq!(parse("v0.1.30-sebtype.208"), None);
-        assert_eq!(newer("0.1.0", "v0.1.30-sebtype.208"), None);
-        assert_eq!(newer("0.1.0", "v0.2.0-rc.1"), None);
-        assert_eq!(newer("0.1.0", "v0.2"), None);
-        assert_eq!(newer("0.1.0", "v0.2.0.1"), None);
-        assert_eq!(newer("0.1.0", "v0.+2.0"), None);
-    }
-
-    fn asset(name: &str) -> Asset {
-        Asset {
-            name: name.into(),
-            size: 1,
-            browser_download_url: format!("{DOWNLOADS}v0.2.0/{name}"),
-            digest: None,
-        }
-    }
-    fn names(a: Vec<Asset>) -> Vec<String> {
-        a.into_iter().map(|a| a.name).collect()
-    }
-
-    #[test]
-    fn each_system_takes_its_own_files() {
-        let all: Vec<Asset> = [
-            "SebType-0.2.0-arm64-v8a.apk",
-            "SebType-setup-0.2.0.exe",
-            "SebType-setup-0.2.0-linux-x86_64.sh",
-        ]
-        .map(asset)
-        .into();
-        assert_eq!(
-            names(wanted(&all, "0.2.0", true, "x86_64")),
-            ["SebType-setup-0.2.0.exe"]
-        );
-        assert_eq!(
-            names(wanted(&all, "0.2.0", false, "x86_64")),
-            ["SebType-setup-0.2.0-linux-x86_64.sh"]
-        );
-        assert_eq!(
-            names(wanted(&all, "0.2.0", false, "aarch64")),
-            Vec::<String>::new(),
-            "no Linux installer of that arch"
-        );
-        // Another version's setup, or a release without this system's installer, installs nothing.
-        assert!(wanted(&all, "0.3.0", true, "x86_64").is_empty());
-        assert!(wanted(&all, "0.3.0", false, "x86_64").is_empty());
-        assert!(wanted(&all[..2], "0.2.0", false, "x86_64").is_empty());
-    }
+    use sebtype_client::sha256::sha256_bytes;
+    use sebtype_client::update::parse_inline;
 
     /// Only a release on 127.0.0.1 (the tests' builds), however the address is written.
     #[test]
@@ -1506,22 +938,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_release_gives_each_file_a_sha256() {
-        let mut a = asset("SebType-setup-0.2.0.exe");
-        assert!(sha256(&a).is_err(), "no digest");
-        a.digest = Some(format!("sha256:{}", "AB".repeat(32)));
-        assert_eq!(sha256(&a).unwrap(), "ab".repeat(32));
-        for d in [
-            "md5:00",
-            "sha256:abc",
-            &format!("sha512:{}", "a".repeat(64)),
-        ] {
-            a.digest = Some(d.into());
-            assert!(sha256(&a).is_err(), "{d}");
-        }
-    }
-
     const HELLO: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
     static UPDATE_URL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -1530,8 +946,11 @@ mod tests {
     fn a_download_is_whole_and_from_the_release() {
         use std::io::{Read, Write};
         let _guard = UPDATE_URL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("target/test-tmp/update-{}", std::process::id()));
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/test-tmp/update-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
@@ -1590,192 +1009,15 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The daily check's notification: once per release, kept as notified only once it was shown, and
-    /// none when the switch went off while the check ran.
     #[test]
-    fn a_release_is_notified_once_it_was_shown() {
-        use std::cell::{Cell, RefCell};
-        let state = RefCell::new(Update::default());
-        let loads = Cell::new(0);
-        let load = || {
-            loads.set(loads.get() + 1);
-            state.borrow().clone()
-        };
-        let save = |u: &Update| {
-            *state.borrow_mut() = u.clone();
-            Ok(())
-        };
-        let found = || Ok(Some("0.2.0".to_string()));
-        let shown = Cell::new(0);
-        // the notification fails: not notified, so it comes again
-        let failed = notify_once(load, save, found, |_, _| {
-            Err("no notification server".into())
-        });
-        assert!(failed.is_err());
-        assert_eq!(state.borrow().notified, "");
-        // shown, then the click is awaited: notified once it is shown
-        notify_once(load, save, found, |v, done| {
-            assert_eq!(v, "0.2.0");
-            done();
-            shown.set(shown.get() + 1);
-            assert_eq!(state.borrow().notified, "0.2.0");
-            Ok(())
-        })
-        .unwrap();
-        notify_once(load, save, found, |_, _| panic!("notified twice")).unwrap();
-        assert_eq!(shown.get(), 1);
-        // the switch turned off while the check ran: nothing shown
-        state.borrow_mut().notified.clear();
-        let before = loads.get();
-        let off_after = || {
-            loads.set(loads.get() + 1);
-            let mut u = state.borrow().clone();
-            u.auto = loads.get() == before + 1;
-            u
-        };
-        notify_once(off_after, save, found, |_, _| {
-            panic!("notified with the switch off")
-        })
-        .unwrap();
-        // and off before it: not even checked
-        state.borrow_mut().auto = false;
-        notify_once(
-            load,
-            save,
-            || panic!("checked with the switch off"),
-            |_, _| Ok(()),
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn release_parses_body_and_old_cached_state_defaults_notes() {
-        let with_body = serde_json::json!({
-            "tag_name": "v0.2.0",
-            "body": "\n  ### New\n- **Updates.** Checks daily.\n  ",
-            "assets": [{
-                "name": "SebType-setup-0.2.0-linux-x86_64.sh",
-                "size": 1,
-                "browser_download_url": format!("{DOWNLOADS}v0.2.0/SebType-setup-0.2.0-linux-x86_64.sh")
-            }]
-        });
-        let avail = parse_release(
-            &serde_json::to_vec(&with_body).unwrap(),
-            "0.1.0",
-            false,
-            "x86_64",
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(avail.version, "0.2.0");
-        assert_eq!(avail.notes, "### New\n- **Updates.** Checks daily.");
-
-        // Missing, null, and whitespace-only bodies all yield empty notes.
-        for body in [None, Some(serde_json::Value::Null), Some("  \n\t ".into())] {
-            let mut obj = with_body.clone();
-            match body {
-                None => {
-                    obj.as_object_mut().unwrap().remove("body");
-                }
-                Some(v) => {
-                    obj["body"] = v;
-                }
-            }
-            let avail = parse_release(&serde_json::to_vec(&obj).unwrap(), "0.1.0", false, "x86_64")
-                .unwrap()
-                .unwrap();
-            assert_eq!(avail.notes, "");
-        }
-
-        // Older cached update.json lacking `notes` deserializes cleanly.
-        let old: Update =
-            serde_json::from_str(r#"{"auto":true,"checked":123,"latest":"0.2.0","notified":""}"#)
-                .unwrap();
-        assert_eq!(old.latest, "0.2.0");
-        assert_eq!(old.notes, "");
-    }
-
-    #[test]
-    fn parse_notes_handles_headings_bullets_bold_code_and_edge_cases() {
-        let span = |text: &str, bold: bool, code: bool| NoteSpan {
-            text: text.into(),
-            bold,
-            code,
-        };
+    fn spans_to_styled_text_renders_bold_and_code_safely() {
         let md = "\
 ### New
 - **Automatic updates.** Checks GitHub once a day.
 * Plain bullet without bold.
-
-## Improved
-- Faster **startup** and **prediction** on launch.
 - Words like `睡醒` and **`--update`** render without raw backticks.
-- Keeps `a **not bold** b` literal inside code.
-
-# Fixed
-- Keeps **unclosed bold as plain text.
-- Keeps `unclosed code as plain text.
-- Ignores **** and `` empty markers.
 <b>Raw HTML</b> and `<i>html in code</i>` stay safe.
 ";
-        assert_eq!(
-            parse_notes(md),
-            vec![
-                NoteLine::Heading("New".into()),
-                NoteLine::Bullet(vec![
-                    span("Automatic updates.", true, false),
-                    span(" Checks GitHub once a day.", false, false),
-                ]),
-                NoteLine::Bullet(vec![span("Plain bullet without bold.", false, false)]),
-                NoteLine::Heading("Improved".into()),
-                NoteLine::Bullet(vec![
-                    span("Faster ", false, false),
-                    span("startup", true, false),
-                    span(" and ", false, false),
-                    span("prediction", true, false),
-                    span(" on launch.", false, false),
-                ]),
-                NoteLine::Bullet(vec![
-                    span("Words like ", false, false),
-                    span("睡醒", false, true),
-                    span(" and ", false, false),
-                    span("--update", true, true),
-                    span(" render without raw backticks.", false, false),
-                ]),
-                NoteLine::Bullet(vec![
-                    span("Keeps ", false, false),
-                    span("a **not bold** b", false, true),
-                    span(" literal inside code.", false, false),
-                ]),
-                NoteLine::Heading("Fixed".into()),
-                NoteLine::Bullet(vec![span(
-                    "Keeps **unclosed bold as plain text.",
-                    false,
-                    false
-                )]),
-                NoteLine::Bullet(vec![span(
-                    "Keeps `unclosed code as plain text.",
-                    false,
-                    false
-                )]),
-                NoteLine::Bullet(vec![span(
-                    "Ignores **** and `` empty markers.",
-                    false,
-                    false
-                )]),
-                NoteLine::Text(vec![
-                    span("<b>Raw HTML</b> and ", false, false),
-                    span("<i>html in code</i>", false, true),
-                    span(" stay safe.", false, false),
-                ]),
-            ]
-        );
-
-        assert_eq!(parse_notes(""), Vec::<NoteLine>::new());
-        assert_eq!(parse_notes("   \n\t\n  "), Vec::<NoteLine>::new());
-
-        // spans_to_styled_text renders code spans cleanly in body font (no backticks, no monospace shrink)
-        // and converts bold spans (including bold code spans) without interpreting raw HTML.
         for line in parse_notes(md) {
             if let NoteLine::Bullet(spans) | NoteLine::Text(spans) = line {
                 let plain: String = spans.iter().map(|s| s.text.as_str()).collect();
@@ -1787,52 +1029,12 @@ mod tests {
                 }
             }
         }
-        // Adjacent bold + bold-code spans without spaces merge cleanly without broken `****`.
         let adjacent = parse_inline("**foo`bar`**");
         let plain: String = adjacent.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(plain, "foobar");
         assert_ne!(
             spans_to_styled_text(&adjacent),
             slint::StyledText::from_plain_text(&plain)
-        );
-    }
-
-    #[test]
-    fn sha256_matches_fips_180_4_vectors() {
-        // Empty string
-        assert_eq!(
-            sha256_bytes(b""),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        );
-        // "abc"
-        assert_eq!(
-            sha256_bytes(b"abc"),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-        // 56-byte boundary (padding spills into a second block)
-        assert_eq!(
-            sha256_bytes(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
-            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
-        );
-        // 112-byte two-block FIPS vector
-        assert_eq!(
-            sha256_bytes(
-                b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"
-            ),
-            "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1"
-        );
-        // 1,000,000 'a's fed in irregular chunk sizes
-        let mut h = Sha256::new();
-        let chunk = [b'a'; 137];
-        let mut left = 1_000_000usize;
-        while left > 0 {
-            let n = left.min(chunk.len());
-            h.update(&chunk[..n]);
-            left -= n;
-        }
-        assert_eq!(
-            h.finalize_hex(),
-            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
         );
     }
 
@@ -1844,7 +1046,7 @@ mod tests {
         let payload = vec![b'x'; 256 * 1024];
         let sha = sha256_bytes(&payload);
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
-            "target/test-tmp/update-progress-{}",
+            "../../target/test-tmp/update-progress-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&dir);
@@ -1903,51 +1105,7 @@ mod tests {
             events.len() >= 3,
             "expected intermediate progress updates: {events:?}"
         );
-
-        let (frac, text) = format_download_progress(32 * 1024 * 1024, 64 * 1024 * 1024);
-        assert!((frac - 0.5).abs() < 1e-6);
-        assert_eq!(text, "50% · 32.0 / 64.0 MB");
-        assert_eq!(format_download_progress(0, 0), (0.0, String::new()));
-
         let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn apply_check_refreshes_cached_version_notes_and_auto_refresh_window() {
-        let mut u = Update {
-            auto: true,
-            checked: 1000,
-            latest: "0.4.0".into(),
-            notes: "old notes".into(),
-            notified: "0.4.0".into(),
-        };
-        assert!(!should_auto_refresh(&u, 1030));
-        assert!(should_auto_refresh(&u, 1060));
-        assert!(should_auto_refresh(&u, 500)); // clock moved backwards
-        assert!(should_auto_refresh(&Update::default(), 1000));
-        assert!(!should_auto_refresh(
-            &Update {
-                auto: false,
-                ..u.clone()
-            },
-            2000
-        ));
-
-        let fresh = Available {
-            version: "0.4.1".into(),
-            assets: vec![],
-            notes: "### Fixed\n- New notes.".into(),
-        };
-        apply_check(&mut u, Some(&fresh), 2000);
-        assert_eq!(u.checked, 2000);
-        assert_eq!(u.latest, "0.4.1");
-        assert_eq!(u.notes, "### Fixed\n- New notes.");
-        assert_eq!(u.notified, "0.4.0"); // preserved
-
-        apply_check(&mut u, None, 3000);
-        assert_eq!(u.checked, 3000);
-        assert_eq!(u.latest, "");
-        assert_eq!(u.notes, "");
     }
 
     #[cfg(unix)]
@@ -1963,7 +1121,6 @@ mod tests {
                 .unwrap()
         };
 
-        // Approved returns promptly even while child continues running (mirrors update-user.ps1).
         let mut ok_child = spawn("printf 'approved\\n'; sleep 5");
         let t0 = Instant::now();
         let mut elevated = 0;
@@ -1973,7 +1130,6 @@ mod tests {
         let _ = ok_child.kill();
         let _ = ok_child.wait();
 
-        // Two-phase elevating -> approved fires on_elevating once and succeeds even after pre_uac_timeout.
         let mut uac_child =
             spawn("printf 'elevating\\n'; sleep 0.35; printf 'approved\\n'; sleep 5");
         let mut elevated = 0;
@@ -1982,7 +1138,6 @@ mod tests {
         let _ = uac_child.kill();
         let _ = uac_child.wait();
 
-        // Cancelled after elevating fires on_elevating and reports the standard message.
         let mut cancel_child = spawn("printf 'elevating\\ncancelled\\n'; exit 2");
         let mut elevated = 0;
         let e = await_approval(&mut cancel_child, Duration::from_secs(3), || elevated += 1)
@@ -1990,12 +1145,10 @@ mod tests {
         assert_eq!(elevated, 1);
         assert!(e.to_string().contains("cancelled"), "{e}");
 
-        // Silent EOF with stderr surfaces stderr instead of discarding it.
         let mut err_child = spawn("printf 'powershell parse boom\\n' >&2; exit 1");
         let e = await_approval(&mut err_child, Duration::from_secs(3), || {}).unwrap_err();
         assert!(e.to_string().contains("powershell parse boom"), "{e}");
 
-        // Hung pre-UAC helper times out and kills the child instead of wedging forever.
         let mut hung_child = spawn("printf 'stuck in pre-uac\\n' >&2; sleep 30");
         let mut elevated = 0;
         let e = await_approval(&mut hung_child, Duration::from_millis(200), || {
@@ -2034,7 +1187,6 @@ mod tests {
             .unwrap(),
             "https://github.com/c/d?x=1"
         );
-        // Query-only Location preserves `/a/b` and replaces only the query string.
         assert_eq!(
             resolve_redirect_url(
                 "https://github.com/a/b?old=1",
@@ -2053,7 +1205,6 @@ mod tests {
             .unwrap(),
             "https://github.com/a/b?sig=2"
         );
-        // Root-relative Location containing `://` in its query string is NOT mistaken for a scheme.
         assert_eq!(
             resolve_redirect_url(
                 "https://github.com/a/b",
@@ -2077,7 +1228,6 @@ mod tests {
                 .unwrap(),
             "https://github.com/a/c.bin"
         );
-        // HTTPS-only invariant rejects downgrades to http:// or other schemes.
         assert!(resolve_redirect_url(
             "https://github.com/a/b",
             "http://objects.githubusercontent.com/x",
@@ -2090,7 +1240,6 @@ mod tests {
             RedirectPolicy::HttpsOnly
         )
         .is_err());
-        // LocalLoopbackOnly (update-test) enforces loopback 127.0.0.1:<port>/... on every redirect.
         assert_eq!(
             resolve_redirect_url(
                 "http://127.0.0.1:8123/latest.json",
@@ -2114,7 +1263,6 @@ mod tests {
         .is_err());
     }
 
-    /// Verifies that chunked responses with HTTP trailers do NOT corrupt the streamed body.
     #[test]
     fn chunked_response_with_http_trailers_keeps_body_clean() {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2145,9 +1293,6 @@ mod tests {
         assert_eq!(body, b"hello");
     }
 
-    /// Verifies per-hop proxy re-evaluation across redirects:
-    /// 1) Hop 1 bypassed (`Direct`) redirects to Hop 2 routed through a proxy (`UseSystem`).
-    /// 2) Hop 1 routed through a proxy (`UseSystem`) redirects to Hop 2 bypassed (`Direct`).
     #[test]
     fn redirects_reevaluate_proxy_and_bypass_per_hop() {
         use std::sync::{
@@ -2155,8 +1300,6 @@ mod tests {
             Arc,
         };
 
-        // Origin server: /redirect-to-proxied -> 302 to http://sebtype-hop2.invalid/payload;
-        // /direct-payload -> 200 "from-direct".
         let origin = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let origin_port = origin.local_addr().unwrap().port();
         let origin_hits = Arc::new(AtomicUsize::new(0));
@@ -2180,8 +1323,6 @@ mod tests {
             }
         });
 
-        // Proxy server: handles hop 2 for sebtype-hop2.invalid AND hop 1 redirect for
-        // sebtype-hop1.invalid -> 302 to origin /direct-payload.
         let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let proxy_port = proxy.local_addr().unwrap().port();
         let proxy_hits = Arc::new(AtomicUsize::new(0));
@@ -2218,7 +1359,6 @@ mod tests {
             }
         };
 
-        // Case 1: Hop 1 Direct (127.0.0.1) -> Hop 2 Proxied (sebtype-hop2.invalid).
         let mut body1 = Vec::new();
         fetch_with_redirects(
             &format!("http://127.0.0.1:{origin_port}/redirect-to-proxied"),
@@ -2234,7 +1374,6 @@ mod tests {
         .unwrap();
         assert_eq!(body1, b"from-proxy");
 
-        // Case 2: Hop 1 Proxied (sebtype-hop1.invalid) -> Hop 2 Direct (127.0.0.1).
         let mut body2 = Vec::new();
         fetch_with_redirects(
             "http://sebtype-hop1.invalid/start",

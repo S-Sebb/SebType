@@ -1706,8 +1706,10 @@ mod tests {
 
     fn temp(name: &str) -> std::path::PathBuf {
         // In the crate's target/, not /tmp (#211); each test removes its folder when it passes.
-        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("target/test-tmp/{name}-{}", std::process::id()));
+        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/test-tmp/{name}-{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d

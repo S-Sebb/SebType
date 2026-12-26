@@ -1132,7 +1132,7 @@ mod tests {
     fn config_and_dictionary_round_trip_keeping_other_data() {
         // In the crate's target/, not /tmp (#211); removed when the test passes.
         let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("target/test-tmp/mozc-{}", std::process::id()));
+            .join(format!("../../target/test-tmp/mozc-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         // A config with setup-ime's keymap fields (41, 42) and another dictionary made by Mozc's tool.
@@ -1201,8 +1201,10 @@ mod tests {
     /// can be removed there; a part of speech the window doesn't offer stays as it was.
     #[test]
     fn synced_words_show_and_can_be_removed() {
-        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("target/test-tmp/mozc-sync-{}", std::process::id()));
+        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/test-tmp/mozc-sync-{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         let entry = |reading: &str, word: &str, pos: u64| {
@@ -1395,7 +1397,7 @@ mod tests {
     #[test]
     fn forgetting_empties_the_record_and_keeps_the_others_as_learned() {
         let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
-            "target/test-tmp/mozc-forget-{}",
+            "../../target/test-tmp/mozc-forget-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&d);
@@ -1433,8 +1435,10 @@ mod tests {
 
     #[test]
     fn native_ja_store_words_learned_export_and_forget_watermarks() {
-        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("target/test-tmp/ja-store-{}", std::process::id()));
+        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/test-tmp/ja-store-{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(d.join(OTHERS_LEARNED)).unwrap();
 
@@ -1522,7 +1526,7 @@ mod tests {
     #[test]
     fn snapshot_read_error_fails_ja_forget_without_deleting_snapshot() {
         let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
-            "target/test-tmp/ja-snap-err-{}",
+            "../../target/test-tmp/ja-snap-err-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&d);
@@ -1545,7 +1549,7 @@ mod tests {
     #[test]
     fn forget_with_validates_snapshots_before_forgetting_and_cleans_bridge() {
         let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
-            "target/test-tmp/ja-forget-with-{}",
+            "../../target/test-tmp/ja-forget-with-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&d);
@@ -1669,7 +1673,7 @@ mod tests {
     #[test]
     fn fail_closed_reads_bom_stripping_and_malformed_snapshots() {
         let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
-            "target/test-tmp/ja-bom-failclosed-{}",
+            "../../target/test-tmp/ja-bom-failclosed-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&d);
@@ -1735,7 +1739,7 @@ mod tests {
     #[test]
     fn windows_legacy_mozc_dir_prefers_locallow_then_localappdata() {
         let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
-            "target/test-tmp/win-mozc-dir-{}",
+            "../../target/test-tmp/win-mozc-dir-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&d);

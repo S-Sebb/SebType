@@ -4068,12 +4068,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "sebtype-client"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "sebtype-configurator"
 version = "0.1.0"
 dependencies = [
  "chrono",
  "i-slint-backend-testing",
  "rfd",
+ "sebtype-client",
  "sebtype-sync",
  "serde",
  "serde_json",
