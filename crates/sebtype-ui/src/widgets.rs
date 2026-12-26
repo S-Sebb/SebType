@@ -161,12 +161,6 @@ pub fn brand_title(label: &str, size: f32, plain: bool) -> El {
     el().child(shadow_el).child(main_el)
 }
 
-/// Subtle horizontal divider separating rows inside a card.
-pub fn card_divider(plain: bool) -> El {
-    let th = ThemeColors::for_plain(plain);
-    el().w_full().h(if plain { 1.0 } else { 2.0 }).fill(th.line)
-}
-
 /// Pink (or System-tinted) section header tag matching Picnic cards.
 pub fn section_tag(label: &str, plain: bool) -> El {
     let th = ThemeColors::for_plain(plain);

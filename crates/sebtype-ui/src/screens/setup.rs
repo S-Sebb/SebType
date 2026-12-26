@@ -13,7 +13,7 @@ use crate::model::{
 use crate::screens::ViewCtx;
 use crate::theme::{ThemeColors, motion, typo};
 use crate::widgets::{
-    ButtonOpts, card_divider, cloth_surface, heading_text, kbd_cap, pixel_button, pixel_frame,
+    ButtonOpts, cloth_surface, heading_text, kbd_cap, pixel_button, pixel_frame,
     pixel_switch_touch, progress_bar_flex, secret_field_submit, segmented_row, settings_row,
     status_mark, tag_pill, text_field,
 };
@@ -85,7 +85,7 @@ fn welcome_step(state: &UiState, t: &Strs, plain: bool) -> El {
 
     let footer = row()
         .w_full()
-        .pt(4.0)
+        .pt(8.0)
         .items_center()
         .child(spacer())
         .child(pixel_button(
@@ -104,7 +104,7 @@ fn welcome_step(state: &UiState, t: &Strs, plain: bool) -> El {
             |s| s.emit(UiEvent::SetupStartInstall),
         ));
 
-    pixel_frame(plain, th.surface, 22.0, 12.0)
+    pixel_frame(plain, th.surface, 22.0, 14.0)
         .key("setup-welcome-card")
         .w_full()
         .h_full()
@@ -138,7 +138,6 @@ fn welcome_step(state: &UiState, t: &Strs, plain: bool) -> El {
             .align(Align::Center)
             .wrap(),
         )
-        .child(card_divider(plain))
         .child(
             text(t.tr(
                 "This installs Chinese (Pinyin and Wubi 86), Japanese, and the SebType Configurator.",
@@ -148,6 +147,7 @@ fn welcome_step(state: &UiState, t: &Strs, plain: bool) -> El {
             .font(typo::body())
             .color(th.ink)
             .w_full()
+            .pt(6.0)
             .wrap(),
         )
         .child(
@@ -162,7 +162,6 @@ fn welcome_step(state: &UiState, t: &Strs, plain: bool) -> El {
             .wrap(),
         )
         .child(spacer())
-        .child(card_divider(plain))
         .child(footer)
 }
 
@@ -264,28 +263,23 @@ fn installing_step(state: &UiState, t: &Strs, plain: bool) -> El {
     card = card.child(spacer());
 
     if phase == InstallPhase::Failed {
-        card = card.child(card_divider(plain)).child(
-            row()
-                .w_full()
-                .pt(4.0)
-                .items_center()
-                .child(spacer())
-                .child(pixel_button(
-                    ButtonOpts {
-                        key: "setup-retry-btn",
-                        label: t.tr("Retry", "重试", "やり直す"),
-                        primary: true,
-                        locale: state.locale,
-                        plain,
-                        ..ButtonOpts::primary(
-                            "setup-retry-btn",
-                            t.tr("Retry", "重试", "やり直す"),
-                            state.locale,
-                        )
-                    },
-                    |s| s.emit(UiEvent::SetupStartInstall),
-                )),
-        );
+        card = card.child(row().w_full().pt(8.0).items_center().child(spacer()).child(
+            pixel_button(
+                ButtonOpts {
+                    key: "setup-retry-btn",
+                    label: t.tr("Retry", "重试", "やり直す"),
+                    primary: true,
+                    locale: state.locale,
+                    plain,
+                    ..ButtonOpts::primary(
+                        "setup-retry-btn",
+                        t.tr("Retry", "重试", "やり直す"),
+                        state.locale,
+                    )
+                },
+                |s| s.emit(UiEvent::SetupStartInstall),
+            ),
+        ));
     }
     card.h_full().min_h(0.0)
 }
@@ -315,7 +309,7 @@ fn common_step(state: &UiState, t: &Strs, plain: bool, narrow: bool, mobile: boo
     let th = ThemeColors::for_plain(plain);
     let langs_on = state.setup.langs_on_count();
 
-    let mut body = col().w_full().gap(10.0).child(
+    let mut body = col().w_full().gap(14.0).child(
         col()
             .w_full()
             .gap(4.0)
@@ -395,27 +389,25 @@ fn common_step(state: &UiState, t: &Strs, plain: bool, narrow: bool, mobile: boo
                         |s| s.setup.lang_ja = !s.setup.lang_ja,
                     )),
             );
-        body = body
-            .child(if narrow {
-                col()
-                    .w_full()
-                    .gap(8.0)
-                    .child(
-                        text(t.tr("Languages", "语言", "言語"))
-                            .font(typo::body())
-                            .color(th.ink),
-                    )
-                    .child(switches)
-            } else {
-                settings_row(
-                    t.tr("Languages", "语言", "言語"),
-                    None,
-                    true,
-                    plain,
-                    switches,
+        body = body.child(if narrow {
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    text(t.tr("Languages", "语言", "言語"))
+                        .font(typo::body())
+                        .color(th.ink),
                 )
-            })
-            .child(card_divider(plain));
+                .child(switches)
+        } else {
+            settings_row(
+                t.tr("Languages", "语言", "言語"),
+                None,
+                true,
+                plain,
+                switches,
+            )
+        });
     }
 
     body = body
@@ -436,7 +428,6 @@ fn common_step(state: &UiState, t: &Strs, plain: bool, narrow: bool, mobile: boo
                 |s, trad| s.setup.traditional = trad,
             ),
         ))
-        .child(card_divider(plain))
         .child(settings_row(
             t.tr("Theme", "主题", "テーマ"),
             None,
@@ -460,7 +451,6 @@ fn common_step(state: &UiState, t: &Strs, plain: bool, narrow: bool, mobile: boo
                 |s, picnic| s.setup.picnic = picnic,
             ),
         ))
-        .child(card_divider(plain))
         .child(settings_row(
             t.tr("Layout", "排列", "並び"),
             None,
@@ -481,7 +471,6 @@ fn common_step(state: &UiState, t: &Strs, plain: bool, narrow: bool, mobile: boo
                 |s, vert| s.setup.vertical = vert,
             ),
         ))
-        .child(card_divider(plain))
         .child(settings_row(
             t.tr("Candidates per page", "每页候选词", "1 ページの候補数"),
             None,
@@ -511,7 +500,7 @@ fn common_step(state: &UiState, t: &Strs, plain: bool, narrow: bool, mobile: boo
 
     let footer = row()
         .w_full()
-        .pt(4.0)
+        .pt(8.0)
         .items_center()
         .child(spacer())
         .child(pixel_button(
@@ -546,7 +535,6 @@ fn common_step(state: &UiState, t: &Strs, plain: bool, narrow: bool, mobile: boo
                 .scroll(ScrollSpec::default())
                 .child(body),
         )
-        .child(card_divider(plain))
         .child(footer)
 }
 
@@ -586,7 +574,7 @@ fn sync_step(state: &UiState, t: &Strs, plain: bool) -> El {
         t.tr("Sign in & continue", "登录并继续", "サインインして続行")
     };
 
-    let mut card = pixel_frame(plain, th.surface, 18.0, 10.0)
+    let mut card = pixel_frame(plain, th.surface, 18.0, 12.0)
         .key("setup-sync-card")
         .w_full()
         .grow(1.0)
@@ -686,7 +674,7 @@ fn sync_step(state: &UiState, t: &Strs, plain: bool) -> El {
 
     let footer = row()
         .w_full()
-        .pt(4.0)
+        .pt(8.0)
         .items_center()
         .child(pixel_button(
             ButtonOpts {
@@ -720,11 +708,7 @@ fn sync_step(state: &UiState, t: &Strs, plain: bool) -> El {
             submit_setup_sync,
         ));
 
-    card.h_full()
-        .min_h(0.0)
-        .child(spacer())
-        .child(card_divider(plain))
-        .child(footer)
+    card.h_full().min_h(0.0).child(spacer()).child(footer)
 }
 
 // --- Step 4: Ready / Tips (#445) ---
@@ -808,7 +792,7 @@ fn ready_step(state: &UiState, t: &Strs, plain: bool, mobile: bool) -> El {
 
     let mut body = col()
         .w_full()
-        .gap(8.0)
+        .gap(12.0)
         .child(heading_text(title, state.locale, 22.0, plain).color(th.key));
 
     if !state.setup.ready && !state.setup.ready_checks.is_empty() {
@@ -846,16 +830,18 @@ fn ready_step(state: &UiState, t: &Strs, plain: bool, mobile: bool) -> El {
 
     if state.setup.ready {
         body = body
-            .child(card_divider(plain))
-            .child(tip_row(
-                "Win+Space",
-                t.tr(
-                    "Switch EN → 中 → あ",
-                    "切换 EN → 中 → あ",
-                    "EN → 中 → あ を切り替え",
-                ),
-                plain,
-            ))
+            .child(
+                tip_row(
+                    "Win+Space",
+                    t.tr(
+                        "Switch EN → 中 → あ",
+                        "切换 EN → 中 → あ",
+                        "EN → 中 → あ を切り替え",
+                    ),
+                    plain,
+                )
+                .pt(6.0),
+            )
             .child(tip_row(
                 "Shift",
                 t.tr(
@@ -879,7 +865,7 @@ fn ready_step(state: &UiState, t: &Strs, plain: bool, mobile: bool) -> El {
 
     let footer = row()
         .w_full()
-        .pt(4.0)
+        .pt(8.0)
         .items_center()
         .gap(10.0)
         .child(
@@ -942,6 +928,5 @@ fn ready_step(state: &UiState, t: &Strs, plain: bool, mobile: bool) -> El {
                 .scroll(ScrollSpec::default())
                 .child(body),
         )
-        .child(card_divider(plain))
         .child(footer)
 }

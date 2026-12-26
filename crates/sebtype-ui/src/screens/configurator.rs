@@ -16,10 +16,10 @@ use crate::model::{
 use crate::screens::ViewCtx;
 use crate::theme::{metrics, motion, palette, typo};
 use crate::widgets::{
-    ButtonOpts, candidate_sample, card_divider, cloth_surface, heading_text, info_box, kbd_cap,
-    nav_row, picnic_scroll_pane, picnic_scroll_pane_tail, pixel_button, pixel_frame,
-    pixel_switch_touch, progress_bar_flex, screen_header, secret_field_submit, section_tag,
-    segmented_row, settings_row, status_mark, tag_pill, text_field, text_field_submit,
+    ButtonOpts, candidate_sample, cloth_surface, heading_text, info_box, kbd_cap, nav_row,
+    picnic_scroll_pane, picnic_scroll_pane_tail, pixel_button, pixel_frame, pixel_switch_touch,
+    progress_bar_flex, screen_header, secret_field_submit, section_tag, segmented_row,
+    settings_row, status_mark, tag_pill, text_field, text_field_submit,
 };
 
 fn on_content_tail_gap(s: &mut UiState, far: bool) -> bool {
@@ -435,14 +435,11 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
 
     let langs_on = state.langs_on_count();
     let len = state.langs.len();
-    let mut langs_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
+    let mut langs_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
         .key("languages-list-card")
         .w_full();
 
     for (i, item) in state.langs.iter().enumerate() {
-        if i > 0 {
-            langs_card = langs_card.child(card_divider(false));
-        }
         let name = Strs::lang_name(&item.id);
         let detail = t.lang_detail(&item.id);
         let can_toggle = state.langs_ready && !(item.on && langs_on <= 1);
@@ -612,11 +609,10 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
         )
     };
 
-    let zh_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
+    let zh_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
         .key("languages-zh-card")
         .w_full()
         .child(script_row)
-        .child(card_divider(false))
         .child(settings_row(
             t.tr("Full-width punctuation", "全角标点", "全角句読点"),
             Some(t.tr(
@@ -640,7 +636,6 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
                 },
             ),
         ))
-        .child(card_divider(false))
         .child(settings_row(
             t.tr("Emoji in candidates", "候选词中显示表情", "候補に絵文字"),
             Some(t.tr(
@@ -664,7 +659,6 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
                 },
             ),
         ))
-        .child(card_divider(false))
         .child(nav_row(
             "nav-fuzzy-pinyin",
             t.tr("Fuzzy pinyin", "模糊拼音", "あいまいピンイン"),
@@ -673,7 +667,6 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
             false,
             |s| s.open_sub(SubPage::FuzzyPinyin),
         ))
-        .child(card_divider(false))
         .child(nav_row(
             "nav-zh-words",
             t.tr("My words", "我的词语", "自分の単語"),
@@ -688,7 +681,7 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
         ));
 
     // Japanese card
-    let ja_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
+    let ja_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
         .key("languages-ja-card")
         .w_full()
         .child(settings_row(
@@ -714,7 +707,6 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
                 },
             ),
         ))
-        .child(card_divider(false))
         .child(nav_row(
             "nav-ja-words",
             t.tr("My words", "我的词语", "自分の単語"),
@@ -785,13 +777,10 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
 // --- SubPage: Fuzzy pinyin ---
 
 fn fuzzy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
-    let mut card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
+    let mut card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
         .key("fuzzy-card")
         .w_full();
     for (i, item) in state.fuzzy.iter().enumerate() {
-        if i > 0 {
-            card = card.child(card_divider(false));
-        }
         let key = format!("fuzzy-switch-{i}");
         card = card.child(settings_row(
             &item.label,
@@ -919,7 +908,7 @@ fn zh_words_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
         .child(add_card);
 
     if !state.zh_words.is_empty() {
-        let mut list_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
+        let mut list_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
             .key("zh-words-list-card")
             .w_full()
             .child(text_field(
@@ -941,7 +930,6 @@ fn zh_words_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
             if !word_matches(query, &w.word, &w.code) {
                 continue;
             }
-            list_card = list_card.child(card_divider(false));
             if state.zh_editing == Some(i) {
                 let can_save = !state.edit_zh_edit_word.text.trim().is_empty()
                     && !state.edit_zh_edit_code.text.trim().is_empty();
@@ -1213,7 +1201,7 @@ fn ja_words_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
         .child(add_card);
 
     if !state.ja_words.is_empty() {
-        let mut list_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
+        let mut list_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
             .key("ja-words-list-card")
             .w_full()
             .child(text_field(
@@ -1235,7 +1223,6 @@ fn ja_words_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
             if !word_matches(query, &w.word, &w.reading) {
                 continue;
             }
-            list_card = list_card.child(card_divider(false));
             if state.ja_editing == Some(i) {
                 let can_save = !state.edit_ja_edit_reading.text.trim().is_empty()
                     && !state.edit_ja_edit_word.text.trim().is_empty();
@@ -1523,11 +1510,10 @@ fn keyboard_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
             },
         ));
 
-    let cand_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
+    let cand_card = pixel_frame(false, palette::SURFACE, 14.0, 14.0)
         .key("keyboard-candidates-card")
         .w_full()
         .child(sample_box)
-        .child(card_divider(false))
         .child(if compact {
             col()
                 .w_full()
@@ -1556,7 +1542,6 @@ fn keyboard_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                 page_size_seg,
             )
         })
-        .child(card_divider(false))
         .child(if compact {
             col()
                 .w_full()
@@ -1576,7 +1561,6 @@ fn keyboard_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                 layout_seg,
             )
         })
-        .child(card_divider(false))
         .child(settings_row(
             t.tr("Font size", "字号", "文字サイズ"),
             Some(&font_size_str),
@@ -1584,7 +1568,6 @@ fn keyboard_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
             false,
             font_controls,
         ))
-        .child(card_divider(false))
         .child(settings_row(
             t.tr(
                 "Pinyin above the candidates",
@@ -1631,7 +1614,7 @@ fn keyboard_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
         )
     };
 
-    let shortcuts_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
+    let shortcuts_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
         .key("keyboard-shortcuts-card")
         .w_full()
         .child(settings_row(
@@ -1641,7 +1624,6 @@ fn keyboard_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
             false,
             kbd_cap("Win+Space", false),
         ))
-        .child(card_divider(false))
         .child(settings_row(
             t.tr(
                 "English letters in 中文 or 日本語",
@@ -1657,7 +1639,6 @@ fn keyboard_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
             false,
             kbd_cap("Shift", false),
         ))
-        .child(card_divider(false))
         .child(settings_row(
             "日本語 あ ↔ ア",
             None,
@@ -1665,7 +1646,6 @@ fn keyboard_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
             false,
             kbd_cap("Alt+`", false),
         ))
-        .child(card_divider(false))
         .child(settings_row(
             "中文 简 ↔ 繁",
             None,
@@ -1861,7 +1841,7 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
         ));
 
     let forget_label = t.tr("Forget…", "忘记…", "消去…");
-    let forget_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
+    let forget_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
         .key("privacy-forget-card")
         .w_full()
         .child(settings_row(
@@ -1885,7 +1865,6 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
                 |s| s.confirm = Some(ConfirmDialog::Forget("zh".into())),
             ),
         ))
-        .child(card_divider(false))
         .child(settings_row(
             "中文（五笔）",
             Some(t.tr(
@@ -1907,7 +1886,6 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
                 |s| s.confirm = Some(ConfirmDialog::Forget("wb".into())),
             ),
         ))
-        .child(card_divider(false))
         .child(settings_row(
             "日本語",
             Some(t.tr(
@@ -1996,7 +1974,7 @@ fn sync_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
         format!("{} · {}", state.sync_user, state.sync_server)
     };
 
-    let mut sync_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
+    let mut sync_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
         .key("sync-main-card")
         .w_full()
         .child(settings_row(
@@ -2032,7 +2010,6 @@ fn sync_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                 },
             ),
         ))
-        .child(card_divider(false))
         .child(nav_row(
             "sync-open-login",
             t.tr("Server and login", "服务器和登录", "サーバーとログイン"),
@@ -2093,42 +2070,38 @@ fn sync_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                 conn_trailing,
             )
         };
-        sync_card = sync_card
-            .child(card_divider(false))
-            .child(conn_row)
-            .child(card_divider(false))
-            .child(settings_row(
-                t.tr(
-                    "Delete learned words and dictionaries on the server",
-                    "删除服务器上学到的词和词典",
-                    "サーバー上の学習した単語と辞書を削除",
-                ),
-                Some(t.tr(
-                    "The learned words and dictionaries on your devices stay",
-                    "你设备上学到的词和词典会保留",
-                    "各端末の学習した単語と辞書は残ります",
-                )),
-                true,
-                false,
-                pixel_button(
-                    ButtonOpts {
-                        key: "sync-delete-server",
-                        label: t.tr("Delete…", "删除…", "削除…"),
-                        danger: true,
-                        compact: true,
-                        locale: state.locale,
-                        ..ButtonOpts::secondary(
-                            "sync-delete-server",
-                            t.tr("Delete…", "删除…", "削除…"),
-                            state.locale,
-                        )
-                    },
-                    |s| s.confirm = Some(ConfirmDialog::DeleteOnServer),
-                ),
-            ));
+        sync_card = sync_card.child(conn_row).child(settings_row(
+            t.tr(
+                "Delete learned words and dictionaries on the server",
+                "删除服务器上学到的词和词典",
+                "サーバー上の学習した単語と辞書を削除",
+            ),
+            Some(t.tr(
+                "The learned words and dictionaries on your devices stay",
+                "你设备上学到的词和词典会保留",
+                "各端末の学習した単語と辞書は残ります",
+            )),
+            true,
+            false,
+            pixel_button(
+                ButtonOpts {
+                    key: "sync-delete-server",
+                    label: t.tr("Delete…", "删除…", "削除…"),
+                    danger: true,
+                    compact: true,
+                    locale: state.locale,
+                    ..ButtonOpts::secondary(
+                        "sync-delete-server",
+                        t.tr("Delete…", "删除…", "削除…"),
+                        state.locale,
+                    )
+                },
+                |s| s.confirm = Some(ConfirmDialog::DeleteOnServer),
+            ),
+        ));
     }
 
-    let backup_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
+    let backup_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
         .key("sync-backup-card")
         .w_full()
         .child(settings_row(
@@ -2155,7 +2128,6 @@ fn sync_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                 |s| s.emit(UiEvent::ExportSettings),
             ),
         ))
-        .child(card_divider(false))
         .child(settings_row(
             t.tr("Import settings", "导入设置", "設定をインポート"),
             Some(t.tr(
@@ -2618,7 +2590,7 @@ fn about_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
 
     // Keep Updates status/actions AND auto-check toggle cleanly together at the top, matching
     // SebChat v0.10.2 so controls are never buried below the infinite-scroll release changelog.
-    let mut updates_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
+    let mut updates_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
         .key("about-updates-card")
         .w_full()
         .child(update_header);
@@ -2627,7 +2599,7 @@ fn about_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
         updates_card = updates_card.child(progress_bar_flex(state.update_progress, 18.0, false));
     }
 
-    updates_card = updates_card.child(card_divider(false)).child(settings_row(
+    updates_card = updates_card.child(settings_row(
         t.tr(
             "Check for updates automatically",
             "自动检查更新",
