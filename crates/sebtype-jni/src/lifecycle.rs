@@ -17,6 +17,7 @@ use crate::english::{
     Java_dev_sebb_sebtype_core_NativeCore_setEnglishPaths,
 };
 use crate::env::{platform, set_vm_handles, vm_handles, GlobalRef, LocalRef, VmHandles};
+use crate::ime::register_native_ime;
 use crate::japanese::{
     Java_dev_sebb_sebtype_core_NativeCore_japaneseState,
     Java_dev_sebb_sebtype_core_NativeCore_setJapaneseDict,
@@ -1141,5 +1142,9 @@ pub unsafe extern "C" fn JNI_OnLoad(java_vm: *mut JavaVm, _reserved: *mut c_void
         return JNI_ERR;
     };
     set_vm_handles(handles);
+    // SAFETY: `env` is valid with no pending exception.
+    if !unsafe { register_native_ime(env) } {
+        return JNI_ERR;
+    }
     JNI_VERSION_1_6
 }

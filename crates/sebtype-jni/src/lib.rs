@@ -10,6 +10,7 @@ pub mod utf;
 mod chinese;
 mod english;
 mod env;
+pub mod ime;
 mod japanese;
 mod lifecycle;
 mod marshal;

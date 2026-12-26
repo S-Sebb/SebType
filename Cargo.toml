@@ -7,6 +7,7 @@ members = [
     "crates/sebtype-core",
     "crates/sebtype-data",
     "crates/sebtype-english",
+    "crates/sebtype-ime-core",
     "crates/sebtype-japanese",
     "crates/sebtype-jni",
     "crates/sebtype-linux-im",

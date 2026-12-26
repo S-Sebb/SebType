@@ -32,6 +32,7 @@ import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.customview.widget.ExploreByTouchHelper
 import dev.sebb.sebtype.Icons.Icon
 import dev.sebb.sebtype.Layout.Code
+import dev.sebb.sebtype.core.NativeIme
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.min
@@ -196,8 +197,8 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
         val clipBottom = faceBottom.roundToInt()
     }
     private var cells = emptyList<Cell>()
-    private var keys = emptyList<Layout.Key>()
-    private var boxes = emptyList<Box>()
+    private var cellCodesFlat = IntArray(0)
+    private var cellBoxesFlat = FloatArray(0)
     /** The keys' text sizes' share of today's: [keyTextScale] of the keys as laid out */
     private var textScale = 1f
     /** The key frames' pixel: today's, smaller with the text on keys smaller than any docked keyboard's */
@@ -368,13 +369,41 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
     }
 
     private fun layoutCells() {
+        val rows = shownRows
         val unit = (width - 2 * sidePadding) / 10f
         val nineKey = page?.nineKey == true
         val effectiveSplit = split && !nineKey
-        val half = SPLIT_HALF * (width - 2 * sidePadding) / 5f
-        val rawCells = keyCells(shownRows, width.toFloat(), pageRowHeight, density, effectiveSplit)
-        textScale = keyTextScale(heightScale, (if (effectiveSplit) half else unit) / density)
-        keyPx = maxOf(1, (px * textScale).roundToInt()).toFloat()
+        val rowHeights = FloatArray(rows.size) { rows[it].height }
+        val rowKeyCounts = IntArray(rows.size) { rows[it].keys.size }
+        val totalKeys = rowKeyCounts.sum()
+        val flatKeys = ArrayList<Layout.Key>(totalKeys)
+        val keyCodes = IntArray(totalKeys)
+        val keyWidths = FloatArray(totalKeys)
+        var ki = 0
+        for (row in rows) {
+            for (k in row.keys) {
+                flatKeys.add(k)
+                keyCodes[ki] = k.code.ordinal
+                keyWidths[ki] = k.width
+                ki++
+            }
+        }
+        // Single coarse JNI call computes textScale, keyPx, and every cell + face rectangle in Rust.
+        val geom = NativeIme.layoutGeometry(
+            rowHeights, rowKeyCounts, keyCodes, keyWidths,
+            width.toFloat(), pageRowHeight, density, heightScale, effectiveSplit, px,
+        )
+        textScale = geom[0]
+        keyPx = geom[1]
+        val cellCount = geom[2].toInt()
+        val rawCells = ArrayList<Triple<Layout.Key, Box, Box>>(cellCount)
+        for (i in 0 until cellCount) {
+            val base = 3 + i * 9
+            val key = flatKeys[geom[base].toInt()]
+            val box = Box(geom[base + 1], geom[base + 2], geom[base + 3], geom[base + 4])
+            val face = Box(geom[base + 5], geom[base + 6], geom[base + 7], geom[base + 8])
+            rawCells.add(Triple(key, box, face))
+        }
         // Sized once for the keyboard, as today's app does from its most common key (KeyboardView.setKeyboard):
         // the widest letter, either case, fits the most common letter key's keycap.
         val letterCells = rawCells.filter { isLetter(it.first) }
@@ -392,11 +421,11 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
         // Hints 10% larger only beside letters at their full size: next to letters fitted to narrow keys they crowd them
         hint.textSize = (if (letters.values.any { it < LETTER_DP * density * textScale }) 12.5f else HINT_DP) * density
 
-        val out = ArrayList<Cell>(rawCells.size)
-        val outKeys = ArrayList<Layout.Key>(rawCells.size)
-        val outBoxes = ArrayList<Box>(rawCells.size)
-        for ((key, box) in rawCells) {
-            val f = keyFace(box, density, textScale)
+        val out = ArrayList<Cell>(cellCount)
+        val outCodes = IntArray(cellCount)
+        val outBoxes = FloatArray(cellCount * 4)
+        for (idx in 0 until cellCount) {
+            val (key, box, f) = rawCells[idx]
             val l = f.left
             val t = f.top
             val rr = f.right
@@ -475,12 +504,15 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
                 t9SwapSizeT9 = t9SwapSizeT9, t9SwapSizeAbc = t9SwapSizeAbc,
                 spaceTextSize = spaceTextSize,
             )
-            outKeys += key
-            outBoxes += box
+            outCodes[idx] = key.code.ordinal
+            outBoxes[idx * 4] = box.left
+            outBoxes[idx * 4 + 1] = box.top
+            outBoxes[idx * 4 + 2] = box.right
+            outBoxes[idx * 4 + 3] = box.bottom
         }
         cells = out
-        keys = outKeys
-        boxes = outBoxes
+        cellCodesFlat = outCodes
+        cellBoxesFlat = outBoxes
         invalidateKeyCache()
 
         if (nineKey && page!!.sidebarWidth > 0f && page!!.sidebarRows > 0 && width > 0) {
@@ -862,11 +894,15 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
         }
     }
 
-    private fun cellAt(x: Float, y: Float): Cell? = keyAt(boxes, x, y, height.toFloat())?.let { cells[it] }
+    private fun cellAt(x: Float, y: Float): Cell? =
+        NativeIme.keyAt(cellBoxesFlat, x, y, height.toFloat()).takeIf { it >= 0 }?.let { cells[it] }
 
     /** The letter a held finger at [x], [y] slid onto from its key, if it did; none for a key laid out again since */
     private fun slidTo(p: Pointer, x: Float, y: Float): Cell? =
-        cells.indexOf(p.cell).takeIf { it >= 0 }?.let { slidTo(keys, boxes, it, x, y, height.toFloat(), hysteresis) }?.let { cells[it] }
+        cells.indexOf(p.cell).takeIf { it >= 0 }
+            ?.let { NativeIme.slidTo(cellCodesFlat, cellBoxesFlat, it, x, y, height.toFloat(), hysteresis) }
+            ?.takeIf { it >= 0 }
+            ?.let { cells[it] }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -1112,28 +1148,14 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
      */
     private fun panelFor(cell: Cell): List<Pair<RectF, Layout.Key>> {
         val key = cell.key
-        val unit = (width - 2 * sidePadding) / 10f
-        val n = key.more.size
-        val rows = (n + 4) / 5
-        val cols = (n + rows - 1) / rows
-        val cellH = rowHeight * 0.82f
         val r = cell.rect
-        val column = ((r.centerX() - sidePadding) / unit).toInt()
-        // Columns that fit left and right of the key's own, the rest going to the other side at an edge
-        var right = min((cols - 1) - (cols - 1) / 2, 9 - column)
-        val left = min(cols - 1 - right, column)
-        right = cols - 1 - left
-        val order = (0 until cols * 2).map { if (it % 2 == 1) (it + 1) / 2 else -it / 2 }.filter { it in -left..right }
         val off = layerOffset()
-        val x0 = r.centerX() - unit / 2 + off[0]
-        val gap = if (page?.nineKey == true && r.top < rowHeight * 0.5f) 6 * density else 17 * density
-        var bottom = r.top + off[1] - gap
-        val top = bottom - rows * cellH
-        if (top < 2 * px) bottom += 2 * px - top
+        val rects = NativeIme.panelCells(
+            key.more.size, r.left, r.top, r.right, r.bottom,
+            width.toFloat(), rowHeight, density, px, page?.nineKey == true, off[0], off[1],
+        )
         return key.more.mapIndexed { i, more ->
-            val x = x0 + order[i % cols] * unit
-            val y = bottom - (i / cols + 1) * cellH
-            RectF(x, y, x + unit, y + cellH) to more
+            RectF(rects[i * 4], rects[i * 4 + 1], rects[i * 4 + 2], rects[i * 4 + 3]) to more
         }
     }
 
@@ -1352,16 +1374,11 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
     }
 }
 
-/** The narrowest letter key, in dp, any docked keyboard has (split's halves on a 320 dp phone): today's text fits it */
-private const val MIN_KEY_WIDTH_DP = 22f
-
 /**
- * The keys' text sizes' share of today's, as today's keyboard sizes them by a key's smaller side: 1 on any
- * docked keyboard (as tall as [Mode.MIN_HEIGHT] or taller, keys [MIN_KEY_WIDTH_DP] wide or wider), smaller on a
- * floating keyboard resized smaller than that (#283).
+ * Pure geometry and hit-testing helpers delegated to Rust (`sebtype-ime-core::layout`, #923 Phase 4A).
  */
 internal fun keyTextScale(heightScale: Float, keyWidthDp: Float) =
-    minOf(1f, heightScale / Mode.MIN_HEIGHT, keyWidthDp / MIN_KEY_WIDTH_DP)
+    NativeIme.keyTextScale(heightScale, keyWidthDp)
 
 /** Space beside the keys, and between the bar and the first row */
 private const val SIDE_PADDING_DP = 2f
@@ -1370,116 +1387,66 @@ private const val TOP_PADDING_DP = 4.2f
 /** A key's cell or face, in px */
 internal data class Box(val left: Float, val top: Float, val right: Float, val bottom: Float)
 
-/** The keys' height in px: the space above them and their rows, each [rowHeight] px times its own height */
-internal fun keysHeight(rows: List<Layout.Row>, rowHeight: Float, density: Float) =
-    TOP_PADDING_DP * density + rowsHeight(rows) * rowHeight
-
-/** The rows' height in rows: the number row is 0.9 of one */
-internal fun rowsHeight(rows: List<Layout.Row>) = rows.sumOf { it.height.toDouble() }.toFloat()
-
-/**
- * A page's row height in px: [rowHeight], or taller when its rows come short of [fillRows] rows. With a number
- * row on the letters (the setting, a password or e-mail field), the symbols and digits pages fill its height
- * too, as Gboard's do: a keyboard changing height between pages moves the app above it (#531).
- */
-internal fun pageRowHeight(rows: List<Layout.Row>, fillRows: Float, rowHeight: Float): Float {
-    val own = rowsHeight(rows)
-    return if (own > 0 && own < fillRows) rowHeight * fillRows / own else rowHeight
-}
-
-/**
- * The keys' cells, where they are touched, in a view [width] px wide. Split: each half keeps 5 key widths in
- * SPLIT_HALF of the width. A key across the middle is on both halves, whole (g, v, as today's), or cut in two
- * when it is wider than a key (space).
- */
-internal fun keyCells(rows: List<Layout.Row>, width: Float, rowHeight: Float, density: Float, split: Boolean): List<Pair<Layout.Key, Box>> {
-    val side = SIDE_PADDING_DP * density
-    val unit = (width - 2 * side) / 10f
-    val half = SPLIT_HALF * (width - 2 * side) / 5f
-    fun left(u: Float) = side + if (split) u * half else u * unit
-    fun right(u: Float) = width - side - (10 - u) * half
-    var y = TOP_PADDING_DP * density
-    val out = ArrayList<Pair<Layout.Key, Box>>()
-    for (row in rows) {
-        val h = row.height * rowHeight
-        var u = 0f
-        for (key in row.keys) {
-            val end = u + key.width
-            if (key.code != Layout.Code.GAP) when {
-                !split || end <= 5 -> out += key to Box(left(u), y, left(end), y + h)
-                u >= 5 -> out += key to Box(right(u), y, right(end), y + h)
-                key.width <= 1 -> {
-                    out += key to Box(left(u), y, left(end), y + h)
-                    out += key to Box(right(u), y, right(end), y + h)
-                }
-                else -> {
-                    out += key to Box(left(u), y, left(5f), y + h)
-                    out += key to Box(right(5f), y, right(end), y + h)
-                }
-            }
-            u = end
-        }
-        y += h
+private fun packBoxes(boxes: List<Box>): FloatArray {
+    val out = FloatArray(boxes.size * 4)
+    for (i in boxes.indices) {
+        val b = boxes[i]
+        out[i * 4] = b.left
+        out[i * 4 + 1] = b.top
+        out[i * 4 + 2] = b.right
+        out[i * 4 + 3] = b.bottom
     }
     return out
 }
 
-/** The key a finger is on in [cells]: the one under it, between keys and at the edges the nearest; none above or below the view */
-internal fun keyAt(cells: List<Box>, x: Float, y: Float, height: Float): Int? {
-    if (y < 0 || y > height) return null
-    cells.indexOfFirst { x >= it.left && x < it.right && y >= it.top && y < it.bottom }.takeIf { it >= 0 }?.let { return it }
-    return cells.indices.minByOrNull {
-        val c = cells[it]
-        val dx = maxOf(c.left - x, 0f, x - c.right)
-        val dy = maxOf(c.top - y, 0f, y - c.bottom)
-        dx * dx + dy * dy
+internal fun keysHeight(rows: List<Layout.Row>, rowHeight: Float, density: Float) =
+    NativeIme.keysHeight(FloatArray(rows.size) { rows[it].height }, rowHeight, density)
+
+internal fun rowsHeight(rows: List<Layout.Row>) =
+    NativeIme.rowsHeight(FloatArray(rows.size) { rows[it].height })
+
+internal fun pageRowHeight(rows: List<Layout.Row>, fillRows: Float, rowHeight: Float): Float =
+    NativeIme.pageRowHeight(FloatArray(rows.size) { rows[it].height }, fillRows, rowHeight)
+
+internal fun keyCells(rows: List<Layout.Row>, width: Float, rowHeight: Float, density: Float, split: Boolean): List<Pair<Layout.Key, Box>> {
+    val rowHeights = FloatArray(rows.size) { rows[it].height }
+    val rowKeyCounts = IntArray(rows.size) { rows[it].keys.size }
+    val totalKeys = rowKeyCounts.sum()
+    val flatKeys = ArrayList<Layout.Key>(totalKeys)
+    val keyCodes = IntArray(totalKeys)
+    val keyWidths = FloatArray(totalKeys)
+    var ki = 0
+    for (row in rows) {
+        for (k in row.keys) {
+            flatKeys.add(k)
+            keyCodes[ki] = k.code.ordinal
+            keyWidths[ki] = k.width
+            ki++
+        }
+    }
+    val geom = NativeIme.layoutGeometry(rowHeights, rowKeyCounts, keyCodes, keyWidths, width, rowHeight, density, 1f, split, 1f)
+    val cellCount = geom[2].toInt()
+    return List(cellCount) { i ->
+        val base = 3 + i * 9
+        flatKeys[geom[base].toInt()] to Box(geom[base + 1], geom[base + 2], geom[base + 3], geom[base + 4])
     }
 }
 
-/**
- * The key a finger held on [keys]' key [from] types instead at [x], [y], a move or where it lifts: the one it is
- * now over, once [slides] says so; null when it keeps its key.
- */
-internal fun slidTo(keys: List<Layout.Key>, boxes: List<Box>, from: Int, x: Float, y: Float, height: Float, hysteresis: Float): Int? =
-    keyAt(boxes, x, y, height)?.takeIf { it != from && slides(keys[from], boxes[from], keys[it], x, y, hysteresis) }
+internal fun keyAt(cells: List<Box>, x: Float, y: Float, height: Float): Int? =
+    NativeIme.keyAt(packBoxes(cells), x, y, height).takeIf { it >= 0 }
 
-/**
- * Whether a finger held on [from] (its cell [box]), now at [x], [y] over [to], types [to] instead, as today's
- * sliding key input does (AOSP's PointerTracker.isMajorEnoughMoveToBeOnNewKey): once it is [hysteresis] px past
- * the key's edge. Only text keys follow the finger: Space and Delete swipe, Shift chords, and the other keys keep
- * the key they were pressed on.
- */
-internal fun slides(from: Layout.Key, box: Box, to: Layout.Key, x: Float, y: Float, hysteresis: Float): Boolean {
-    fun typing(code: Code) = code == Code.TEXT || code == Code.T9 || code == Code.T9_SEP
-    if (!typing(from.code) || !typing(to.code)) return false
-    val dx = maxOf(box.left - x, 0f, x - box.right)
-    val dy = maxOf(box.top - y, 0f, y - box.bottom)
-    return dx * dx + dy * dy >= hysteresis * hysteresis
-}
+internal fun slidTo(keys: List<Layout.Key>, boxes: List<Box>, from: Int, x: Float, y: Float, height: Float, hysteresis: Float): Int? =
+    NativeIme.slidTo(IntArray(keys.size) { keys[it].code.ordinal }, packBoxes(boxes), from, x, y, height, hysteresis).takeIf { it >= 0 }
+
+internal fun slides(from: Layout.Key, box: Box, to: Layout.Key, x: Float, y: Float, hysteresis: Float): Boolean =
+    NativeIme.slides(from.code.ordinal, box.left, box.top, box.right, box.bottom, to.code.ordinal, x, y, hysteresis)
 
 /** Split: each half's share of the width */
 internal const val SPLIT_HALF = 0.36f
 
-/** The gaps between keys: a key's face starts this far into its cell, and ends this far before its end (today's 1.5 and 2, #329) */
-private const val FACE_LEFT_DP = 0.5f
-private const val FACE_RIGHT_DP = 1f
-/** Today's face's share of its cell's height, from the cell's top; ours is 8% taller around the same middle (#329) */
-private const val FACE_HEIGHT = 0.83f
-private const val FACE_GROWTH = 0.08f
-/**
- * The most a face grows above and below today's: under the space above the first row, so a tall floating
- * keyboard's first row (rows up to 200 dp in a 1200 dp window) stays inside the view. Docked rows (under 78 dp)
- * grow their full 8%.
- */
-private const val FACE_GROWTH_MAX_DP = 4f
-
-/** A key's face in its [cell], the space between rows below it; its top a little above the cell's */
 internal fun keyFace(cell: Box, density: Float, textScale: Float): Box {
-    val h = (cell.bottom - cell.top) * FACE_HEIGHT
-    val middle = cell.top + h / 2
-    val grow = minOf(h * FACE_GROWTH / 2, FACE_GROWTH_MAX_DP * density)
-    return Box(cell.left + FACE_LEFT_DP * density * textScale, middle - h / 2 - grow,
-        cell.right - FACE_RIGHT_DP * density * textScale, middle + h / 2 + grow)
+    val f = NativeIme.keyFace(cell.left, cell.top, cell.right, cell.bottom, density, textScale)
+    return Box(f[0], f[1], f[2], f[3])
 }
 
 /** The letters', icons' and hints' sizes in dp: today's 25, 24 and 12.5, 10% larger (#329) */
@@ -1487,45 +1454,25 @@ internal const val LETTER_DP = 27.5f
 private const val ICON_DP = 26.4f
 private const val HINT_DP = 13.75f
 
-/** The width inside a keycap's outline and shadow, of a key [keyWidth] px wide with frames of [keyPx] px */
 internal fun keycapRoom(keyWidth: Float, density: Float, textScale: Float, keyPx: Float) =
-    keyWidth - (FACE_LEFT_DP + FACE_RIGHT_DP) * density * textScale - 3 * keyPx
+    NativeIme.keycapRoom(keyWidth, density, textScale, keyPx)
 
-/**
- * The letters' text sizes by label: [size] px for every one, or smaller by one factor for every one when the
- * widest's ink, in either case ([widthAt] measures it at [size]), is wider than [room] px, as on one-handed's and
- * split's keys and the smallest floating ones. A pixel over is let be: the letter's antialiased edge on the
- * outline (W at 25 dp on a 360 dp phone's keys is 0.03 px over at 420 dpi, 0.9 px at 480).
- */
 internal fun letterSizes(labels: Collection<String>, size: Float, room: Float, widthAt: (String) -> Float): Map<String, Float> {
     val widest = labels.maxOf { maxOf(widthAt(it), widthAt(it.uppercase())) }
-    val fitted = if (widest > room + 1) size * room / widest else size
+    val fitted = NativeIme.letterFittedSize(widest, size, room)
     return labels.associateWith { fitted }
 }
 
-/**
- * The held 🌐's list's row the finger at [x], [y] is on, or -1: none while it is on the [globe] (where it went
- * down) or more than [slop] px outside the [rows]' frame, so letting go there changes nothing.
- */
-internal fun listRow(rows: List<Box>, globe: Box, x: Float, y: Float, slop: Float): Int {
-    if (x >= globe.left && x < globe.right && y >= globe.top && y < globe.bottom) return -1
-    val top = rows.first().top
-    val bottom = rows.last().bottom
-    if (x < rows.first().left - slop || x > rows.first().right + slop || y < top - slop || y > bottom + slop) return -1
-    return rows.indexOfFirst { y < it.bottom }.takeIf { it >= 0 } ?: rows.lastIndex
-}
+internal fun listRow(rows: List<Box>, globe: Box, x: Float, y: Float, slop: Float): Int =
+    NativeIme.listRow(packBoxes(rows), globe.left, globe.top, globe.right, globe.bottom, x, y, slop)
 
 /** [globePick]'s last row: Other keyboards… */
 internal const val OTHER_KEYBOARDS = -1
 
-/** What row [i] of the held 🌐's list picks, by the languages (ids) [shown] when it opened: [OTHER_KEYBOARDS] after them */
-internal fun globePick(shown: List<Int>, i: Int): Int? = if (i == shown.size) OTHER_KEYBOARDS else shown.getOrNull(i)
+internal fun globePick(shown: List<Int>, i: Int): Int? =
+    NativeIme.globePick(shown.toIntArray(), i).takeIf { it != Int.MIN_VALUE }
 
 /** What a new finger does to a key already held: Shift stays held, the 🌐's list closes without a choice, any other key types */
 internal enum class Roll { KEEP, CLOSE, TYPE }
 
-internal fun roll(code: Code, list: Boolean) = when {
-    code == Code.SHIFT -> Roll.KEEP
-    list -> Roll.CLOSE
-    else -> Roll.TYPE
-}
+internal fun roll(code: Code, list: Boolean) = Roll.entries[NativeIme.rollAction(code.ordinal, list)]

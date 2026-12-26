@@ -18,13 +18,18 @@ import java.util.concurrent.CountDownLatch
  * comes. Calls run in the order they are posted and their results show in that order, so keys typed faster
  * than the engines answer are neither lost nor reordered.
  */
-object NativeCore {
+internal object NativeLib {
     init { System.loadLibrary("sebtype") }
+    fun ensureLoaded() {}
+}
 
-    private val engine = Handler(HandlerThread("SebTypeEngine", Process.THREAD_PRIORITY_DISPLAY).apply { start() }.looper)
+object NativeCore {
+    init { NativeLib.ensureLoaded() }
+
+    private val engine by lazy { Handler(HandlerThread("SebTypeEngine", Process.THREAD_PRIORITY_DISPLAY).apply { start() }.looper) }
     // Results come as asynchronous messages (#310): a key's press redraws the keyboard, and the frame it
     // asks for holds back ordinary messages until the next vsync, up to 16 ms after the key.
-    private val main = Handler(Looper.getMainLooper())
+    private val main by lazy { Handler(Looper.getMainLooper()) }
 
     private class Step(val show: (Any?) -> Unit) {
         var result: Any? = null

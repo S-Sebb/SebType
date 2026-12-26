@@ -8,113 +8,28 @@ import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
+import dev.sebb.sebtype.core.NativeIme
 import dev.sebb.sebtype.core.NativeState
 import java.text.BreakIterator
-import java.util.Locale
 
-/**
- * Standard English abbreviations whose trailing period does not end a sentence (#728).
- * Multi-period forms ("e.g.", "i.e.", "U.S.", "Ph.D.") and ellipses ("...") are handled structurally.
- */
-private val NON_SENTENCE_ABBREVIATIONS = setOf(
-    // Latin & general
-    "etc", "vs", "v", "cf", "approx", "al", "eg", "ie", "viz", "ibid", "cit",
-    "misc", "esp", "incl", "excl", "avg", "cont", "abbr", "abbrev",
-    // Reference & publishing
-    "fig", "no", "nos", "vol", "vols", "p", "pp", "ch", "sect", "eq", "eds", "tel", "ext",
-    // Titles, honorifics, ranks & suffixes
-    "mr", "mrs", "ms", "mx", "dr", "prof", "jr", "sr", "gov",
-    "lt", "sgt", "cpl", "capt", "maj", "cmdr", "adm", "supt",
-    "messrs", "mme", "mlle", "esq",
-    // Companies, places & institutions
-    "st", "inc", "ltd", "corp", "co", "ave", "blvd", "rd", "ln", "sq", "ste", "bldg", "mt",
-    "dept", "univ", "assn", "intl", "natl", "govt",
-    // Months & days (excluding common standalone words/names: Jan, Mar, May, Jun, Mon, Wed, Sat, Sun)
-    "feb", "apr", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
-    "tue", "tues", "thur", "thurs", "fri",
-)
-
-private fun isOpeningCapsPunct(c: Char): Boolean {
-    if (c == '"' || c == '\'') return true
-    val type = Character.getType(c)
-    return type == Character.START_PUNCTUATION.toInt() || type == Character.INITIAL_QUOTE_PUNCTUATION.toInt()
-}
-
-private fun isClosingCapsPunct(c: Char): Boolean {
-    if (c == '"' || c == '\'') return true
-    val type = Character.getType(c)
-    return type == Character.END_PUNCTUATION.toInt() || type == Character.FINAL_QUOTE_PUNCTUATION.toInt()
-}
-
-private fun isOnlyCapsPrefix(text: CharSequence): Boolean {
-    var i = text.length
-    while (i > 0 && isOpeningCapsPunct(text[i - 1])) i--
-    while (i > 0 && (text[i - 1] == ' ' || text[i - 1] == '\t')) i--
-    return i == 0
-}
+private fun isOnlyCapsPrefix(text: CharSequence): Boolean =
+    NativeIme.isOnlyCapsPrefix(text.toString())
 
 /**
  * Whether the period at [dotIndex] in [text] belongs to an ellipsis ("...") or a non-sentence-ending
  * abbreviation ("etc.", "vs.", "e.g.", "Mr.") rather than ending a sentence (#728).
+ * Pure rules live in Rust (`sebtype-ime-core::text_rules`, #923 Phase 4A).
  */
-internal fun isNonSentencePeriod(text: CharSequence, dotIndex: Int, atStart: Boolean = true): Boolean {
-    if (dotIndex !in text.indices || text[dotIndex] != '.') return false
-    var start = dotIndex
-    while (start > 0) {
-        val cp = Character.codePointBefore(text, start)
-        if (!Character.isLetter(cp)) break
-        start -= Character.charCount(cp)
-    }
-    // Ellipsis ("...") or multi-period abbreviation / domain ("e.g.", "i.e.", "U.S.", "Ph.D.")
-    if (start > 0 && text[start - 1] == '.') return true
-    if (start == dotIndex) return false
-    if (start > 0) {
-        val prev = Character.codePointBefore(text, start)
-        val type = Character.getType(prev)
-        if (Character.isDigit(prev) || prev == '_'.code ||
-            type == Character.NON_SPACING_MARK.toInt() ||
-            type == Character.COMBINING_SPACING_MARK.toInt() ||
-            type == Character.ENCLOSING_MARK.toInt()) return false
-        if (prev == '\''.code || prev == '\u2019'.code || prev == '-'.code) {
-            val beforePrev = start - Character.charCount(prev)
-            if (beforePrev > 0 && Character.isLetterOrDigit(Character.codePointBefore(text, beforePrev))) return false
-        }
-    } else if (!atStart) {
-        return false
-    }
-    return text.subSequence(start, dotIndex).toString().lowercase(Locale.ROOT) in NON_SENTENCE_ABBREVIATIONS
-}
+internal fun isNonSentencePeriod(text: CharSequence, dotIndex: Int, atStart: Boolean = true): Boolean =
+    NativeIme.isNonSentencePeriod(text.toString(), dotIndex, atStart)
 
 /**
  * Whether the next letter typed at [offset] in [text] should be auto-capitalised for [capsFlags]
  * (`TYPE_TEXT_FLAG_CAP_*`). Follows Android's `TextUtils.getCapsMode` semantics while suppressing
  * sentence-mode capitalisation after non-sentence-ending abbreviations and ellipses (#728).
  */
-fun shouldCapitalise(text: CharSequence, capsFlags: Int, offset: Int = text.length, atStart: Boolean = true): Boolean {
-    if (capsFlags == 0) return false
-    if (capsFlags and InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS != 0) return true
-    val words = capsFlags and InputType.TYPE_TEXT_FLAG_CAP_WORDS != 0
-    val sentences = capsFlags and InputType.TYPE_TEXT_FLAG_CAP_SENTENCES != 0
-    if (!words && !sentences) return false
-
-    var i = offset.coerceIn(0, text.length)
-    while (i > 0 && isOpeningCapsPunct(text[i - 1])) i--
-    var j = i
-    while (j > 0 && (text[j - 1] == ' ' || text[j - 1] == '\t')) j--
-
-    if (j == 0) return atStart || (!sentences && i != j)
-    if (text[j - 1] == '\n') return true
-    if (i == j) return false
-    if (!sentences) return true
-
-    while (j > 0 && isClosingCapsPunct(text[j - 1])) j--
-    if (j == 0) return false
-    return when (text[j - 1]) {
-        '!', '?' -> true
-        '.' -> !isNonSentencePeriod(text, j - 1, atStart)
-        else -> false
-    }
-}
+fun shouldCapitalise(text: CharSequence, capsFlags: Int, offset: Int = text.length, atStart: Boolean = true): Boolean =
+    NativeIme.shouldCapitalise(text.toString(), capsFlags, offset, atStart)
 
 /**
  * The text field, through its InputConnection: commits, the composing text, deletes and the enter key. It
@@ -673,12 +588,7 @@ class Editor(private val ime: InputMethodService?, private val target: InputConn
     }
 
     /** The capitals the field asks for (TextUtils.getCapsMode's modes), 0 for none */
-    val capsFlags: Int get() {
-        val type = info?.inputType ?: return 0
-        if (type and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT) return 0
-        return type and (InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_CAP_WORDS or
-            InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS)
-    }
+    val capsFlags: Int get() = NativeIme.capsFlags(info?.inputType ?: 0)
 
     /** A key event: what it does to the text is the field's, so what we expect of it is gone */
     private fun key(code: Int) {

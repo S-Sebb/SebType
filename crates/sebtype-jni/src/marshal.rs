@@ -7,8 +7,9 @@ use sebtype_core::{Core, Field, KeyRect, Keys, Lang, Layout, PersonalWord};
 
 use crate::env::{vm_handles, LocalRef, VmHandles};
 use crate::jni_sys::{
-    JValue, Jboolean, Jclass, Jint, JintArray, JniEnv, Jobject, JobjectArray, Jsize, Jstring,
-    JNI_FALSE, JNI_TRUE,
+    JValue, Jboolean, JbooleanArray, Jbyte, JbyteArray, Jclass, Jfloat, JfloatArray, Jint,
+    JintArray, Jlong, JlongArray, JniEnv, Jobject, JobjectArray, Jsize, Jstring, JNI_FALSE,
+    JNI_TRUE,
 };
 use crate::state::INITIAL_CANDIDATES;
 use crate::utf::{preedit_cursor_utf16, utf16_to_string, utf8_eq_utf16, with_utf16};
@@ -529,4 +530,225 @@ pub(crate) unsafe fn build_state_with_handles(
 pub(crate) unsafe fn build_state(env: *mut JniEnv, core: &mut Core, taken: bool) -> Jobject {
     // SAFETY: `vm_handles()` holds valid process-global class refs and constructor IDs.
     unsafe { build_state_with_handles(env, core, taken, vm_handles()) }
+}
+
+/// Reads a Java `byte[]` into a `Vec<u8>`. Returns `None` if a Java exception became pending.
+///
+/// # Safety
+/// `env` must be a valid `JNIEnv*` and `arr` must be null or a valid `jbyteArray`.
+pub(crate) unsafe fn from_jbyte_array(env: *mut JniEnv, arr: JbyteArray) -> Option<Vec<u8>> {
+    if arr.is_null() {
+        return Some(Vec::new());
+    }
+    unsafe {
+        let fns = &*(*env).functions;
+        let len = (fns.get_array_length)(env, arr);
+        if jni_has_exception(env) {
+            return None;
+        }
+        let n = len.max(0) as usize;
+        let mut out = vec![0u8; n];
+        if n > 0 {
+            (fns.get_byte_array_region)(env, arr, 0, n as Jsize, out.as_mut_ptr() as *mut Jbyte);
+            if jni_has_exception(env) {
+                return None;
+            }
+        }
+        Some(out)
+    }
+}
+
+/// Allocates a Java `byte[]` from a Rust byte slice. Returns null on OOM / pending exception.
+///
+/// # Safety
+/// `env` must be a valid `JNIEnv*` with no pending exception.
+pub(crate) unsafe fn to_jbyte_array(env: *mut JniEnv, data: &[u8]) -> JbyteArray {
+    unsafe {
+        let fns = &*(*env).functions;
+        let raw = (fns.new_byte_array)(env, data.len() as Jsize);
+        let Some(local) = LocalRef::from_raw(env, raw) else {
+            return ptr::null_mut();
+        };
+        if jni_has_exception(env) {
+            return ptr::null_mut();
+        }
+        if !data.is_empty() {
+            (fns.set_byte_array_region)(
+                env,
+                local.as_raw(),
+                0,
+                data.len() as Jsize,
+                data.as_ptr() as *const Jbyte,
+            );
+            if jni_has_exception(env) {
+                return ptr::null_mut();
+            }
+        }
+        local.into_raw()
+    }
+}
+
+/// Reads a Java `boolean[]` into a `Vec<bool>`. Returns `None` if a Java exception became pending.
+///
+/// # Safety
+/// `env` must be a valid `JNIEnv*` and `arr` must be null or a valid `jbooleanArray`.
+pub(crate) unsafe fn from_jboolean_array(
+    env: *mut JniEnv,
+    arr: JbooleanArray,
+) -> Option<Vec<bool>> {
+    if arr.is_null() {
+        return Some(Vec::new());
+    }
+    unsafe {
+        let fns = &*(*env).functions;
+        let len = (fns.get_array_length)(env, arr);
+        if jni_has_exception(env) {
+            return None;
+        }
+        let n = len.max(0) as usize;
+        let mut raw = vec![JNI_FALSE; n];
+        if n > 0 {
+            (fns.get_boolean_array_region)(env, arr, 0, n as Jsize, raw.as_mut_ptr());
+            if jni_has_exception(env) {
+                return None;
+            }
+        }
+        Some(raw.into_iter().map(|b| b != JNI_FALSE).collect())
+    }
+}
+
+/// Reads a Java `int[]` into a `Vec<i32>`. Returns `None` if a Java exception became pending.
+///
+/// # Safety
+/// `env` must be a valid `JNIEnv*` and `arr` must be null or a valid `jintArray`.
+pub(crate) unsafe fn from_jint_array(env: *mut JniEnv, arr: JintArray) -> Option<Vec<i32>> {
+    if arr.is_null() {
+        return Some(Vec::new());
+    }
+    unsafe {
+        let fns = &*(*env).functions;
+        let len = (fns.get_array_length)(env, arr);
+        if jni_has_exception(env) {
+            return None;
+        }
+        let n = len.max(0) as usize;
+        let mut out = vec![0 as Jint; n];
+        if n > 0 {
+            (fns.get_int_array_region)(env, arr, 0, n as Jsize, out.as_mut_ptr());
+            if jni_has_exception(env) {
+                return None;
+            }
+        }
+        Some(out)
+    }
+}
+
+/// Allocates a Java `int[]` from a Rust `i32` slice. Returns null on OOM / pending exception.
+///
+/// # Safety
+/// `env` must be a valid `JNIEnv*` with no pending exception.
+pub(crate) unsafe fn to_jint_array(env: *mut JniEnv, data: &[i32]) -> JintArray {
+    unsafe {
+        let fns = &*(*env).functions;
+        let raw = (fns.new_int_array)(env, data.len() as Jsize);
+        let Some(local) = LocalRef::from_raw(env, raw) else {
+            return ptr::null_mut();
+        };
+        if jni_has_exception(env) {
+            return ptr::null_mut();
+        }
+        if !data.is_empty() {
+            (fns.set_int_array_region)(env, local.as_raw(), 0, data.len() as Jsize, data.as_ptr());
+            if jni_has_exception(env) {
+                return ptr::null_mut();
+            }
+        }
+        local.into_raw()
+    }
+}
+
+/// Allocates a Java `long[]` from a Rust `i64` slice. Returns null on OOM / pending exception.
+///
+/// # Safety
+/// `env` must be a valid `JNIEnv*` with no pending exception.
+pub(crate) unsafe fn to_jlong_array(env: *mut JniEnv, data: &[i64]) -> JlongArray {
+    unsafe {
+        let fns = &*(*env).functions;
+        let raw = (fns.new_long_array)(env, data.len() as Jsize);
+        let Some(local) = LocalRef::from_raw(env, raw) else {
+            return ptr::null_mut();
+        };
+        if jni_has_exception(env) {
+            return ptr::null_mut();
+        }
+        if !data.is_empty() {
+            (fns.set_long_array_region)(
+                env,
+                local.as_raw(),
+                0,
+                data.len() as Jsize,
+                data.as_ptr() as *const Jlong,
+            );
+            if jni_has_exception(env) {
+                return ptr::null_mut();
+            }
+        }
+        local.into_raw()
+    }
+}
+
+/// Reads a Java `float[]` into a `Vec<f32>`. Returns `None` if a Java exception became pending.
+///
+/// # Safety
+/// `env` must be a valid `JNIEnv*` and `arr` must be null or a valid `jfloatArray`.
+pub(crate) unsafe fn from_jfloat_array(env: *mut JniEnv, arr: JfloatArray) -> Option<Vec<f32>> {
+    if arr.is_null() {
+        return Some(Vec::new());
+    }
+    unsafe {
+        let fns = &*(*env).functions;
+        let len = (fns.get_array_length)(env, arr);
+        if jni_has_exception(env) {
+            return None;
+        }
+        let n = len.max(0) as usize;
+        let mut out = vec![0.0 as Jfloat; n];
+        if n > 0 {
+            (fns.get_float_array_region)(env, arr, 0, n as Jsize, out.as_mut_ptr());
+            if jni_has_exception(env) {
+                return None;
+            }
+        }
+        Some(out)
+    }
+}
+
+/// Allocates a Java `float[]` from a Rust `f32` slice. Returns null on OOM / pending exception.
+///
+/// # Safety
+/// `env` must be a valid `JNIEnv*` with no pending exception.
+pub(crate) unsafe fn to_jfloat_array(env: *mut JniEnv, data: &[f32]) -> JfloatArray {
+    unsafe {
+        let fns = &*(*env).functions;
+        let raw = (fns.new_float_array)(env, data.len() as Jsize);
+        let Some(local) = LocalRef::from_raw(env, raw) else {
+            return ptr::null_mut();
+        };
+        if jni_has_exception(env) {
+            return ptr::null_mut();
+        }
+        if !data.is_empty() {
+            (fns.set_float_array_region)(
+                env,
+                local.as_raw(),
+                0,
+                data.len() as Jsize,
+                data.as_ptr(),
+            );
+            if jni_has_exception(env) {
+                return ptr::null_mut();
+            }
+        }
+        local.into_raw()
+    }
 }

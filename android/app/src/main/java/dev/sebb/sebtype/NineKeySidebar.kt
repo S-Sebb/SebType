@@ -8,6 +8,8 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
+import dev.sebb.sebtype.core.NativeIme
+import java.util.IdentityHashMap
 
 /**
  * The vertical scrollable sidebar on the left of SebType's 9-key (T9 / 九宫格) layout (#739).
@@ -160,58 +162,25 @@ class NineKeySidebar(context: Context, private val onSelect: (Int, String, Boole
 /**
  * Multi-tap literal character cycler for 9-key ABC fallback mode (#739): repeated taps on the same digit key
  * within [TIMEOUT_MS] replace the previous literal character with the next one in its cycle (`a -> b -> c -> 2`).
+ * Pure state machine lives in Rust (`sebtype-ime-core::waiting_keys::NineKeyMultiTapState`, #923 Phase 4A).
  */
-class NineKeyMultiTap(private val timeoutMs: Long = TIMEOUT_MS) {
+class NineKeyMultiTap(timeoutMs: Long = TIMEOUT_MS) {
     companion object {
         const val TIMEOUT_MS = 750L
-
-        fun cycleFor(digit: Char): String = when (digit) {
-            '2' -> "abc2"
-            '3' -> "def3"
-            '4' -> "ghi4"
-            '5' -> "jkl5"
-            '6' -> "mno6"
-            '7' -> "pqrs7"
-            '8' -> "tuv8"
-            '9' -> "wxyz9"
-            else -> ""
-        }
     }
 
     data class Step(val text: String, val replacePrevious: Boolean)
 
-    private var lastDigit: Char = 0.toChar()
-    private var lastIndex: Int = 0
-    private var lastAtMs: Long = 0L
-    private var lastUpper: Boolean = false
-    private var lastIncludeDigit: Boolean = true
-    private var lastTarget: Any? = null
+    private val handle = NativeIme.multiTapCreate(timeoutMs)
+    private val targetIds = IdentityHashMap<Any, Long>()
+    private var nextTargetId = 0L
 
     fun tap(digit: Char, upper: Boolean, nowMs: Long, includeDigit: Boolean = true, target: Any? = null): Step? {
-        val same = digit == lastDigit && target === lastTarget && nowMs - lastAtMs <= timeoutMs
-        val useDigit = if (same) lastIncludeDigit else includeDigit
-        val full = cycleFor(digit)
-        val chars = if (useDigit) full else full.filter { it.isLetter() }
-        if (chars.isEmpty()) return null
-        val index = if (same) (lastIndex + 1) % chars.length else 0
-        val useUpper = if (same) lastUpper else upper
-        lastDigit = digit
-        lastIndex = index
-        lastAtMs = nowMs
-        lastUpper = useUpper
-        lastIncludeDigit = useDigit
-        lastTarget = target
-        val ch = chars[index]
-        val out = if (useUpper && ch.isLetter()) ch.uppercaseChar().toString() else ch.toString()
-        return Step(out, replacePrevious = same)
+        val targetId = if (target == null) 0L else targetIds.getOrPut(target) { ++nextTargetId }
+        val encoded = NativeIme.multiTapTap(handle, digit.code, upper, nowMs, includeDigit, targetId) ?: return null
+        if (encoded.length < 2) return null
+        return Step(encoded.substring(1), replacePrevious = encoded[0] == 'R')
     }
 
-    fun reset() {
-        lastDigit = 0.toChar()
-        lastIndex = 0
-        lastAtMs = 0L
-        lastUpper = false
-        lastIncludeDigit = true
-        lastTarget = null
-    }
+    fun reset() = NativeIme.multiTapReset(handle)
 }

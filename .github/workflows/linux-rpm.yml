@@ -33,6 +33,8 @@ on:
       - crates/sebtype-data/src/**
       - crates/sebtype-english/Cargo.toml
       - crates/sebtype-english/src/**
+      - crates/sebtype-ime-core/Cargo.toml
+      - crates/sebtype-ime-core/src/**
       - crates/sebtype-japanese/Cargo.toml
       - crates/sebtype-japanese/src/**
       - crates/sebtype-jni/Cargo.toml

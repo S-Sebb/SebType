@@ -1,26 +1,13 @@
 package dev.sebb.sebtype
 
 import android.content.Context
-import org.json.JSONArray
-import org.json.JSONObject
+import dev.sebb.sebtype.core.NativeIme
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /**
- * SebType's key layouts, in JSON files in assets/layouts/ (one per page). A page is rows of keys, ten
- * key-widths across. A key is a string (the character it types and shows) or an object:
- *
- *  - `text`: what it types; `label`: what it shows, when that differs (中文's `，` types `,` so Rime makes
- *    it full- or half-width);
- *  - `code`: a key that does something else (shift, delete, symbols, symbols2, digits, letters, globe, space,
- *    enter; keyboards: the pads' globe, which opens Android's keyboard chooser at a tap, #411);
- *  - `pink`: a text key drawn like the function keys (the punctuation beside the space bar);
- *  - `width` in key-widths (1 by default); `gap`: empty space of that width, no key;
- *  - `hint`: the small character in its corner; `more`: what a long press offers, the first one picked
- *    unless the finger moves;
- *  - `currency`: the language's currency sign ($, or ¥ in 中文 and 日本語) instead of a fixed text;
- *  - `en`, `zh`, `ja`: what differs in that language, over the rest (the punctuation keys).
- *
- * The three languages share one letters page, so their keys are in the same places by construction (#10).
- * A row may set `height` in rows (the number row is 0.9 of one).
+ * SebType's key layouts, in JSON files in assets/layouts/ (one per page), parsed in Rust
+ * (`sebtype-ime-core::layout`, #923 Phase 4A).
  */
 class Layout(
     val name: String,
@@ -72,41 +59,49 @@ class Layout(
         }
 
         fun parse(name: String, json: String, lang: String, fullWidth: Boolean = true): Layout {
-            val root = JSONObject(json)
-            val rows = root.getJSONArray("rows")
-            return Layout(
-                name,
-                (0 until rows.length()).map { i ->
-                    val row = rows.get(i)
-                    if (row is JSONArray) Row(keys(row, lang, fullWidth), 1f)
-                    else (row as JSONObject).let { Row(keys(it.getJSONArray("keys"), lang, fullWidth), it.optDouble("height", 1.0).toFloat()) }
-                },
-                nineKey = root.optBoolean("nineKey", false),
-                sidebarWidth = root.optDouble("sidebarWidth", 0.0).toFloat(),
-                sidebarRows = root.optInt("sidebarRows", 0),
-            )
+            val bytes = NativeIme.parseLayout(name, json, lang, fullWidth)
+                ?: throw IllegalArgumentException("Invalid layout JSON for $name")
+            val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            val nineKey = buf.get().toInt() != 0
+            val sidebarWidth = buf.float
+            val sidebarRows = buf.int
+            val rowCount = buf.int
+            val rows = List(rowCount) {
+                val height = buf.float
+                val keyCount = buf.int
+                Row(List(keyCount) { readKey(buf) }, height)
+            }
+            return Layout(name, rows, nineKey = nineKey, sidebarWidth = sidebarWidth, sidebarRows = sidebarRows)
         }
 
-        private fun keys(array: JSONArray, lang: String, fullWidth: Boolean) = (0 until array.length()).map { key(array.get(it), lang, fullWidth) }
+        private fun readStr(buf: ByteBuffer): String {
+            val len = buf.short.toInt() and 0xFFFF
+            if (len == 0) return ""
+            val bytes = ByteArray(len)
+            buf.get(bytes)
+            return String(bytes, Charsets.UTF_8)
+        }
 
-        private fun key(json: Any, lang: String, fullWidth: Boolean): Key {
-            if (json is String) return Key(Code.TEXT, json, json, 1f, null, emptyList(), false)
-            val o = JSONObject((json as JSONObject).toString())
-            o.optJSONObject(lang)?.let { over -> over.keys().forEach { o.put(it, over.get(it)) } }
-            if (!fullWidth) o.optJSONObject("half")?.let { over -> over.keys().forEach { o.put(it, over.get(it)) } }
-            if (o.has("gap")) return Key(Code.GAP, "", "", o.getDouble("gap").toFloat(), null, emptyList(), false)
-            val code = if (o.has("code")) Code.valueOf(o.getString("code").uppercase()) else Code.TEXT
-            val text = o.optString("text", if (code == Code.SPACE) " " else "")
+        private fun readKey(buf: ByteBuffer): Key {
+            val code = Code.entries[buf.get().toInt() and 0xFF]
+            val flags = buf.get().toInt() and 0xFF
+            val width = buf.float
+            val text = readStr(buf)
+            val label = readStr(buf)
+            val hint = if ((flags and 4) != 0) readStr(buf) else null
+            val sub = if ((flags and 8) != 0) readStr(buf) else null
+            val moreCount = buf.short.toInt() and 0xFFFF
+            val more = if (moreCount == 0) emptyList() else List(moreCount) { readKey(buf) }
             return Key(
-                code,
-                text,
-                o.optString("label", text),
-                o.optDouble("width", 1.0).toFloat(),
-                o.optString("hint").ifEmpty { null },
-                o.optJSONArray("more")?.let { keys(it, lang, fullWidth) } ?: emptyList(),
-                o.optBoolean("currency"),
-                o.optBoolean("pink"),
-                o.optString("sub").ifEmpty { null },
+                code = code,
+                text = text,
+                label = label,
+                width = width,
+                hint = hint,
+                more = more,
+                currency = (flags and 1) != 0,
+                pink = (flags and 2) != 0,
+                sub = sub,
             )
         }
     }
