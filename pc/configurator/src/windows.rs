@@ -723,7 +723,7 @@ mod credential_manager {
             if len == 0 {
                 return Ok(String::new());
             }
-            if cred.credential_blob.is_null() || len % 2 != 0 {
+            if cred.credential_blob.is_null() || !len.is_multiple_of(2) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "credential blob is not valid UTF-16",
@@ -732,8 +732,10 @@ mod credential_manager {
             // SAFETY: `credential_blob` points to `len` readable/writable bytes owned by `cred_ptr`.
             let blob = unsafe { std::slice::from_raw_parts_mut(cred.credential_blob, len) };
             let mut words: Vec<u16> = blob
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
                 .collect();
             zeroize_bytes(blob);
             let decoded = String::from_utf16(&words)

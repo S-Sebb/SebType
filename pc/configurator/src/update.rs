@@ -3,8 +3,10 @@
 
 use crate::platform;
 use sebtype_client::update::notify_once;
+#[cfg(not(windows))]
+pub use sebtype_client::update::parse;
 pub use sebtype_client::update::{
-    apply_check, format_download_progress, newer, now, parse, parse_notes, parse_release, sha256,
+    apply_check, format_download_progress, newer, now, parse_notes, parse_release, sha256,
     sha256_file, should_auto_refresh, Asset, Available, NoteLine, Update, API, DOWNLOADS,
 };
 use std::{
@@ -588,9 +590,14 @@ pub fn private_dir() -> io::Result<PathBuf> {
             let _ = fs::remove_dir_all(old.path());
         }
     }
-    let mut b = fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    let b = {
+        let mut b = fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        b
+    };
+    #[cfg(not(unix))]
+    let b = fs::DirBuilder::new();
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos());
