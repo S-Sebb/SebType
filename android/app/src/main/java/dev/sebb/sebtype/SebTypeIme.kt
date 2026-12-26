@@ -315,6 +315,12 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         Engines.saveWubi(this)
         Engines.saveJapanese()
         Engines.saveEnglish()
+        waiting.cancel()
+        waiting.destroy()
+        keys.forget()
+        keys.destroy()
+        multiTap.destroy()
+        NativeCore.post { engineText.destroy() }
         clipboard.stop()
         super.onDestroy()
     }
@@ -1218,7 +1224,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
                                 engineMultiTapUpper = when (userShift) {
                                     true -> true
                                     false -> false
-                                    null -> caps != 0 && shouldCapitalise(engineText.toString(), caps)
+                                    null -> engineText.shouldCapitalise(caps)
                                 }
                             }
                             outText = if (engineMultiTapUpper && baseChar.isLetter()) baseChar.uppercaseChar().toString() else baseChar.toString()
@@ -1245,7 +1251,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
                             engineMultiTapUpper = when (userShift) {
                                 true -> true
                                 false -> false
-                                null -> caps != 0 && shouldCapitalise(engineText.toString(), caps)
+                                null -> engineText.shouldCapitalise(caps)
                             }
                         }
                         outText = if (engineMultiTapUpper && baseChar.isLetter()) baseChar.uppercaseChar().toString() else baseChar.toString()
@@ -1266,7 +1272,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
                         shifted = when (userShift) {
                             true -> true
                             false -> false
-                            null -> caps != 0 && shouldCapitalise(engineText.toString(), caps)
+                            null -> engineText.shouldCapitalise(caps)
                         }
                         NativeCore.charSym(digit.code)
                     },
@@ -1296,7 +1302,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
                 var cased = lower
                 send({
                     cased = englishLetter(text, userShift) {
-                        caps != 0 && shouldCapitalise(engineText.toString(), caps)
+                        engineText.shouldCapitalise(caps)
                     }
                     NativeCore.charSym(cased.codePointAt(0))
                 }, lower) { editor.commit(cased) }

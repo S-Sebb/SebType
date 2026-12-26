@@ -20,7 +20,10 @@ pub type Jstring = Jobject;
 pub type Jarray = Jobject;
 pub type JobjectArray = Jarray;
 pub type JbooleanArray = Jarray;
+pub type JbyteArray = Jarray;
 pub type JintArray = Jarray;
+pub type JlongArray = Jarray;
+pub type JfloatArray = Jarray;
 pub type JmethodId = *mut c_void;
 
 pub const JNI_FALSE: Jboolean = 0;
@@ -124,17 +127,39 @@ pub struct JniNativeInterface {
     pub get_object_array_element: unsafe extern "C" fn(*mut JniEnv, JobjectArray, Jsize) -> Jobject, // 173
     pub set_object_array_element: unsafe extern "C" fn(*mut JniEnv, JobjectArray, Jsize, Jobject), // 174
     pub new_boolean_array: unsafe extern "C" fn(*mut JniEnv, Jsize) -> JbooleanArray, // 175
-    pub _pad10: [*const c_void; 27],                                                  // 176..=202
+    pub new_byte_array: unsafe extern "C" fn(*mut JniEnv, Jsize) -> JbyteArray,       // 176
+    pub _pad10a: [*const c_void; 2],                                                  // 177..=178
+    pub new_int_array: unsafe extern "C" fn(*mut JniEnv, Jsize) -> JintArray,         // 179
+    pub new_long_array: unsafe extern "C" fn(*mut JniEnv, Jsize) -> JlongArray,       // 180
+    pub new_float_array: unsafe extern "C" fn(*mut JniEnv, Jsize) -> JfloatArray,     // 181
+    pub _pad10b: [*const c_void; 17],                                                 // 182..=198
+    pub get_boolean_array_region:
+        unsafe extern "C" fn(*mut JniEnv, JbooleanArray, Jsize, Jsize, *mut Jboolean), // 199
+    pub get_byte_array_region:
+        unsafe extern "C" fn(*mut JniEnv, JbyteArray, Jsize, Jsize, *mut Jbyte), // 200
+    pub _pad10c: [*const c_void; 2],                                                  // 201..=202
     pub get_int_array_region: unsafe extern "C" fn(*mut JniEnv, JintArray, Jsize, Jsize, *mut Jint), // 203
-    pub _pad11: [*const c_void; 3], // 204..=206
+    pub _pad11a: [*const c_void; 1], // 204
+    pub get_float_array_region:
+        unsafe extern "C" fn(*mut JniEnv, JfloatArray, Jsize, Jsize, *mut Jfloat), // 205
+    pub _pad11b: [*const c_void; 1], // 206
     pub set_boolean_array_region:
         unsafe extern "C" fn(*mut JniEnv, JbooleanArray, Jsize, Jsize, *const Jboolean), // 207
-    pub _pad12: [*const c_void; 7], // 208..=214
+    pub set_byte_array_region:
+        unsafe extern "C" fn(*mut JniEnv, JbyteArray, Jsize, Jsize, *const Jbyte), // 208
+    pub _pad12a: [*const c_void; 2], // 209..=210
+    pub set_int_array_region:
+        unsafe extern "C" fn(*mut JniEnv, JintArray, Jsize, Jsize, *const Jint), // 211
+    pub set_long_array_region:
+        unsafe extern "C" fn(*mut JniEnv, JlongArray, Jsize, Jsize, *const Jlong), // 212
+    pub set_float_array_region:
+        unsafe extern "C" fn(*mut JniEnv, JfloatArray, Jsize, Jsize, *const Jfloat), // 213
+    pub _pad12b: [*const c_void; 1], // 214
     pub register_natives:
         unsafe extern "C" fn(*mut JniEnv, Jclass, *const JniNativeMethod, Jint) -> Jint, // 215
     pub _pad13: [*const c_void; 12], // 216..=227
     pub exception_check: unsafe extern "C" fn(*mut JniEnv) -> Jboolean, // 228
-    pub _pad14: [*const c_void; 4], // 229..=232
+    pub _pad14: [*const c_void; 4],  // 229..=232
 }
 
 #[repr(C)]
@@ -192,13 +217,45 @@ mod tests {
             174 * p
         );
         assert_eq!(offset_of!(JniNativeInterface, new_boolean_array), 175 * p);
+        assert_eq!(offset_of!(JniNativeInterface, new_byte_array), 176 * p);
+        assert_eq!(offset_of!(JniNativeInterface, new_int_array), 179 * p);
+        assert_eq!(offset_of!(JniNativeInterface, new_long_array), 180 * p);
+        assert_eq!(offset_of!(JniNativeInterface, new_float_array), 181 * p);
+        assert_eq!(
+            offset_of!(JniNativeInterface, get_boolean_array_region),
+            199 * p
+        );
+        assert_eq!(
+            offset_of!(JniNativeInterface, get_byte_array_region),
+            200 * p
+        );
         assert_eq!(
             offset_of!(JniNativeInterface, get_int_array_region),
             203 * p
         );
         assert_eq!(
+            offset_of!(JniNativeInterface, get_float_array_region),
+            205 * p
+        );
+        assert_eq!(
             offset_of!(JniNativeInterface, set_boolean_array_region),
             207 * p
+        );
+        assert_eq!(
+            offset_of!(JniNativeInterface, set_byte_array_region),
+            208 * p
+        );
+        assert_eq!(
+            offset_of!(JniNativeInterface, set_int_array_region),
+            211 * p
+        );
+        assert_eq!(
+            offset_of!(JniNativeInterface, set_long_array_region),
+            212 * p
+        );
+        assert_eq!(
+            offset_of!(JniNativeInterface, set_float_array_region),
+            213 * p
         );
         assert_eq!(offset_of!(JniNativeInterface, register_natives), 215 * p);
         assert_eq!(offset_of!(JniNativeInterface, exception_check), 228 * p);

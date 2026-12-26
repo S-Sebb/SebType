@@ -37,25 +37,26 @@ class EmojiTest {
             "¯\\_(ツ)_/¯\tshrug\t耸肩\t肩をすくめる",
             "(@_@)\tdizzy\t晕\t目が回る",
         )
-        val names = Emoji.parseByName(lines)
-        val checked = mutableListOf<String>()
-        val supports: (String) -> Boolean = { glyph ->
-            checked += glyph
-            glyph != "🐈" && glyph != "😵" && glyph != "🫥"
+        Emoji.parseByName(lines).use { names ->
+            val checked = mutableListOf<String>()
+            val supports: (String) -> Boolean = { glyph ->
+                checked += glyph
+                glyph != "🐈" && glyph != "😵" && glyph != "🫥"
+            }
+
+            // ASCII faces are included and bypass hasGlyph checks.
+            assertEquals("<3", Emoji.lookupWord(names, "Heart", supports))
+            assertEquals(";)", Emoji.lookupWord(names, "wink", supports))
+            assertEquals(":(", Emoji.lookupWord(names, "sad", supports))
+            assertEquals("¯\\_(ツ)_/¯", Emoji.lookupWord(names, "shrug", supports))
+            assertEquals(emptyList<String>(), checked)
+
+            // Exact Unicode match failing hasGlyph falls back to "$word face".
+            assertEquals("🐱", Emoji.lookupWord(names, "cat", supports))
+            // Exact Unicode match failing hasGlyph falls back to ASCII face sharing the same name.
+            assertEquals("(@_@)", Emoji.lookupWord(names, "dizzy", supports))
+            // Unsupported Unicode with no fallback returns null.
+            assertNull(Emoji.lookupWord(names, "dotted", supports))
         }
-
-        // ASCII faces are included and bypass hasGlyph checks.
-        assertEquals("<3", Emoji.lookupWord(names, "Heart", supports))
-        assertEquals(";)", Emoji.lookupWord(names, "wink", supports))
-        assertEquals(":(", Emoji.lookupWord(names, "sad", supports))
-        assertEquals("¯\\_(ツ)_/¯", Emoji.lookupWord(names, "shrug", supports))
-        assertEquals(emptyList<String>(), checked)
-
-        // Exact Unicode match failing hasGlyph falls back to "$word face".
-        assertEquals("🐱", Emoji.lookupWord(names, "cat", supports))
-        // Exact Unicode match failing hasGlyph falls back to ASCII face sharing the same name.
-        assertEquals("(@_@)", Emoji.lookupWord(names, "dizzy", supports))
-        // Unsupported Unicode with no fallback returns null.
-        assertNull(Emoji.lookupWord(names, "dotted", supports))
     }
 }

@@ -12,13 +12,33 @@ use sebtype_core::{Core, Field, Key, Keys, Lang, PersonalWord, Settings};
 use sebtype_pinyin::PinyinPaths;
 
 use crate::chinese::Java_dev_sebb_sebtype_core_NativeCore_setWubiDict;
-use crate::env::VmHandles;
-use crate::jni_sys::{
-    JValue, Jarray, Jboolean, JbooleanArray, Jchar, Jclass, Jint, JintArray, JmethodId, JniEnv,
-    JniNativeInterface, JniNativeMethod, Jobject, JobjectArray, Jsize, Jstring, JNI_FALSE, JNI_OK,
-    JNI_TRUE,
+use crate::env::BaseVmHandles;
+use crate::ime::{
+    live_handle_counts, register_native_ime_with_class,
+    Java_dev_sebb_sebtype_core_NativeIme_classifyField,
+    Java_dev_sebb_sebtype_core_NativeIme_emojiIndexDestroy,
+    Java_dev_sebb_sebtype_core_NativeIme_emojiParseByNameHandle,
+    Java_dev_sebb_sebtype_core_NativeIme_engineTextCreate,
+    Java_dev_sebb_sebtype_core_NativeIme_engineTextDestroy,
+    Java_dev_sebb_sebtype_core_NativeIme_engineTextEnter,
+    Java_dev_sebb_sebtype_core_NativeIme_engineTextShouldCapitalise,
+    Java_dev_sebb_sebtype_core_NativeIme_keysCreate,
+    Java_dev_sebb_sebtype_core_NativeIme_keysDestroy,
+    Java_dev_sebb_sebtype_core_NativeIme_multiTapCreate,
+    Java_dev_sebb_sebtype_core_NativeIme_multiTapDestroy,
+    Java_dev_sebb_sebtype_core_NativeIme_parseLayout,
+    Java_dev_sebb_sebtype_core_NativeIme_shouldCapitalise,
+    Java_dev_sebb_sebtype_core_NativeIme_waitingCreate,
+    Java_dev_sebb_sebtype_core_NativeIme_waitingDestroy,
 };
-use crate::lifecycle::{init_vm_handles, Java_dev_sebb_sebtype_core_NativeCore_setContext};
+use crate::jni_sys::{
+    JValue, Jarray, Jboolean, JbooleanArray, Jbyte, JbyteArray, Jchar, Jclass, Jfloat, JfloatArray,
+    Jint, JintArray, Jlong, JlongArray, JmethodId, JniEnv, JniNativeInterface, JniNativeMethod,
+    Jobject, JobjectArray, Jsize, Jstring, JNI_FALSE, JNI_OK, JNI_TRUE,
+};
+use crate::lifecycle::{
+    init_base_vm_handles, init_core_callbacks, Java_dev_sebb_sebtype_core_NativeCore_setContext,
+};
 use crate::marshal::{
     build_state_with_handles, decode_field, decode_keys, decode_lang, extract_english_options,
     to_jstring_array_with_class,
@@ -74,7 +94,10 @@ fn phone_settings_override_commit_on_switch_and_english_options() {
 enum MockObj {
     Str(Vec<u16>),
     ObjArray(Vec<Option<usize>>),
+    ByteArray(Vec<Jbyte>),
     IntArray(Vec<Jint>),
+    LongArray(Vec<Jlong>),
+    FloatArray(Vec<Jfloat>),
     BoolArray(Vec<Jboolean>),
     Class,
     StateObj,
@@ -128,6 +151,7 @@ unsafe extern "C" fn mock_find_class(_env: *mut JniEnv, name: *const c_char) -> 
         st.assert_no_pending("FindClass");
         match name_str {
             "dev/sebb/sebtype/core/NativeCore"
+            | "dev/sebb/sebtype/core/NativeIme"
             | "java/lang/String"
             | "dev/sebb/sebtype/core/NativeState" => st.alloc_local(MockObj::Class),
             _ => {
@@ -324,7 +348,10 @@ unsafe extern "C" fn mock_get_array_length(_env: *mut JniEnv, arr: Jarray) -> Js
         let idx = MockJniState::idx(arr);
         match st.objects[idx].as_ref().unwrap() {
             MockObj::ObjArray(v) => v.len() as Jsize,
+            MockObj::ByteArray(v) => v.len() as Jsize,
             MockObj::IntArray(v) => v.len() as Jsize,
+            MockObj::LongArray(v) => v.len() as Jsize,
+            MockObj::FloatArray(v) => v.len() as Jsize,
             MockObj::BoolArray(v) => v.len() as Jsize,
             _ => panic!("not an array"),
         }
@@ -411,6 +438,213 @@ unsafe extern "C" fn mock_new_boolean_array(_env: *mut JniEnv, len: Jsize) -> Jb
         let mut st = m.borrow_mut();
         st.assert_no_pending("NewBooleanArray");
         st.alloc_local(MockObj::BoolArray(vec![JNI_FALSE; len.max(0) as usize]))
+    })
+}
+
+unsafe extern "C" fn mock_new_byte_array(_env: *mut JniEnv, len: Jsize) -> JbyteArray {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.assert_no_pending("NewByteArray");
+        st.alloc_local(MockObj::ByteArray(vec![0; len.max(0) as usize]))
+    })
+}
+
+unsafe extern "C" fn mock_new_int_array(_env: *mut JniEnv, len: Jsize) -> JintArray {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.assert_no_pending("NewIntArray");
+        st.alloc_local(MockObj::IntArray(vec![0; len.max(0) as usize]))
+    })
+}
+
+unsafe extern "C" fn mock_new_long_array(_env: *mut JniEnv, len: Jsize) -> JlongArray {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.assert_no_pending("NewLongArray");
+        st.alloc_local(MockObj::LongArray(vec![0; len.max(0) as usize]))
+    })
+}
+
+unsafe extern "C" fn mock_new_float_array(_env: *mut JniEnv, len: Jsize) -> JfloatArray {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.assert_no_pending("NewFloatArray");
+        st.alloc_local(MockObj::FloatArray(vec![0.0; len.max(0) as usize]))
+    })
+}
+
+unsafe extern "C" fn mock_get_boolean_array_region(
+    _env: *mut JniEnv,
+    arr: JbooleanArray,
+    start: Jsize,
+    len: Jsize,
+    buf: *mut Jboolean,
+) {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.assert_no_pending("GetBooleanArrayRegion");
+        let idx = MockJniState::idx(arr);
+        match st.objects[idx].as_ref().unwrap() {
+            MockObj::BoolArray(v) => {
+                if start < 0 || len < 0 || ((start + len) as usize) > v.len() {
+                    st.pending_exception = true;
+                    return;
+                }
+                let src = &v[start as usize..(start + len) as usize];
+                unsafe { ptr::copy_nonoverlapping(src.as_ptr(), buf, len as usize) };
+            }
+            _ => panic!("not a boolean array"),
+        }
+    })
+}
+
+unsafe extern "C" fn mock_get_byte_array_region(
+    _env: *mut JniEnv,
+    arr: JbyteArray,
+    start: Jsize,
+    len: Jsize,
+    buf: *mut Jbyte,
+) {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.assert_no_pending("GetByteArrayRegion");
+        let idx = MockJniState::idx(arr);
+        match st.objects[idx].as_ref().unwrap() {
+            MockObj::ByteArray(v) => {
+                if start < 0 || len < 0 || ((start + len) as usize) > v.len() {
+                    st.pending_exception = true;
+                    return;
+                }
+                let src = &v[start as usize..(start + len) as usize];
+                unsafe { ptr::copy_nonoverlapping(src.as_ptr(), buf, len as usize) };
+            }
+            _ => panic!("not a byte array"),
+        }
+    })
+}
+
+unsafe extern "C" fn mock_get_float_array_region(
+    _env: *mut JniEnv,
+    arr: JfloatArray,
+    start: Jsize,
+    len: Jsize,
+    buf: *mut Jfloat,
+) {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.assert_no_pending("GetFloatArrayRegion");
+        let idx = MockJniState::idx(arr);
+        match st.objects[idx].as_ref().unwrap() {
+            MockObj::FloatArray(v) => {
+                if start < 0 || len < 0 || ((start + len) as usize) > v.len() {
+                    st.pending_exception = true;
+                    return;
+                }
+                let src = &v[start as usize..(start + len) as usize];
+                unsafe { ptr::copy_nonoverlapping(src.as_ptr(), buf, len as usize) };
+            }
+            _ => panic!("not a float array"),
+        }
+    })
+}
+
+unsafe extern "C" fn mock_set_byte_array_region(
+    _env: *mut JniEnv,
+    arr: JbyteArray,
+    start: Jsize,
+    len: Jsize,
+    buf: *const Jbyte,
+) {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.assert_no_pending("SetByteArrayRegion");
+        let idx = MockJniState::idx(arr);
+        match st.objects[idx].as_mut().unwrap() {
+            MockObj::ByteArray(v) => {
+                if start < 0 || len < 0 || ((start + len) as usize) > v.len() {
+                    st.pending_exception = true;
+                    return;
+                }
+                let slice = unsafe { std::slice::from_raw_parts(buf, len as usize) };
+                v[start as usize..(start + len) as usize].copy_from_slice(slice);
+            }
+            _ => panic!("not a byte array"),
+        }
+    })
+}
+
+unsafe extern "C" fn mock_set_int_array_region(
+    _env: *mut JniEnv,
+    arr: JintArray,
+    start: Jsize,
+    len: Jsize,
+    buf: *const Jint,
+) {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.assert_no_pending("SetIntArrayRegion");
+        let idx = MockJniState::idx(arr);
+        match st.objects[idx].as_mut().unwrap() {
+            MockObj::IntArray(v) => {
+                if start < 0 || len < 0 || ((start + len) as usize) > v.len() {
+                    st.pending_exception = true;
+                    return;
+                }
+                let slice = unsafe { std::slice::from_raw_parts(buf, len as usize) };
+                v[start as usize..(start + len) as usize].copy_from_slice(slice);
+            }
+            _ => panic!("not an int array"),
+        }
+    })
+}
+
+unsafe extern "C" fn mock_set_long_array_region(
+    _env: *mut JniEnv,
+    arr: JlongArray,
+    start: Jsize,
+    len: Jsize,
+    buf: *const Jlong,
+) {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.assert_no_pending("SetLongArrayRegion");
+        let idx = MockJniState::idx(arr);
+        match st.objects[idx].as_mut().unwrap() {
+            MockObj::LongArray(v) => {
+                if start < 0 || len < 0 || ((start + len) as usize) > v.len() {
+                    st.pending_exception = true;
+                    return;
+                }
+                let slice = unsafe { std::slice::from_raw_parts(buf, len as usize) };
+                v[start as usize..(start + len) as usize].copy_from_slice(slice);
+            }
+            _ => panic!("not a long array"),
+        }
+    })
+}
+
+unsafe extern "C" fn mock_set_float_array_region(
+    _env: *mut JniEnv,
+    arr: JfloatArray,
+    start: Jsize,
+    len: Jsize,
+    buf: *const Jfloat,
+) {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.assert_no_pending("SetFloatArrayRegion");
+        let idx = MockJniState::idx(arr);
+        match st.objects[idx].as_mut().unwrap() {
+            MockObj::FloatArray(v) => {
+                if start < 0 || len < 0 || ((start + len) as usize) > v.len() {
+                    st.pending_exception = true;
+                    return;
+                }
+                let slice = unsafe { std::slice::from_raw_parts(buf, len as usize) };
+                v[start as usize..(start + len) as usize].copy_from_slice(slice);
+            }
+            _ => panic!("not a float array"),
+        }
     })
 }
 
@@ -519,11 +753,26 @@ fn make_mock_vtable() -> JniNativeInterface {
         get_object_array_element: mock_get_object_array_element,
         set_object_array_element: mock_set_object_array_element,
         new_boolean_array: mock_new_boolean_array,
-        _pad10: [ptr::null(); 27],
+        new_byte_array: mock_new_byte_array,
+        _pad10a: [ptr::null(); 2],
+        new_int_array: mock_new_int_array,
+        new_long_array: mock_new_long_array,
+        new_float_array: mock_new_float_array,
+        _pad10b: [ptr::null(); 17],
+        get_boolean_array_region: mock_get_boolean_array_region,
+        get_byte_array_region: mock_get_byte_array_region,
+        _pad10c: [ptr::null(); 2],
         get_int_array_region: mock_get_int_array_region,
-        _pad11: [ptr::null(); 3],
+        _pad11a: [ptr::null(); 1],
+        get_float_array_region: mock_get_float_array_region,
+        _pad11b: [ptr::null(); 1],
         set_boolean_array_region: mock_set_boolean_array_region,
-        _pad12: [ptr::null(); 7],
+        set_byte_array_region: mock_set_byte_array_region,
+        _pad12a: [ptr::null(); 2],
+        set_int_array_region: mock_set_int_array_region,
+        set_long_array_region: mock_set_long_array_region,
+        set_float_array_region: mock_set_float_array_region,
+        _pad12b: [ptr::null(); 1],
         register_natives: mock_register_natives,
         _pad13: [ptr::null(); 12],
         exception_check: mock_exception_check,
@@ -663,15 +912,11 @@ fn build_state_and_jstring_array_bail_on_oom_without_calling_further_jni() {
     reset_mock();
     MOCK.with(|m| m.borrow_mut().fail_new_string_on_call = Some(1));
     let mut core = Core::with_default_clock(Box::new(|_| None), Settings::default());
-    let handles = VmHandles {
+    let handles = BaseVmHandles {
         vm: ptr::null_mut(),
-        native_core: 0x1 as Jclass,
         string_class: 0x2 as Jclass,
         native_state_class: 0x3 as Jclass,
         native_state_init: 0x4 as JmethodId,
-        english_ready: 0x5 as JmethodId,
-        chinese_ready: 0x6 as JmethodId,
-        japanese_ready: 0x7 as JmethodId,
     };
     // SAFETY: Mock `JniEnv` and synthetic `VmHandles` are used only by the mock vtable.
     let state_obj = unsafe { build_state_with_handles(&mut env, &mut core, true, &handles) };
@@ -690,17 +935,25 @@ fn init_vm_handles_bails_and_frees_refs_on_missing_callback_method() {
     let vtable = make_mock_vtable();
     let mut env = JniEnv { functions: &vtable };
 
+    // 1. Base VM handle initialization must NOT touch NativeCore or NativeIme (no <clinit> cycle),
+    //    and succeeds with exactly 2 global refs (String + NativeState) and 0 leaked local refs.
+    let base = unsafe { init_base_vm_handles(ptr::null_mut(), &mut env) };
+    assert!(base.is_some());
+    MOCK.with(|m| {
+        let st = m.borrow();
+        assert_eq!(st.live_locals, 0);
+        assert_eq!(st.live_globals, 2);
+    });
+
+    // 2. Core callback initialization frees its global ref on missing callback method.
+    reset_mock();
+    let cls = MOCK.with(|m| m.borrow_mut().alloc_local(MockObj::Class));
     MOCK.with(|m| m.borrow_mut().fail_static_method_name = Some("englishReady"));
-    // SAFETY: Mock `JniEnv` is backed by `make_mock_vtable()`.
-    let res = unsafe { init_vm_handles(ptr::null_mut(), &mut env, &[]) };
+    let res = unsafe { init_core_callbacks(&mut env, cls, &[]) };
     assert!(res.is_none());
     MOCK.with(|m| {
         let st = m.borrow();
         assert!(st.pending_exception, "NoSuchMethodError must stay pending");
-        assert_eq!(
-            st.live_locals, 0,
-            "local refs must be cleaned up on failure"
-        );
         assert_eq!(
             st.live_globals, 0,
             "global refs must be cleaned up on failure"
@@ -1060,4 +1313,132 @@ fn wubi_engine_typing_pinyin_fallback_and_forget_isolation() {
         weak_shared_dict.upgrade().is_none(),
         "stopping both Pinyin and Wubi must release shared zh.dict"
     );
+}
+
+#[test]
+fn native_ime_registration_and_jni_entrypoints_clean() {
+    reset_mock();
+    let vt = make_mock_vtable();
+    let mut env = JniEnv { functions: &vt };
+
+    let cls = MOCK.with(|m| m.borrow_mut().alloc_local(MockObj::Class));
+    // SAFETY: `env` points to the mock vtable with all required JNI functions wired.
+    let ok = unsafe { register_native_ime_with_class(&mut env, cls) };
+    assert!(ok);
+    MOCK.with(|m| {
+        assert_eq!(m.borrow().live_globals, 0);
+        // Only the synthetic `cls` local allocated above should exist.
+        assert_eq!(m.borrow().live_locals, 1);
+    });
+
+    // Exercise parseLayout, classifyField, and zero-copy shouldCapitalise across mock JNI.
+    let name = MOCK.with(|m| {
+        m.borrow_mut()
+            .alloc_local(MockObj::Str("letters".encode_utf16().collect()))
+    });
+    let json = MOCK.with(|m| {
+        m.borrow_mut().alloc_local(MockObj::Str(
+            r#"{"rows":[["a","b"]]}"#.encode_utf16().collect(),
+        ))
+    });
+    let lang = MOCK.with(|m| {
+        m.borrow_mut()
+            .alloc_local(MockObj::Str("en".encode_utf16().collect()))
+    });
+    let bytes_obj = unsafe {
+        Java_dev_sebb_sebtype_core_NativeIme_parseLayout(
+            &mut env,
+            ptr::null_mut(),
+            name,
+            json,
+            lang,
+            JNI_TRUE,
+        )
+    };
+    assert!(!bytes_obj.is_null());
+
+    let packed = unsafe {
+        Java_dev_sebb_sebtype_core_NativeIme_classifyField(
+            &mut env,
+            ptr::null_mut(),
+            sebtype_ime_core::field_kind::TYPE_CLASS_TEXT
+                | sebtype_ime_core::field_kind::TYPE_TEXT_VARIATION_PASSWORD,
+            sebtype_ime_core::field_kind::IME_ACTION_DONE,
+            JNI_FALSE,
+        )
+    };
+    assert_eq!(
+        (packed & 0xF) as i32,
+        sebtype_ime_core::field_kind::FIELD_PASSWORD
+    );
+    assert_eq!((packed >> 4) & 1, 0);
+    assert_eq!((packed >> 8) & 1, 1);
+
+    let text = MOCK.with(|m| {
+        m.borrow_mut()
+            .alloc_local(MockObj::Str("etc. ".encode_utf16().collect()))
+    });
+    let cap = unsafe {
+        Java_dev_sebb_sebtype_core_NativeIme_shouldCapitalise(
+            &mut env,
+            ptr::null_mut(),
+            text,
+            sebtype_ime_core::field_kind::TYPE_TEXT_FLAG_CAP_SENTENCES,
+            5,
+            JNI_TRUE,
+        )
+    };
+    assert_eq!(cap, JNI_FALSE);
+
+    // Exercise create -> use -> destroy for every stateful handle type and verify zero leaks.
+    let before_counts = live_handle_counts();
+    unsafe {
+        let kh = Java_dev_sebb_sebtype_core_NativeIme_keysCreate(&mut env, ptr::null_mut());
+        let eh = Java_dev_sebb_sebtype_core_NativeIme_engineTextCreate(&mut env, ptr::null_mut());
+        let hello = MOCK.with(|m| {
+            m.borrow_mut()
+                .alloc_local(MockObj::Str("Hello. ".encode_utf16().collect()))
+        });
+        Java_dev_sebb_sebtype_core_NativeIme_engineTextEnter(&mut env, ptr::null_mut(), eh, hello);
+        assert_eq!(
+            Java_dev_sebb_sebtype_core_NativeIme_engineTextShouldCapitalise(
+                &mut env,
+                ptr::null_mut(),
+                eh,
+                sebtype_ime_core::field_kind::TYPE_TEXT_FLAG_CAP_SENTENCES,
+            ),
+            JNI_TRUE
+        );
+        let wh = Java_dev_sebb_sebtype_core_NativeIme_waitingCreate(&mut env, ptr::null_mut());
+        let mh =
+            Java_dev_sebb_sebtype_core_NativeIme_multiTapCreate(&mut env, ptr::null_mut(), 750);
+        let sample = MOCK.with(|m| {
+            m.borrow_mut().alloc_local(MockObj::Str(
+                "# Smileys\n😀\tgrin\t笑\t笑".encode_utf16().collect(),
+            ))
+        });
+        let ih = Java_dev_sebb_sebtype_core_NativeIme_emojiParseByNameHandle(
+            &mut env,
+            ptr::null_mut(),
+            sample,
+        );
+
+        assert_eq!(
+            live_handle_counts(),
+            (
+                before_counts.0 + 1,
+                before_counts.1 + 1,
+                before_counts.2 + 1,
+                before_counts.3 + 1,
+                before_counts.4 + 1,
+            )
+        );
+
+        Java_dev_sebb_sebtype_core_NativeIme_keysDestroy(&mut env, ptr::null_mut(), kh);
+        Java_dev_sebb_sebtype_core_NativeIme_engineTextDestroy(&mut env, ptr::null_mut(), eh);
+        Java_dev_sebb_sebtype_core_NativeIme_waitingDestroy(&mut env, ptr::null_mut(), wh);
+        Java_dev_sebb_sebtype_core_NativeIme_multiTapDestroy(&mut env, ptr::null_mut(), mh);
+        Java_dev_sebb_sebtype_core_NativeIme_emojiIndexDestroy(&mut env, ptr::null_mut(), ih);
+    }
+    assert_eq!(live_handle_counts(), before_counts);
 }

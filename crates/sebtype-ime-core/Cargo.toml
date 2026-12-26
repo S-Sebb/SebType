@@ -1,0 +1,9 @@
+[package]
+name = "sebtype-ime-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+description = "Pure-Rust Android IME layout, geometry, hit-testing, field/key rules, waiting-key queue, emoji catalog, and text rules (#923)"
+
+[dependencies]

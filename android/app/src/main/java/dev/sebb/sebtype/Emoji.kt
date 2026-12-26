@@ -8,34 +8,47 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
+import dev.sebb.sebtype.core.NativeIme
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The emoji picker's list (#53 B1): Unicode's emoji in Unicode's order and groups, with their CLDR names and
  * keywords in the three languages (assets/emoji/emoji.txt, built by data/emoji/build.sh), less those the
- * system's emoji font can't draw, then today's ASCII faces. The recently used ones and each emoji's last skin
- * tone are kept in the keyboard's preferences.
+ * system's emoji font can't draw, then today's ASCII faces. Parsing, word lookup, search ranking, and
+ * recents ordering live in Rust (`sebtype-ime-core::emoji`, #923 Phase 4A).
  */
 object Emoji {
     class Item(val text: String, private val names: Array<String>, val tones: List<String>, keywords: List<String>, val face: Boolean) {
         /** Its name in [Texts.language]'s order: English, 中文, 日本語 */
         fun name(language: Int) = names.getOrElse(language) { names[0] }
 
-        /** What a search finds it by: its names and keywords in all three languages, in lower case */
-        val keys = (names.asList() + keywords).map { it.lowercase() }.distinct()
+        /** What ad-hoc JVM search finds it by (lazy so production picker never allocates ~30k key strings). */
+        val keys: List<String> by lazy(LazyThreadSafetyMode.NONE) {
+            (names.asList() + keywords).map { it.lowercase() }.distinct()
+        }
     }
 
     class Group(val name: String, val items: List<Item>)
 
-    internal class NameEntry(val text: String, val face: Boolean, var fallback: NameEntry? = null)
+    internal class NameIndex(val handle: Long) : AutoCloseable {
+        private var closed = false
+        override fun close() {
+            if (closed) return
+            closed = true
+            NativeIme.emojiIndexDestroy(handle)
+        }
+    }
 
     @Volatile private var groups: List<Group>? = null
-    @Volatile private var byName: Map<String, NameEntry>? = null
+    @Volatile private var flatItems: List<Item>? = null
     private val glyphLock = Any()
     private var glyphPaint: Paint? = null
     private val glyphSupport = HashMap<String, Boolean>()
     private val warming = AtomicBoolean(false)
-    /** Called on the main thread once [warmUp] finishes loading [byName] on cold start. */
+    /** Called on the main thread once [warmUp] finishes loading the English name index on cold start. */
     @Volatile var onLoaded: (() -> Unit)? = null
 
     /** Read once per process, the first time the emoji picker or search opens. */
@@ -48,19 +61,19 @@ object Emoji {
      * picker groups/keywords or running Paint.hasGlyph() on all ~1,900 emoji on cold start.
      */
     fun warmUp(context: Context) {
-        if (byName != null) return
+        if (NativeIme.emojiByNameLoaded()) return
         if (!warming.compareAndSet(false, true)) return
         val app = context.applicationContext
         Thread({
             try {
-                if (byName == null) {
-                    byName = loadByName(app)
+                if (!NativeIme.emojiByNameLoaded()) {
+                    loadByName(app)
                 }
-                if (byName != null) {
+                if (NativeIme.emojiByNameLoaded()) {
                     onLoaded?.let { cb -> Handler(Looper.getMainLooper()).post(cb) }
                 }
             } finally {
-                if (byName == null) warming.set(false)
+                if (!NativeIme.emojiByNameLoaded()) warming.set(false)
             }
         }, "SebTypeEmoji").start()
     }
@@ -74,103 +87,122 @@ object Emoji {
         ok
     }
 
+    private fun pickCandidate(candidates: Array<String>, supportsGlyph: (String) -> Boolean): String? {
+        for (entry in candidates) {
+            if (entry.length < 2) continue
+            val text = entry.substring(1)
+            if (entry[0] == 'F' || supportsGlyph(text)) return text
+        }
+        return null
+    }
+
     /** Non-blocking lookup for [word]: returns null on cold start while [warmUp] is still loading. */
-    fun forWordIfLoaded(word: String): String? = byName?.let { lookupWord(it, word, ::hasGlyph) }
+    fun forWordIfLoaded(word: String): String? =
+        NativeIme.emojiWordCandidates(word)?.let { pickCandidate(it, ::hasGlyph) }
 
     /** The emoji an English [word] names: its CLDR name is the word, or the word and "face" ("cat" 🐈, "pig" 🐖) */
     fun forWord(context: Context, word: String): String? {
-        val names = byName ?: loadByName(context).also { byName = it }
-        return lookupWord(names, word, ::hasGlyph)
+        if (!NativeIme.emojiByNameLoaded()) loadByName(context)
+        return forWordIfLoaded(word)
     }
 
-    /** Releases the heavy picker groups table under memory pressure; [byName] stays lightweight (~100 KB). */
+    /** Releases the heavy picker groups table under memory pressure; the name index stays lightweight (~100 KB). */
     fun trimMemory() {
-        synchronized(this) { groups = null }
+        synchronized(this) {
+            groups = null
+            flatItems = null
+            NativeIme.emojiTrimCatalog()
+        }
     }
 
     internal fun lookupWord(
-        names: Map<String, NameEntry>,
+        names: NameIndex,
         word: String,
         supportsGlyph: (String) -> Boolean,
-    ): String? {
-        val w = word.lowercase()
-        fun pick(entry: NameEntry?): String? {
-            var cur = entry
-            while (cur != null) {
-                if (cur.face || supportsGlyph(cur.text)) return cur.text
-                cur = cur.fallback
-            }
-            return null
-        }
-        return pick(names[w]) ?: pick(names["$w face"])
-    }
+    ): String? = pickCandidate(NativeIme.emojiHandleWordCandidates(names.handle, word), supportsGlyph)
 
-    internal fun parseByName(lines: Sequence<String>): Map<String, NameEntry> {
-        val out = HashMap<String, NameEntry>(2560)
-        var inFaces = false
-        for (line in lines) {
-            if (line.startsWith("# ")) {
-                inFaces = line.length == 2 + FACES.length && line.regionMatches(2, FACES, 0, FACES.length)
-                continue
-            }
-            val t1 = line.indexOf('\t')
-            if (t1 <= 0) continue
-            val t2 = line.indexOf('\t', t1 + 1)
-            if (t2 <= t1 + 1) continue
-            val emoji = line.substring(0, t1)
-            val enName = line.substring(t1 + 1, t2).lowercase()
-            val existing = out[enName]
-            if (existing == null) out[enName] = NameEntry(emoji, inFaces)
-            else if (existing.fallback == null) existing.fallback = NameEntry(emoji, inFaces)
-        }
-        return out
-    }
+    internal fun parseByName(lines: Sequence<String>): NameIndex =
+        NameIndex(NativeIme.emojiParseByNameHandle(lines.joinToString("\n")))
 
-    private fun loadByName(context: Context): Map<String, NameEntry> =
-        context.assets.open("emoji/emoji.txt").bufferedReader().useLines(::parseByName)
+    private fun loadByName(context: Context) {
+        val raw = context.assets.open("emoji/emoji.txt").bufferedReader().use { it.readText() }
+        NativeIme.emojiLoadByName(raw)
+    }
 
     /**
      * Today's search: the emoji a name or keyword equals [query], then those one starts with it, then those
      * one contains it; at most 30.
      */
-    fun search(context: Context, query: String) = search(groups(context).flatMap { it.items }, query)
+    fun search(context: Context, query: String): List<Item> {
+        groups(context)
+        val flat = flatItems ?: return emptyList()
+        val hits = NativeIme.emojiSearch(query)
+        return buildList(hits.size) { for (i in hits) flat.getOrNull(i)?.let(::add) }
+    }
 
     fun search(items: List<Item>, query: String): List<Item> {
-        val q = query.trim().lowercase()
-        return items.asSequence().mapNotNull { item ->
-            when {
-                item.keys.any { it == q } -> 0
-                item.keys.any { it.startsWith(q) } -> 1
-                item.keys.any { it.contains(q) } -> 2
-                else -> null
-            }?.let { item to it }
-        }.sortedBy { it.second }.take(30).map { it.first }.toList()
+        val out = ByteArrayOutputStream(items.size * 32)
+        fun writeU32(v: Int) {
+            out.write(v and 0xFF); out.write((v ushr 8) and 0xFF)
+            out.write((v ushr 16) and 0xFF); out.write((v ushr 24) and 0xFF)
+        }
+        fun writeU16(v: Int) {
+            out.write(v and 0xFF); out.write((v ushr 8) and 0xFF)
+        }
+        writeU32(items.size)
+        for (item in items) {
+            writeU16(item.keys.size)
+            for (k in item.keys) {
+                val b = k.toByteArray(Charsets.UTF_8)
+                writeU16(b.size)
+                out.write(b)
+            }
+        }
+        val hits = NativeIme.emojiSearchDirect(out.toByteArray(), query)
+        return buildList(hits.size) { for (i in hits) items.getOrNull(i)?.let(::add) }
     }
 
     /** The last group: ASCII faces, typed with a space either side, wider than an emoji */
     const val FACES = "ASCII"
 
+    private fun readStr(buf: ByteBuffer): String {
+        val len = buf.short.toInt() and 0xFFFF
+        if (len == 0) return ""
+        val bytes = ByteArray(len)
+        buf.get(bytes)
+        return String(bytes, Charsets.UTF_8)
+    }
+
     private fun load(context: Context): List<Group> {
+        val raw = context.assets.open("emoji/emoji.txt").bufferedReader().use { it.readText() }
+        val encoded = NativeIme.emojiLoadCatalog(raw)
+        val buf = ByteBuffer.wrap(encoded).order(ByteOrder.LITTLE_ENDIAN)
         val paint = Paint()
-        val out = ArrayList<Group>()
-        var items = ArrayList<Item>()
-        var name = ""
-        context.assets.open("emoji/emoji.txt").bufferedReader().useLines { lines ->
-            for (line in lines) {
-                if (line.startsWith("# ")) {
-                    if (items.isNotEmpty()) out += Group(name, items)
-                    name = line.substring(2)
-                    items = ArrayList()
-                    continue
-                }
-                val f = line.split('\t')
-                val face = name == FACES
-                if (f.size < 4 || !face && !paint.hasGlyph(f[0])) continue
-                items += Item(f[0], arrayOf(f[1], f[2], f[3]), f.getOrNull(4)?.split(' ')?.filter { it.isNotEmpty() }.orEmpty(),
-                    f.drop(5).flatMap { it.split('|') }.filter { it.isNotEmpty() }, face)
+        val groupCount = buf.int
+        val out = ArrayList<Group>(groupCount)
+        val allFlat = ArrayList<Item>(2048)
+        val mask = ArrayList<Boolean>(2048)
+        for (g in 0 until groupCount) {
+            val gName = readStr(buf)
+            val itemCount = buf.int
+            val visible = ArrayList<Item>(itemCount)
+            for (i in 0 until itemCount) {
+                val face = buf.get().toInt() != 0
+                val text = readStr(buf)
+                val names = arrayOf(readStr(buf), readStr(buf), readStr(buf))
+                val toneCount = buf.short.toInt() and 0xFFFF
+                val tones = if (toneCount == 0) emptyList() else List(toneCount) { readStr(buf) }
+                val item = Item(text, names, tones, emptyList(), face)
+                allFlat.add(item)
+                val supported = face || paint.hasGlyph(text)
+                mask.add(supported)
+                if (supported) visible.add(item)
             }
+            if (visible.isNotEmpty()) out.add(Group(gName, visible))
         }
-        if (items.isNotEmpty()) out += Group(name, items)
+        val maskArr = BooleanArray(mask.size) { mask[it] }
+        NativeIme.emojiSetGlyphSupport(maskArr)
+        flatItems = allFlat
         return out
     }
 
@@ -182,8 +214,9 @@ object Emoji {
     /** [emoji] was typed: first among the recent ones; a skin tone variant is remembered for its emoji. */
     fun used(context: Context, emoji: String, base: String) {
         val p = prefs(context)
-        val list = listOf(emoji) + recent(context).filter { it != emoji }
-        p.edit().putString("emoji_recent", list.take(RECENT_MAX).joinToString("\n"))
+        val existing = p.getString("emoji_recent", "") ?: ""
+        val updated = NativeIme.emojiUpdateRecents(existing, emoji, RECENT_MAX)
+        p.edit().putString("emoji_recent", updated)
             .apply { if (emoji != base) putString("emoji_tone_$base", emoji) else remove("emoji_tone_$base") }.apply()
     }
 

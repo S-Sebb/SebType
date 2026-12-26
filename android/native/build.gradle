@@ -26,7 +26,9 @@ plugins {
 final def repoRoot = rootDir.parentFile
 final def abis = (findProperty('sebtypeAbis') ?: 'arm64-v8a').split(',') as List
 final def rustJniDir = layout.buildDirectory.dir('generated/rust-jni')
+final def rustHostJniDir = layout.buildDirectory.dir('generated/rust-jni-host')
 final def rustTargetDir = new File(rootDir, 'build/native-rust')
+final def rustHostTargetDir = new File(rootDir, 'build/native-rust-host')
 
 android {
     namespace 'dev.sebb.sebtype.core'
@@ -182,16 +184,89 @@ abstract class BuildRustJniTask extends DefaultTask {
     }
 }
 
-def buildRustJni = tasks.register('buildRustJni', BuildRustJniTask) {
-    sourceFiles.from(new File(repoRoot, 'Cargo.toml'), new File(repoRoot, 'Cargo.lock'))
-    sourceFiles.from(fileTree(new File(repoRoot, 'crates')) {
+abstract class BuildHostRustJniTask extends DefaultTask {
+    @Inject
+    abstract ExecOperations getExecOps()
+
+    @Inject
+    abstract FileSystemOperations getFsOps()
+
+    @InputFiles
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract ConfigurableFileCollection getSourceFiles()
+
+    @Input
+    abstract Property<String> getRustToolchain()
+
+    @Internal
+    abstract Property<String> getJobs()
+
+    @Internal
+    abstract DirectoryProperty getRepoRootDir()
+
+    @Internal
+    abstract DirectoryProperty getRustTargetDir()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDir()
+
+    @TaskAction
+    void build() {
+        final File outRoot = outputDir.get().asFile
+        fsOps.delete { delete(outRoot) }
+        outRoot.mkdirs()
+
+        final File repo = repoRootDir.get().asFile
+        final File targetBase = rustTargetDir.get().asFile
+        final String rustRoot = rustToolchain.get()
+        final File cargoFile = rustRoot ? new File(rustRoot, 'bin/cargo') : null
+        final File rustcFile = rustRoot ? new File(rustRoot, 'bin/rustc') : null
+        final String cargoExe = (cargoFile != null && cargoFile.isFile()) ? cargoFile.absolutePath : 'cargo'
+
+        final List<String> cmd = [cargoExe, 'build', '--profile', 'ci-test', '--locked', '-p', 'sebtype-jni']
+        if (jobs.isPresent() && !jobs.get().isEmpty()) {
+            cmd.addAll(['-j', jobs.get()])
+        }
+
+        execOps.exec {
+            workingDir repo
+            commandLine cmd
+            environment 'CARGO_TARGET_DIR', targetBase.absolutePath
+            if (rustcFile != null && rustcFile.isFile()) {
+                environment 'RUSTC', rustcFile.absolutePath
+            }
+        }
+
+        final String osName = System.getProperty('os.name', '').toLowerCase()
+        final String libName = osName.contains('mac') ? 'libsebtype.dylib' : (osName.contains('win') ? 'sebtype.dll' : 'libsebtype.so')
+        final File builtLib = new File(targetBase, "ci-test/${libName}")
+        if (!builtLib.isFile()) {
+            throw new GradleException("Host Cargo build did not produce ${builtLib}")
+        }
+        fsOps.copy {
+            from builtLib
+            into outRoot
+        }
+    }
+}
+
+final def rustCrateSources = files(
+    new File(repoRoot, 'Cargo.toml'),
+    new File(repoRoot, 'Cargo.lock'),
+    fileTree(new File(repoRoot, 'crates')) {
         include 'sebtype-core/Cargo.toml', 'sebtype-core/src/**'
+        include 'sebtype-ime-core/Cargo.toml', 'sebtype-ime-core/src/**'
         include 'sebtype-lm/Cargo.toml', 'sebtype-lm/src/**'
         include 'sebtype-english/Cargo.toml', 'sebtype-english/src/**'
         include 'sebtype-pinyin/Cargo.toml', 'sebtype-pinyin/src/**'
+        include 'sebtype-wubi/Cargo.toml', 'sebtype-wubi/src/**'
         include 'sebtype-japanese/Cargo.toml', 'sebtype-japanese/src/**'
         include 'sebtype-jni/Cargo.toml', 'sebtype-jni/src/**'
-    })
+    }
+)
+
+def buildRustJni = tasks.register('buildRustJni', BuildRustJniTask) {
+    sourceFiles.from(rustCrateSources)
     it.abis.set(abis)
     it.ndkVersion.set(android.ndkVersion)
     it.rustToolchain.set(providers.environmentVariable('SEBTYPE_ANDROID_RUST').orElse(''))
@@ -202,6 +277,17 @@ def buildRustJni = tasks.register('buildRustJni', BuildRustJniTask) {
     it.sdkDir.set(android.sdkDirectory)
     it.rustTargetDir.set(rustTargetDir)
     it.outputDir.set(rustJniDir)
+}
+
+tasks.register('buildHostRustJni', BuildHostRustJniTask) {
+    sourceFiles.from(rustCrateSources)
+    it.rustToolchain.set(providers.environmentVariable('SEBTYPE_ANDROID_RUST').orElse(''))
+    if (findProperty('sebtypeJobs')) {
+        it.jobs.set(findProperty('sebtypeJobs').toString())
+    }
+    it.repoRootDir.set(repoRoot)
+    it.rustTargetDir.set(rustHostTargetDir)
+    it.outputDir.set(rustHostJniDir)
 }
 
 afterEvaluate {

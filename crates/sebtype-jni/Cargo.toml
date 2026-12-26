@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 sebtype-core = { path = "../sebtype-core" }
 sebtype-english = { path = "../sebtype-english" }
+sebtype-ime-core = { path = "../sebtype-ime-core" }
 sebtype-japanese = { path = "../sebtype-japanese" }
 sebtype-lm = { path = "../sebtype-lm" }
 sebtype-pinyin = { path = "../sebtype-pinyin" }
