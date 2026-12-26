@@ -1477,7 +1477,7 @@ pub fn forget_wubi_store(dir: &Path) -> io::Result<usize> {
     Ok(files.len())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LearnedEntry {
     pub code: String,
     pub text: String,
@@ -1698,6 +1698,753 @@ pub fn export_learned_as_rime_userdb(device: &str, entries: &[LearnedEntry]) -> 
         ));
     }
     out
+}
+
+// --- Android-parity migration, word-list, fuzzy, and learned-store helpers (#564, #918, #923) ---
+
+pub const ANDROID_ZH_MIGRATED_MARKER: &str = ".sebtype-zh-migrated";
+pub const ANDROID_FUZZY_MIGRATED_MARKER: &str = ".sebtype-fuzzy-migrated";
+pub const USER_WORDS_TSV: &str = "zh_user_words.tsv";
+pub const LEGACY_WORD_LIST_YAML: &str = "sebtype_words.dict.yaml";
+pub const RIME_USERDB_COMPAT_HEADER: &str =
+    "# Rime user dictionary\n#@/db_name\trime_ice\n#@/db_type\tuserdb\n#@/rime_version\t1.16.1\n#@/tick\t1\n";
+
+fn clean_code(raw: &str) -> String {
+    raw.trim()
+        .split(' ')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn has_control_char(s: &str) -> bool {
+    s.bytes().any(|b| matches!(b, b'\t' | b'\n' | b'\r' | 0))
+}
+
+/// Extracts user's My words strictly after `# SebType: My words` in legacy `custom_phrase.txt`,
+/// or `None` if the marker line is absent.
+pub fn parse_legacy_custom_phrases(text: &str) -> Option<Vec<Word>> {
+    let lines: Vec<&str> = text.lines().map(|l| l.trim_end_matches('\r')).collect();
+    let idx = lines.iter().position(|&l| l == MARKER)?;
+    let mut out = Vec::new();
+    for line in &lines[idx + 1..] {
+        let mut f = line.split('\t');
+        let (Some(w), Some(p)) = (f.next(), f.next()) else {
+            continue;
+        };
+        let (w, p) = (w.trim(), p.trim());
+        if !w.is_empty() && !p.is_empty() {
+            out.push(Word {
+                word: w.to_string(),
+                pinyin: p.to_string(),
+                rest: String::new(),
+                above: String::new(),
+            });
+        }
+    }
+    Some(out)
+}
+
+/// Parses `zh_my_words.tsv` lines (`word\tpinyin`), trimming fields and skipping blanks/comments.
+pub fn parse_my_words_tsv(text: &str) -> Vec<Word> {
+    let mut out = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim_end_matches('\r');
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut f = line.split('\t');
+        let (Some(w), Some(p)) = (f.next(), f.next()) else {
+            continue;
+        };
+        let (w, p) = (w.trim(), p.trim());
+        if !w.is_empty() && !p.is_empty() {
+            out.push(Word {
+                word: w.to_string(),
+                pinyin: p.to_string(),
+                rest: String::new(),
+                above: String::new(),
+            });
+        }
+    }
+    out
+}
+
+/// Formats My words with the `# SebType: My words` header line.
+pub fn format_my_words_marker(words: &[Word]) -> String {
+    let mut out = String::from(MARKER);
+    out.push('\n');
+    for w in words {
+        out.push_str(&w.word);
+        out.push('\t');
+        out.push_str(&w.pinyin);
+        out.push('\n');
+    }
+    out
+}
+
+/// Parses a YAML `columns:` declaration from Rime `*.dict.yaml` header lines, supporting both
+/// block sequence (`columns:\n  - text\n  - code`) and inline flow (`columns: [text, code]`).
+pub fn parse_yaml_columns(header_lines: &[&str]) -> Option<Vec<String>> {
+    let idx = header_lines.iter().position(|line| {
+        let trimmed = line.trim_start();
+        trimmed.starts_with("columns:") && trimmed.len() == line.len()
+    })?;
+    let after = header_lines[idx]
+        .split_once(':')
+        .map_or("", |(_, r)| r)
+        .split_once('#')
+        .map_or_else(
+            || header_lines[idx].split_once(':').map_or("", |(_, r)| r),
+            |(l, _)| l,
+        )
+        .trim();
+    if let Some(inner) = after.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        let cols = inner
+            .split(',')
+            .filter_map(|part| {
+                let item = part
+                    .trim()
+                    .trim_matches(|c| c == '"' || c == '\'')
+                    .to_ascii_lowercase();
+                (!item.is_empty()).then_some(item)
+            })
+            .collect();
+        return Some(cols);
+    }
+    let mut cols = Vec::new();
+    for raw in &header_lines[idx + 1..] {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix('-') {
+            let item = rest
+                .split_once('#')
+                .map_or(rest, |(l, _)| l)
+                .trim()
+                .trim_matches(|c| c == '"' || c == '\'')
+                .to_ascii_lowercase();
+            if !item.is_empty() {
+                cols.push(item);
+            }
+        } else {
+            break;
+        }
+    }
+    Some(cols)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WordListError {
+    UnsupportedColumns(Vec<String>),
+}
+
+impl std::fmt::Display for WordListError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedColumns(cols) => {
+                write!(
+                    f,
+                    "Word list columns {cols:?} must include both 'text' and 'code'"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for WordListError {}
+
+/// Converts a Rime `*.dict.yaml` or TSV word list to `PinyinStore`'s `word\tcode[\tweight]` TSV.
+pub fn convert_word_list(text: &str) -> Result<String, WordListError> {
+    let normalized = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    let header_end = lines.iter().position(|l| l.trim_end() == "...");
+    let columns = header_end.and_then(|end| parse_yaml_columns(&lines[..end]));
+    let (text_idx, code_idx, weight_idx) = if let Some(cols) = columns {
+        let ti = cols.iter().position(|c| c == "text");
+        let ci = cols.iter().position(|c| c == "code");
+        let wi = cols.iter().position(|c| c == "weight");
+        match (ti, ci) {
+            (Some(t), Some(c)) => (t, c, wi),
+            _ => return Err(WordListError::UnsupportedColumns(cols)),
+        }
+    } else {
+        (0, 1, Some(2))
+    };
+    let body = match header_end {
+        Some(end) => &lines[end + 1..],
+        None => &lines[..],
+    };
+    let min_cols = text_idx.max(code_idx) + 1;
+    let mut out = String::new();
+    for raw in body {
+        let line = raw.trim_end();
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() < min_cols {
+            continue;
+        }
+        let word = fields[text_idx].trim();
+        let code = fields[code_idx].trim();
+        if word.is_empty() || code.is_empty() {
+            continue;
+        }
+        out.push_str(word);
+        out.push('\t');
+        out.push_str(code);
+        if let Some(wi) = weight_idx {
+            if let Some(w) = fields.get(wi) {
+                let w = w.trim();
+                if !w.is_empty() {
+                    out.push('\t');
+                    out.push_str(w);
+                }
+            }
+        }
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// Parses one Rime userdb entry (`code`, `text`, `"c=N d=D t=T"`) with `now_sec` clamping:
+/// `c < 0` -> tombstone (`deleted = true, commits = 0`), `c == 0` -> skipped (`None`),
+/// `c > 0` -> alive.
+pub fn parse_rime_entry_at(
+    code_raw: &str,
+    text_raw: &str,
+    meta: &str,
+    now_sec: i64,
+) -> Option<LearnedEntry> {
+    let code = clean_code(code_raw);
+    let text = text_raw.trim();
+    if code.is_empty() || text.is_empty() || has_control_char(&code) || has_control_char(text) {
+        return None;
+    }
+    let mut commits = 0i64;
+    let mut tick = 0i64;
+    for tok in meta.trim().split(' ') {
+        if let Some(v) = tok.strip_prefix("c=") {
+            if let Ok(n) = v.parse::<i64>() {
+                commits = n;
+            }
+        } else if let Some(v) = tok.strip_prefix("t=") {
+            if let Ok(n) = v.parse::<i64>() {
+                tick = n;
+            }
+        }
+    }
+    let clamped_now = now_sec.max(EARLIEST_TIME + 1);
+    let norm_time = if tick >= EARLIEST_TIME {
+        tick.min(clamped_now)
+    } else {
+        (EARLIEST_TIME + tick.max(1)).min(clamped_now)
+    };
+    if commits < 0 {
+        return Some(LearnedEntry {
+            code,
+            text: text.to_string(),
+            commits: 0,
+            last_time: norm_time,
+            deleted: true,
+        });
+    }
+    if commits == 0 {
+        return None;
+    }
+    Some(LearnedEntry {
+        code,
+        text: text.to_string(),
+        commits: commits.min(i32::MAX as i64),
+        last_time: norm_time,
+        deleted: false,
+    })
+}
+
+/// Parses Rime's `rime_ice.userdb.txt` snapshot format using [`parse_rime_entry_at`].
+pub fn parse_rime_userdb_text_at(content: &str, now_sec: i64) -> Vec<LearnedEntry> {
+    let mut out = Vec::new();
+    for raw in content.lines() {
+        let line = raw.trim_end_matches('\r');
+        if line.is_empty() || line.starts_with('#') || line.starts_with('\x01') {
+            continue;
+        }
+        let Some((c, rest)) = line.split_once('\t') else {
+            continue;
+        };
+        if c.is_empty() {
+            continue;
+        }
+        let Some((t, meta)) = rest.split_once('\t') else {
+            continue;
+        };
+        if let Some(entry) = parse_rime_entry_at(c, t, meta, now_sec) {
+            out.push(entry);
+        }
+    }
+    out
+}
+
+/// Strict `zh_learned.tsv` parser (cleans spaces in code and rejects control characters).
+pub fn parse_learned_tsv_strict(content: &str) -> Vec<LearnedEntry> {
+    let mut out = Vec::new();
+    for raw in content.lines() {
+        let line = raw.trim_end_matches('\r');
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() < 5 {
+            continue;
+        }
+        let code = clean_code(f[0]);
+        let text = f[1];
+        let (Ok(commits), Ok(last_time), Ok(del)) = (
+            f[2].parse::<i64>(),
+            f[3].parse::<i64>(),
+            f[4].parse::<i64>(),
+        ) else {
+            continue;
+        };
+        if code.is_empty() || text.is_empty() || has_control_char(&code) || has_control_char(text) {
+            continue;
+        }
+        out.push(LearnedEntry {
+            code,
+            text: text.to_string(),
+            commits: commits.clamp(0, i32::MAX as i64),
+            last_time,
+            deleted: del != 0,
+        });
+    }
+    out
+}
+
+/// Strict `wb86_learned.tsv` parser (5 exact columns, `[a-y]{1,4}` Wubi code, no control chars).
+pub fn parse_wubi_learned_tsv_strict(content: &str) -> Vec<LearnedEntry> {
+    let mut out = Vec::new();
+    for raw in content.lines() {
+        let line = raw.trim_end_matches('\r');
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() != 5 {
+            continue;
+        }
+        let code = f[0].trim();
+        let text = f[1];
+        let (Ok(commits), Ok(last_time), Ok(del)) = (
+            f[2].parse::<i64>(),
+            f[3].parse::<i64>(),
+            f[4].parse::<i64>(),
+        ) else {
+            continue;
+        };
+        let valid_code =
+            (1..=4).contains(&code.len()) && code.bytes().all(|b| (b'a'..=b'y').contains(&b));
+        let valid_text = !text.is_empty()
+            && !text
+                .chars()
+                .any(|c| (c as u32) < 0x20 || (c as u32) == 0x7f);
+        if !valid_code || !valid_text {
+            continue;
+        }
+        out.push(LearnedEntry {
+            code: code.to_string(),
+            text: text.to_string(),
+            commits: commits.clamp(0, i32::MAX as i64),
+            last_time,
+            deleted: del != 0,
+        });
+    }
+    out
+}
+
+/// Formats entries as a Rime-compatible `rime_ice.userdb.txt` snapshot with `#@/tick\t1` and
+/// `d=0 t=0` (Android rollout compatibility with legacy librime PCs).
+pub fn format_rime_userdb_snapshot_compat(entries: &[LearnedEntry]) -> String {
+    let mut sorted: Vec<&LearnedEntry> = entries
+        .iter()
+        .filter(|e| !e.deleted && e.commits > 0)
+        .collect();
+    sorted.sort_by(|a, b| (&a.code, &a.text).cmp(&(&b.code, &b.text)));
+    let mut out = String::from(RIME_USERDB_COMPAT_HEADER);
+    for e in sorted {
+        out.push_str(&format!(
+            "{} \t{}\tc={} d=0 t=0\n",
+            e.code, e.text, e.commits
+        ));
+    }
+    out
+}
+
+/// Merges `incoming` into `existing`:
+/// - `overwrite_existing == false` (migration): existing wins; missing entries (alive & tombstones) added.
+/// - `overwrite_existing == true` (manual import): sums commits & takes latest timestamp; newer alive
+///   entry revives a tombstone; incoming tombstones/zero-commit rows skipped.
+pub fn merge_learned_entries(
+    existing: &[LearnedEntry],
+    incoming: &[LearnedEntry],
+    overwrite_existing: bool,
+    now_sec: i64,
+) -> Vec<LearnedEntry> {
+    let mut map: std::collections::BTreeMap<(String, String), LearnedEntry> =
+        std::collections::BTreeMap::new();
+    for e in existing {
+        let key = (e.code.clone(), e.text.clone());
+        match map.get(&key) {
+            Some(prev) if e.last_time < prev.last_time => {}
+            _ => {
+                map.insert(key, e.clone());
+            }
+        }
+    }
+    let clamped_now = now_sec.max(EARLIEST_TIME + 1);
+    for raw in incoming {
+        if overwrite_existing && (raw.deleted || raw.commits <= 0) {
+            continue;
+        }
+        let e = LearnedEntry {
+            code: raw.code.clone(),
+            text: raw.text.clone(),
+            commits: if raw.deleted { 0 } else { raw.commits.max(1) },
+            last_time: raw.last_time.clamp(EARLIEST_TIME, clamped_now),
+            deleted: raw.deleted,
+        };
+        let key = (e.code.clone(), e.text.clone());
+        match map.get_mut(&key) {
+            None => {
+                map.insert(key, e);
+            }
+            Some(prev) if overwrite_existing => {
+                if prev.deleted {
+                    if e.last_time > prev.last_time {
+                        *prev = e;
+                    }
+                } else {
+                    prev.commits = (prev.commits + e.commits).min(i32::MAX as i64);
+                    prev.last_time = prev.last_time.max(e.last_time);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    map.into_values().collect()
+}
+
+/// Parses comma-separated fuzzy pinyin pair names (case-insensitive) into a 12-bit mask matching
+/// [`FUZZY_NAMES`].
+pub fn parse_fuzzy_names(names: &str) -> u32 {
+    let mut mask = 0u32;
+    for tok in names.split(',') {
+        let clean = tok.trim();
+        if let Some(i) = FUZZY_NAMES
+            .iter()
+            .position(|&n| n.eq_ignore_ascii_case(clean))
+        {
+            mask |= 1u32 << i;
+        }
+    }
+    mask
+}
+
+/// Formats a 12-bit fuzzy mask as comma-separated canonical names (`uppercase = false` for
+/// `sebtype.conf`, `uppercase = true` for Android `Prefs.FUZZY`).
+pub fn format_fuzzy_names(mask: u32, uppercase: bool) -> String {
+    let mut out = Vec::new();
+    for (i, &name) in FUZZY_NAMES.iter().enumerate() {
+        if (mask & (1u32 << i)) != 0 {
+            out.push(if uppercase {
+                name.to_ascii_uppercase()
+            } else {
+                name.to_string()
+            });
+        }
+    }
+    out.join(",")
+}
+
+/// Parses legacy `rime_ice.custom.yaml` fuzzy rules into a 12-bit mask matching [`FUZZY_NAMES`].
+pub fn parse_fuzzy_from_rime_custom_yaml(yaml: &str) -> u32 {
+    const RULES: [(&str, usize); 12] = [
+        ("derive/^zh/z/", 0),
+        ("derive/^ch/c/", 1),
+        ("derive/^sh/s/", 2),
+        ("derive/^n/l/", 3),
+        ("derive/^f/h/", 4),
+        ("derive/^r/l/", 5),
+        ("derive/^k/g/", 6),
+        ("derive/ang$/an/", 7),
+        ("derive/eng$/en/", 8),
+        ("derive/ing$/in/", 9),
+        ("derive/iang$/ian/", 10),
+        ("derive/uang$/uan/", 11),
+    ];
+    let mut mask = 0u32;
+    for line in yaml.lines() {
+        let trimmed = line.trim().strip_prefix('-').unwrap_or(line.trim()).trim();
+        if let Some(&(_, idx)) = RULES.iter().find(|&&(r, _)| r == trimmed) {
+            mask |= 1u32 << idx;
+        }
+    }
+    mask
+}
+
+fn read_to_string_lossy(path: &Path) -> io::Result<String> {
+    Ok(String::from_utf8_lossy(&fs::read(path)?).into_owned())
+}
+
+/// Resolves legacy fuzzy pinyin settings when `sebtype.conf` does not already set `[Chinese] Fuzzy=...`.
+/// Returns `None` when `conf_fuzzy` is `Some(_)` (including explicit empty `Some("")`) or when no
+/// legacy pairs are enabled.
+pub fn resolve_migrated_fuzzy(
+    user_dir: &Path,
+    conf_fuzzy: Option<&str>,
+    pref_fuzzy: &str,
+) -> Option<u32> {
+    if conf_fuzzy.is_some() {
+        return None;
+    }
+    let from_prefs = parse_fuzzy_names(pref_fuzzy);
+    if from_prefs != 0 {
+        return Some(from_prefs);
+    }
+    let yaml = read_to_string_lossy(&user_dir.join(SCHEMA_PATCH)).ok()?;
+    let from_yaml = parse_fuzzy_from_rime_custom_yaml(&yaml);
+    (from_yaml != 0).then_some(from_yaml)
+}
+
+/// Reads `installation_id` from `<user_dir>/installation.yaml` if present and valid per
+/// `sync_client::is_valid_name`. Returns `Ok(None)` only when the file does not exist or has no
+/// valid ID; propagates all other I/O errors so callers never overwrite an unreadable file.
+pub fn read_installation_id_strict(user_dir: &Path) -> io::Result<Option<String>> {
+    let bytes = match fs::read(user_dir.join("installation.yaml")) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    for line in text.lines() {
+        if let Some(rest) = line.split_once("installation_id:").map(|(_, r)| r) {
+            let token = rest
+                .trim_start()
+                .trim_start_matches('"')
+                .split(|c: char| c == '"' || c.is_whitespace())
+                .next()
+                .unwrap_or("");
+            if crate::sync_client::is_valid_name(token) {
+                return Ok(Some(token.to_string()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Returns this device's sync ID from `<user_dir>/installation.yaml`, generating a UUID v4 and
+/// atomically writing `installation.yaml` on fresh installs. Propagates non-`NotFound` I/O errors
+/// instead of overwriting an unreadable file.
+pub fn ensure_installation_id_strict(user_dir: &Path) -> io::Result<String> {
+    if let Some(id) = read_installation_id_strict(user_dir)? {
+        return Ok(id);
+    }
+    let id = generate_device_id();
+    crate::sync_client::write_file_atomic(
+        &user_dir.join("installation.yaml"),
+        format!("installation_id: \"{id}\"\n").as_bytes(),
+    )?;
+    Ok(id)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserDirMigration {
+    AlreadyDone,
+    Migrated,
+}
+
+/// One-time, idempotent, fail-closed in-place migration of an Android `rime/user` directory from
+/// v0.3.x Rime (`rime_ice.userdb/` LevelDB + `rime_ice.userdb.txt` + `custom_phrase.txt` +
+/// `sebtype_words.dict.yaml`) into SebType's `PinyinStore` files (`zh_my_words.tsv`,
+/// `zh_user_words.tsv`, `zh_learned.tsv`).
+pub fn migrate_user_dir_in_place(
+    user_dir: &Path,
+    legacy_shared_dir: Option<&Path>,
+    now_sec: i64,
+) -> io::Result<UserDirMigration> {
+    let marker = user_dir.join(ANDROID_ZH_MIGRATED_MARKER);
+    if marker.is_file() {
+        return Ok(UserDirMigration::AlreadyDone);
+    }
+    fs::create_dir_all(user_dir)?;
+
+    // 1. My words: custom_phrase.txt -> zh_my_words.tsv (lossy UTF-8 for legacy GBK/mixed files)
+    let my_words_file = user_dir.join(MY_WORDS);
+    let legacy_phrases = user_dir.join(PHRASES);
+    if !my_words_file.is_file() && legacy_phrases.is_file() {
+        let text = read_to_string_lossy(&legacy_phrases)?;
+        if let Some(words) = parse_legacy_custom_phrases(&text) {
+            crate::sync_client::write_file_atomic(
+                &my_words_file,
+                format_my_words_marker(&words).as_bytes(),
+            )?;
+        }
+    }
+
+    // 2. Imported word list: sebtype_words.dict.yaml -> zh_user_words.tsv
+    let user_words_file = user_dir.join(USER_WORDS_TSV);
+    let legacy_word_list = user_dir.join(LEGACY_WORD_LIST_YAML);
+    let mut migrated_word_list = false;
+    if !user_words_file.is_file() && legacy_word_list.is_file() {
+        let text = read_to_string_lossy(&legacy_word_list)?;
+        if let Ok(converted) = convert_word_list(&text) {
+            crate::sync_client::write_file_atomic(&user_words_file, converted.as_bytes())?;
+            migrated_word_list = true;
+        }
+    }
+
+    // 3. Learned words: rime_ice.userdb/ + rime_ice.userdb.txt + sync/<own>/rime_ice.userdb.txt
+    let own_id = read_installation_id_strict(user_dir)?;
+    let own_sync_snap = own_id
+        .as_deref()
+        .map(|id| user_dir.join("sync").join(id).join("rime_ice.userdb.txt"));
+    let forgotten_file = user_dir.join(LEARNED_FORGOTTEN);
+    if !forgotten_file.is_file() {
+        let mut migrated: std::collections::BTreeMap<(String, String), LearnedEntry> =
+            std::collections::BTreeMap::new();
+        let mut from_live_db: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
+
+        let db_dir = user_dir.join("rime_ice.userdb");
+        if db_dir.is_dir() {
+            let raw = crate::leveldb::read_db_strict(&db_dir)?;
+            for (k_bytes, v_bytes) in raw {
+                let k = String::from_utf8_lossy(&k_bytes);
+                let v = String::from_utf8_lossy(&v_bytes);
+                let Some((code_raw, text_raw)) = k.split_once('\t') else {
+                    continue;
+                };
+                if code_raw.is_empty() || text_raw.is_empty() {
+                    continue;
+                }
+                let Some(entry) = parse_rime_entry_at(code_raw, text_raw, &v, now_sec) else {
+                    continue;
+                };
+                let key = (entry.code.clone(), entry.text.clone());
+                from_live_db.insert(key.clone());
+                match migrated.get(&key) {
+                    Some(prev) if entry.last_time < prev.last_time => {}
+                    _ => {
+                        migrated.insert(key, entry);
+                    }
+                }
+            }
+        }
+
+        let mut collect_snapshot = |entries: Vec<LearnedEntry>| {
+            for e in entries {
+                let key = (e.code.clone(), e.text.clone());
+                match migrated.get_mut(&key) {
+                    None => {
+                        migrated.insert(key, e);
+                    }
+                    Some(prev) if from_live_db.contains(&key) => {
+                        if !prev.deleted && !e.deleted && e.last_time > prev.last_time {
+                            prev.commits = prev.commits.max(e.commits);
+                            prev.last_time = e.last_time;
+                        }
+                    }
+                    Some(prev) if e.last_time > prev.last_time => {
+                        *prev = e;
+                    }
+                    Some(prev) if e.last_time == prev.last_time => {
+                        if e.deleted {
+                            *prev = e;
+                        } else if !prev.deleted {
+                            prev.commits = prev.commits.max(e.commits);
+                        }
+                    }
+                    Some(_) => {}
+                }
+            }
+        };
+
+        let text_db = user_dir.join("rime_ice.userdb.txt");
+        if text_db.is_file() {
+            let text = read_to_string_lossy(&text_db)?;
+            collect_snapshot(parse_rime_userdb_text_at(&text, now_sec));
+        }
+        if let Some(ref snap) = own_sync_snap {
+            if snap.is_file() {
+                let text = read_to_string_lossy(snap)?;
+                collect_snapshot(parse_rime_userdb_text_at(&text, now_sec));
+            }
+        }
+
+        let to_write: Vec<LearnedEntry> = migrated
+            .into_values()
+            .map(|mut e| {
+                if e.deleted {
+                    e.commits = 0;
+                }
+                e
+            })
+            .collect();
+        if !to_write.is_empty() {
+            let learned_file = user_dir.join(LEARNED_TSV);
+            let existing = if learned_file.is_file() {
+                parse_learned_tsv_strict(&read_to_string_lossy(&learned_file)?)
+            } else {
+                Vec::new()
+            };
+            let merged = merge_learned_entries(&existing, &to_write, false, now_sec);
+            crate::sync_client::write_file_atomic(
+                &learned_file,
+                format_learned_tsv(&merged).as_bytes(),
+            )?;
+        }
+    }
+
+    // Remove this device's own legacy sync snapshot after migration.
+    if let Some(ref snap) = own_sync_snap {
+        let _ = remove_if_present(snap);
+    }
+    if let Some(ref id) = own_id {
+        let _ = remove_if_present(&user_dir.join("sync").join(id).join(ZH_LEARNED_LOCAL_SYNC));
+    }
+
+    // Write marker atomically only after all data migrations succeeded.
+    crate::sync_client::write_file_atomic(&marker, b"1\n")?;
+
+    // Preserve original LevelDB as .migrated and clean up migrated legacy text files & caches.
+    let db_dir = user_dir.join("rime_ice.userdb");
+    if db_dir.exists() {
+        let preserved = user_dir.join("rime_ice.userdb.migrated");
+        if preserved.exists() {
+            let _ = fs::remove_dir_all(&preserved);
+        }
+        let _ = fs::rename(&db_dir, &preserved);
+    }
+    let _ = remove_if_present(&user_dir.join("rime_ice.userdb.txt"));
+    let _ = remove_if_present(&legacy_phrases);
+    if migrated_word_list || user_words_file.is_file() {
+        let _ = remove_if_present(&legacy_word_list);
+    }
+    if let Some(shared) = legacy_shared_dir {
+        if shared.exists() {
+            let _ = fs::remove_dir_all(shared);
+        }
+    }
+    let build_dir = user_dir.join("build");
+    if build_dir.is_dir() {
+        let _ = fs::remove_dir_all(&build_dir);
+    }
+    Ok(UserDirMigration::Migrated)
 }
 
 #[cfg(test)]
@@ -1997,6 +2744,66 @@ mod tests {
         assert!(wb_wm.here >= 1_700_000_555);
         assert_eq!(wb_wm.devices.get("phone"), Some(&1_700_000_777));
         assert_eq!(wubi_store_learned(&d).unwrap().len(), 0);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn migrate_user_dir_handles_invalid_utf8_bytes_lossily() {
+        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/test-tmp/rime-mig-lossy-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+
+        // Invalid UTF-8 (e.g. legacy GBK bytes) mixed alongside valid entries in all three legacy files.
+        let mut phrases = format!("{MARKER}\n").into_bytes();
+        phrases.extend_from_slice(b"\xc4\xe3\xba\xc3\tnihao\n");
+        phrases.extend_from_slice("小明\txiaoming\n".as_bytes());
+        fs::write(d.join(PHRASES), phrases).unwrap();
+
+        let mut word_list = b"---\nname: sebtype_words\nversion: \"1\"\n...\n".to_vec();
+        word_list.extend_from_slice(b"\xc4\xe3\xba\xc3\tgbk\t10\n");
+        word_list.extend_from_slice("测试词\tceshici\t100\n".as_bytes());
+        fs::write(d.join(LEGACY_WORD_LIST_YAML), word_list).unwrap();
+
+        let mut userdb = b"# Rime user dictionary\n#@/db_name\trime_ice\n".to_vec();
+        userdb.extend_from_slice(b"bad \t\xff\xfe\tc=1 d=0 t=1750000001\n");
+        userdb.extend_from_slice("ni hao \t你好\tc=2 d=0 t=1750000010\n".as_bytes());
+        fs::write(d.join("rime_ice.userdb.txt"), userdb).unwrap();
+
+        let res = migrate_user_dir_in_place(&d, None, 1_750_000_100).unwrap();
+        assert_eq!(res, UserDirMigration::Migrated);
+        assert!(d.join(ANDROID_ZH_MIGRATED_MARKER).is_file());
+        let my_words = parse_my_words_tsv(&read_to_string_lossy(&d.join(MY_WORDS)).unwrap());
+        assert!(my_words
+            .iter()
+            .any(|w| w.word == "小明" && w.pinyin == "xiaoming"));
+        let user_words = read_to_string_lossy(&d.join(USER_WORDS_TSV)).unwrap();
+        assert!(user_words.contains("测试词\tceshici"));
+        let learned =
+            parse_learned_tsv_strict(&read_to_string_lossy(&d.join(LEARNED_TSV)).unwrap());
+        assert!(learned
+            .iter()
+            .any(|e| e.code == "ni hao" && e.text == "你好"));
+
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn ensure_installation_id_strict_propagates_non_not_found_io_error() {
+        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/test-tmp/rime-inst-err-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&d);
+        // Make installation.yaml a directory so fs::read fails with IsADirectory (not NotFound).
+        fs::create_dir_all(d.join("installation.yaml")).unwrap();
+
+        assert!(read_installation_id_strict(&d).is_err());
+        assert!(ensure_installation_id_strict(&d).is_err());
+        assert!(d.join("installation.yaml").is_dir());
+
         fs::remove_dir_all(&d).unwrap();
     }
 }

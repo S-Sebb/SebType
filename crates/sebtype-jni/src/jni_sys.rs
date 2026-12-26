@@ -60,6 +60,11 @@ impl JValue {
     }
 
     #[inline]
+    pub const fn long(v: Jlong) -> Self {
+        Self { j: v }
+    }
+
+    #[inline]
     pub const fn obj(v: Jobject) -> Self {
         Self { l: v }
     }
@@ -107,7 +112,10 @@ pub struct JniNativeInterface {
     pub _pad5: [*const c_void; 2], // 31..=32
     pub get_method_id:
         unsafe extern "C" fn(*mut JniEnv, Jclass, *const c_char, *const c_char) -> JmethodId, // 33
-    pub _pad6: [*const c_void; 79], // 34..=112
+    pub _pad6a: [*const c_void; 2], // 34..=35
+    pub call_object_method_a:
+        unsafe extern "C" fn(*mut JniEnv, Jobject, JmethodId, *const JValue) -> Jobject, // 36
+    pub _pad6b: [*const c_void; 76], // 37..=112
     pub get_static_method_id:
         unsafe extern "C" fn(*mut JniEnv, Jclass, *const c_char, *const c_char) -> JmethodId, // 113
     pub _pad7: [*const c_void; 29], // 114..=142
@@ -183,6 +191,7 @@ mod tests {
         assert_eq!(offset_of!(JniNativeInterface, delete_local_ref), 23 * p);
         assert_eq!(offset_of!(JniNativeInterface, new_object_a), 30 * p);
         assert_eq!(offset_of!(JniNativeInterface, get_method_id), 33 * p);
+        assert_eq!(offset_of!(JniNativeInterface, call_object_method_a), 36 * p);
         assert_eq!(
             offset_of!(JniNativeInterface, get_static_method_id),
             113 * p

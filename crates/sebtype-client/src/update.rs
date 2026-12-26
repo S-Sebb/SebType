@@ -115,6 +115,18 @@ pub fn newer_android(installed: &str, tag: &str) -> Option<String> {
     (offered > current).then(|| format!("{}.{}.{}", offered.0, offered.1, offered.2))
 }
 
+/// Whether plain `version` (`x.y.z`, without a leading `v`) is strictly newer than `installed`
+/// under Android update rules (`parse_plain_strict` vs `parse_leading`).
+pub fn newer_android_version(version: &str, installed: &str) -> bool {
+    let Some(offered) = parse_plain_strict(version) else {
+        return false;
+    };
+    let Some(current) = parse_leading(installed) else {
+        return false;
+    };
+    offered > current
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Asset {
     pub name: String,
@@ -140,7 +152,7 @@ struct Release {
 }
 
 /// One published release entry for the paginated "What's new" changelog feed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ReleaseEntry {
     pub version: String,
     pub notes: String,
@@ -200,7 +212,7 @@ pub struct Available {
 }
 
 /// One styled run inside a release-notes line (#428, #764).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct NoteSpan {
     pub text: String,
     pub bold: bool,
@@ -208,7 +220,8 @@ pub struct NoteSpan {
 }
 
 /// One block of a GitHub release's body, parsed without HTML (#428).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum NoteLine {
     Heading(String),
     Bullet(Vec<NoteSpan>),

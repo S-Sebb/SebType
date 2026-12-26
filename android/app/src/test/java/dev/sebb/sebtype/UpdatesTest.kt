@@ -624,4 +624,47 @@ class UpdatesTest {
         assertEquals(1, fetchCount)
         assertEquals("0.4.1", resolvedRelease?.version)
     }
+
+    @Test
+    fun parseReleasesPageFiltersDraftsPrereleasesLegacyAndInternalNotes() {
+        val pageJson = JSONArray(
+            listOf(
+                JSONObject()
+                    .put("tag_name", "v0.7.0")
+                    .put("body", "### New\n- Shipped Wubi.\n<!-- not included -->\nInternal only")
+                    .put("draft", false)
+                    .put("prerelease", false),
+                JSONObject()
+                    .put("tag_name", "v0.8.0-rc.1")
+                    .put("body", "rc")
+                    .put("draft", false)
+                    .put("prerelease", true),
+                JSONObject()
+                    .put("tag_name", "v0.6.9")
+                    .put("body", "draft")
+                    .put("draft", true)
+                    .put("prerelease", false),
+                JSONObject()
+                    .put("tag_name", "v0.1.30-sebtype.412")
+                    .put("body", "legacy")
+                    .put("draft", false)
+                    .put("prerelease", false),
+                JSONObject()
+                    .put("tag_name", "v0.6.6")
+                    .put("body", JSONObject.NULL)
+                    .put("draft", false)
+                    .put("prerelease", false),
+            ),
+        ).toString()
+
+        val page = Updates.parseReleasesPage(pageJson)
+        assertEquals(5, page.rawCount)
+        assertEquals(
+            listOf(
+                Updates.ReleaseEntry("0.7.0", "### New\n- Shipped Wubi."),
+                Updates.ReleaseEntry("0.6.6", ""),
+            ),
+            page.entries,
+        )
+    }
 }

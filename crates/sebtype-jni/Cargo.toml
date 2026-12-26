@@ -11,6 +11,7 @@ name = "sebtype"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+sebtype-client = { path = "../sebtype-client" }
 sebtype-core = { path = "../sebtype-core" }
 sebtype-english = { path = "../sebtype-english" }
 sebtype-ime-core = { path = "../sebtype-ime-core" }
@@ -18,3 +19,5 @@ sebtype-japanese = { path = "../sebtype-japanese" }
 sebtype-lm = { path = "../sebtype-lm" }
 sebtype-pinyin = { path = "../sebtype-pinyin" }
 sebtype-wubi = { path = "../sebtype-wubi" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

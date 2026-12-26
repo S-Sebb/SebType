@@ -148,6 +148,11 @@ pub fn normalize_server(text: &str) -> Option<String> {
     ok.then_some(url)
 }
 
+/// Android-strict variant of [`normalize_server`]: requires `https://` (no cleartext loopback).
+pub fn normalize_server_https_only(text: &str) -> Option<String> {
+    normalize_server(text).filter(|u| u.starts_with("https://"))
+}
+
 /// Runs `deploy` if `flag` exists and removes `flag` only after `deploy` succeeds, so a failed
 /// deploy or an interrupted sync is retried.
 pub fn deploy_if_pending(flag: &Path, deploy: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
