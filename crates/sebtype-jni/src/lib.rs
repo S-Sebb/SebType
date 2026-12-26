@@ -8,6 +8,7 @@ pub mod jni_sys;
 pub mod utf;
 
 mod chinese;
+mod client;
 mod english;
 mod env;
 mod ime;
@@ -25,6 +26,7 @@ pub use crate::chinese::{
     Java_dev_sebb_sebtype_core_NativeCore_setChineseModel,
     Java_dev_sebb_sebtype_core_NativeCore_setWubiDict,
 };
+pub use crate::client::Java_dev_sebb_sebtype_core_NativeClient_initNativeClient;
 pub use crate::english::{
     Java_dev_sebb_sebtype_core_NativeCore_setEnglishOptions,
     Java_dev_sebb_sebtype_core_NativeCore_setEnglishPaths,

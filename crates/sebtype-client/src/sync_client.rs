@@ -5,8 +5,8 @@
 //! HTTP transport is abstracted behind [`HttpTransport`] so PC plugs in its OS-proxy-aware `curl`
 //! adapter (`pc/configurator`) while Android plugs in its own transport without desktop subprocesses.
 
-use crate::{proto, sha256, sync::Check};
-use serde::Deserialize;
+use crate::{mozc, proto, rime, sha256, sync::Check};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
@@ -193,11 +193,28 @@ pub trait HttpTransport {
         path: &str,
         body: Option<&[u8]>,
     ) -> Result<HttpResponse, TransportError>;
+
+    /// Bounded HTTP request that stops reading and returns `Ok(None)` if the response body exceeds
+    /// `max_bytes`. Default delegates to [`Self::request`] and checks the buffered length.
+    fn request_bounded(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        max_bytes: u64,
+    ) -> Result<Option<HttpResponse>, TransportError> {
+        let resp = self.request(method, path, body)?;
+        if resp.body.len() as u64 > max_bytes {
+            Ok(None)
+        } else {
+            Ok(Some(resp))
+        }
+    }
 }
 
 // --- Sync protocol client ---
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RemoteFile {
     pub device: String,
     pub name: String,
@@ -290,6 +307,31 @@ impl<T: HttpTransport> Client<T> {
 
     pub fn delete_all(&self) -> Result<(), ClientError> {
         self.request("DELETE", "/v1/files", None)?;
+        Ok(())
+    }
+
+    pub fn request_bounded(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        max_bytes: u64,
+    ) -> Result<Option<Vec<u8>>, ClientError> {
+        let Some(resp) = self
+            .transport
+            .request_bounded(method, path, body, max_bytes)?
+        else {
+            return Ok(None);
+        };
+        match resp.status {
+            200..=299 => Ok(Some(resp.body)),
+            401 | 403 => Err(ClientError::Login),
+            code => Err(ClientError::Http(code)),
+        }
+    }
+
+    pub fn upload_crash_report(&self, name: &str, body: &[u8]) -> Result<(), ClientError> {
+        self.request("PUT", &format!("/v1/crashes/{name}"), Some(body))?;
         Ok(())
     }
 }
@@ -545,7 +587,7 @@ pub fn read_mozc(db_path: &Path) -> io::Result<Option<Vec<u8>>> {
 
 pub type Key = (String, String);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     pub reading: String,
     pub word: String,
@@ -1110,6 +1152,346 @@ pub fn push_rime_dir<T: HttpTransport>(
 ) -> Result<usize, ClientError> {
     let (device, sync_dir) = rime_installation(rime_dir)?;
     push(client, &device, &sync_dir, mozc_db, Some(rime_dir))
+}
+
+// --- Android sync helpers & coordinator (#12, #14, #272, #273, #409, #918, #923) ---
+
+/// Union of [`own_learned`] IDs across multiple directories (e.g. `japanese/` and legacy `.mozc/`).
+pub fn own_learned_all(dirs: &[&Path]) -> io::Result<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    for dir in dirs {
+        out.extend(own_learned(dir)?);
+    }
+    Ok(out)
+}
+
+/// Persists `id` in `<dir>/mozc_learned.own` if not already present.
+pub fn keep_own_learned_id(dir: &Path, id: &str) -> io::Result<()> {
+    let mut ids = own_learned(dir)?;
+    if ids.insert(id.to_string()) {
+        let mut text = String::new();
+        for d in &ids {
+            text.push_str(d);
+            text.push('\n');
+        }
+        write_file_atomic(&dir.join(OWN_LEARNED), text.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// Removes pre-#272 `zh_my_words.userdb.txt` copies from `sync_dir/*/` when `own_path` does not yet exist.
+pub fn drop_old_chinese_copies(own_path: &Path, sync_dir: &Path) -> io::Result<()> {
+    if own_path.is_file() {
+        return Ok(());
+    }
+    match fs::read_dir(sync_dir) {
+        Ok(entries) => {
+            for entry in entries.flatten() {
+                let _ = rime::remove_if_present(&entry.path().join(ZH_FILE));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Updates `own_path` from `words`, persists it atomically, and returns the formatted bytes.
+pub fn stamp_and_save_entries(
+    own_path: &Path,
+    words: Option<&[WordTuple]>,
+    now: u64,
+) -> io::Result<Vec<u8>> {
+    let stamped = own_file(own_path, words, Some(now))?;
+    Ok(format_entries(&stamped))
+}
+
+/// Stamps `own_path` with `have`, merges another device's `new` (against `old`), and returns
+/// `(winning_changes, formatted_merged_own_bytes)`. Does NOT overwrite `own_path` with the merged
+/// result yet so the caller can apply `winning_changes` to its local store first, then save
+/// `formatted_merged_own_bytes` atomically.
+pub fn merge_and_diff_entries(
+    own_path: &Path,
+    have: Option<&[WordTuple]>,
+    new: &[u8],
+    old: Option<&[u8]>,
+    now: u64,
+) -> io::Result<(Vec<Entry>, Vec<u8>)> {
+    let mut own = own_file(own_path, have, Some(now))?;
+    let changes = merge(&mut own, new, old);
+    let formatted = format_entries(&own);
+    Ok((changes, formatted))
+}
+
+pub const JA_LEARNED_REMOTE: &str = "ja_learned.userdb.txt";
+pub const LEGACY_RIME_LEARNED: &str = "rime_ice.userdb.txt";
+
+pub struct AndroidPullPaths<'a> {
+    pub user_dir: &'a Path,
+    pub ja_dir: &'a Path,
+    pub legacy_mozc_dir: &'a Path,
+    pub own_zh_sync_file: &'a Path,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingDictDownload {
+    pub name: String,
+    pub local_path: String,
+    pub new_bytes: Vec<u8>,
+    pub old_bytes: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AndroidPullOutcome {
+    pub own_id: String,
+    pub remote_files: Vec<RemoteFile>,
+    pub pending_dicts: Vec<PendingDictDownload>,
+    pub zh_changed: bool,
+    pub wb_changed: bool,
+    pub ja_changed: bool,
+    pub has_own_remote: bool,
+    pub has_own_wb_remote: bool,
+}
+
+/// Pull phase of Android sync over [`HttpTransport`]: lists remote files, ensures installation ID,
+/// drops pre-#272 Chinese copies, filters superseded legacy snapshots, downloads changed files
+/// (enforcing `MAX_LEARNED` on Japanese learned files), writes learned snapshots atomically, and
+/// returns changed personal dictionary payloads for Kotlin to apply before committing their cache
+/// copies.
+pub fn android_pull<T: HttpTransport>(
+    client: &Client<T>,
+    paths: &AndroidPullPaths<'_>,
+) -> Result<AndroidPullOutcome, ClientError> {
+    let sync_dir = paths.user_dir.join("sync");
+    let remote = client.files()?;
+    let own = rime::ensure_installation_id_strict(paths.user_dir)?;
+    drop_old_chinese_copies(paths.own_zh_sync_file, &sync_dir)?;
+    let mine = own_learned_all(&[paths.ja_dir, paths.legacy_mozc_dir])?;
+
+    let has_new_zh: HashSet<&str> = remote
+        .iter()
+        .filter(|f| f.name == rime::ZH_LEARNED_SYNC_FILE)
+        .map(|f| f.device.as_str())
+        .collect();
+    let has_new_ja: HashSet<&str> = remote
+        .iter()
+        .filter(|f| f.name == JA_LEARNED_REMOTE)
+        .map(|f| f.device.as_str())
+        .collect();
+
+    let mut pending_dicts = Vec::new();
+    let (mut zh_changed, mut wb_changed, mut ja_changed) = (false, false, false);
+    let has_own_remote = remote.iter().any(|f| f.device == own);
+    let has_own_wb_remote = remote
+        .iter()
+        .any(|f| f.device == own && f.name == rime::WUBI_SYNC_FILE);
+
+    for file in &remote {
+        let is_dict = matches!(file.name.as_str(), MOZC_FILE | WORDS_FILE | ZH_FILE);
+        let is_ja_learned = file.name == JA_LEARNED_REMOTE;
+        let is_legacy_ja = file.name == LEARNED_FILE;
+        let is_picks = is_ja_learned || is_legacy_ja;
+        let is_zh_learned = file.name == rime::ZH_LEARNED_SYNC_FILE;
+        let is_wb_learned = file.name == rime::WUBI_SYNC_FILE;
+
+        if file.device == own
+            || !is_valid_name(&file.device)
+            || !(is_dict || is_picks || is_rime_file(&file.name))
+        {
+            continue;
+        }
+        if file.name == LEGACY_RIME_LEARNED && has_new_zh.contains(file.device.as_str()) {
+            let _ = rime::remove_if_present(&sync_dir.join(&file.device).join(LEGACY_RIME_LEARNED));
+            continue;
+        }
+        if is_legacy_ja && has_new_ja.contains(file.device.as_str()) {
+            let _ = rime::remove_if_present(
+                &paths
+                    .ja_dir
+                    .join(LEARNED_DIR)
+                    .join(format!("{}.txt", file.device)),
+            );
+            continue;
+        }
+        if is_picks && (file.size > MAX_LEARNED || mine.contains(&file.device)) {
+            continue;
+        }
+
+        let local = if is_ja_learned {
+            paths
+                .ja_dir
+                .join(mozc::JA_LEARNED_DIR)
+                .join(format!("{}.tsv", file.device))
+        } else if is_legacy_ja {
+            paths
+                .ja_dir
+                .join(LEARNED_DIR)
+                .join(format!("{}.txt", file.device))
+        } else if is_zh_learned {
+            sync_dir
+                .join(&file.device)
+                .join(rime::ZH_LEARNED_LOCAL_SYNC)
+        } else if is_wb_learned {
+            sync_dir.join(&file.device).join(rime::WUBI_LOCAL_SYNC)
+        } else {
+            sync_dir.join(&file.device).join(&file.name)
+        };
+
+        let old = match fs::read(&local) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        if let Some(ref prev) = old {
+            if sha256::sha256_bytes(prev) == file.sha256 {
+                continue;
+            }
+        }
+
+        let path = format!("/v1/files/{}/{}", file.device, file.name);
+        let bytes = if is_picks {
+            match client.request_bounded("GET", &path, None, MAX_LEARNED)? {
+                Some(b) => b,
+                None => continue,
+            }
+        } else {
+            client.request("GET", &path, None)?
+        };
+
+        if is_dict {
+            pending_dicts.push(PendingDictDownload {
+                name: file.name.clone(),
+                local_path: local.to_string_lossy().into_owned(),
+                new_bytes: bytes,
+                old_bytes: old,
+            });
+            continue;
+        }
+
+        write_file_atomic(&local, &bytes)?;
+        if is_ja_learned {
+            let _ = rime::remove_if_present(
+                &paths
+                    .ja_dir
+                    .join(LEARNED_DIR)
+                    .join(format!("{}.txt", file.device)),
+            );
+        }
+        if is_picks {
+            ja_changed = true;
+        } else if is_wb_learned {
+            wb_changed = true;
+        } else {
+            zh_changed = true;
+        }
+    }
+
+    Ok(AndroidPullOutcome {
+        own_id: own,
+        remote_files: remote,
+        pending_dicts,
+        zh_changed,
+        wb_changed,
+        ja_changed,
+        has_own_remote,
+        has_own_wb_remote,
+    })
+}
+
+/// Push phase of Android sync over [`HttpTransport`]: reads own learned stores (JA, ZH Pinyin,
+/// ZH Wubi 86), formats native + legacy-compat snapshots, merges caller-supplied personal
+/// dictionary snapshots, diffs SHA-256 against `remote_files`, and uploads only changed files
+/// (tolerating HTTP 404 on legacy `mozc_learned.txt`).
+pub fn android_push<T: HttpTransport>(
+    client: &Client<T>,
+    own_id: &str,
+    remote_files: &[RemoteFile],
+    user_dir: &Path,
+    ja_dir: &Path,
+    legacy_mozc_dir: &Path,
+    dict_snapshots: &[(&str, &[u8])],
+) -> Result<usize, ClientError> {
+    let uploaded: HashMap<&str, &str> = remote_files
+        .iter()
+        .filter(|f| f.device == own_id)
+        .map(|f| (f.name.as_str(), f.sha256.as_str()))
+        .collect();
+
+    let mut to_upload: Vec<(String, Vec<u8>)> = Vec::new();
+
+    // 1. Chinese Pinyin learned
+    let zh_file = user_dir.join(rime::LEARNED_TSV);
+    let zh_entries = if zh_file.is_file() {
+        rime::parse_learned_tsv_strict(&fs::read_to_string(&zh_file)?)
+    } else {
+        Vec::new()
+    };
+    if !zh_entries.is_empty() || uploaded.contains_key(rime::ZH_LEARNED_SYNC_FILE) {
+        to_upload.push((
+            rime::ZH_LEARNED_SYNC_FILE.to_string(),
+            rime::format_learned_tsv(&zh_entries).into_bytes(),
+        ));
+    }
+    if !zh_entries.is_empty() || uploaded.contains_key(LEGACY_RIME_LEARNED) {
+        to_upload.push((
+            LEGACY_RIME_LEARNED.to_string(),
+            rime::format_rime_userdb_snapshot_compat(&zh_entries).into_bytes(),
+        ));
+    }
+
+    // 2. Chinese Wubi 86 learned
+    let wb_file = user_dir.join(rime::WUBI_LEARNED_TSV);
+    let wb_entries = if wb_file.is_file() {
+        rime::parse_wubi_learned_tsv_strict(&fs::read_to_string(&wb_file)?)
+    } else {
+        Vec::new()
+    };
+    if !wb_entries.is_empty() || uploaded.contains_key(rime::WUBI_SYNC_FILE) {
+        to_upload.push((
+            rime::WUBI_SYNC_FILE.to_string(),
+            rime::format_wubi_learned_tsv(&wb_entries).into_bytes(),
+        ));
+    }
+
+    // 3. Japanese learned (native + legacy compat)
+    let ja_entries = mozc::read_own_ja_learned_with_fallback(ja_dir, Some(legacy_mozc_dir))?;
+    let mut has_ja_upload = false;
+    if !ja_entries.is_empty() || uploaded.contains_key(JA_LEARNED_REMOTE) {
+        to_upload.push((
+            JA_LEARNED_REMOTE.to_string(),
+            mozc::format_ja_learned_tsv_sorted(&ja_entries).into_bytes(),
+        ));
+        has_ja_upload = true;
+    }
+    if !ja_entries.is_empty() || uploaded.contains_key(LEARNED_FILE) {
+        to_upload.push((
+            LEARNED_FILE.to_string(),
+            mozc::format_mozc_learned_txt_sorted(&ja_entries).into_bytes(),
+        ));
+        has_ja_upload = true;
+    }
+    if has_ja_upload {
+        keep_own_learned_id(ja_dir, own_id)?;
+    }
+
+    // 4. Personal dictionary snapshots
+    for &(name, bytes) in dict_snapshots {
+        to_upload.push((name.to_string(), bytes.to_vec()));
+    }
+
+    let mut count = 0usize;
+    for (name, bytes) in to_upload {
+        let sha = sha256::sha256_bytes(&bytes);
+        if uploaded.get(name.as_str()).copied() == Some(sha.as_str()) {
+            continue;
+        }
+        match client.request("PUT", &format!("/v1/files/{own_id}/{name}"), Some(&bytes)) {
+            Ok(_) => count += 1,
+            Err(ClientError::Http(404)) if name == LEARNED_FILE => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(count)
 }
 
 #[cfg(test)]
@@ -1765,6 +2147,89 @@ mod tests {
             push(&client, "pc-ok", &sync_ok, Some(&db), None),
             Err(ClientError::Io(_))
         ));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn android_pull_and_push_round_trip_over_transport() {
+        let root = temp_dir("android-sync-rt");
+        let client = Client::with_transport(MemoryTransport::new());
+
+        let phone_a = root.join("phone-a");
+        let a_user = phone_a.join("user");
+        let a_ja = phone_a.join("ja");
+        let a_mozc = phone_a.join("mozc");
+        fs::create_dir_all(&a_user).unwrap();
+        fs::create_dir_all(&a_ja).unwrap();
+        fs::create_dir_all(&a_mozc).unwrap();
+        fs::write(
+            a_user.join("installation.yaml"),
+            "installation_id: \"phone-a\"\n",
+        )
+        .unwrap();
+        fs::write(
+            a_user.join(rime::LEARNED_TSV),
+            "# SebType zh_learned 1\nni hao\t你好\t3\t1750000010\t0\n",
+        )
+        .unwrap();
+        fs::write(
+            a_user.join(rime::WUBI_LEARNED_TSV),
+            "# SebType wb86_learned 1\nwqiy\t你\t2\t1750000020\t0\n",
+        )
+        .unwrap();
+        fs::write(
+            a_ja.join(mozc::JA_LEARNED_TSV),
+            "# SebType ja_learned 1\nかんじ\t漢字\t2\t1750000030\t0\n",
+        )
+        .unwrap();
+
+        let dict_snaps = [
+            (MOZC_FILE, "せぶ\tSebType\t名詞\t\t1000\n".as_bytes()),
+            (WORDS_FILE, "[]".as_bytes()),
+            (ZH_FILE, "xiaoming\t小明\t名詞\t\t1000\n".as_bytes()),
+        ];
+        let pushed = android_push(
+            &client,
+            "phone-a",
+            &[],
+            &a_user,
+            &a_ja,
+            &a_mozc,
+            &dict_snaps,
+        )
+        .unwrap();
+        assert_eq!(pushed, 8);
+
+        let phone_b = root.join("phone-b");
+        let b_user = phone_b.join("user");
+        let b_ja = phone_b.join("ja");
+        let b_mozc = phone_b.join("mozc");
+        let b_own_zh = phone_b.join("no_backup/zh_my_words.userdb.txt");
+        fs::create_dir_all(&b_user).unwrap();
+        fs::create_dir_all(&b_ja).unwrap();
+        fs::create_dir_all(&b_mozc).unwrap();
+        let pull = android_pull(
+            &client,
+            &AndroidPullPaths {
+                user_dir: &b_user,
+                ja_dir: &b_ja,
+                legacy_mozc_dir: &b_mozc,
+                own_zh_sync_file: &b_own_zh,
+            },
+        )
+        .unwrap();
+        assert!(pull.zh_changed);
+        assert!(pull.wb_changed);
+        assert!(pull.ja_changed);
+        assert!(!pull.has_own_remote);
+        assert_eq!(pull.pending_dicts.len(), 3);
+        assert!(b_user.join("sync/phone-a/zh_learned.txt").is_file());
+        assert!(b_user.join("sync/phone-a/wb86_learned.txt").is_file());
+        assert!(b_ja.join("ja_learned/phone-a.tsv").is_file());
+        // Legacy rime_ice.userdb.txt & mozc_learned.txt were superseded by native files!
+        assert!(!b_user.join("sync/phone-a/rime_ice.userdb.txt").exists());
+        assert!(!b_ja.join("mozc_learned/phone-a.txt").exists());
 
         let _ = fs::remove_dir_all(&root);
     }

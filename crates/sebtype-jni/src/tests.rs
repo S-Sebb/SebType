@@ -12,6 +12,13 @@ use sebtype_core::{Core, Field, Key, Keys, Lang, PersonalWord, Settings};
 use sebtype_pinyin::PinyinPaths;
 
 use crate::chinese::Java_dev_sebb_sebtype_core_NativeCore_setWubiDict;
+use crate::client::{
+    register_native_client_with_class, Java_dev_sebb_sebtype_core_NativeClient_jaPosOf,
+    Java_dev_sebb_sebtype_core_NativeClient_normalizeServer,
+    Java_dev_sebb_sebtype_core_NativeClient_syncCheck,
+    Java_dev_sebb_sebtype_core_NativeClient_updateNewerAndroid,
+    Java_dev_sebb_sebtype_core_NativeClient_updateParseReleasesPage,
+};
 use crate::env::BaseVmHandles;
 use crate::ime::{
     live_handle_counts, register_native_ime_with_class,
@@ -118,6 +125,8 @@ struct MockJniState {
     get_string_length_calls: usize,
     fail_static_method_name: Option<&'static str>,
     new_object_calls: usize,
+    mock_http_response: Option<Vec<u8>>,
+    fail_call_object_method: bool,
 }
 
 impl MockJniState {
@@ -152,6 +161,8 @@ unsafe extern "C" fn mock_find_class(_env: *mut JniEnv, name: *const c_char) -> 
         match name_str {
             "dev/sebb/sebtype/core/NativeCore"
             | "dev/sebb/sebtype/core/NativeIme"
+            | "dev/sebb/sebtype/core/NativeClient"
+            | "dev/sebb/sebtype/core/NativeHttpTransport"
             | "java/lang/String"
             | "dev/sebb/sebtype/core/NativeState" => st.alloc_local(MockObj::Class),
             _ => {
@@ -223,6 +234,25 @@ unsafe extern "C" fn mock_get_method_id(
         let st = m.borrow();
         st.assert_no_pending("GetMethodID");
         0x101 as JmethodId
+    })
+}
+
+unsafe extern "C" fn mock_call_object_method_a(
+    _env: *mut JniEnv,
+    _obj: Jobject,
+    _mid: JmethodId,
+    _args: *const JValue,
+) -> Jobject {
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.assert_no_pending("CallObjectMethodA");
+        if st.fail_call_object_method {
+            st.pending_exception = true;
+            return ptr::null_mut();
+        }
+        let bytes = st.mock_http_response.clone().unwrap_or_default();
+        let signed: Vec<Jbyte> = bytes.into_iter().map(|b| b as Jbyte).collect();
+        st.alloc_local(MockObj::ByteArray(signed))
     })
 }
 
@@ -736,7 +766,9 @@ fn make_mock_vtable() -> JniNativeInterface {
         new_object_a: mock_new_object_a,
         _pad5: [ptr::null(); 2],
         get_method_id: mock_get_method_id,
-        _pad6: [ptr::null(); 79],
+        _pad6a: [ptr::null(); 2],
+        call_object_method_a: mock_call_object_method_a,
+        _pad6b: [ptr::null(); 76],
         get_static_method_id: mock_get_static_method_id,
         _pad7: [ptr::null(); 29],
         call_static_void_method_a: mock_call_static_void_method_a,
@@ -1441,4 +1473,127 @@ fn native_ime_registration_and_jni_entrypoints_clean() {
         Java_dev_sebb_sebtype_core_NativeIme_emojiIndexDestroy(&mut env, ptr::null_mut(), ih);
     }
     assert_eq!(live_handle_counts(), before_counts);
+}
+
+#[test]
+fn native_client_registration_and_http_transport_have_zero_leaks() {
+    reset_mock();
+    let vtable = make_mock_vtable();
+    let mut env = JniEnv { functions: &vtable };
+
+    let cls = MOCK.with(|m| m.borrow_mut().alloc_local(MockObj::Class));
+    let ok = unsafe { register_native_client_with_class(&mut env, cls) };
+    assert!(ok);
+    MOCK.with(|m| {
+        let st = m.borrow();
+        assert!(!st.pending_exception);
+        // Only the synthetic `cls` local ref remains; interface FindClass local was freed.
+        assert_eq!(st.live_locals, 1);
+    });
+
+    // 1. HTTP 200 {"files":[]} -> Connected (0) with zero local-ref leaks
+    let transport = MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        let mut resp = vec![0u8, 0, 200];
+        resp.extend_from_slice(br#"{"files":[]}"#);
+        st.mock_http_response = Some(resp);
+        st.alloc_local(MockObj::StateObj)
+    });
+    let before_locals = MOCK.with(|m| m.borrow().live_locals);
+    let check_ok = unsafe {
+        Java_dev_sebb_sebtype_core_NativeClient_syncCheck(&mut env, ptr::null_mut(), transport)
+    };
+    assert_eq!(check_ok, 0);
+    MOCK.with(|m| assert_eq!(m.borrow().live_locals, before_locals));
+
+    // 2. HTTP 401 -> LoginFailed (1) with zero local-ref leaks
+    MOCK.with(|m| {
+        m.borrow_mut().mock_http_response = Some(vec![0u8, 1, 145]);
+    });
+    let check_auth = unsafe {
+        Java_dev_sebb_sebtype_core_NativeClient_syncCheck(&mut env, ptr::null_mut(), transport)
+    };
+    assert_eq!(check_auth, 1);
+    MOCK.with(|m| assert_eq!(m.borrow().live_locals, before_locals));
+
+    // 3. TLS error -> Tls (4) with zero local-ref leaks
+    MOCK.with(|m| {
+        m.borrow_mut().mock_http_response = Some(b"\x01cert expired".to_vec());
+    });
+    let check_tls = unsafe {
+        Java_dev_sebb_sebtype_core_NativeClient_syncCheck(&mut env, ptr::null_mut(), transport)
+    };
+    assert_eq!(check_tls, 4);
+    MOCK.with(|m| assert_eq!(m.borrow().live_locals, before_locals));
+
+    // 4. Java exception inside CallObjectMethodA -> bails out cleanly without further throwing JNI calls
+    MOCK.with(|m| {
+        m.borrow_mut().fail_call_object_method = true;
+    });
+    let check_exc = unsafe {
+        Java_dev_sebb_sebtype_core_NativeClient_syncCheck(&mut env, ptr::null_mut(), transport)
+    };
+    assert_eq!(check_exc, 2); // Unreachable
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        assert!(st.pending_exception);
+        assert_eq!(st.live_locals, before_locals);
+        st.pending_exception = false;
+        st.fail_call_object_method = false;
+    });
+
+    // 5. Exercise pure client JNI methods (normalizeServer, jaPosOf, updateNewerAndroid, updateParseReleasesPage)
+    let raw_srv = MOCK.with(|m| {
+        m.borrow_mut()
+            .alloc_local(MockObj::Str("sync.example.com/".encode_utf16().collect()))
+    });
+    let norm = unsafe {
+        Java_dev_sebb_sebtype_core_NativeClient_normalizeServer(&mut env, ptr::null_mut(), raw_srv)
+    };
+    assert!(!norm.is_null());
+
+    let pos_str = MOCK.with(|m| {
+        m.borrow_mut()
+            .alloc_local(MockObj::Str("固有名詞*".encode_utf16().collect()))
+    });
+    let pos = unsafe {
+        Java_dev_sebb_sebtype_core_NativeClient_jaPosOf(&mut env, ptr::null_mut(), pos_str)
+    };
+    assert_eq!(pos, 4);
+
+    let v_new = MOCK.with(|m| {
+        m.borrow_mut()
+            .alloc_local(MockObj::Str("0.8.0".encode_utf16().collect()))
+    });
+    let v_old = MOCK.with(|m| {
+        m.borrow_mut()
+            .alloc_local(MockObj::Str("0.7.0".encode_utf16().collect()))
+    });
+    assert_eq!(
+        unsafe {
+            Java_dev_sebb_sebtype_core_NativeClient_updateNewerAndroid(
+                &mut env,
+                ptr::null_mut(),
+                v_new,
+                v_old,
+            )
+        },
+        JNI_TRUE
+    );
+
+    let page_json = MOCK.with(|m| {
+        m.borrow_mut().alloc_local(MockObj::Str(
+            r####"[{"tag_name":"v0.7.0","body":"### New\n- Hi\n<!-- not included -->\nsecret","draft":false,"prerelease":false}]"####
+                .encode_utf16()
+                .collect(),
+        ))
+    });
+    let parsed_page = unsafe {
+        Java_dev_sebb_sebtype_core_NativeClient_updateParseReleasesPage(
+            &mut env,
+            ptr::null_mut(),
+            page_json,
+        )
+    };
+    assert!(!parsed_page.is_null());
 }

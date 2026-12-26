@@ -438,7 +438,7 @@ pub fn legacy_mozc_dir_in(low: &Path, local: &Path) -> PathBuf {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JaLearnedEntry {
     pub reading: String,
     pub surface: String,
@@ -447,7 +447,7 @@ pub struct JaLearnedEntry {
     pub deleted: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JaForgottenState {
     pub here: i64,
     pub devices: BTreeMap<String, i64>,
@@ -1122,6 +1122,740 @@ pub fn forget_store(dir: &Path) -> io::Result<usize> {
         crate::rime::remove_if_present(snap)?;
     }
     Ok(n)
+}
+
+// --- Android-parity Japanese user-dictionary, POS, and sync helpers (#565, #923) ---
+
+const PRESERVED_MY_WORDS: &str = ".migrated_my_words.tsv";
+const ANDROID_MY_WORDS_SYNCED: &str = ".android_my_words.synced";
+pub const MIGRATED_IMPORTED_TSV: &str = "mozc_migrated.tsv";
+
+/// One entry in SebType's native Japanese user dictionaries (`ja_my_words.tsv` or `ja_imported/`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserDictWord {
+    pub reading: String,
+    pub surface: String,
+    pub pos: usize,
+    #[serde(default)]
+    pub comment: String,
+}
+
+/// Normalizes full-width katakana (`ァ`..`ヶ`) to hiragana (`ぁ`..`ゖ`).
+pub fn katakana_to_hiragana_str(s: &str) -> String {
+    katakana_to_hiragana(s)
+}
+
+/// Canonical Japanese POS label for index `0..45` (defaults to `"名詞"` when out of range).
+pub fn pos_name(pos: usize) -> &'static str {
+    crate::sync_client::POS
+        .get(pos)
+        .copied()
+        .unwrap_or(crate::sync_client::POS[crate::sync_client::NOUN])
+}
+
+/// Maps a Mozc, MS-IME, ATOK, Kotoeri, English enum, or numeric POS label to canonical `0..45`
+/// (defaults to `NOUN = 1`), stripping Mozc `:locale` suffixes and ATOK `*`/`$` markers.
+pub fn parse_pos_type_full(name: &str) -> usize {
+    let trimmed = name.trim();
+    let without_locale = trimmed.split_once(':').map_or(trimmed, |(l, _)| l);
+    let cleaned = without_locale.trim_end_matches(['*', '$']).trim();
+    if cleaned.is_empty() {
+        return crate::sync_client::NOUN;
+    }
+    if let Ok(n) = cleaned.parse::<usize>() {
+        if n < crate::sync_client::POS.len() {
+            return n;
+        }
+    }
+    if let Some(i) = crate::sync_client::POS.iter().position(|&p| p == cleaned) {
+        return i;
+    }
+    match cleaned {
+        "普通名詞" | "NOUN" => return 1,
+        "人名姓" | "FAMILY_NAME" => return 6,
+        "人名名" | "FIRST_NAME" => return 7,
+        "地名その他" | "PLACE_NAME" => return 9,
+        "さ変名詞" | "サ変名詞" | "SA_IRREGULAR_CONJUGATION_NOUN" => return 10,
+        "形容動詞" | "形動名詞" | "ADJECTIVE_VERBAL_NOUN" => return 11,
+        "補助記号" | "SYMBOL" => return 14,
+        "接尾語" | "GENERIC_SUFFIX" => return 22,
+        "あわ行五段" | "ワ行五段" | "わ行五段" => return 25,
+        "か行五段" | "カ行五段" => return 26,
+        "さ行五段" | "サ行五段" => return 27,
+        "た行五段" | "タ行五段" => return 28,
+        "な行五段" | "ナ行五段" => return 29,
+        "ま行五段" | "マ行五段" => return 30,
+        "ら行五段" | "ラ行五段" => return 31,
+        "が行五段" | "ガ行五段" => return 32,
+        "ば行五段" | "バ行五段" => return 33,
+        "は行四段" | "ハ行四段" => return 34,
+        "一段動詞" | "一段" => return 35,
+        "カ変動詞" | "カ変" | "か変" => return 36,
+        "サ変動詞" | "サ変" | "さ変" => return 37,
+        "ザ変動詞" | "ザ変" | "ざ変" => return 38,
+        "ラ変動詞" | "ラ変" | "ら変" => return 39,
+        "慣用句" | "FREE_STANDING_WORD" => return 43,
+        "変換抑止" | "SUPPRESSION_WORD" => return 44,
+        "NO_POS" => return 0,
+        "ABBREVIATION" => return 2,
+        "SUGGESTION_ONLY" => return 3,
+        "PROPER_NOUN" => return 4,
+        "PERSONAL_NAME" => return 5,
+        "ORGANIZATION_NAME" => return 8,
+        "NUMBER" => return 12,
+        "ALPHABET" => return 13,
+        "EMOTICON" => return 15,
+        "ADVERB" => return 16,
+        "PRENOUN_ADJECTIVAL" => return 17,
+        "CONJUNCTION" => return 18,
+        "INTERJECTION" => return 19,
+        "PREFIX" => return 20,
+        "COUNTER_SUFFIX" => return 21,
+        "PERSON_NAME_SUFFIX" => return 23,
+        "PLACE_NAME_SUFFIX" => return 24,
+        "ADJECTIVE" => return 40,
+        "SENTENCE_ENDING_PARTICLE" => return 41,
+        "PUNCTUATION" => return 42,
+        _ => {}
+    }
+    if cleaned.contains("抑制") || cleaned.contains("抑止") {
+        44
+    } else if cleaned.contains("顔文字") {
+        15
+    } else if cleaned.contains("人名") {
+        5
+    } else if cleaned.contains("地名") {
+        9
+    } else if cleaned.contains("組織") || cleaned.contains("団体") {
+        8
+    } else if cleaned.contains("固有") {
+        4
+    } else if cleaned.contains("短縮") {
+        2
+    } else if cleaned.contains("副詞") {
+        16
+    } else if cleaned.contains("連体詞") {
+        17
+    } else if cleaned.contains("接続詞") {
+        18
+    } else if cleaned.contains("感動詞") {
+        19
+    } else if cleaned.contains("接頭") {
+        20
+    } else if cleaned.contains("助数詞") {
+        21
+    } else if cleaned.contains("接尾") {
+        22
+    } else if cleaned.contains("ワ行五段") || cleaned.contains("わ行五段") {
+        25
+    } else if cleaned.contains("カ行五段") || cleaned.contains("か行五段") {
+        26
+    } else if cleaned.contains("サ行五段") || cleaned.contains("さ行五段") {
+        27
+    } else if cleaned.contains("タ行五段") || cleaned.contains("た行五段") {
+        28
+    } else if cleaned.contains("ナ行五段") || cleaned.contains("な行五段") {
+        29
+    } else if cleaned.contains("マ行五段") || cleaned.contains("ま行五段") {
+        30
+    } else if cleaned.contains("ラ行五段") || cleaned.contains("ら行五段") {
+        31
+    } else if cleaned.contains("ガ行五段") || cleaned.contains("が行五段") {
+        32
+    } else if cleaned.contains("バ行五段") || cleaned.contains("ば行五段") {
+        33
+    } else if cleaned.contains("ハ行四段") || cleaned.contains("は行四段") {
+        34
+    } else if cleaned.contains("一段") {
+        35
+    } else if cleaned.contains("カ変") || cleaned.contains("か変") {
+        36
+    } else if cleaned.contains("サ変") || cleaned.contains("さ変") {
+        if cleaned.contains("名詞") {
+            10
+        } else {
+            37
+        }
+    } else if cleaned.contains("ザ変") || cleaned.contains("ざ変") {
+        38
+    } else if cleaned.contains("ラ変") || cleaned.contains("ら変") {
+        39
+    } else if cleaned.contains("形容動詞") {
+        11
+    } else if cleaned.contains("形容詞") {
+        40
+    } else if cleaned.contains("終助詞") {
+        41
+    } else if cleaned.contains("句読点") {
+        42
+    } else {
+        crate::sync_client::NOUN
+    }
+}
+
+/// Returns the end offset within `raw` (from `start`) with any trailing incomplete UTF-8 multi-byte
+/// sequence removed, so a truncated prefix sample still passes strict UTF-8 decoding.
+pub fn trim_incomplete_utf8_tail(raw: &[u8], start: usize) -> usize {
+    let size = raw.len();
+    if size <= start {
+        return start;
+    }
+    let mut cont = 0usize;
+    while cont < 3 && size - 1 - cont >= start && (raw[size - 1 - cont] & 0xC0) == 0x80 {
+        cont += 1;
+    }
+    let lead_idx = size - 1 - cont;
+    if lead_idx < start {
+        return start;
+    }
+    let lead = raw[lead_idx];
+    let expected = if lead < 0x80 {
+        1
+    } else if (lead & 0xE0) == 0xC0 {
+        2
+    } else if (lead & 0xF0) == 0xE0 {
+        3
+    } else if (lead & 0xF8) == 0xF0 {
+        4
+    } else {
+        return size;
+    };
+    if size - lead_idx < expected {
+        lead_idx
+    } else {
+        size
+    }
+}
+
+fn decode_utf16(bytes: &[u8], little_endian: bool) -> String {
+    let iter = (0..bytes.len() / 2).map(|i| {
+        let (b0, b1) = (bytes[i * 2], bytes[i * 2 + 1]);
+        if little_endian {
+            u16::from_le_bytes([b0, b1])
+        } else {
+            u16::from_be_bytes([b0, b1])
+        }
+    });
+    char::decode_utf16(iter)
+        .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect()
+}
+
+/// Decodes a user dictionary file in UTF-8 (with or without BOM) or UTF-16 LE/BE (with BOM or
+/// BOM-less heuristic). Returns `None` when the bytes are neither valid UTF-8 nor UTF-16 (indicating
+/// legacy Shift-JIS/CP932 that the platform caller decodes).
+pub fn decode_user_dict_unicode(raw: &[u8], truncated: bool) -> Option<String> {
+    if raw.is_empty() {
+        return Some(String::new());
+    }
+    // 1. UTF-8 BOM
+    if raw.len() >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
+        let end = if truncated {
+            trim_incomplete_utf8_tail(raw, 3)
+        } else {
+            raw.len()
+        };
+        return Some(String::from_utf8_lossy(&raw[3..end]).into_owned());
+    }
+    // 2. UTF-16 LE BOM
+    if raw.len() >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
+        let mut len = raw.len() - 2;
+        if truncated && (len & 1) == 1 {
+            len -= 1;
+        }
+        return Some(decode_utf16(&raw[2..2 + len], true));
+    }
+    // 3. UTF-16 BE BOM
+    if raw.len() >= 2 && raw[0] == 0xFE && raw[1] == 0xFF {
+        let mut len = raw.len() - 2;
+        if truncated && (len & 1) == 1 {
+            len -= 1;
+        }
+        return Some(decode_utf16(&raw[2..2 + len], false));
+    }
+    // 4. BOM-less UTF-16 heuristic
+    if raw.len() >= 4 && ((raw.len() & 1) == 0 || truncated) {
+        let probe_pairs = raw.len().min(512) / 2;
+        let (mut odd_nulls, mut even_nulls, mut le_delims, mut be_delims) = (0usize, 0, 0, 0);
+        for p in 0..probe_pairs {
+            let b0 = raw[p * 2];
+            let b1 = raw[p * 2 + 1];
+            if b0 == 0 {
+                even_nulls += 1;
+            }
+            if b1 == 0 {
+                odd_nulls += 1;
+            }
+            if b1 == 0 && matches!(b0, 0x09 | 0x0A | 0x0D | 0x2C) {
+                le_delims += 1;
+            }
+            if b0 == 0 && matches!(b1, 0x09 | 0x0A | 0x0D | 0x2C) {
+                be_delims += 1;
+            }
+        }
+        if odd_nulls + even_nulls > 0 {
+            let len = raw.len() & !1;
+            if le_delims > be_delims || (le_delims == be_delims && odd_nulls > even_nulls) {
+                return Some(decode_utf16(&raw[..len], true));
+            }
+            if be_delims > le_delims || even_nulls > odd_nulls {
+                return Some(decode_utf16(&raw[..len], false));
+            }
+        }
+    }
+    // 5. Strict UTF-8 check
+    let utf8_end = if truncated {
+        trim_incomplete_utf8_tail(raw, 0)
+    } else {
+        raw.len()
+    };
+    std::str::from_utf8(&raw[..utf8_end])
+        .ok()
+        .map(str::to_string)
+}
+
+/// Parses one RFC-4180 CSV line (used for Kotoeri / macOS text dictionaries).
+pub fn parse_csv_line(line: &str) -> Vec<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut fields = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let mut sb = String::new();
+        if chars[i] == '"' {
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == '"' {
+                    if i + 1 < chars.len() && chars[i + 1] == '"' {
+                        sb.push('"');
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    sb.push(chars[i]);
+                    i += 1;
+                }
+            }
+            while i < chars.len() && chars[i] != ',' {
+                i += 1;
+            }
+            if i < chars.len() && chars[i] == ',' {
+                i += 1;
+            }
+        } else {
+            while i < chars.len() && chars[i] != ',' {
+                sb.push(chars[i]);
+                i += 1;
+            }
+            if i < chars.len() && chars[i] == ',' {
+                i += 1;
+            }
+        }
+        fields.push(sb);
+    }
+    fields
+}
+
+/// Parses Mozc, MS-IME, ATOK, Kotoeri, or SebType user dictionary text into normalized
+/// [`UserDictWord`] entries.
+pub fn parse_user_dict_text(text: &str) -> Vec<UserDictWord> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut out = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.trim().is_empty()
+            || line.starts_with('#')
+            || line.starts_with('!')
+            || line.starts_with("//")
+        {
+            continue;
+        }
+        let cols: Vec<String> = if line.contains('\t') {
+            line.split('\t').map(str::to_string).collect()
+        } else if line.contains(',') {
+            parse_csv_line(line)
+        } else {
+            continue;
+        };
+        if cols.len() < 2 {
+            continue;
+        }
+        let reading = katakana_to_hiragana(&sanitize_tsv_field(cols[0].trim()));
+        let surface = sanitize_tsv_field(cols[1].trim());
+        if reading.is_empty() || surface.is_empty() {
+            continue;
+        }
+        let pos_str = cols.get(2).map_or("", |s| s.trim());
+        let comment = sanitize_tsv_field(cols.get(3).map_or("", |s| s.trim()));
+        out.push(UserDictWord {
+            reading,
+            surface,
+            pos: parse_pos_type_full(pos_str),
+            comment,
+        });
+    }
+    out
+}
+
+/// Formats entries as clean UTF-8 TSV with canonical Japanese POS names (`reading\tsurface\tpos[\tcomment]\n`).
+pub fn format_user_words_tsv(words: &[UserDictWord]) -> String {
+    let mut out = String::new();
+    for w in words {
+        let reading = katakana_to_hiragana(&sanitize_tsv_field(&w.reading));
+        let surface = sanitize_tsv_field(&w.surface);
+        if reading.is_empty() || surface.is_empty() {
+            continue;
+        }
+        out.push_str(&reading);
+        out.push('\t');
+        out.push_str(&surface);
+        out.push('\t');
+        out.push_str(pos_name(w.pos));
+        let comment = sanitize_tsv_field(&w.comment);
+        if !comment.is_empty() {
+            out.push('\t');
+            out.push_str(&comment);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Protobuf wire reader for legacy `.mozc/user_dictionary.db`, returning `(dict_name, entries)`.
+pub fn parse_mozc_user_dictionary_db_named(bytes: &[u8]) -> Vec<(String, Vec<UserDictWord>)> {
+    let Ok(root) = proto::fields(bytes) else {
+        return Vec::new();
+    };
+    let mut result = Vec::new();
+    for rf in root {
+        if rf.number != 2 || rf.varint.is_some() {
+            continue;
+        }
+        let Ok(dict_fields) = proto::fields(rf.bytes) else {
+            continue;
+        };
+        let mut name = String::new();
+        let mut entries = Vec::new();
+        for df in dict_fields {
+            if df.number == 3 && df.varint.is_none() {
+                name = String::from_utf8_lossy(df.bytes).into_owned();
+            } else if df.number == 4 && df.varint.is_none() {
+                let Ok(ef_list) = proto::fields(df.bytes) else {
+                    continue;
+                };
+                let mut reading = String::new();
+                let mut surface = String::new();
+                let mut comment = String::new();
+                let mut pos = crate::sync_client::NOUN;
+                for ef in ef_list {
+                    match ef.number {
+                        1 if ef.varint.is_none() => {
+                            reading = katakana_to_hiragana(&String::from_utf8_lossy(ef.bytes));
+                        }
+                        2 if ef.varint.is_none() => {
+                            surface = String::from_utf8_lossy(ef.bytes).into_owned();
+                        }
+                        4 if ef.varint.is_none() => {
+                            comment = String::from_utf8_lossy(ef.bytes).into_owned();
+                        }
+                        5 => {
+                            if let Some(v) = ef.varint {
+                                if (v as usize) < crate::sync_client::POS.len() {
+                                    pos = v as usize;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if !reading.is_empty() && !surface.is_empty() {
+                    entries.push(UserDictWord {
+                        reading,
+                        surface,
+                        pos,
+                        comment,
+                    });
+                }
+            }
+        }
+        result.push((name, entries));
+    }
+    result
+}
+
+/// Syncs Android's Japanese `personal_ja_words` into `<ja_dir>/ja_my_words.tsv` and pre-decoded
+/// `imported_sources` (`(filename, decoded_text)`) into `<ja_dir>/ja_imported/`, preserving
+/// migrated legacy Mozc entries and deduplicating `mozc_migrated.tsv`. Returns `true` if any file
+/// on disk changed.
+pub fn sync_user_words_files(
+    ja_dir: &Path,
+    personal_ja_words: &[UserDictWord],
+    imported_sources: &[(String, String)],
+    starting: bool,
+    legacy_mozc_dir: Option<&Path>,
+) -> io::Result<bool> {
+    fs::create_dir_all(ja_dir)?;
+    let mut changed = false;
+
+    let my_words: Vec<UserDictWord> = personal_ja_words
+        .iter()
+        .filter(|w| !w.reading.trim().is_empty() && !w.surface.trim().is_empty())
+        .map(|w| UserDictWord {
+            reading: katakana_to_hiragana(&w.reading),
+            surface: w.surface.clone(),
+            pos: w.pos,
+            comment: w.comment.clone(),
+        })
+        .collect();
+    let my_keys: std::collections::HashSet<(String, String)> = my_words
+        .iter()
+        .map(|w| (w.reading.clone(), w.surface.clone()))
+        .collect();
+    let my_file = ja_dir.join(JA_MY_WORDS);
+    let migrated = ja_dir.join(JA_MIGRATED_STAMP).is_file();
+    let legacy_udb = legacy_mozc_dir
+        .map(|d| d.join(DICTIONARIES))
+        .filter(|p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > 0));
+    let migration_pending = !migrated && legacy_udb.is_some();
+    let preserved_file = ja_dir.join(PRESERVED_MY_WORDS);
+    let synced_marker = ja_dir.join(ANDROID_MY_WORDS_SYNCED);
+
+    // Insertion-ordered preserved entries
+    let mut preserved_order: Vec<(String, String)> = Vec::new();
+    let mut preserved_map: std::collections::HashMap<(String, String), UserDictWord> =
+        std::collections::HashMap::new();
+    let mut insert_preserved = |w: UserDictWord, overwrite: bool| {
+        let k = (w.reading.clone(), w.surface.clone());
+        if my_keys.contains(&k) {
+            return;
+        }
+        if let Some(slot) = preserved_map.get_mut(&k) {
+            if overwrite {
+                *slot = w;
+            }
+        } else {
+            preserved_order.push(k.clone());
+            preserved_map.insert(k, w);
+        }
+    };
+
+    if preserved_file.is_file() {
+        let bytes = fs::read(&preserved_file)?;
+        let text = decode_user_dict_unicode(&bytes, false)
+            .unwrap_or_else(|| String::from_utf8_lossy(&bytes).into_owned());
+        for w in parse_user_dict_text(&text) {
+            insert_preserved(w, true);
+        }
+    }
+    if my_file.is_file() && !synced_marker.is_file() {
+        let bytes = fs::read(&my_file)?;
+        let text = decode_user_dict_unicode(&bytes, false)
+            .unwrap_or_else(|| String::from_utf8_lossy(&bytes).into_owned());
+        for w in parse_user_dict_text(&text) {
+            insert_preserved(w, false);
+        }
+    }
+    if migration_pending && !my_words.is_empty() {
+        if let Some(ref udb_path) = legacy_udb {
+            let bytes = fs::read(udb_path)?;
+            for (dict_name, entries) in parse_mozc_user_dictionary_db_named(&bytes) {
+                if dict_name == DICTIONARY_NAME || dict_name == OLD_SYNC_DICTIONARY {
+                    for w in entries {
+                        insert_preserved(w, false);
+                    }
+                }
+            }
+        }
+    }
+
+    let preserved_list: Vec<UserDictWord> = preserved_order
+        .iter()
+        .filter_map(|k| preserved_map.get(k).cloned())
+        .collect();
+    if !preserved_list.is_empty() {
+        let p_bytes = format_user_words_tsv(&preserved_list).into_bytes();
+        if fs::read(&preserved_file).ok().as_deref() != Some(p_bytes.as_slice()) {
+            crate::sync_client::write_file_atomic(&preserved_file, &p_bytes)?;
+        }
+    } else if preserved_file.is_file() {
+        let _ = fs::remove_file(&preserved_file);
+    }
+
+    let mut combined_my = my_words;
+    combined_my.extend(preserved_list);
+    let should_write_my = !combined_my.is_empty()
+        || my_file.is_file()
+        || (!migration_pending && (migrated || !starting));
+    if should_write_my {
+        let my_bytes = format_user_words_tsv(&combined_my).into_bytes();
+        if fs::read(&my_file).ok().as_deref() != Some(my_bytes.as_slice()) {
+            crate::sync_client::write_file_atomic(&my_file, &my_bytes)?;
+            changed = true;
+        }
+        if !synced_marker.is_file() {
+            crate::sync_client::write_file_atomic(&synced_marker, b"1\n")?;
+        }
+    }
+
+    let dst_dir = ja_dir.join(JA_IMPORTED_DIR);
+    let mut expected: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut imported_keys: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
+    let mut sorted_sources: Vec<&(String, String)> = imported_sources.iter().collect();
+    sorted_sources.sort_by(|a, b| a.0.cmp(&b.0));
+
+    if !sorted_sources.is_empty() {
+        fs::create_dir_all(&dst_dir)?;
+        for (src_name, decoded_text) in &sorted_sources {
+            let parsed = parse_user_dict_text(decoded_text);
+            if parsed.is_empty() {
+                continue;
+            }
+            for w in &parsed {
+                imported_keys.insert((w.reading.clone(), w.surface.clone()));
+            }
+            let base_name = src_name.replace('/', "_");
+            let dst_name = if base_name.to_ascii_lowercase().ends_with(".tsv") {
+                base_name
+            } else {
+                format!("{base_name}.tsv")
+            };
+            expected.insert(dst_name.clone());
+            let dst_file = dst_dir.join(&dst_name);
+            let bytes = format_user_words_tsv(&parsed).into_bytes();
+            if fs::read(&dst_file).ok().as_deref() != Some(bytes.as_slice()) {
+                crate::sync_client::write_file_atomic(&dst_file, &bytes)?;
+                changed = true;
+            }
+        }
+    }
+    if dst_dir.is_dir() {
+        for entry in fs::read_dir(&dst_dir)?.flatten() {
+            let existing = entry.path();
+            if !existing.is_file() {
+                continue;
+            }
+            let fname = entry.file_name().to_string_lossy().to_string();
+            if expected.contains(&fname) {
+                continue;
+            }
+            if fname == MIGRATED_IMPORTED_TSV {
+                if sorted_sources.is_empty() {
+                    continue;
+                }
+                let raw = fs::read(&existing)?;
+                let text = decode_user_dict_unicode(&raw, false)
+                    .unwrap_or_else(|| String::from_utf8_lossy(&raw).into_owned());
+                let remaining: Vec<UserDictWord> = parse_user_dict_text(&text)
+                    .into_iter()
+                    .filter(|w| !imported_keys.contains(&(w.reading.clone(), w.surface.clone())))
+                    .collect();
+                if remaining.is_empty() {
+                    if fs::remove_file(&existing).is_ok() {
+                        changed = true;
+                    }
+                } else {
+                    let bytes = format_user_words_tsv(&remaining).into_bytes();
+                    if raw != bytes {
+                        crate::sync_client::write_file_atomic(&existing, &bytes)?;
+                        changed = true;
+                    }
+                }
+                continue;
+            }
+            if fs::remove_file(&existing).is_ok() {
+                changed = true;
+            }
+        }
+    }
+    Ok(changed)
+}
+
+/// Formats `ja_learned.tsv` sorted deterministically by `(reading, surface)`.
+pub fn format_ja_learned_tsv_sorted(entries: &[JaLearnedEntry]) -> String {
+    let mut sorted: Vec<JaLearnedEntry> = entries.to_vec();
+    sorted.sort_by(|a, b| (&a.reading, &a.surface).cmp(&(&b.reading, &b.surface)));
+    format_ja_learned_tsv(&sorted)
+}
+
+/// Formats non-deleted entries as deterministic v0.3.x `mozc_learned.txt` sorted by `(reading, surface)`.
+pub fn format_mozc_learned_txt_sorted(entries: &[JaLearnedEntry]) -> String {
+    let mut live: Vec<&JaLearnedEntry> = entries.iter().filter(|e| !e.deleted).collect();
+    live.sort_by(|a, b| (&a.reading, &a.surface).cmp(&(&b.reading, &b.surface)));
+    let mut out = String::from(LEARNED_HEADER);
+    for e in live {
+        out.push_str(&sanitize_tsv_field(&e.reading));
+        out.push('\t');
+        out.push_str(&sanitize_tsv_field(&e.surface));
+        out.push('\t');
+        out.push_str(&e.last_time.to_string());
+        out.push('\n');
+    }
+    out
+}
+
+/// Reads this device's own Japanese learned entries from `ja_dir` (`ja_learned.tsv` + `ja_learned.wal`,
+/// filtered by `ja_learned.forgotten`), falling back to `legacy_mozc_dir/mozc_learned.txt` before
+/// native migration completes (including partial migration where only `ja_learned.forgotten` exists).
+pub fn read_own_ja_learned_with_fallback(
+    ja_dir: &Path,
+    legacy_mozc_dir: Option<&Path>,
+) -> io::Result<Vec<JaLearnedEntry>> {
+    let learned_file = ja_dir.join(JA_LEARNED_TSV);
+    let wal_file = ja_dir.join(JA_LEARNED_WAL);
+    let forgotten_file = ja_dir.join(JA_LEARNED_FORGOTTEN);
+    let legacy_file = legacy_mozc_dir
+        .map(|d| d.join(LEARNED))
+        .filter(|p| p.is_file());
+    let has_native = ja_dir.join(JA_MIGRATED_STAMP).is_file()
+        || learned_file.is_file()
+        || wal_file.is_file()
+        || (forgotten_file.is_file() && legacy_file.is_none());
+
+    if !has_native {
+        if let Some(ref lf) = legacy_file {
+            let legacy_forgotten = legacy_mozc_dir
+                .map(|d| d.join(FORGOTTEN))
+                .filter(|p| p.is_file())
+                .map(|p| fs::read_to_string(p).map(|t| parse_ja_forgotten(&t)))
+                .transpose()?
+                .unwrap_or_default();
+            let native_forgotten = if forgotten_file.is_file() {
+                parse_ja_forgotten(&fs::read_to_string(&forgotten_file)?)
+            } else {
+                JaForgottenState::default()
+            };
+            let cutoff = legacy_forgotten.here.max(native_forgotten.here);
+            let mut merged: BTreeMap<(String, String), JaLearnedEntry> = BTreeMap::new();
+            for e in parse_mozc_learned_txt(&fs::read_to_string(lf)?) {
+                if cutoff > 0 && e.last_time <= cutoff {
+                    continue;
+                }
+                let key = (e.reading.clone(), e.surface.clone());
+                match merged.get_mut(&key) {
+                    None => {
+                        merged.insert(key, e);
+                    }
+                    Some(prev) => {
+                        prev.commits = prev.commits.saturating_add(e.commits);
+                        prev.last_time = prev.last_time.max(e.last_time);
+                    }
+                }
+            }
+            return Ok(merged.into_values().collect());
+        }
+    }
+
+    let forgotten = if forgotten_file.is_file() {
+        parse_ja_forgotten(&fs::read_to_string(&forgotten_file)?)
+    } else {
+        JaForgottenState::default()
+    };
+    let mut entries = try_read_store_learned(ja_dir)?;
+    entries.retain(|e| forgotten.here <= 0 || e.last_time > forgotten.here);
+    entries.sort_by(|a, b| (&a.reading, &a.surface).cmp(&(&b.reading, &b.surface)));
+    Ok(entries)
 }
 
 #[cfg(test)]

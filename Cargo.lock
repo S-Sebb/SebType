@@ -1668,6 +1668,7 @@ dependencies = [
 name = "sebtype-jni"
 version = "0.1.0"
 dependencies = [
+ "sebtype-client",
  "sebtype-core",
  "sebtype-english",
  "sebtype-ime-core",
@@ -1675,6 +1676,8 @@ dependencies = [
  "sebtype-lm",
  "sebtype-pinyin",
  "sebtype-wubi",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

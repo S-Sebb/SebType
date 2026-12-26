@@ -15,6 +15,7 @@
 
 pub mod backup;
 pub mod conf;
+pub mod import;
 pub mod leveldb;
 pub mod migrate;
 pub mod mozc;

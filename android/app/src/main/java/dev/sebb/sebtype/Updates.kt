@@ -19,6 +19,7 @@ import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.IntentCompat
+import dev.sebb.sebtype.core.NativeClient
 import dev.sebb.sebtype.data.Prefs
 import dev.sebb.sebtype.settings.SettingsActivity
 import kotlinx.coroutines.CancellationException
@@ -36,6 +37,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -55,6 +57,12 @@ import java.util.concurrent.TimeUnit
 object Updates {
     /** A release newer than this app: its version (x.y.z), its arm64 APK's URL, and its release notes (markdown, if any) */
     data class Release(val version: String, val apk: String, val notes: String? = null)
+
+    /** One published release entry in the paginated "What's new" history feed (Phase 3B). */
+    data class ReleaseEntry(val version: String, val notes: String)
+
+    /** One page of GitHub `/releases?per_page=N&page=P` parsed by `sebtype-client`. */
+    data class ReleasesPage(val entries: List<ReleaseEntry>, val rawCount: Int)
 
     /** One styled run inside a release-notes line */
     data class NoteSpan(val text: String, val bold: Boolean = false, val code: Boolean = false)
@@ -168,110 +176,51 @@ object Updates {
             .build())
     }
 
-    // Plain semver without a pre-release or build part: never the v0.1.30-sebtype.N of the releases before 0.1.0.
-    private val PLAIN = Regex("""(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})""")
-    private val LEADING = Regex("""^(\d{1,9})\.(\d{1,9})\.(\d{1,9})""")
-
-    private fun parts(m: MatchResult) = m.groupValues.drop(1).map(String::toInt)
-
     /**
-     * Whether [version] (plain x.y.z) is newer than the installed [versionName]. The installed one counts by
-     * its leading x.y.z, so a 0.1.30-sebtype.N build reads as 0.1.30; one without ("dev") is offered nothing.
+     * Whether [version] (plain x.y.z) is newer than the installed [versionName], delegated to
+     * pure-Rust `sebtype-client::update::newer_android_version` via [NativeClient].
      */
-    fun newer(version: String, versionName: String): Boolean {
-        val offered = PLAIN.matchEntire(version)?.let(::parts) ?: return false
-        val installed = LEADING.find(versionName)?.let(::parts) ?: return false
-        return offered.zip(installed).map { (a, b) -> a.compareTo(b) }.firstOrNull { it != 0 } ?: 0 > 0
-    }
+    fun newer(version: String, versionName: String): Boolean =
+        NativeClient.updateNewerAndroid(version, versionName)
 
-    /** GitHub's latest release ([json]), if its tag v<x.y.z> is newer than [versionName] and it has its arm64 APK */
+    /** GitHub's latest release ([json]), if its tag v<x.y.z> is newer than [versionName] and it has its arm64 APK. */
     fun release(json: String, versionName: String): Release? {
-        val o = JSONObject(json)
-        val version = o.optString("tag_name").takeIf { it.startsWith("v") }?.substring(1) ?: return null
-        if (!newer(version, versionName)) return null
-        val assets = o.optJSONArray("assets") ?: return null
-        val name = "SebType-$version-arm64-v8a.apk"
-        // JSONObject.optString returns the literal "null" for JSON null, so check isNull first.
-        val notes = if (o.isNull("body")) null else o.optString("body").trim().ifEmpty { null }
-        return (0 until assets.length()).map(assets::getJSONObject).firstOrNull { it.optString("name") == name }
-            ?.let { Release(version, it.getString("browser_download_url"), notes) }
+        val raw = NativeClient.updateParseAndroidRelease(json, versionName) ?: return null
+        if (raw.startsWith("ERR:")) throw IOException(raw.removePrefix("ERR:"))
+        val o = JSONObject(raw)
+        val notes = if (o.isNull("notes")) null else o.optString("notes").trim().ifEmpty { null }
+        return Release(o.getString("version"), o.getString("apk"), notes)
     }
 
-    /**
-     * Parses GitHub release notes markdown into headings (`###`), bullets (`- `), and plain lines with inline
-     * `**bold**` and `` `code` `` spans. Untrusted HTML or other markdown is rendered as plain text.
-     */
+    /** Parses a paginated GitHub `/releases?per_page=N&page=P` JSON array via `sebtype-client`. */
+    fun parseReleasesPage(json: String): ReleasesPage {
+        val raw = NativeClient.updateParseReleasesPage(json)
+        if (raw.startsWith("ERR:")) throw IOException(raw.removePrefix("ERR:"))
+        val o = JSONObject(raw)
+        val arr = o.getJSONArray("entries")
+        val entries = List(arr.length()) { i ->
+            val e = arr.getJSONObject(i)
+            ReleaseEntry(e.getString("version"), e.optString("notes", ""))
+        }
+        return ReleasesPage(entries, o.optInt("raw_count", 0))
+    }
+
+    /** Parses GitHub release notes markdown via pure-Rust `sebtype-client::update::parse_notes`. */
     fun parseNotes(markdown: String?): List<NoteLine> {
         if (markdown.isNullOrBlank()) return emptyList()
-        val out = mutableListOf<NoteLine>()
-        for (raw in markdown.lines()) {
-            val line = raw.trim()
-            if (line.isEmpty()) continue
-            when {
-                line.startsWith("### ") -> line.removePrefix("### ").trim().takeIf { it.isNotEmpty() }
-                    ?.let { out += NoteLine.Heading(it) }
-                line.startsWith("- ") -> line.removePrefix("- ").trim().takeIf { it.isNotEmpty() }
-                    ?.let { out += NoteLine.Bullet(parseInline(it)) }
-                else -> out += NoteLine.Text(parseInline(line))
+        val arr = JSONArray(NativeClient.updateParseNotes(markdown))
+        fun spans(a: JSONArray) = List(a.length()) { i ->
+            val s = a.getJSONObject(i)
+            NoteSpan(s.getString("text"), bold = s.optBoolean("bold"), code = s.optBoolean("code"))
+        }
+        return List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            when (o.getString("kind")) {
+                "heading" -> NoteLine.Heading(o.getString("value"))
+                "bullet" -> NoteLine.Bullet(spans(o.getJSONArray("value")))
+                else -> NoteLine.Text(spans(o.getJSONArray("value")))
             }
         }
-        return out
-    }
-
-    internal fun parseInline(text: String, bold: Boolean = false): List<NoteSpan> {
-        val spans = mutableListOf<NoteSpan>()
-        var i = 0
-        var plainStart = 0
-        fun flushPlain(end: Int) {
-            if (end > plainStart) spans += NoteSpan(text.substring(plainStart, end), bold = bold, code = false)
-        }
-        while (i < text.length) {
-            if (text[i] == '`') {
-                val close = text.indexOf('`', i + 1)
-                if (close > i + 1) {
-                    flushPlain(i)
-                    spans += NoteSpan(text.substring(i + 1, close), bold = bold, code = true)
-                    i = close + 1
-                    plainStart = i
-                    continue
-                } else if (close == i + 1) {
-                    i = close + 1
-                    continue
-                }
-            } else if (!bold && text.startsWith("**", i)) {
-                val close = findClosingBold(text, i + 2)
-                if (close > i + 2) {
-                    flushPlain(i)
-                    spans += parseInline(text.substring(i + 2, close), bold = true)
-                    i = close + 2
-                    plainStart = i
-                    continue
-                } else if (close == i + 2) {
-                    i = close + 2
-                    continue
-                }
-            }
-            i++
-        }
-        flushPlain(text.length)
-        return spans
-    }
-
-    private fun findClosingBold(text: String, from: Int): Int {
-        var i = from
-        while (i < text.length) {
-            if (text[i] == '`') {
-                val close = text.indexOf('`', i + 1)
-                if (close >= i + 1) {
-                    i = close + 1
-                    continue
-                }
-            } else if (text.startsWith("**", i)) {
-                return i
-            }
-            i++
-        }
-        return -1
     }
 
     private fun saved(context: Context): Release? {

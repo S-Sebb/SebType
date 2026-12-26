@@ -1,6 +1,7 @@
 package dev.sebb.sebtype
 
 import android.text.InputType
+import dev.sebb.sebtype.core.NativeClient
 import dev.sebb.sebtype.core.NativeCore
 import dev.sebb.sebtype.core.NativeIme
 import org.junit.Assert.assertEquals
@@ -96,7 +97,7 @@ class NativeInitConcurrencyTest {
 object ConcurrentInitProbe {
     @JvmStatic
     fun main(args: Array<String>) {
-        val barrier = CyclicBarrier(2)
+        val barrier = CyclicBarrier(3)
         val errors = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
 
         val tCore = Thread({
@@ -120,11 +121,23 @@ object ConcurrentInitProbe {
             }
         }, "InitNativeIme")
 
+        val tClient = Thread({
+            try {
+                barrier.await()
+                // Exercise a registered native method on NativeClient.
+                NativeClient.normalizeServer("sync.example.com")
+            } catch (t: Throwable) {
+                errors.add(t)
+            }
+        }, "InitNativeClient")
+
         tCore.start()
         tIme.start()
+        tClient.start()
         tCore.join(8_000)
         tIme.join(8_000)
-        if (tCore.isAlive || tIme.isAlive) {
+        tClient.join(8_000)
+        if (tCore.isAlive || tIme.isAlive || tClient.isAlive) {
             System.err.println("Timed out waiting for concurrent init threads")
             kotlin.system.exitProcess(2)
         }

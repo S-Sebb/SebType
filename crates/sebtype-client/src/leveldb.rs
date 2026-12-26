@@ -527,6 +527,418 @@ pub fn read_db(dir: &Path) -> io::Result<BTreeMap<Vec<u8>, Vec<u8>>> {
         .collect())
 }
 
+const CRC_MASK_DELTA: u32 = 0xa282_ead8;
+
+/// Castagnoli CRC32C (RFC 3720 polynomial `0x82F63B78` reflected), matching LevelDB's checksums.
+pub fn crc32c(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0x82f6_3b78;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
+/// LevelDB's masked CRC32C (`((crc >> 15) | (crc << 17)) + 0xa282ead8`).
+#[inline]
+pub const fn mask_crc(crc: u32) -> u32 {
+    crc.rotate_right(15).wrapping_add(CRC_MASK_DELTA)
+}
+
+fn read_wal_records_strict(name: &str, data: &[u8]) -> io::Result<Vec<Vec<u8>>> {
+    let mut out = Vec::new();
+    let mut block_start = 0usize;
+    let mut frag = Vec::new();
+    let mut in_frag = false;
+    while block_start < data.len() {
+        let block_end = (block_start + WAL_BLOCK_SIZE).min(data.len());
+        let is_last_block = block_end == data.len();
+        let mut pos = block_start;
+        while pos + WAL_HEADER_SIZE <= block_end {
+            let stored_crc = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
+            let len = usize::from(u16::from_le_bytes([data[pos + 4], data[pos + 5]]));
+            let kind = data[pos + 6];
+            if kind == 0 && len == 0 && stored_crc == 0 {
+                break; // zero-padded tail
+            }
+            if !(1..=4).contains(&kind) {
+                return Err(err(format!("Invalid WAL record type {kind} in {name}")));
+            }
+            if pos + WAL_HEADER_SIZE + len > block_end {
+                // LevelDB tolerates a truncated final WAL record at EOF after an interrupted write.
+                if is_last_block {
+                    return Ok(out);
+                }
+                return Err(err(format!("Corrupt WAL record length {len} in {name}")));
+            }
+            let expected_crc = mask_crc(crc32c(&data[pos + 6..pos + WAL_HEADER_SIZE + len]));
+            if stored_crc != expected_crc {
+                return Err(err(format!("WAL CRC mismatch in {name}")));
+            }
+            let payload = &data[pos + WAL_HEADER_SIZE..pos + WAL_HEADER_SIZE + len];
+            match kind {
+                1 => {
+                    if in_frag {
+                        return Err(err(format!(
+                            "Unfinished WAL fragment before FULL record in {name}"
+                        )));
+                    }
+                    out.push(payload.to_vec());
+                }
+                2 => {
+                    if in_frag {
+                        return Err(err(format!(
+                            "Unfinished WAL fragment before FIRST record in {name}"
+                        )));
+                    }
+                    frag.clear();
+                    frag.extend_from_slice(payload);
+                    in_frag = true;
+                }
+                3 => {
+                    if !in_frag {
+                        return Err(err(format!("Unexpected WAL MIDDLE record in {name}")));
+                    }
+                    frag.extend_from_slice(payload);
+                }
+                4 => {
+                    if !in_frag {
+                        return Err(err(format!("Unexpected WAL LAST record in {name}")));
+                    }
+                    frag.extend_from_slice(payload);
+                    out.push(std::mem::take(&mut frag));
+                    in_frag = false;
+                }
+                _ => unreachable!(),
+            }
+            pos += WAL_HEADER_SIZE + len;
+        }
+        block_start += WAL_BLOCK_SIZE;
+    }
+    Ok(out)
+}
+
+fn read_varint32_strict(buf: &[u8], pos: &mut usize) -> Option<u32> {
+    let mut res = 0u32;
+    let mut shift = 0u32;
+    while shift <= 28 {
+        let b = *buf.get(*pos)?;
+        *pos += 1;
+        res |= u32::from(b & 0x7f) << shift;
+        if b < 0x80 {
+            return Some(res);
+        }
+        shift += 7;
+    }
+    None
+}
+
+fn read_varint64_strict(buf: &[u8], pos: &mut usize) -> Option<u64> {
+    let (v, n) = decode_varint(&buf[*pos..])?;
+    *pos += n;
+    Some(v)
+}
+
+fn read_len_prefixed_strict<'a>(buf: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
+    let len = usize::try_from(read_varint32_strict(buf, pos)?).ok()?;
+    let end = pos.checked_add(len)?;
+    let slice = buf.get(*pos..end)?;
+    *pos = end;
+    Some(slice)
+}
+
+fn read_manifest_strict(dir: &Path) -> io::Result<Option<ManifestState>> {
+    let current_file = dir.join("CURRENT");
+    if !current_file.is_file() {
+        return Ok(None);
+    }
+    let dir_name = dir.file_name().unwrap_or_default().to_string_lossy();
+    let current_raw = fs::read_to_string(&current_file)?;
+    let current = current_raw.trim();
+    if current.is_empty()
+        || current.contains('/')
+        || current.contains('\\')
+        || current.contains("..")
+    {
+        return Err(err(format!("Invalid CURRENT pointer in {dir_name}")));
+    }
+    let manifest_file = dir.join(current);
+    if !manifest_file.is_file() {
+        return Err(err(format!(
+            "Missing LevelDB manifest {current} in {dir_name}"
+        )));
+    }
+    let data = fs::read(&manifest_file)?;
+    let records = read_wal_records_strict(current, &data)?;
+    if records.is_empty() {
+        return Err(err(format!(
+            "Empty LevelDB manifest {current} in {dir_name}"
+        )));
+    }
+    let mut state = ManifestState::default();
+    let mut parsed_any = false;
+    for rec in records {
+        let mut pos = 0usize;
+        while pos < rec.len() {
+            let tag = read_varint32_strict(&rec, &mut pos)
+                .ok_or_else(|| err(format!("Truncated MANIFEST tag in {current}")))?;
+            match tag {
+                1 => {
+                    read_len_prefixed_strict(&rec, &mut pos).ok_or_else(|| {
+                        err(format!("Truncated MANIFEST comparator in {current}"))
+                    })?;
+                }
+                2 => {
+                    state.log_number = read_varint64_strict(&rec, &mut pos)
+                        .ok_or_else(|| err(format!("Truncated MANIFEST logNumber in {current}")))?;
+                    parsed_any = true;
+                }
+                3 | 4 => {
+                    read_varint64_strict(&rec, &mut pos)
+                        .ok_or_else(|| err(format!("Truncated MANIFEST scalar in {current}")))?;
+                }
+                5 => {
+                    read_varint32_strict(&rec, &mut pos).ok_or_else(|| {
+                        err(format!("Truncated MANIFEST compact level in {current}"))
+                    })?;
+                    read_len_prefixed_strict(&rec, &mut pos).ok_or_else(|| {
+                        err(format!("Truncated MANIFEST compact key in {current}"))
+                    })?;
+                }
+                6 => {
+                    read_varint32_strict(&rec, &mut pos).ok_or_else(|| {
+                        err(format!("Truncated MANIFEST deleted level in {current}"))
+                    })?;
+                    let num = read_varint64_strict(&rec, &mut pos).ok_or_else(|| {
+                        err(format!("Truncated MANIFEST deleted number in {current}"))
+                    })?;
+                    state.live_tables.remove(&num);
+                    parsed_any = true;
+                }
+                7 => {
+                    read_varint32_strict(&rec, &mut pos).ok_or_else(|| {
+                        err(format!("Truncated MANIFEST new-file level in {current}"))
+                    })?;
+                    let num = read_varint64_strict(&rec, &mut pos).ok_or_else(|| {
+                        err(format!("Truncated MANIFEST new-file number in {current}"))
+                    })?;
+                    read_varint64_strict(&rec, &mut pos).ok_or_else(|| {
+                        err(format!("Truncated MANIFEST new-file size in {current}"))
+                    })?;
+                    read_len_prefixed_strict(&rec, &mut pos).ok_or_else(|| {
+                        err(format!("Truncated MANIFEST smallest key in {current}"))
+                    })?;
+                    read_len_prefixed_strict(&rec, &mut pos).ok_or_else(|| {
+                        err(format!("Truncated MANIFEST largest key in {current}"))
+                    })?;
+                    state.live_tables.insert(num);
+                    parsed_any = true;
+                }
+                9 => {
+                    state.prev_log_number =
+                        read_varint64_strict(&rec, &mut pos).ok_or_else(|| {
+                            err(format!("Truncated MANIFEST prevLogNumber in {current}"))
+                        })?;
+                    parsed_any = true;
+                }
+                _ => {
+                    return Err(err(format!("Unknown MANIFEST tag {tag} in {current}")));
+                }
+            }
+        }
+    }
+    if !parsed_any {
+        return Err(err(format!("No valid edits in LevelDB manifest {current}")));
+    }
+    Ok(Some(state))
+}
+
+fn read_block_strict(name: &str, file: &[u8], offset: usize, size: usize) -> io::Result<Vec<u8>> {
+    let end = offset
+        .checked_add(size)
+        .and_then(|e| e.checked_add(BLOCK_TRAILER_SIZE))
+        .ok_or_else(|| err(format!("Out-of-bounds SSTable block in {name}")))?;
+    if end > file.len() {
+        return Err(err(format!("Truncated SSTable block trailer in {name}")));
+    }
+    let stored_crc = u32::from_le_bytes(
+        file[offset + size + 1..offset + size + 5]
+            .try_into()
+            .unwrap(),
+    );
+    let expected_crc = mask_crc(crc32c(&file[offset..offset + size + 1]));
+    if stored_crc != expected_crc {
+        return Err(err(format!("SSTable CRC mismatch in {name}")));
+    }
+    let raw = &file[offset..offset + size];
+    match file[offset + size] {
+        0 => Ok(raw.to_vec()),
+        1 => snappy_decompress(raw).map_err(|_| err(format!("Corrupt Snappy block in {name}"))),
+        c => Err(err(format!(
+            "Unsupported SSTable compression {c} in {name}"
+        ))),
+    }
+}
+
+fn read_sstable_strict(
+    path: &Path,
+    out: &mut BTreeMap<Vec<u8>, (u64, Option<Vec<u8>>)>,
+) -> io::Result<()> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let file = fs::read(path)?;
+    if file.len() < FOOTER_SIZE {
+        return Err(err(format!("Truncated SSTable {name}")));
+    }
+    let footer = &file[file.len() - FOOTER_SIZE..];
+    let magic = u64::from_le_bytes(footer[FOOTER_SIZE - 8..].try_into().unwrap());
+    if magic != TABLE_MAGIC {
+        return Err(err(format!("Invalid LevelDB magic in {name}")));
+    }
+    let (_, _, meta_len) = decode_block_handle(footer)
+        .ok_or_else(|| err(format!("Bad metaindex handle in {name}")))?;
+    let (idx_off, idx_size, _) = decode_block_handle(&footer[meta_len..])
+        .ok_or_else(|| err(format!("Bad index handle in {name}")))?;
+    let index_block = read_block_strict(&name, &file, idx_off, idx_size)?;
+    for (_, handle_bytes) in parse_block(&index_block)? {
+        let (off, size, _) = decode_block_handle(&handle_bytes)
+            .ok_or_else(|| err(format!("Bad data block handle in {name}")))?;
+        let data_block = read_block_strict(&name, &file, off, size)?;
+        for (ikey, val) in parse_block(&data_block)? {
+            if ikey.len() < 8 {
+                return Err(err(format!("Truncated internal key in {name}")));
+            }
+            let trailer = u64::from_le_bytes(ikey[ikey.len() - 8..].try_into().unwrap());
+            let kind = trailer & 0xff;
+            let seq = trailer >> 8;
+            let user_key = ikey[..ikey.len() - 8].to_vec();
+            if user_key.is_empty() || user_key[0] == 1 {
+                continue;
+            }
+            match kind {
+                1 => record_entry(out, user_key, seq, Some(val)),
+                0 => record_entry(out, user_key, seq, None),
+                _ => return Err(err(format!("Invalid value type {kind} in {name}"))),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_wal_strict(
+    path: &Path,
+    out: &mut BTreeMap<Vec<u8>, (u64, Option<Vec<u8>>)>,
+) -> io::Result<()> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let data = fs::read(path)?;
+    for batch in read_wal_records_strict(&name, &data)? {
+        if batch.len() < 12 {
+            return Err(err(format!("Truncated WAL WriteBatch in {name}")));
+        }
+        let mut seq = u64::from_le_bytes(batch[0..8].try_into().unwrap());
+        let count = i32::from_le_bytes(batch[8..12].try_into().unwrap());
+        if count < 0 {
+            return Err(err(format!("Negative WriteBatch count in {name}")));
+        }
+        let mut pos = 12usize;
+        for _ in 0..count {
+            let tag = *batch
+                .get(pos)
+                .ok_or_else(|| err(format!("Truncated WriteBatch op in {name}")))?;
+            pos += 1;
+            match tag {
+                1 => {
+                    let key = read_len_prefixed_strict(&batch, &mut pos)
+                        .ok_or_else(|| err(format!("Truncated WriteBatch key in {name}")))?;
+                    let val = read_len_prefixed_strict(&batch, &mut pos)
+                        .ok_or_else(|| err(format!("Truncated WriteBatch value in {name}")))?;
+                    if !key.is_empty() && key[0] != 1 {
+                        record_entry(out, key.to_vec(), seq, Some(val.to_vec()));
+                    }
+                }
+                0 => {
+                    let key = read_len_prefixed_strict(&batch, &mut pos)
+                        .ok_or_else(|| err(format!("Truncated WriteBatch delete key in {name}")))?;
+                    if !key.is_empty() && key[0] != 1 {
+                        record_entry(out, key.to_vec(), seq, None);
+                    }
+                }
+                _ => return Err(err(format!("Unknown WriteBatch op {tag} in {name}"))),
+            }
+            seq = seq.saturating_add(1);
+        }
+    }
+    Ok(())
+}
+
+/// Strict fail-closed LevelDB reader for migration & backup restore: verifies CRC32C on every
+/// SSTable block and WAL/MANIFEST record, validates all MANIFEST edits and verifies every live
+/// table exists, and skips Rime metadata keys (`\x01...`).
+pub fn read_db_strict(dir: &Path) -> io::Result<BTreeMap<Vec<u8>, Vec<u8>>> {
+    if !dir.is_dir() {
+        return Ok(BTreeMap::new());
+    }
+    let dir_name = dir.file_name().unwrap_or_default().to_string_lossy();
+    let manifest = read_manifest_strict(dir)?;
+    let mut sst_by_num: BTreeMap<u64, PathBuf> = BTreeMap::new();
+    let mut logs: Vec<(u64, PathBuf)> = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        let Some(num) = file_number(&path) else {
+            continue;
+        };
+        match ext {
+            "ldb" | "sst" => {
+                sst_by_num.insert(num, path);
+            }
+            "log"
+                if manifest
+                    .as_ref()
+                    .is_none_or(|m| num >= m.log_number || num == m.prev_log_number) =>
+            {
+                logs.push((num, path));
+            }
+            _ => {}
+        }
+    }
+    let sst_files: Vec<PathBuf> = if let Some(ref m) = manifest {
+        let mut out = Vec::with_capacity(m.live_tables.len());
+        for &num in &m.live_tables {
+            let p = sst_by_num
+                .get(&num)
+                .ok_or_else(|| err(format!("Missing LevelDB live table {num} in {dir_name}")))?;
+            out.push(p.clone());
+        }
+        out
+    } else {
+        sst_by_num.into_values().collect()
+    };
+    logs.sort_by_key(|(n, _)| *n);
+
+    let mut merged: BTreeMap<Vec<u8>, (u64, Option<Vec<u8>>)> = BTreeMap::new();
+    for p in sst_files {
+        read_sstable_strict(&p, &mut merged)?;
+    }
+    for (_, p) in logs {
+        read_wal_strict(&p, &mut merged)?;
+    }
+    Ok(merged
+        .into_iter()
+        .filter_map(|(k, (_, v))| v.map(|val| (k, val)))
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -689,6 +1101,27 @@ mod tests {
             b"c=1 d=1 t=10"
         );
         assert!(!got.contains_key(b"shan \t\xe5\x88\xa0".as_slice()));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn crc32c_matches_rfc3720_and_strict_reader_rejects_bad_crc() {
+        assert_eq!(crc32c(b"123456789"), 0xe306_9283);
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/test-tmp/leveldb-strict-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+
+        // build_sstable writes 0 CRC, so read_db_strict must reject it with CRC mismatch
+        let ldb = build_sstable(
+            &[(b"ni hao \t\xe4\xbd\xa0\xe5\xa5\xbd", 1, 1, b"c=2 t=5")],
+            false,
+        );
+        fs::write(d.join("000001.ldb"), ldb).unwrap();
+        let e = read_db_strict(&d).unwrap_err();
+        assert!(e.to_string().contains("CRC"), "{e}");
         fs::remove_dir_all(&d).unwrap();
     }
 }

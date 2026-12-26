@@ -17,6 +17,24 @@ pub fn value<'a>(text: &'a str, section: &str, key: &str) -> Option<&'a str> {
         .map(str::trim)
 }
 
+/// Extracts the raw (untrimmed, last-wins) string value of `[section] key=...` from INI text,
+/// or `None` if absent. Preserves an explicit empty value (`Key=` -> `Some("")`).
+pub fn raw_value<'a>(ini: &'a str, section: &str, key: &str) -> Option<&'a str> {
+    let mut current = "";
+    let mut found = None;
+    for raw in ini.lines() {
+        let line = raw.trim_end_matches('\r');
+        if let Some(sec) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            current = sec;
+        } else if current == section {
+            if let Some(rest) = line.strip_prefix(key).and_then(|s| s.strip_prefix('=')) {
+                found = Some(rest);
+            }
+        }
+    }
+    found
+}
+
 /// `text` with `section` holding `lines` (each ending in a newline) at the end, or gone when they are empty.
 pub fn set_section(text: &str, section: &str, lines: &str) -> String {
     let header = format!("[{section}]");

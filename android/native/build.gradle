@@ -254,6 +254,7 @@ final def rustCrateSources = files(
     new File(repoRoot, 'Cargo.toml'),
     new File(repoRoot, 'Cargo.lock'),
     fileTree(new File(repoRoot, 'crates')) {
+        include 'sebtype-client/Cargo.toml', 'sebtype-client/src/**'
         include 'sebtype-core/Cargo.toml', 'sebtype-core/src/**'
         include 'sebtype-ime-core/Cargo.toml', 'sebtype-ime-core/src/**'
         include 'sebtype-lm/Cargo.toml', 'sebtype-lm/src/**'
