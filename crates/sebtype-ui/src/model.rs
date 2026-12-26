@@ -316,8 +316,11 @@ pub struct SetupState {
     pub edit_sync_server: TextEdit,
     pub edit_sync_user: TextEdit,
     pub edit_sync_password: SecretInput,
-    /// Snapshot of credentials at last edit so typing resets `sync_check` cleanly.
-    pub last_sync_inputs: (String, String, usize),
+    /// Snapshot of credentials at last edit (`password` tracked via `SecretInput::revision()`)
+    /// so typing resets `sync_check` cleanly even when password length is unchanged.
+    pub last_sync_inputs: (String, String, u64),
+    /// Monotonic generation bumped on credential edits / submissions to drop stale check replies.
+    pub sync_check_gen: u64,
 }
 
 impl Default for SetupState {
@@ -351,6 +354,7 @@ impl Default for SetupState {
             edit_sync_user: TextEdit::new(""),
             edit_sync_password: SecretInput::new(""),
             last_sync_inputs: (String::new(), String::new(), 0),
+            sync_check_gen: 0,
         }
     }
 }
@@ -366,37 +370,12 @@ impl SetupState {
     pub fn sync_password_string(&self) -> String {
         self.edit_sync_password.expose_secret(|s| s.to_string())
     }
-
-    pub fn sync_password_len(&self) -> usize {
-        self.edit_sync_password.expose_secret(|s| s.len())
-    }
 }
 
-/// Validates a sync server input (matching `sebtype_client::sync::normalize_server`).
-/// Empty is treated as valid for inline error display before typing.
+/// Validates and normalizes a sync server input using the shared `sebtype-client` parser
+/// (preserving IPv6 literal, port, and loopback rules).
 pub fn normalize_sync_server(raw: &str) -> Option<String> {
-    let s = raw.trim().trim_end_matches('/');
-    if s.is_empty() || s.chars().any(char::is_whitespace) {
-        return None;
-    }
-    if let Some(rest) = s.strip_prefix("https://") {
-        if rest.is_empty() || rest.starts_with('/') {
-            return None;
-        }
-        return Some(s.to_string());
-    }
-    if let Some(rest) = s.strip_prefix("http://") {
-        let host = rest.split('/').next().unwrap_or("");
-        let host_only = host.split(':').next().unwrap_or("");
-        if host_only == "127.0.0.1" || host_only == "localhost" {
-            return Some(s.to_string());
-        }
-        return None;
-    }
-    if s.contains("://") {
-        return None;
-    }
-    Some(format!("https://{s}"))
+    sebtype_client::sync::normalize_server(raw)
 }
 
 pub fn server_input_valid(server: &str) -> bool {
@@ -576,7 +555,8 @@ pub struct UiState {
     pub edit_login_server: TextEdit,
     pub edit_login_user: TextEdit,
     pub edit_login_password: SecretInput,
-    pub last_login_inputs: (String, String, usize),
+    pub last_login_inputs: (String, String, u64),
+    pub login_check_gen: u64,
 
     // Updates
     pub update_auto: bool,
@@ -687,6 +667,7 @@ impl UiState {
             edit_login_user: TextEdit::new(""),
             edit_login_password: SecretInput::new(""),
             last_login_inputs: (String::new(), String::new(), 0),
+            login_check_gen: 0,
             update_auto: true,
             update_status: UpdateStatus::None,
             update_version: String::new(),
@@ -756,44 +737,54 @@ impl UiState {
                 self.zh_editing = None;
                 self.edit_zh_add_word = TextEdit::new("");
                 self.edit_zh_add_code = TextEdit::new("");
+                self.edit_zh_query = TextEdit::new("");
             }
             SubPage::JaWords => {
                 self.ja_editing = None;
                 self.edit_ja_add_reading = TextEdit::new("");
                 self.edit_ja_add_word = TextEdit::new("");
+                self.edit_ja_query = TextEdit::new("");
                 self.ja_add_pos = 0;
             }
             SubPage::SyncLogin => {
+                self.login_check_gen = self.login_check_gen.wrapping_add(1);
                 self.login_check = SyncCheck::None;
                 self.login_invalid = false;
                 self.edit_login_server = TextEdit::new(self.sync_server.clone());
                 self.edit_login_user = TextEdit::new(self.sync_user.clone());
                 self.edit_login_password = SecretInput::new("");
-                self.last_login_inputs = (self.sync_server.clone(), self.sync_user.clone(), 0);
+                self.last_login_inputs = (
+                    self.sync_server.clone(),
+                    self.sync_user.clone(),
+                    self.edit_login_password.revision(),
+                );
             }
             SubPage::FuzzyPinyin | SubPage::None => {}
         }
     }
 
-    /// Resets `login_check` or `setup.sync_check` whenever the user edits any credential field.
+    /// Resets `login_check` or `setup.sync_check` (and bumps their check generations so in-flight
+    /// checks are discarded) whenever the user edits any credential field.
     pub fn track_credential_edits(&mut self) {
         let login_sig = (
             self.edit_login_server.text.clone(),
             self.edit_login_user.text.clone(),
-            self.edit_login_password.expose_secret(|s| s.len()),
+            self.edit_login_password.revision(),
         );
         if login_sig != self.last_login_inputs {
             self.last_login_inputs = login_sig;
+            self.login_check_gen = self.login_check_gen.wrapping_add(1);
             self.login_check = SyncCheck::None;
             self.login_invalid = false;
         }
         let setup_sig = (
             self.setup.edit_sync_server.text.clone(),
             self.setup.edit_sync_user.text.clone(),
-            self.setup.sync_password_len(),
+            self.setup.edit_sync_password.revision(),
         );
         if setup_sig != self.setup.last_sync_inputs {
             self.setup.last_sync_inputs = setup_sig;
+            self.setup.sync_check_gen = self.setup.sync_check_gen.wrapping_add(1);
             self.setup.sync_check = SyncCheck::None;
         }
     }

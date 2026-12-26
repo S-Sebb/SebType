@@ -86,13 +86,13 @@ jobs:
       - id: licence-inputs
         if: steps.built.outputs.cache-hit != 'true'
         run: |
-          "hash=${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/sebtype-client/Cargo.toml', 'crates/sebtype-ui/Cargo.toml', 'pc/configurator/Cargo.toml', 'pc/configurator/about.toml', 'pc/configurator/about.hbs') }}" >> $env:GITHUB_OUTPUT
+          "hash=${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/sebtype-client/Cargo.toml', 'crates/sebtype-ui/Cargo.toml', 'crates/sebtype-ui/assets/fonts/OFL-*.txt', 'pc/configurator/Cargo.toml', 'pc/configurator/about.toml', 'pc/configurator/about.hbs') }}" >> $env:GITHUB_OUTPUT
       - uses: actions/cache/restore@v4
         id: licences
         if: steps.built.outputs.cache-hit != 'true'
         with:
           path: out/configurator/crates-LICENSE.txt
-          key: configurator-licences-v2-${{ steps.licence-inputs.outputs.hash }}
+          key: configurator-licences-v3-${{ steps.licence-inputs.outputs.hash }}
       - uses: actions/cache@v4
         id: cargo-about
         if: steps.built.outputs.cache-hit != 'true' && steps.licences.outputs.cache-hit != 'true'
@@ -124,11 +124,21 @@ jobs:
           if (-not $crates) { throw "cargo tree listed none of the Configurator's crates" }
           $missing = $crates | Where-Object { $_ -cnotin $listed }
           if ($missing) { throw "crates without a licence text: $missing" }
+          # Append copyright and OFL-1.1 notices for the three fonts embedded in crates/sebtype-ui/src/theme.rs.
+          foreach ($pair in @(
+            @('Rubik', 'OFL-Rubik.txt'),
+            @('Pixelify Sans', 'OFL-PixelifySans.txt'),
+            @('Jersey 10', 'OFL-Jersey10.txt')
+          )) {
+            $header = "`n========================================================================`nBundled Font: $($pair[0]) (SIL Open Font License 1.1)`n========================================================================`n`n"
+            Add-Content -Path $out -NoNewline -Value $header -Encoding utf8
+            Get-Content -Raw -Encoding utf8 "crates/sebtype-ui/assets/fonts/$($pair[1])" | Add-Content -Path $out -Encoding utf8
+          }
       - uses: actions/cache/save@v4
         if: steps.built.outputs.cache-hit != 'true' && steps.licences.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         with:
           path: out/configurator/crates-LICENSE.txt
-          key: configurator-licences-v2-${{ steps.licence-inputs.outputs.hash }}
+          key: configurator-licences-v3-${{ steps.licence-inputs.outputs.hash }}
       - uses: actions/cache/save@v4
         if: steps.built.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         with:

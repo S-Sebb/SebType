@@ -24,8 +24,8 @@ const ALL_SHOTS: &[(&str, &str, &str)] = &[
     ("desktop-japanese-ja", "980x700", "2"),
     ("desktop-sync-en", "980x700", "2"),
     ("desktop-about-en", "980x700", "2"),
-    ("desktop-setup-picnic", "640x620", "2"),
-    ("desktop-setup-plain", "640x620", "2"),
+    ("desktop-setup-picnic", "660x650", "2"),
+    ("desktop-setup-plain", "660x650", "2"),
     ("mobile-narrow-en", "412x860", "2"),
 ];
 

@@ -121,20 +121,24 @@ pub fn app_spec(title: &'static str, size: (f32, f32)) -> AppSpec<UiState> {
 /// Builds a complete Rune [`App<UiState>`] configured for Configurator or Setup Wizard.
 ///
 /// On desktop, enables frameless Picnic chrome (with `opaque_chrome` falling back cleanly to
-/// `transparent(false)` on Windows RDP/software sessions, #471) and disables `single_instance_dbus`
+/// `transparent(false)` on Windows RDP/software sessions, #471), configures Windows 11 DWM square
+/// corners / borderless styling and the native app/taskbar icon, and disables `single_instance_dbus`
 /// so SebType's own D-Bus services never conflict.
 pub fn build_app(mut initial: UiState, size: (f32, f32), app_id: &str) -> App<UiState> {
+    let t = i18n::Strs::new(initial.locale);
     let title = match initial.mode {
-        AppMode::Configurator => "SebType Configurator",
-        AppMode::Setup => "SebType Setup",
+        AppMode::Configurator => t.tr("SebType Configurator", "SebType 设置", "SebType 設定"),
+        AppMode::Setup => t.tr("SebType Setup", "SebType 安装向导", "SebType セットアップ"),
     };
     let min_size = match (initial.form_factor, initial.mode) {
         (FormFactor::Mobile, _) => (360.0, 480.0),
-        (FormFactor::Desktop, AppMode::Setup) => (540.0, 520.0),
+        (FormFactor::Desktop, AppMode::Setup) => (560.0, 560.0),
         (FormFactor::Desktop, AppMode::Configurator) => (520.0, 460.0),
     };
     #[cfg(not(target_os = "android"))]
     let opaque_chrome = initial.opaque_chrome;
+    #[cfg(not(target_os = "android"))]
+    desktop::configure_app_icon();
     initial.track_credential_edits();
 
     let mut spec = app_spec(title, size);
@@ -144,6 +148,7 @@ pub fn build_app(mut initial: UiState, size: (f32, f32), app_id: &str) -> App<Ui
     #[cfg(not(target_os = "android"))]
     let app = app
         .window_options(desktop::window_options(min_size, opaque_chrome))
+        .on_window(desktop::apply_windows_chrome)
         .resize_edges(rune::ResizeEdges::Never)
         .single_instance_dbus(false);
 

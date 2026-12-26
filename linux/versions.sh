@@ -155,7 +155,7 @@ sebtype_configurator_license_hash() {
   {
     printf '%s\n' "configurator-license-v1" "$(sebtype_builder_hash)" "${CARGO_ABOUT[*]}"
     _sebtype_spec_recipe "$root" configurator-license
-    (cd "$root" && sha256sum Cargo.toml Cargo.lock crates/sebtype-client/Cargo.toml crates/sebtype-ui/Cargo.toml pc/configurator/Cargo.toml pc/configurator/about.toml pc/configurator/about.hbs)
+    (cd "$root" && sha256sum Cargo.toml Cargo.lock crates/sebtype-client/Cargo.toml crates/sebtype-ui/Cargo.toml crates/sebtype-ui/assets/fonts/OFL-*.txt pc/configurator/Cargo.toml pc/configurator/about.toml pc/configurator/about.hbs)
   } | sha256sum | head -c 16
 }
 sebtype_configurator_deps_hash() {

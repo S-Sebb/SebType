@@ -13,9 +13,9 @@ use crate::model::{
 use crate::screens::ViewCtx;
 use crate::theme::{ThemeColors, motion, typo};
 use crate::widgets::{
-    ButtonOpts, card_divider, cloth_surface, kbd_cap, picnic_scroll_pane, pixel_button,
-    pixel_frame, pixel_switch_touch, progress_bar_flex, secret_field_submit, segmented_row,
-    settings_row, status_mark, tag_pill, text_field,
+    ButtonOpts, card_divider, cloth_surface, heading_text, kbd_cap, picnic_scroll_pane,
+    pixel_button, pixel_frame, pixel_switch_touch, progress_bar_flex, secret_field_submit,
+    segmented_row, settings_row, status_mark, tag_pill, text_field,
 };
 
 /// Step indicator pill displayed in the Setup Wizard's title bar (hidden on upgrades).
@@ -90,12 +90,16 @@ fn welcome_step(state: &UiState, t: &Strs, plain: bool) -> El {
         .child(spacer())
         .child(bank.mascot_view(72.0))
         .child(
-            text(t.tr(
-                "Hi! Let's set up SebType",
-                "你好！来装 SebType 吧",
-                "こんにちは！SebType をはじめよう",
-            ))
-            .font(typo::heading(state.locale, 24.0, plain))
+            heading_text(
+                t.tr(
+                    "Hi! Let's set up SebType",
+                    "你好！来装 SebType 吧",
+                    "こんにちは！SebType をはじめよう",
+                ),
+                state.locale,
+                24.0,
+                plain,
+            )
             .color(th.key)
             .align(Align::Center)
             .wrap(),
@@ -190,12 +194,16 @@ fn installing_step(state: &UiState, t: &Strs, plain: bool) -> El {
         .items_center()
         .child(spacer())
         .child(
-            text(t.tr(
-                "Setting up SebType",
-                "正在安装 SebType",
-                "SebType をセットアップしています",
-            ))
-            .font(typo::heading(state.locale, 22.0, plain))
+            heading_text(
+                t.tr(
+                    "Setting up SebType",
+                    "正在安装 SebType",
+                    "SebType をセットアップしています",
+                ),
+                state.locale,
+                22.0,
+                plain,
+            )
             .color(th.key)
             .align(Align::Center),
         )
@@ -306,9 +314,13 @@ fn common_step(state: &UiState, t: &Strs, plain: bool, narrow: bool, mobile: boo
                 .w_full()
                 .gap(4.0)
                 .child(
-                    text(t.tr("Common settings", "常用设置", "よく使う設定"))
-                        .font(typo::heading(state.locale, 21.0, plain))
-                        .color(th.key),
+                    heading_text(
+                        t.tr("Common settings", "常用设置", "よく使う設定"),
+                        state.locale,
+                        21.0,
+                        plain,
+                    )
+                    .color(th.key),
                 )
                 .child(
                     text(t.tr(
@@ -411,6 +423,7 @@ fn common_step(state: &UiState, t: &Strs, plain: bool, narrow: bool, mobile: boo
                 &[("简体", false), ("繁體", true)],
                 state.setup.traditional,
                 true,
+                mobile,
                 state.locale,
                 plain,
                 true,
@@ -434,6 +447,7 @@ fn common_step(state: &UiState, t: &Strs, plain: bool, narrow: bool, mobile: boo
                 ],
                 state.setup.picnic,
                 true,
+                mobile,
                 state.locale,
                 plain,
                 false,
@@ -454,6 +468,7 @@ fn common_step(state: &UiState, t: &Strs, plain: bool, narrow: bool, mobile: boo
                 ],
                 state.setup.vertical,
                 true,
+                mobile,
                 state.locale,
                 plain,
                 false,
@@ -471,6 +486,7 @@ fn common_step(state: &UiState, t: &Strs, plain: bool, narrow: bool, mobile: boo
                 &[("5", 5), ("6", 6), ("7", 7), ("8", 8), ("9", 9)],
                 state.setup.page_size,
                 true,
+                mobile,
                 state.locale,
                 plain,
                 true,
@@ -487,10 +503,15 @@ fn common_step(state: &UiState, t: &Strs, plain: bool, narrow: bool, mobile: boo
         );
     }
 
+    let show_bar = !mobile && !plain;
     let scroll = picnic_scroll_pane(
         "setup-common-scroll",
-        !mobile && !plain,
-        col().w_full().pb(4.0).child(card),
+        show_bar,
+        col()
+            .w_full()
+            .pr(if show_bar { 18.0 } else { 4.0 })
+            .pb(4.0)
+            .child(card),
     )
     .grow(1.0)
     .min_h(0.0);
@@ -566,9 +587,13 @@ fn sync_step(state: &UiState, t: &Strs, plain: bool) -> El {
         .w_full()
         .grow(1.0)
         .child(
-            text(t.tr("Account sync", "账号同步", "アカウント同期"))
-                .font(typo::heading(state.locale, 21.0, plain))
-                .color(th.key),
+            heading_text(
+                t.tr("Account sync", "账号同步", "アカウント同期"),
+                state.locale,
+                21.0,
+                plain,
+            )
+            .color(th.key),
         )
         .child(
             text(t.tr(
@@ -775,11 +800,7 @@ fn ready_step(state: &UiState, t: &Strs, plain: bool, mobile: bool) -> El {
     let mut status_card = pixel_frame(plain, th.surface, 16.0, 8.0)
         .key("setup-ready-card")
         .w_full()
-        .child(
-            text(title)
-                .font(typo::heading(state.locale, 22.0, plain))
-                .color(th.key),
-        );
+        .child(heading_text(title, state.locale, 22.0, plain).color(th.key));
 
     if !state.setup.ready && !state.setup.ready_checks.is_empty() {
         status_card = status_card.child(
@@ -899,11 +920,24 @@ fn ready_step(state: &UiState, t: &Strs, plain: bool, mobile: bool) -> El {
             |s| s.emit(UiEvent::SetupFinish),
         ));
 
+    let show_bar = !mobile && !plain;
+    let scroll = picnic_scroll_pane(
+        "setup-ready-scroll",
+        show_bar,
+        col()
+            .w_full()
+            .pr(if show_bar { 18.0 } else { 4.0 })
+            .pb(4.0)
+            .child(content),
+    )
+    .grow(1.0)
+    .min_h(0.0);
+
     col()
         .w_full()
         .h_full()
+        .min_h(0.0)
         .gap(12.0)
-        .child(content)
-        .child(spacer())
+        .child(scroll)
         .child(footer)
 }

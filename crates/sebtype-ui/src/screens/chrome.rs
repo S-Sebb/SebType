@@ -79,22 +79,35 @@ pub fn window_body(
                 .child(window_edges(vw, vh));
             return root;
         }
-        // System-style transparent frame: 10 px soft stepped shadow (CPU-safe, zero GPU blur) +
-        // 1 px #B4B4B4 border at x=10, y=10 (matching `pc/configurator/test.sh`).
+        // System-style transparent frame: 4-step soft even translucent shadow (CPU-safe, zero GPU
+        // blur) + crisp 1 px #B4B4B4 border at x=10, y=10 (matching `pc/configurator/test.sh`).
         let m = metrics::PLAIN_FRAME_MARGIN;
         let fw = (vw - 2.0 * m).max(0.0);
         let fh = (vh - 2.0 * m).max(0.0);
         root = root
-            // Outer & inner soft translucent shadow bands (bottom & sides)
             .child(
-                el().absolute(m - 2.0, m + 1.0)
-                    .size(fw + 4.0, (fh + m - 1.0).max(0.0))
-                    .fill(palette::PLAIN_SHADOW_OUTER),
+                el().absolute(m - 5.0, m - 2.0)
+                    .size(fw + 10.0, (fh + m + 2.0).max(0.0))
+                    .radius(8.0)
+                    .fill(palette::PLAIN_SHADOW_1),
             )
             .child(
-                el().absolute(m - 1.0, m + 2.0)
-                    .size(fw + 2.0, (fh + 4.0).max(0.0))
-                    .fill(palette::PLAIN_SHADOW_INNER),
+                el().absolute(m - 3.0, m - 1.0)
+                    .size(fw + 6.0, (fh + 8.0).max(0.0))
+                    .radius(6.0)
+                    .fill(palette::PLAIN_SHADOW_2),
+            )
+            .child(
+                el().absolute(m - 2.0, m)
+                    .size(fw + 4.0, (fh + 5.0).max(0.0))
+                    .radius(4.0)
+                    .fill(palette::PLAIN_SHADOW_3),
+            )
+            .child(
+                el().absolute(m - 1.0, m + 1.0)
+                    .size(fw + 2.0, (fh + 2.0).max(0.0))
+                    .radius(2.0)
+                    .fill(palette::PLAIN_SHADOW_4),
             )
             // Crisp 1 px #B4B4B4 system outline
             .child(
@@ -307,7 +320,11 @@ pub fn title_bar(state: &UiState, maximized: bool, trailing_badge: Option<El>) -
             "titlebar-close",
             t.tr("Close", "关闭", "閉じる"),
             close_icon,
-            Some(&bank.close_white),
+            Some(if plain {
+                &bank.close_plain_white
+            } else {
+                &bank.close_white
+            }),
             true,
             plain,
             state.hovered_window_btn == Some(2),
@@ -417,9 +434,13 @@ fn window_button(
         .cursor(Cursor::Pointer);
 
     let framed = if plain {
-        base.fill(if hovered { fill } else { th.surface })
-            .radius(5.0)
-            .border(1.0, if hovered { th.outline } else { th.line })
+        base.fill(if hovered {
+            if danger { th.danger } else { th.wash }
+        } else {
+            th.surface
+        })
+        .radius(4.0)
+        .border(1.0, if hovered { th.outline } else { th.line })
     } else {
         attach_notched_frame(
             base,
@@ -433,7 +454,7 @@ fn window_button(
     };
 
     framed
-        .press_offset(0.0, 2.0)
+        .press_offset(0.0, if plain { 1.0 } else { 2.0 })
         .press_brightness(0.94)
         .press_motion(motion::PRESS_DOWN, motion::SNAP)
         .focus_ring(2.0, 2.0, th.accent)
@@ -457,5 +478,5 @@ fn window_button(
                 }
             },
         )
-        .child(active_icon.view(2.0))
+        .child(active_icon.view(if plain { 1.0 } else { 2.0 }))
 }

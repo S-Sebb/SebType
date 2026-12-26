@@ -147,8 +147,10 @@ pub mod palette {
     pub const PLAIN_TINT: Color = rgb_hex(0xEAF1FB);
     pub const PLAIN_GOOD: Color = rgb_hex(0x0F7B0F);
     pub const PLAIN_DANGER: Color = rgb_hex(0xC42B1C);
-    pub const PLAIN_SHADOW_OUTER: Color = rgba_hex(0x000000, 0x18);
-    pub const PLAIN_SHADOW_INNER: Color = rgba_hex(0x000000, 0x2C);
+    pub const PLAIN_SHADOW_1: Color = rgba_hex(0x000000, 0x09);
+    pub const PLAIN_SHADOW_2: Color = rgba_hex(0x000000, 0x0E);
+    pub const PLAIN_SHADOW_3: Color = rgba_hex(0x000000, 0x14);
+    pub const PLAIN_SHADOW_4: Color = rgba_hex(0x000000, 0x1C);
 }
 
 /// Active theme colors, resolved cleanly for either Picnic (`plain = false`) or the Setup Wizard's
@@ -291,6 +293,11 @@ pub mod typo {
     /// Standard body text (Rubik Medium 15pt).
     pub const fn body() -> TextStyle {
         TextStyle::new(15.0, 500.0).family(FAMILY_RUBIK)
+    }
+
+    /// Primary row title (Bold 15pt so both Latin Rubik and CJK Noto Sans match visual weight).
+    pub const fn row_title() -> TextStyle {
+        TextStyle::new(15.0, 700.0).family(FAMILY_RUBIK)
     }
 
     /// Card header / emphasized body (Rubik Bold 16pt).

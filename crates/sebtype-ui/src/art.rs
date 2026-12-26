@@ -9,6 +9,8 @@ use rune::{El, ImageCache, ImageFilter, Pixels, el};
 
 /// Raw PNG bytes of SebType's 192×192 round pig mascot icon (shared with Linux setup launcher).
 pub const MASCOT_PNG: &[u8] = include_bytes!("../assets/mascot.png");
+/// Pre-filtered 76×76 Lanczos downsample for the 38pt desktop title bar (1:1 at 2×, clean 2:1 at 1×).
+const MASCOT_SMALL_PNG: &[u8] = include_bytes!("../assets/mascot-76.png");
 /// Raw PNG bytes of SebType's 79×80 pixel pig shown inside the Picnic candidate window preview.
 pub const PIG_SAMPLE_PNG: &[u8] = include_bytes!("../assets/pig.png");
 
@@ -282,6 +284,94 @@ const TICK: &[&str] = &[
     ".........",
 ];
 
+// --- 9×9 pixel radio buttons for Theme selection cards ---
+
+const RADIO_ON: &[&str] = &[
+    "..ooooo..",
+    ".oppppp..",
+    "opWWddppo",
+    "opWddddpo",
+    "opdddddpo",
+    "opdddddpo",
+    "opddkkkpo",
+    ".okkkkko.",
+    "..ooooo..",
+];
+
+const RADIO_OFF: &[&str] = &[
+    "..ooooo..",
+    ".owwwwwo.",
+    "owwwwwwwo",
+    "owwwwwwwo",
+    "owwwwwwwo",
+    "owwwwwwwo",
+    "owwwwwwwo",
+    ".owwwwwo.",
+    "..ooooo..",
+];
+
+// --- Crisp 1px-stroke 12×12 native-style window control icons for System-style (`plain`) mode ---
+
+const PLAIN_MINIMIZE: &[&str] = &[
+    "............",
+    "............",
+    "............",
+    "............",
+    "............",
+    "............",
+    ".oooooooooo.",
+    "............",
+    "............",
+    "............",
+    "............",
+    "............",
+];
+
+const PLAIN_MAXIMIZE: &[&str] = &[
+    "............",
+    ".oooooooooo.",
+    ".o........o.",
+    ".o........o.",
+    ".o........o.",
+    ".o........o.",
+    ".o........o.",
+    ".o........o.",
+    ".o........o.",
+    ".o........o.",
+    ".oooooooooo.",
+    "............",
+];
+
+const PLAIN_RESTORE: &[&str] = &[
+    "............",
+    "...oooooooo.",
+    "...o......o.",
+    ".oooooooo.o.",
+    ".o......o.o.",
+    ".o......o.o.",
+    ".o......o.o.",
+    ".o......ooo.",
+    ".o......o...",
+    ".o......o...",
+    ".oooooooo...",
+    "............",
+];
+
+const PLAIN_CLOSE: &[&str] = &[
+    "............",
+    ".o........o.",
+    "..o......o..",
+    "...o....o...",
+    "....o..o....",
+    ".....oo.....",
+    ".....oo.....",
+    "....o..o....",
+    "...o....o...",
+    "..o......o..",
+    ".o........o.",
+    "............",
+];
+
 /// A pre-rasterized pixel-art sprite backed by `rune::Pixels`, carrying its logical art grid size.
 #[derive(Clone)]
 pub struct Sprite {
@@ -358,10 +448,12 @@ fn build_cloth() -> Pixels {
             }
         }
     }
+    // Place the tiny pixel blossoms away from the top heading strip (`y < 22` in tile = 66pt)
+    // so headers stay crisp and unobstructed while the body retains the cozy scattered pattern.
     for (x, y, petals, middle) in [
-        (10i32, 12i32, 0xF4B6C2u32, 0xF0B443u32),
-        (44, 50, 0xC9B6EF, 0xF0B443),
-        (50, 16, 0xF4B6C2, 0xFFFFFF),
+        (10i32, 26i32, 0xF4B6C2u32, 0xF0B443u32),
+        (44, 54, 0xC9B6EF, 0xF0B443),
+        (50, 38, 0xF4B6C2, 0xFFFFFF),
     ] {
         for (dx, dy) in [(0, -1), (-1, 0), (1, 0), (0, 1)] {
             tile[(y + dy) as usize][(x + dx) as usize] = petals;
@@ -385,6 +477,7 @@ fn build_cloth() -> Pixels {
 pub struct ArtBank {
     pub cloth: Pixels,
     pub mascot: Pixels,
+    pub mascot_small: Pixels,
     pub pig_sample: Pixels,
     pub globe: Sprite,
     pub keyboard: Sprite,
@@ -401,6 +494,7 @@ pub struct ArtBank {
     pub maximize_plain: Sprite,
     pub restore_plain: Sprite,
     pub close_plain: Sprite,
+    pub close_plain_white: Sprite,
     pub previous: Sprite,
     pub chevron: Sprite,
     pub chevron_left: Sprite,
@@ -411,6 +505,8 @@ pub struct ArtBank {
     pub tick_plain: Sprite,
     pub cross_picnic: Sprite,
     pub cross_plain: Sprite,
+    pub radio_on: Sprite,
+    pub radio_off: Sprite,
 }
 
 impl ArtBank {
@@ -418,6 +514,7 @@ impl ArtBank {
         Self {
             cloth: build_cloth(),
             mascot: load_png_pixels(MASCOT_PNG),
+            mascot_small: load_png_pixels(MASCOT_SMALL_PNG),
             pig_sample: load_png_pixels(PIG_SAMPLE_PNG),
             globe: build_sprite(GLOBE, None),
             keyboard: build_sprite(KEYBOARD, None),
@@ -430,10 +527,11 @@ impl ArtBank {
             restore: build_sprite(RESTORE, Some(OUTLINE)),
             close: build_sprite(CLOSE, Some(OUTLINE)),
             close_white: build_sprite(CLOSE, Some(WHITE)),
-            minimize_plain: build_sprite(MINIMIZE, Some(PLAIN_INK)),
-            maximize_plain: build_sprite(MAXIMIZE, Some(PLAIN_INK)),
-            restore_plain: build_sprite(RESTORE, Some(PLAIN_INK)),
-            close_plain: build_sprite(CLOSE, Some(PLAIN_INK)),
+            minimize_plain: build_sprite(PLAIN_MINIMIZE, Some(PLAIN_INK)),
+            maximize_plain: build_sprite(PLAIN_MAXIMIZE, Some(PLAIN_INK)),
+            restore_plain: build_sprite(PLAIN_RESTORE, Some(PLAIN_INK)),
+            close_plain: build_sprite(PLAIN_CLOSE, Some(PLAIN_INK)),
+            close_plain_white: build_sprite(PLAIN_CLOSE, Some(WHITE)),
             previous: build_sprite(PREVIOUS, Some(OUTLINE)),
             chevron: build_sprite(CHEVRON, Some(OUTLINE)),
             chevron_left: build_sprite(CHEVRON_LEFT, Some(OUTLINE)),
@@ -444,12 +542,20 @@ impl ArtBank {
             tick_plain: build_sprite(TICK, Some(PLAIN_GOOD)),
             cross_picnic: build_sprite(CLOSE, Some(BERRY)),
             cross_plain: build_sprite(CLOSE, Some(PLAIN_DANGER)),
+            radio_on: build_sprite(RADIO_ON, None),
+            radio_off: build_sprite(RADIO_OFF, None),
         }
     }
 
-    /// Renders SebType's round pig mascot icon at `size × size` logical points.
+    /// Renders SebType's round pig mascot icon at `size × size` logical points, automatically
+    /// selecting the pre-filtered 76×76 mip when `size <= 44.0` so the 38pt title bar stays crisp.
     pub fn mascot_view(&self, size: f32) -> El {
-        el().size(size, size).pixels(&self.mascot)
+        let px = if size <= 44.0 {
+            &self.mascot_small
+        } else {
+            &self.mascot
+        };
+        el().size(size, size).pixels(px)
     }
 
     /// Renders SebType's candidate-box pixel pig at `w × h` logical points.

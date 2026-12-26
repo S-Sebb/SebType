@@ -1411,10 +1411,13 @@ fn handle_event(
                             let langs = b.languages;
                             {
                                 let mut guard = m.lock().unwrap();
+                                let prev_langs = guard.langs.clone();
                                 *guard = fresh.clone();
-                                if !langs.is_empty() {
-                                    guard.langs = langs.clone();
-                                }
+                                guard.langs = if langs.is_empty() {
+                                    prev_langs
+                                } else {
+                                    langs.clone()
+                                };
                             }
                             h.update(move |st, _| {
                                 fresh.apply_to_ui(st);
@@ -1448,6 +1451,9 @@ fn handle_event(
                 handle.update(|st, _| st.login_invalid = true);
                 return;
             };
+            handle.update(|st, _| {
+                st.login_check_gen = st.login_check_gen.wrapping_add(1);
+            });
             *checked_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
             let user = user.trim().to_string();
             sync_job(handle.clone(), move || {
@@ -1464,14 +1470,23 @@ fn handle_event(
                 return;
             };
             let user = user.trim().to_string();
-            handle.update(|st, _| st.login_check = SyncCheck::Checking);
+            let (gen_tx, gen_rx) = mpsc::channel();
+            handle.update(move |st, _| {
+                st.login_check_gen = st.login_check_gen.wrapping_add(1);
+                st.login_check = SyncCheck::Checking;
+                let _ = gen_tx.send(st.login_check_gen);
+            });
+            let Ok(check_gen) = gen_rx.recv() else {
+                return;
+            };
             let (h, checked_at) = (handle.clone(), checked_at.clone());
             std::thread::spawn(move || {
                 let check = sync::check(&server, &user, &password);
                 let sc = sync_check(Some(check));
                 let h_job = h.clone();
                 h.update(move |st, _| {
-                    if st.login_check != SyncCheck::Checking
+                    if st.login_check_gen != check_gen
+                        || st.login_check != SyncCheck::Checking
                         || st.page != Page::Sync
                         || st.sub != SubPage::SyncLogin
                     {
@@ -1484,6 +1499,7 @@ fn handle_event(
                         st.sync_check = SyncCheck::Connected;
                         st.login_check = SyncCheck::None;
                         st.edit_login_password = sebtype_ui::rune::SecretInput::new("");
+                        st.last_login_inputs.2 = st.edit_login_password.revision();
                         st.sub = SubPage::None;
                         sync_job(h_job, move || sync::save_login(server, user, &password));
                     }

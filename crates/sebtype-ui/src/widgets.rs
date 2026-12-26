@@ -256,6 +256,20 @@ pub fn status_mark(ok: bool, plain: bool) -> El {
     el().size(18.0, 18.0).center().child(sprite.view(2.0))
 }
 
+/// Disables OpenType ligatures (`liga`, `clig`, `dlig`) on Pixelify Sans text so `"fi"` never
+/// renders as an `"A"`-like glyph (`"ConAgurator"`) and `"ff"` stays crisp (`"Turn off"`).
+pub const PIXELIFY_NO_LIGATURES: [([u8; 4], u16); 3] =
+    [(*b"liga", 0), (*b"clig", 0), (*b"dlig", 0)];
+
+/// Heading text helper that automatically disables ligatures when Pixelify Sans is active.
+pub fn heading_text(label: &str, locale: Locale, size: f32, plain: bool) -> El {
+    let mut el = text(label).font(typo::heading(locale, size, plain));
+    if !plain && matches!(locale, Locale::En) {
+        el = el.font_features(PIXELIFY_NO_LIGATURES);
+    }
+    el
+}
+
 /// Button configuration for [`pixel_button`].
 pub struct ButtonOpts<'a> {
     pub key: &'a str,
@@ -266,6 +280,8 @@ pub struct ButtonOpts<'a> {
     pub primary: bool,
     pub danger: bool,
     pub compact: bool,
+    /// When true (Mobile touch ergonomics), enforces `>= 44 px` minimum touch target height.
+    pub mobile: bool,
     pub enabled: bool,
     pub locale: Locale,
     pub plain: bool,
@@ -285,6 +301,7 @@ impl<'a> ButtonOpts<'a> {
             primary: false,
             danger: false,
             compact: false,
+            mobile: false,
             enabled: true,
             locale,
             plain: false,
@@ -320,30 +337,51 @@ pub fn pixel_button(opts: ButtonOpts<'_>, on_click: impl Fn(&mut UiState) + Clon
     } else {
         (th.surface, palette::WHITE, th.button_low, th.ink)
     };
-    let min_h = if opts.compact { 36.0 } else { 44.0 };
+    let min_h = if opts.mobile {
+        metrics::MOBILE_TOUCH_MIN
+    } else if opts.compact {
+        36.0
+    } else {
+        44.0
+    };
+    let min_w = if opts.mobile && opts.label.is_empty() {
+        metrics::MOBILE_TOUCH_MIN
+    } else {
+        0.0
+    };
     let px = if opts.label.is_empty() || opts.compact {
         12.0
     } else {
         18.0
     };
 
-    let mut content = row()
-        .center()
-        .items_center()
-        .gap(8.0)
-        .px(px)
-        .py(if opts.compact { 7.0 } else { 10.0 });
+    let mut content =
+        row()
+            .center()
+            .items_center()
+            .gap(8.0)
+            .px(px)
+            .py(if opts.compact && !opts.mobile {
+                7.0
+            } else {
+                10.0
+            });
 
     if let Some(sp) = opts.icon {
         content = content.child(sp.view(opts.icon_scale));
     }
     if !opts.label.is_empty() {
+        let use_pixelify = !opts.rubik_label && !opts.plain && matches!(opts.locale, Locale::En);
         let label_font = if opts.rubik_label {
             typo::status_bold()
         } else {
             typo::button(opts.locale, opts.compact, opts.plain)
         };
-        content = content.child(text(opts.label).font(label_font).color(fg));
+        let mut lbl = text(opts.label).font(label_font).color(fg);
+        if use_pixelify {
+            lbl = lbl.font_features(PIXELIFY_NO_LIGATURES);
+        }
+        content = content.child(lbl);
     }
 
     let a11y_name = opts.a11y_label.unwrap_or(opts.label).to_string();
@@ -351,7 +389,7 @@ pub fn pixel_button(opts: ButtonOpts<'_>, on_click: impl Fn(&mut UiState) + Clon
     let on_press_cb = on_click.clone();
     let on_a11y_cb = on_click;
 
-    let base = el()
+    let mut base = el()
         .key(opts.key)
         .role("button")
         .label(a11y_name)
@@ -366,6 +404,9 @@ pub fn pixel_button(opts: ButtonOpts<'_>, on_click: impl Fn(&mut UiState) + Clon
         } else {
             Cursor::Default
         });
+    if min_w > 0.0 {
+        base = base.min_w(min_w);
+    }
 
     let mut btn = if opts.plain {
         base.fill(fill).radius(5.0).border(1.0, th.outline)
@@ -565,6 +606,7 @@ pub fn segmented_row<T: Copy + PartialEq + 'static>(
     options: &[(&str, T)],
     selected: T,
     enabled: bool,
+    mobile: bool,
     locale: Locale,
     plain: bool,
     rubik_label: bool,
@@ -582,6 +624,7 @@ pub fn segmented_row<T: Copy + PartialEq + 'static>(
                 label,
                 primary: is_selected,
                 compact: true,
+                mobile,
                 enabled,
                 locale,
                 plain,
@@ -616,7 +659,7 @@ pub fn text_field(
     let field = text_input(edit, typo::body())
         .key(key)
         .label(a11y_name.to_string())
-        .placeholder(placeholder, th.muted.alpha(0.65))
+        .placeholder(placeholder, th.muted)
         .color(th.ink)
         .single_line()
         .no_focus_ring()
@@ -651,7 +694,7 @@ pub fn text_field_submit(
     let field = text_input(edit, typo::body())
         .key(key)
         .label(a11y_name.to_string())
-        .placeholder(placeholder, th.muted.alpha(0.65))
+        .placeholder(placeholder, th.muted)
         .color(th.ink)
         .single_line()
         .no_focus_ring()
@@ -687,7 +730,7 @@ pub fn secret_field_submit(
     let field = secret_input(secret, typo::body())
         .key(key)
         .label(a11y_name.to_string())
-        .placeholder(placeholder, th.muted.alpha(0.65))
+        .placeholder(placeholder, th.muted)
         .color(th.ink)
         .no_focus_ring()
         .disabled(!enabled)
@@ -751,7 +794,7 @@ pub fn settings_row(
         .grow(1.0)
         .min_w(0.0)
         .gap(2.0)
-        .child(text(title).font(typo::body()).color(th.ink).wrap());
+        .child(text(title).font(typo::row_title()).color(th.ink).wrap());
     if let Some(sub) = subtitle
         && !sub.is_empty()
     {
@@ -767,7 +810,7 @@ pub fn settings_row(
         .child(trailing)
 }
 
-/// Clickable navigation row with a right pixel chevron (`>`).
+/// Clickable navigation row with a right pixel chevron (`>`), aligned flush with [`settings_row`].
 pub fn nav_row(
     key: &str,
     title: &str,
@@ -785,7 +828,7 @@ pub fn nav_row(
         .grow(1.0)
         .min_w(0.0)
         .gap(2.0)
-        .child(text(title).font(typo::body()).color(th.ink).wrap());
+        .child(text(title).font(typo::row_title()).color(th.ink).wrap());
     if !subtitle.is_empty() {
         left = left.child(text(subtitle).font(typo::status()).color(th.muted).wrap());
     }
@@ -798,7 +841,6 @@ pub fn nav_row(
         .disabled(!enabled)
         .w_full()
         .min_h(metrics::SETTINGS_ROW_MIN_H)
-        .px(6.0)
         .py(4.0)
         .radius(6.0)
         .items_center()
@@ -981,6 +1023,7 @@ pub fn screen_header(
     back_key: &str,
     title: &str,
     locale: Locale,
+    mobile: bool,
     plain: bool,
     on_back: impl Fn(&mut UiState) + Clone + 'static,
 ) -> El {
@@ -999,6 +1042,7 @@ pub fn screen_header(
                 icon: Some(&bank.previous),
                 icon_scale: 2.0,
                 compact: true,
+                mobile,
                 locale,
                 plain,
                 ..ButtonOpts::secondary(back_key, back_label, locale)
@@ -1006,8 +1050,7 @@ pub fn screen_header(
             on_back,
         ))
         .child(
-            text(title)
-                .font(typo::heading(locale, 22.0, plain))
+            heading_text(title, locale, 22.0, plain)
                 .color(th.ink)
                 .grow(1.0)
                 .min_w(0.0)

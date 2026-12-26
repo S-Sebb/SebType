@@ -4,8 +4,7 @@
 
 use rune::a11y::Action as A11yAction;
 use rune::{
-    Align, Anim, Cursor, El, ScrollSpec, SecretInput, Span, TextEdit, col, el, rich, row, spacer,
-    text,
+    Anim, Cursor, El, ScrollSpec, SecretInput, Span, TextEdit, col, el, rich, row, spacer, text,
 };
 
 use crate::art::icons;
@@ -17,8 +16,8 @@ use crate::model::{
 use crate::screens::ViewCtx;
 use crate::theme::{metrics, motion, palette, typo};
 use crate::widgets::{
-    ButtonOpts, candidate_sample, card_divider, cloth_surface, info_box, kbd_cap, nav_row,
-    picnic_scroll_pane, pixel_button, pixel_frame, pixel_switch_touch, progress_bar_flex,
+    ButtonOpts, candidate_sample, card_divider, cloth_surface, heading_text, info_box, kbd_cap,
+    nav_row, picnic_scroll_pane, pixel_button, pixel_frame, pixel_switch_touch, progress_bar_flex,
     screen_header, secret_field_submit, section_tag, segmented_row, settings_row, status_mark,
     text_field, text_field_submit,
 };
@@ -51,14 +50,16 @@ fn active_heading(page: Page, sub: SubPage, t: &Strs) -> String {
 pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
     let t = Strs::new(state.locale);
     let narrow = ctx.layout.is_narrow();
-    let heading_text = active_heading(state.page, state.sub, &t);
+    let mobile = ctx.layout.is_mobile();
+    let heading_text_str = active_heading(state.page, state.sub, &t);
 
     let header = if narrow {
         if state.narrow_page_open || state.sub != SubPage::None {
             screen_header(
                 "configurator-back",
-                &heading_text,
+                &heading_text_str,
                 state.locale,
+                mobile,
                 false,
                 |s| {
                     if s.sub != SubPage::None {
@@ -77,8 +78,7 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
                 .gap(10.0)
                 .child(bank.mascot_view(34.0))
                 .child(
-                    text(t.tr("SebType Configurator", "SebType 设置", "SebType 設定"))
-                        .font(typo::heading(state.locale, 22.0, false))
+                    heading_text(t.tr("Settings", "设置", "設定"), state.locale, 22.0, false)
                         .color(palette::INK),
                 )
         }
@@ -94,6 +94,7 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
                     icon: Some(&bank.previous),
                     icon_scale: 2.0,
                     compact: true,
+                    mobile,
                     locale: state.locale,
                     ..ButtonOpts::secondary("subpage-back", back_label, state.locale)
                 },
@@ -101,9 +102,8 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
             ));
         }
         right_head = right_head.child(
-            text(&heading_text)
+            heading_text(&heading_text_str, state.locale, 22.0, false)
                 .key("configurator-section-heading")
-                .font(typo::heading(state.locale, 22.0, false))
                 .color(palette::INK),
         );
 
@@ -114,8 +114,7 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
             .gap(16.0)
             .child(
                 row().w(metrics::SETTINGS_SIDEBAR_W).items_center().child(
-                    text(t.tr("SebType settings", "SebType 设置", "SebType 設定"))
-                        .font(typo::heading(state.locale, 22.0, false))
+                    heading_text(t.tr("Settings", "设置", "設定"), state.locale, 22.0, false)
                         .color(palette::INK),
                 ),
             )
@@ -123,7 +122,14 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
     };
 
     let sidebar = build_sidebar(state, &t, narrow);
-    let content = build_active_content(state, &t, ctx);
+    let content_w = if narrow {
+        (ctx.width - 28.0 - 4.0).max(0.0)
+    } else {
+        let bar_pad = if mobile { 4.0 } else { 24.0 };
+        (ctx.width - 28.0 - metrics::SETTINGS_SIDEBAR_W - 16.0 - bar_pad)
+            .clamp(0.0, metrics::SETTINGS_CONTENT_MAX_W)
+    };
+    let content = build_active_content(state, &t, ctx, content_w);
 
     let body = if narrow {
         if state.narrow_page_open || state.sub != SubPage::None {
@@ -141,6 +147,7 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
                         .w_full()
                         .h_full()
                         .min_h(0.0)
+                        .pr(4.0)
                         .scroll(ScrollSpec::default())
                         .child(content),
                 )
@@ -159,12 +166,13 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
                         .w_full()
                         .h_full()
                         .min_h(0.0)
+                        .pr(4.0)
                         .scroll(ScrollSpec::default())
                         .child(sidebar),
                 )
         }
     } else {
-        let desktop_bar = !ctx.layout.is_mobile();
+        let desktop_bar = !mobile;
         let animated_content = el()
             .key(format!("cfg-sec-{:?}-{:?}", state.page, state.sub))
             .w_full()
@@ -183,8 +191,8 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
                     desktop_bar,
                     col()
                         .w_full()
-                        .pr(if desktop_bar { 22.0 } else { 0.0 })
-                        .pb(6.0)
+                        .pr(if desktop_bar { 22.0 } else { 4.0 })
+                        .pb(4.0)
                         .child(sidebar),
                 )
                 .w(metrics::SETTINGS_SIDEBAR_W)
@@ -197,12 +205,12 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
                     desktop_bar,
                     col()
                         .w_full()
-                        .pr(if desktop_bar { 24.0 } else { 0.0 })
-                        .pb(6.0)
+                        .pr(if desktop_bar { 24.0 } else { 4.0 })
+                        .pb(4.0)
                         .child(animated_content),
                 )
                 .grow(1.0)
-                .max_w(metrics::SETTINGS_CONTENT_MAX_W + if desktop_bar { 24.0 } else { 0.0 })
+                .max_w(metrics::SETTINGS_CONTENT_MAX_W + if desktop_bar { 24.0 } else { 4.0 })
                 .min_w(0.0)
                 .h_full()
                 .min_h(0.0),
@@ -215,7 +223,7 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
         .h_full()
         .min_h(0.0)
         .pt(ctx.top_pad(12.0))
-        .pb(ctx.bottom_pad(16.0))
+        .pb(ctx.bottom_pad(12.0))
         .pl(ctx.left_pad(14.0))
         .pr(ctx.right_pad(14.0))
         .gap(12.0)
@@ -362,30 +370,40 @@ fn build_sidebar(state: &UiState, t: &Strs, narrow: bool) -> El {
         .child(stack)
 }
 
-fn build_active_content(state: &UiState, t: &Strs, ctx: &ViewCtx) -> El {
-    let pane = col().w_full().gap(metrics::SETTINGS_SECTION_GAP).pb(16.0);
+fn build_active_content(state: &UiState, t: &Strs, ctx: &ViewCtx, content_w: f32) -> El {
+    let pane = col().w_full().gap(metrics::SETTINGS_SECTION_GAP).pb(4.0);
     let narrow = ctx.layout.is_narrow();
     let mobile = ctx.layout.is_mobile();
+    // Drive inner row stacking from the actual content pane width so 620–760px desktop windows
+    // never overflow controls or clip into the scrollbar gutter.
+    let compact = narrow || content_w < 460.0;
+    let stack_themes = narrow || content_w < 500.0;
 
     match (state.page, state.sub) {
         (Page::Languages, SubPage::FuzzyPinyin) => pane.child(fuzzy_page(state, t, mobile)),
-        (Page::Languages, SubPage::ZhWords) => pane.child(zh_words_page(state, t, narrow)),
-        (Page::Languages, SubPage::JaWords) => pane.child(ja_words_page(state, t, narrow)),
-        (Page::Languages, _) => pane.child(languages_page(state, t, narrow, mobile)),
-        (Page::Keyboard, _) => pane.child(keyboard_page(state, t, narrow, mobile)),
-        (Page::Theme, _) => pane.child(theme_page(state, t, narrow)),
+        (Page::Languages, SubPage::ZhWords) => pane.child(zh_words_page(state, t, compact, mobile)),
+        (Page::Languages, SubPage::JaWords) => pane.child(ja_words_page(state, t, compact, mobile)),
+        (Page::Languages, _) => pane.child(languages_page(state, t, compact, mobile)),
+        (Page::Keyboard, _) => pane.child(keyboard_page(state, t, compact, mobile)),
+        (Page::Theme, _) => pane.child(theme_page(state, t, stack_themes)),
         (Page::Privacy, _) => pane.child(privacy_page(state, t, mobile)),
-        (Page::Sync, SubPage::SyncLogin) => pane.child(sync_login_page(state, t)),
-        (Page::Sync, _) => pane.child(sync_page(state, t, narrow, mobile)),
-        (Page::About, _) => pane.child(about_page(state, t, narrow, mobile)),
+        (Page::Sync, SubPage::SyncLogin) => pane.child(sync_login_page(state, t, mobile)),
+        (Page::Sync, _) => pane.child(sync_page(state, t, compact, mobile)),
+        (Page::About, _) => pane.child(about_page(state, t, compact, mobile)),
     }
 }
 
 // --- Page 0: Languages ---
 
-fn languages_page(state: &UiState, t: &Strs, narrow: bool, mobile: bool) -> El {
+fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
     let bank = icons();
-    let tip = if state.system == "Windows" {
+    let tip = if mobile || state.system == "Android" {
+        t.tr(
+            "Tap the globe key on the keyboard to switch languages. Use the arrows to reorder.",
+            "点击键盘上的地球键切换语言。用箭头可调整顺序。",
+            "キーボードの地球儀キーで言語を切り替えます。矢印で並べ替えます。",
+        )
+    } else if state.system == "Windows" {
         t.tr(
             "Win+Space switches between the languages that are on, in this order. Use the arrows to reorder.",
             "按 Win+Space 在已开启的语言之间按此顺序切换。用箭头可调整顺序。",
@@ -439,6 +457,7 @@ fn languages_page(state: &UiState, t: &Strs, narrow: bool, mobile: bool) -> El {
                     icon: Some(&bank.up),
                     icon_scale: 2.0,
                     compact: true,
+                    mobile,
                     enabled: can_up,
                     locale: state.locale,
                     ..ButtonOpts::secondary(&up_key, "", state.locale)
@@ -458,6 +477,7 @@ fn languages_page(state: &UiState, t: &Strs, narrow: bool, mobile: bool) -> El {
                     icon: Some(&bank.down),
                     icon_scale: 2.0,
                     compact: true,
+                    mobile,
                     enabled: can_down,
                     locale: state.locale,
                     ..ButtonOpts::secondary(&down_key, "", state.locale)
@@ -482,7 +502,7 @@ fn languages_page(state: &UiState, t: &Strs, narrow: bool, mobile: bool) -> El {
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(2.0)
-                    .child(text(name).font(typo::body()).color(palette::INK))
+                    .child(text(name).font(typo::row_title()).color(palette::INK))
                     .child(
                         text(detail)
                             .font(typo::status())
@@ -522,6 +542,7 @@ fn languages_page(state: &UiState, t: &Strs, narrow: bool, mobile: bool) -> El {
         &[("简体", false), ("繁體", true)],
         state.zh_traditional,
         state.zh_available,
+        mobile,
         state.locale,
         false,
         true,
@@ -532,7 +553,20 @@ fn languages_page(state: &UiState, t: &Strs, narrow: bool, mobile: bool) -> El {
             }
         },
     );
-    let script_row = if narrow {
+    let script_sub = if mobile || state.system == "Android" {
+        t.tr(
+            "Switch anytime from the keyboard toolbar",
+            "随时可从键盘工具栏切换",
+            "キーボードのツールバーからいつでも切り替え",
+        )
+    } else {
+        t.tr(
+            "Ctrl+Shift+F switches at any time",
+            "随时可按 Ctrl+Shift+F 切换",
+            "Ctrl+Shift+F でいつでも切り替え",
+        )
+    };
+    let script_row = if compact {
         col()
             .w_full()
             .gap(8.0)
@@ -541,29 +575,21 @@ fn languages_page(state: &UiState, t: &Strs, narrow: bool, mobile: bool) -> El {
                     .gap(2.0)
                     .child(
                         text(t.tr("Default characters", "默认字形", "既定の字体"))
-                            .font(typo::body())
+                            .font(typo::row_title())
                             .color(palette::INK),
                     )
                     .child(
-                        text(t.tr(
-                            "Ctrl+Shift+F switches at any time",
-                            "随时可按 Ctrl+Shift+F 切换",
-                            "Ctrl+Shift+F でいつでも切り替え",
-                        ))
-                        .font(typo::status())
-                        .color(palette::MUTED)
-                        .wrap(),
+                        text(script_sub)
+                            .font(typo::status())
+                            .color(palette::MUTED)
+                            .wrap(),
                     ),
             )
             .child(script_seg)
     } else {
         settings_row(
             t.tr("Default characters", "默认字形", "既定の字体"),
-            Some(t.tr(
-                "Ctrl+Shift+F switches at any time",
-                "随时可按 Ctrl+Shift+F 切换",
-                "Ctrl+Shift+F でいつでも切り替え",
-            )),
+            Some(script_sub),
             state.zh_available,
             false,
             script_seg,
@@ -695,20 +721,32 @@ fn languages_page(state: &UiState, t: &Strs, narrow: bool, mobile: bool) -> El {
                 .w_full()
                 .gap(2.0)
                 .child(
-                    text(t.tr(
-                        "The system's US keyboard",
-                        "系统美式键盘",
-                        "システムの US キーボード",
-                    ))
-                    .font(typo::body())
+                    text(if mobile || state.system == "Android" {
+                        t.tr("English keyboard", "英文键盘", "英語キーボード")
+                    } else {
+                        t.tr(
+                            "The system's US keyboard",
+                            "系统美式键盘",
+                            "システムの US キーボード",
+                        )
+                    })
+                    .font(typo::row_title())
                     .color(palette::INK),
                 )
                 .child(
-                    text(t.tr(
-                        "English on the PC is the plain keyboard, without SebType's extras",
-                        "电脑上的英文是普通键盘输入，没有 SebType 的额外功能",
-                        "PC の英語は普通のキーボード入力で、SebType の追加機能はありません",
-                    ))
+                    text(if mobile || state.system == "Android" {
+                        t.tr(
+                            "QWERTY English with SebType suggestions and emoji",
+                            "QWERTY 英文键盘，带 SebType 联想与表情",
+                            "SebType の予測候補と絵文字付きの QWERTY 英語キーボード",
+                        )
+                    } else {
+                        t.tr(
+                            "English on the PC is the plain keyboard, without SebType's extras",
+                            "电脑上的英文是普通键盘输入，没有 SebType 的额外功能",
+                            "PC の英語は普通のキーボード入力で、SebType の追加機能はありません",
+                        )
+                    })
                     .font(typo::status())
                     .color(palette::MUTED)
                     .wrap(),
@@ -787,7 +825,7 @@ fn submit_zh_add(s: &mut UiState) {
     s.emit(UiEvent::AddZhWord { word, code });
 }
 
-fn zh_words_page(state: &UiState, t: &Strs, narrow: bool) -> El {
+fn zh_words_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
     let word_ph = t.fmt1("Word, e.g. {}", "词语，例如 {}", "単語（例：{}）", "小明");
     let code_ph = t.fmt1(
         "Pinyin, e.g. {}",
@@ -823,6 +861,7 @@ fn zh_words_page(state: &UiState, t: &Strs, narrow: bool) -> El {
             label: t.tr("Add", "添加", "追加"),
             primary: true,
             compact: true,
+            mobile,
             enabled: can_add,
             locale: state.locale,
             ..ButtonOpts::primary("zh-add-btn", t.tr("Add", "添加", "追加"), state.locale)
@@ -833,7 +872,7 @@ fn zh_words_page(state: &UiState, t: &Strs, narrow: bool) -> El {
     let add_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
         .key("zh-words-add-card")
         .w_full()
-        .child(if narrow {
+        .child(if compact {
             col()
                 .w_full()
                 .gap(8.0)
@@ -954,7 +993,7 @@ fn zh_words_page(state: &UiState, t: &Strs, narrow: bool) -> El {
                         },
                         |s| s.zh_editing = None,
                     ));
-                let editor = if narrow {
+                let editor = if compact {
                     col()
                         .w_full()
                         .gap(8.0)
@@ -1040,7 +1079,7 @@ fn submit_ja_add(s: &mut UiState) {
     s.emit(UiEvent::AddJaWord { reading, word, pos });
 }
 
-fn ja_words_page(state: &UiState, t: &Strs, narrow: bool) -> El {
+fn ja_words_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
     let pos_labels = t.ja_pos_labels();
     let pos_opts: Vec<(&str, usize)> = pos_labels
         .iter()
@@ -1075,6 +1114,7 @@ fn ja_words_page(state: &UiState, t: &Strs, narrow: bool) -> El {
             label: t.tr("Add", "添加", "追加"),
             primary: true,
             compact: true,
+            mobile,
             enabled: can_add,
             locale: state.locale,
             ..ButtonOpts::primary("ja-add-btn", t.tr("Add", "添加", "追加"), state.locale)
@@ -1082,7 +1122,7 @@ fn ja_words_page(state: &UiState, t: &Strs, narrow: bool) -> El {
         submit_ja_add,
     );
 
-    let pos_row = if narrow {
+    let pos_row = if compact {
         col()
             .w_full()
             .gap(6.0)
@@ -1091,6 +1131,7 @@ fn ja_words_page(state: &UiState, t: &Strs, narrow: bool) -> El {
                 &pos_opts[..3],
                 state.ja_add_pos,
                 true,
+                mobile,
                 state.locale,
                 false,
                 false,
@@ -1101,6 +1142,7 @@ fn ja_words_page(state: &UiState, t: &Strs, narrow: bool) -> El {
                 &pos_opts[3..],
                 state.ja_add_pos,
                 true,
+                mobile,
                 state.locale,
                 false,
                 false,
@@ -1112,6 +1154,7 @@ fn ja_words_page(state: &UiState, t: &Strs, narrow: bool) -> El {
             &pos_opts,
             state.ja_add_pos,
             true,
+            mobile,
             state.locale,
             false,
             false,
@@ -1122,7 +1165,7 @@ fn ja_words_page(state: &UiState, t: &Strs, narrow: bool) -> El {
     let add_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
         .key("ja-words-add-card")
         .w_full()
-        .child(if narrow {
+        .child(if compact {
             col()
                 .w_full()
                 .gap(8.0)
@@ -1246,7 +1289,7 @@ fn ja_words_page(state: &UiState, t: &Strs, narrow: bool) -> El {
                         },
                         |s| s.ja_editing = None,
                     ));
-                let edit_pos_row = if narrow {
+                let edit_pos_row = if compact {
                     col()
                         .w_full()
                         .gap(6.0)
@@ -1255,6 +1298,7 @@ fn ja_words_page(state: &UiState, t: &Strs, narrow: bool) -> El {
                             &pos_opts[..3],
                             state.ja_edit_pos,
                             true,
+                            mobile,
                             state.locale,
                             false,
                             false,
@@ -1265,6 +1309,7 @@ fn ja_words_page(state: &UiState, t: &Strs, narrow: bool) -> El {
                             &pos_opts[3..],
                             state.ja_edit_pos,
                             true,
+                            mobile,
                             state.locale,
                             false,
                             false,
@@ -1276,13 +1321,14 @@ fn ja_words_page(state: &UiState, t: &Strs, narrow: bool) -> El {
                         &pos_opts,
                         state.ja_edit_pos,
                         true,
+                        mobile,
                         state.locale,
                         false,
                         false,
                         |s, p| s.ja_edit_pos = p,
                     )
                 };
-                let fields_row = if narrow {
+                let fields_row = if compact {
                     col()
                         .w_full()
                         .gap(8.0)
@@ -1368,24 +1414,28 @@ fn ja_words_page(state: &UiState, t: &Strs, narrow: bool) -> El {
 
 // --- Page 1: Keyboard ---
 
-fn keyboard_page(state: &UiState, t: &Strs, narrow: bool, mobile: bool) -> El {
-    let sample_box = row()
+fn keyboard_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
+    // Clip inside the card width so wide 9-candidate samples at large font sizes never overflow
+    // the card border or slide into the scrollbar gutter on 620–760px windows.
+    let sample_box = el()
         .w_full()
+        .min_w(0.0)
         .min_h(if state.vertical { 260.0 } else { 76.0 })
-        .items_start()
-        .child(candidate_sample(
+        .clip_rounded(0.0)
+        .child(row().items_start().child(candidate_sample(
             state.picnic,
             state.vertical,
             state.page_size,
             state.font_size as f32,
             state.pinyin_row,
-        ));
+        )));
 
     let page_size_seg = segmented_row(
         "kb-page-size",
         &[("5", 5), ("6", 6), ("7", 7), ("8", 8), ("9", 9)],
         state.page_size,
         true,
+        mobile,
         state.locale,
         false,
         true,
@@ -1404,6 +1454,7 @@ fn keyboard_page(state: &UiState, t: &Strs, narrow: bool, mobile: bool) -> El {
         ],
         state.vertical,
         true,
+        mobile,
         state.locale,
         false,
         false,
@@ -1424,6 +1475,7 @@ fn keyboard_page(state: &UiState, t: &Strs, narrow: bool, mobile: bool) -> El {
                 key: "kb-font-dec",
                 label: "A−",
                 compact: true,
+                mobile,
                 enabled: state.font_size > 9,
                 locale: state.locale,
                 rubik_label: true,
@@ -1441,6 +1493,7 @@ fn keyboard_page(state: &UiState, t: &Strs, narrow: bool, mobile: bool) -> El {
                 key: "kb-font-inc",
                 label: "A+",
                 compact: true,
+                mobile,
                 enabled: state.font_size < 24,
                 locale: state.locale,
                 rubik_label: true,
@@ -1459,7 +1512,7 @@ fn keyboard_page(state: &UiState, t: &Strs, narrow: bool, mobile: bool) -> El {
         .w_full()
         .child(sample_box)
         .child(card_divider(false))
-        .child(if narrow {
+        .child(if compact {
             col()
                 .w_full()
                 .gap(8.0)
@@ -1468,7 +1521,7 @@ fn keyboard_page(state: &UiState, t: &Strs, narrow: bool, mobile: bool) -> El {
                         .gap(2.0)
                         .child(
                             text(t.tr("Candidates per page", "每页候选词", "1 ページの候補数"))
-                                .font(typo::body())
+                                .font(typo::row_title())
                                 .color(palette::INK),
                         )
                         .child(
@@ -1488,13 +1541,13 @@ fn keyboard_page(state: &UiState, t: &Strs, narrow: bool, mobile: bool) -> El {
             )
         })
         .child(card_divider(false))
-        .child(if narrow {
+        .child(if compact {
             col()
                 .w_full()
                 .gap(8.0)
                 .child(
                     text(t.tr("Layout", "排列", "並び"))
-                        .font(typo::body())
+                        .font(typo::row_title())
                         .color(palette::INK),
                 )
                 .child(layout_seg)
@@ -1605,19 +1658,25 @@ fn keyboard_page(state: &UiState, t: &Strs, narrow: bool, mobile: bool) -> El {
             kbd_cap("Ctrl+Shift+F", false),
         ));
 
-    col()
+    let mut page = col()
         .w_full()
         .gap(metrics::SETTINGS_SECTION_GAP)
         .child(section_tag(
             t.tr("Candidate window", "候选窗", "候補ウィンドウ"),
             false,
         ))
-        .child(cand_card)
-        .child(section_tag(
-            t.tr("Shortcuts", "快捷键", "ショートカット"),
-            false,
-        ))
-        .child(shortcuts_card)
+        .child(cand_card);
+
+    if !mobile && state.system != "Android" {
+        page = page
+            .child(section_tag(
+                t.tr("Shortcuts", "快捷键", "ショートカット"),
+                false,
+            ))
+            .child(shortcuts_card);
+    }
+
+    page
 }
 
 // --- Page 2: Theme ---
@@ -1630,6 +1689,7 @@ fn theme_choice_card(
     pinyin_row: bool,
     on_pick: impl Fn(&mut UiState) + Clone + 'static,
 ) -> El {
+    let bank = icons();
     let on_press_cb = on_pick.clone();
     let on_a11y_cb = on_pick;
     let fill = if selected {
@@ -1637,7 +1697,11 @@ fn theme_choice_card(
     } else {
         palette::SURFACE
     };
-    let mark = if selected { "● " } else { "○ " };
+    let radio = if selected {
+        &bank.radio_on
+    } else {
+        &bank.radio_off
+    };
 
     pixel_frame(false, fill, 14.0, 12.0)
         .key(key)
@@ -1666,22 +1730,29 @@ fn theme_choice_card(
             el().w_full()
                 .min_h(76.0)
                 .center()
+                .clip_rounded(0.0)
                 .child(candidate_sample(picnic, false, 3, 11.0, pinyin_row)),
         )
         .child(
-            text(format!("{mark}{title}"))
+            row()
                 .w_full()
-                .align(Align::Center)
-                .font(if selected {
-                    typo::card_title()
-                } else {
-                    typo::body()
-                })
-                .color(palette::INK),
+                .center()
+                .items_center()
+                .gap(8.0)
+                .child(radio.view(2.0))
+                .child(
+                    text(title)
+                        .font(if selected {
+                            typo::card_title()
+                        } else {
+                            typo::row_title()
+                        })
+                        .color(palette::INK),
+                ),
         )
 }
 
-fn theme_page(state: &UiState, t: &Strs, narrow: bool) -> El {
+fn theme_page(state: &UiState, t: &Strs, stack_cards: bool) -> El {
     let picnic_card = theme_choice_card(
         "theme-choice-picnic",
         "Picnic",
@@ -1709,7 +1780,7 @@ fn theme_page(state: &UiState, t: &Strs, narrow: bool) -> El {
         },
     );
 
-    let choices = if narrow {
+    let choices = if stack_cards {
         col()
             .w_full()
             .gap(12.0)
@@ -1843,19 +1914,7 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
             ),
         ));
 
-    let clip_sys = if state.system == "Windows" {
-        "Win+V"
-    } else {
-        "Klipper"
-    };
-    let clip_note = t.fmt1(
-        "Clipboard history comes from the system ({}), not from here.",
-        "剪贴板历史由系统提供（{}），这里没有。",
-        "クリップボード履歴はシステム（{}）の機能で、ここにはありません。",
-        clip_sys,
-    );
-
-    col()
+    let mut page = col()
         .w_full()
         .gap(metrics::SETTINGS_SECTION_GAP)
         .child(learn_card)
@@ -1863,18 +1922,29 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
             t.tr("Forget learned words", "忘记学到的词", "学習した単語を消去"),
             false,
         ))
-        .child(forget_card)
-        .child(
-            text(clip_note)
-                .font(typo::status())
-                .color(palette::MUTED)
-                .wrap(),
-        )
+        .child(forget_card);
+
+    if !mobile && state.system != "Android" {
+        let clip_sys = if state.system == "Windows" {
+            "Win+V"
+        } else {
+            "Klipper"
+        };
+        let clip_note = t.fmt1(
+            "Clipboard history comes from the system ({}), not from here.",
+            "剪贴板历史由系统提供（{}），这里没有。",
+            "クリップボード履歴はシステム（{}）の機能で、ここにはありません。",
+            clip_sys,
+        );
+        page = page.child(info_box(&clip_note, false));
+    }
+
+    page
 }
 
 // --- Page 4: Sync & backup ---
 
-fn sync_page(state: &UiState, t: &Strs, narrow: bool, mobile: bool) -> El {
+fn sync_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
     let status_detail = match state.sync_status {
         SyncStatus::Off => t
             .tr(
@@ -1978,7 +2048,7 @@ fn sync_page(state: &UiState, t: &Strs, narrow: bool, mobile: bool) -> El {
             |s| s.emit(UiEvent::CheckConnection),
         ));
         let check_sub = t.sync_check_text(state.sync_check);
-        let conn_row = if narrow {
+        let conn_row = if compact {
             col()
                 .w_full()
                 .gap(8.0)
@@ -1987,7 +2057,7 @@ fn sync_page(state: &UiState, t: &Strs, narrow: bool, mobile: bool) -> El {
                         .gap(2.0)
                         .child(
                             text(t.tr("Connection", "连接", "接続"))
-                                .font(typo::body())
+                                .font(typo::row_title())
                                 .color(palette::INK),
                         )
                         .child(
@@ -2140,7 +2210,7 @@ fn submit_sync_login(s: &mut UiState) {
     }
 }
 
-fn sync_login_page(state: &UiState, t: &Strs) -> El {
+fn sync_login_page(state: &UiState, t: &Strs, mobile: bool) -> El {
     let pw_nonempty = state.edit_login_password.expose_secret(|p| !p.is_empty());
     let can_save = !state.edit_login_server.text.trim().is_empty()
         && !state.edit_login_user.text.trim().is_empty()
@@ -2230,6 +2300,7 @@ fn sync_login_page(state: &UiState, t: &Strs) -> El {
                     key: "sync-login-cancel",
                     label: t.tr("Cancel", "取消", "キャンセル"),
                     compact: true,
+                    mobile,
                     locale: state.locale,
                     ..ButtonOpts::secondary(
                         "sync-login-cancel",
@@ -2245,6 +2316,7 @@ fn sync_login_page(state: &UiState, t: &Strs) -> El {
                     label: save_label,
                     primary: true,
                     compact: true,
+                    mobile,
                     enabled: can_save,
                     locale: state.locale,
                     ..ButtonOpts::primary("sync-login-save", save_label, state.locale)
@@ -2279,7 +2351,7 @@ fn render_note_spans(spans: &[NoteSpan]) -> El {
     }
 }
 
-fn about_page(state: &UiState, t: &Strs, narrow: bool, mobile: bool) -> El {
+fn about_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
     let bank = icons();
     let ver_line = t.fmt2(
         "Version {} · {}",
@@ -2304,9 +2376,13 @@ fn about_page(state: &UiState, t: &Strs, narrow: bool, mobile: bool) -> El {
                         .min_w(0.0)
                         .gap(3.0)
                         .child(
-                            text(t.tr("SebType Configurator", "SebType 设置", "SebType 設定"))
-                                .font(typo::heading(state.locale, 20.0, false))
-                                .color(palette::INK),
+                            heading_text(
+                                t.tr("SebType Configurator", "SebType 设置", "SebType 設定"),
+                                state.locale,
+                                20.0,
+                                false,
+                            )
+                            .color(palette::INK),
                         )
                         .child(text(ver_line).font(typo::status()).color(palette::MUTED)),
                 ),
@@ -2453,13 +2529,13 @@ fn about_page(state: &UiState, t: &Strs, narrow: bool, mobile: bool) -> El {
         ));
     }
 
-    let update_header = if narrow {
+    let update_header = if compact {
         let mut c = col().w_full().gap(8.0).child(
             col()
                 .gap(2.0)
                 .child(
                     text(&update_title)
-                        .font(typo::body())
+                        .font(typo::row_title())
                         .color(palette::INK)
                         .wrap(),
                 )
@@ -2698,8 +2774,7 @@ fn confirm_modal(dialog: &ConfirmDialog, locale: Locale) -> El {
         .w(420.0)
         .max_w(420.0)
         .child(
-            text(title)
-                .font(typo::heading(locale, 19.0, false))
+            heading_text(title, locale, 19.0, false)
                 .color(palette::INK)
                 .wrap(),
         )

@@ -287,3 +287,47 @@ fn desktop_chrome_maximized_opaque_and_mobile_narrow_navigation() {
     click(&mut mrt, "configurator-back");
     assert!(!mrt.state.narrow_page_open);
 }
+
+#[test]
+fn credential_revision_word_filter_reset_ipv6_and_mobile_touch_targets() {
+    let mut s = UiState::demo(FormFactor::Desktop, Locale::En, Page::Languages);
+    s.edit_zh_query = TextEdit::new("stale-zh");
+    s.edit_ja_query = TextEdit::new("stale-ja");
+    s.open_sub(SubPage::ZhWords);
+    assert!(s.edit_zh_query.text.is_empty());
+    s.open_sub(SubPage::JaWords);
+    assert!(s.edit_ja_query.text.is_empty());
+
+    // Same-length password edit still resets login_check and bumps login_check_gen via revision()
+    s.open_sub(SubPage::SyncLogin);
+    s.edit_login_password.replace_str("aaaa");
+    s.track_credential_edits();
+    s.login_check = SyncCheck::LoginFailed;
+    let gen_before = s.login_check_gen;
+    s.edit_login_password.replace_str("bbbb");
+    s.track_credential_edits();
+    assert_eq!(s.login_check, SyncCheck::None);
+    assert_ne!(s.login_check_gen, gen_before);
+
+    // normalize_sync_server delegates to sebtype-client (supporting IPv6 literals)
+    assert_eq!(
+        crate::model::normalize_sync_server("http://[::1]:8080/").as_deref(),
+        Some("http://[::1]:8080")
+    );
+    assert!(crate::model::normalize_sync_server("http://example.com").is_none());
+
+    // Mobile interactive buttons meet >= 44px minimum touch target height
+    let mut m = UiState::demo(FormFactor::Mobile, Locale::En, Page::Languages);
+    m.narrow_page_open = true;
+    let mrt = headless(m, (412.0, 860.0), 2.0);
+    for key in ["configurator-back", "lang-down-en", "zh-script-0"] {
+        let (rect, _) = mrt
+            .presented(key)
+            .unwrap_or_else(|| panic!("expected mobile control {key}"));
+        assert!(
+            rect[3] >= 44.0 - 0.5,
+            "mobile control {key} height {:.1} < 44px",
+            rect[3]
+        );
+    }
+}

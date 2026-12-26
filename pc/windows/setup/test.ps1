@@ -1056,7 +1056,14 @@ namespace SebTypeSetupTest {
   function Configurator-Langs($p) {
     $r = Wait-Until 60 {
       $all = $uia::FromHandle($p.MainWindowHandle).FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
-      $sw = @($all | Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.CheckBox' -and $_.Current.Name -in 'English', '中文 (拼音)', '中文 (五笔)', '日本語' })
+      $sw = @($all | Where-Object {
+        $_.Current.Name -in 'English', '中文 (拼音)', '中文 (五笔)', '日本語' -and (
+          $_.Current.ControlType.ProgrammaticName -eq 'ControlType.CheckBox' -or (
+            $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and
+            $_.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$null)
+          )
+        )
+      })
       if ($sw.Count -eq 4 -and ($sw | Where-Object { $_.Current.IsEnabled })) {
         ($sw | ForEach-Object {
           $t = $null

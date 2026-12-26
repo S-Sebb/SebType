@@ -19,6 +19,7 @@ struct SetupTurnHook {
     ev_tx: mpsc::Sender<Vec<UiEvent>>,
     cur_step: Arc<Mutex<SetupStep>>,
     fixing_active: Arc<AtomicBool>,
+    started_file: Mutex<Option<std::path::PathBuf>>,
 }
 
 static SETUP_TURN_HOOK: OnceLock<SetupTurnHook> = OnceLock::new();
@@ -26,6 +27,14 @@ static SETUP_TURN_HOOK: OnceLock<SetupTurnHook> = OnceLock::new();
 fn drain_setup_events(state: &mut UiState) {
     state.track_credential_edits();
     if let Some(hook) = SETUP_TURN_HOOK.get() {
+        if let Some(path) = hook
+            .started_file
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = std::fs::write(path, "1");
+        }
         *hook.cur_step.lock().unwrap_or_else(|e| e.into_inner()) = state.setup.step;
         hook.fixing_active
             .store(state.setup.fixing.is_some(), Ordering::Relaxed);
@@ -475,10 +484,27 @@ pub fn run(start: Start, loc: Locale) {
         ev_tx: ev_tx.clone(),
         cur_step: cur_step.clone(),
         fixing_active: fixing_active.clone(),
+        started_file: Mutex::new(started_file),
     });
 
-    let app = sebtype_ui::build_app(initial, (620.0, 600.0), WizardLauncher::APP_ID)
+    // Ensure `try_run()` returns cleanly on exit so `WizardLauncher::drop` removes its temporary
+    // desktop entry and icon file.
+    sebtype_ui::rune::orderly_exit();
+
+    let app = sebtype_ui::build_app(initial, (660.0, 650.0), WizardLauncher::APP_ID)
         .args(std::iter::empty::<String>())
+        .on_ready(|_| {
+            if let Some(hook) = SETUP_TURN_HOOK.get() {
+                if let Some(path) = hook
+                    .started_file
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                {
+                    let _ = std::fs::write(path, "1");
+                }
+            }
+        })
         .turn_scope(|_| {}, drain_setup_events);
     let handle = app.handle();
 
@@ -697,6 +723,7 @@ pub fn run(start: Start, loc: Locale) {
                         UiEvent::SetupSkipSync => {
                             mark("done");
                             h.update(|st, _| {
+                                st.setup.sync_check_gen = st.setup.sync_check_gen.wrapping_add(1);
                                 st.setup.sync_error.clear();
                                 st.setup.step = SetupStep::Ready;
                             });
@@ -720,14 +747,16 @@ pub fn run(start: Start, loc: Locale) {
                                     st.setup.sync_check,
                                     SyncCheck::None | SyncCheck::Connected
                                 );
+                                st.setup.sync_check_gen = st.setup.sync_check_gen.wrapping_add(1);
+                                let gen = st.setup.sync_check_gen;
                                 st.setup.sync_busy = true;
                                 st.setup.sync_error.clear();
                                 if check_first {
                                     st.setup.sync_check = SyncCheck::Checking;
                                 }
-                                let _ = tx.send(check_first);
+                                let _ = tx.send((check_first, gen));
                             });
-                            let Ok(check_first) = rx.recv() else {
+                            let Ok((check_first, check_gen)) = rx.recv() else {
                                 continue;
                             };
                             let h_bg = h.clone();
@@ -738,21 +767,35 @@ pub fn run(start: Start, loc: Locale) {
                                     if check != sync::Check::Connected {
                                         let sc = crate::sync_check(Some(check));
                                         h_bg.update(move |st, _| {
+                                            if st.setup.sync_check_gen != check_gen {
+                                                return;
+                                            }
                                             st.setup.sync_busy = false;
                                             st.setup.sync_check = sc;
                                         });
                                         return;
                                     }
-                                    h_bg.update(|st, _| {
-                                        st.setup.sync_check = SyncCheck::Connected;
+                                    let (still_tx, still_rx) = mpsc::channel();
+                                    h_bg.update(move |st, _| {
+                                        let ok = st.setup.sync_check_gen == check_gen;
+                                        if ok {
+                                            st.setup.sync_check = SyncCheck::Connected;
+                                        }
+                                        let _ = still_tx.send(ok);
                                     });
+                                    if !still_rx.recv().unwrap_or(false) {
+                                        return;
+                                    }
                                     std::thread::sleep(std::time::Duration::from_millis(1500));
                                 }
                                 let res = sync::save_login(server, user, &password);
                                 match res {
                                     Ok(_) => {
                                         mark("done");
-                                        h_bg.update(|st, _| {
+                                        h_bg.update(move |st, _| {
+                                            if st.setup.sync_check_gen != check_gen {
+                                                return;
+                                            }
                                             st.setup.sync_busy = false;
                                             st.setup.sync_error.clear();
                                             st.setup.step = SetupStep::Ready;
@@ -761,6 +804,9 @@ pub fn run(start: Start, loc: Locale) {
                                     }
                                     Err(e) => {
                                         h_bg.update(move |st, _| {
+                                            if st.setup.sync_check_gen != check_gen {
+                                                return;
+                                            }
                                             st.setup.sync_busy = false;
                                             st.setup.sync_error = e;
                                         });
@@ -814,12 +860,14 @@ pub fn run(start: Start, loc: Locale) {
         });
     }
 
-    if let Some(path) = started_file {
-        let _ = std::fs::write(path, "1");
-    }
-
-    app.run();
+    let run_res = app.try_run();
     stop_ticker.store(true, Ordering::Relaxed);
+    #[cfg(target_os = "linux")]
+    drop(_launcher);
+    if let Err(e) = run_res {
+        eprintln!("sebtype-configurator --setup: {e}");
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]

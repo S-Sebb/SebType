@@ -192,6 +192,18 @@ else
   # grep's status 1: no crate is missing.
   missing=$(grep -vxFf configurator-crates-LICENSE <<<"$crates") || (($? == 1)) || exit 1
   [[ -z $missing ]] || { echo "the Configurator's crates without a licence text:"; echo "$missing"; exit 1; }
+  # Append copyright and OFL-1.1 notices for the three fonts embedded in crates/sebtype-ui/src/theme.rs.
+  for pair in "Rubik:OFL-Rubik.txt" "Pixelify Sans:OFL-PixelifySans.txt" "Jersey 10:OFL-Jersey10.txt"; do
+    font_name=${pair%%:*}
+    font_file=${pair#*:}
+    {
+      printf '\n========================================================================\n'
+      printf 'Bundled Font: %s (SIL Open Font License 1.1)\n' "$font_name"
+      printf '========================================================================\n\n'
+      cat "crates/sebtype-ui/assets/fonts/$font_file"
+      printf '\n'
+    } >> configurator-crates-LICENSE
+  done
   mkdir -p "$(dirname "$cfg_lic_cache")"
   tmp=$(mktemp -d "$(dirname "$cfg_lic_cache")/.tmp.%{configurator_license_hash}.XXXXXX")
   cp configurator-crates-LICENSE "$tmp/configurator-crates-LICENSE"

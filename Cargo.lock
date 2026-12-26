@@ -1737,6 +1737,7 @@ name = "sebtype-ui"
 version = "0.1.0"
 dependencies = [
  "rune",
+ "sebtype-client",
 ]
 
 [[package]]
