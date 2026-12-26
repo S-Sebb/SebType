@@ -183,7 +183,7 @@ pub fn section_tag(label: &str, plain: bool) -> El {
             palette::PINK_LOW,
             palette::OUTLINE,
             metrics::FRAME_PX,
-            true,
+            false,
         )
         .child(inner),
     )

@@ -246,6 +246,30 @@ const CHEVRON_LEFT: &[&str] = &[
     ".........",
 ];
 
+const MINUS: &[&str] = &[
+    ".........",
+    ".........",
+    ".........",
+    ".ooooooo.",
+    ".ooooooo.",
+    ".........",
+    ".........",
+    ".........",
+    ".........",
+];
+
+const PLUS: &[&str] = &[
+    ".........",
+    "...oo....",
+    "...oo....",
+    ".ooooooo.",
+    ".ooooooo.",
+    "...oo....",
+    "...oo....",
+    ".........",
+    ".........",
+];
+
 const UP_ARROW: &[&str] = &[
     "....o....",
     "...ooo...",
@@ -448,12 +472,12 @@ fn build_cloth() -> Pixels {
             }
         }
     }
-    // Place the tiny pixel blossoms away from the top heading strip (`y < 22` in tile = 66pt)
-    // so headers stay crisp and unobstructed while the body retains the cozy scattered pattern.
+    // Place the tiny pixel blossoms in the lower third of the 192pt tile (`y >= 46`, i.e. 138–174pt)
+    // so mobile headers & subtitle bands (`40–125pt`) stay crisp and unobstructed while the body
+    // retains the cozy scattered Picnic pattern.
     for (x, y, petals, middle) in [
-        (10i32, 26i32, 0xF4B6C2u32, 0xF0B443u32),
-        (44, 54, 0xC9B6EF, 0xF0B443),
-        (50, 38, 0xF4B6C2, 0xFFFFFF),
+        (14i32, 48i32, 0xF4B6C2u32, 0xF0B443u32),
+        (46, 56, 0xC9B6EF, 0xF0B443),
     ] {
         for (dx, dy) in [(0, -1), (-1, 0), (1, 0), (0, 1)] {
             tile[(y + dy) as usize][(x + dx) as usize] = petals;
@@ -500,6 +524,8 @@ pub struct ArtBank {
     pub chevron_left: Sprite,
     pub up: Sprite,
     pub down: Sprite,
+    pub minus: Sprite,
+    pub plus: Sprite,
     pub grip: Sprite,
     pub tick_picnic: Sprite,
     pub tick_plain: Sprite,
@@ -537,6 +563,8 @@ impl ArtBank {
             chevron_left: build_sprite(CHEVRON_LEFT, Some(OUTLINE)),
             up: build_sprite(UP_ARROW, Some(OUTLINE)),
             down: build_sprite(DOWN_ARROW, Some(OUTLINE)),
+            minus: build_sprite(MINUS, Some(OUTLINE)),
+            plus: build_sprite(PLUS, Some(OUTLINE)),
             grip: build_sprite(GRIP, Some(0x73533F)),
             tick_picnic: build_sprite(TICK, Some(GREEN)),
             tick_plain: build_sprite(TICK, Some(PLAIN_GOOD)),

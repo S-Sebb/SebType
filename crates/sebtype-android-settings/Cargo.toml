@@ -1,0 +1,29 @@
+[package]
+name = "sebtype-android-settings"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "Isolated Android :settings Rune host cdylib (libsebtype_settings.so) (#923)"
+
+[lib]
+name = "sebtype_settings"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+sebtype-client = { path = "../sebtype-client" }
+sebtype-ui = { path = "../sebtype-ui" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = [
+    "full-runtime",
+    "text-full",
+    "text-edit",
+    "accessibility",
+    "cpu-boot",
+    "partial-damage",
+    "retained-paint",
+    "uber-shaders",
+    "wgsl-compiler",
+    "png",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

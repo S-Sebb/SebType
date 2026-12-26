@@ -27,8 +27,12 @@ final def repoRoot = rootDir.parentFile
 final def abis = (findProperty('sebtypeAbis') ?: 'arm64-v8a').split(',') as List
 final def rustJniDir = layout.buildDirectory.dir('generated/rust-jni')
 final def rustHostJniDir = layout.buildDirectory.dir('generated/rust-jni-host')
-final def rustTargetDir = new File(rootDir, 'build/native-rust')
-final def rustHostTargetDir = new File(rootDir, 'build/native-rust-host')
+final def rustTargetDir = System.getenv('SEBTYPE_RUST_JNI_TARGET_DIR')?.trim()
+    ? new File(System.getenv('SEBTYPE_RUST_JNI_TARGET_DIR').trim())
+    : new File(rootDir, 'build/native-rust')
+final def rustHostTargetDir = System.getenv('SEBTYPE_RUST_HOST_TARGET_DIR')?.trim()
+    ? new File(System.getenv('SEBTYPE_RUST_HOST_TARGET_DIR').trim())
+    : new File(rootDir, 'build/native-rust-host')
 
 android {
     namespace 'dev.sebb.sebtype.core'

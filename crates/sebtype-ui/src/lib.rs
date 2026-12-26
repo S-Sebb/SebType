@@ -129,11 +129,12 @@ pub fn build_app(mut initial: UiState, size: (f32, f32), app_id: &str) -> App<Ui
     let title = match initial.mode {
         AppMode::Configurator => t.tr("SebType Configurator", "SebType 设置", "SebType 設定"),
         AppMode::Setup => t.tr("SebType Setup", "SebType 安装向导", "SebType セットアップ"),
+        AppMode::Import => t.tr("Import", "导入", "インポート"),
     };
     let min_size = match (initial.form_factor, initial.mode) {
         (FormFactor::Mobile, _) => (360.0, 480.0),
         (FormFactor::Desktop, AppMode::Setup) => (560.0, 560.0),
-        (FormFactor::Desktop, AppMode::Configurator) => (520.0, 460.0),
+        (FormFactor::Desktop, AppMode::Configurator | AppMode::Import) => (520.0, 460.0),
     };
     #[cfg(not(target_os = "android"))]
     let opaque_chrome = initial.opaque_chrome;
