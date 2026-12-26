@@ -151,7 +151,11 @@ class SyncServer(
                 c.outputStream.use { it.write(body) }
             }
             val code = c.responseCode
-            if (code !in 200..299) return NativeHttpTransport.ok(code, ByteArray(0))
+            // Never read response bodies on PUT/DELETE: avoids buffering arbitrary server responses
+            // or failing on stream reads after the server already committed the mutation.
+            if (code !in 200..299 || method == "PUT" || method == "DELETE") {
+                return NativeHttpTransport.ok(code, ByteArray(0))
+            }
             val respBody = c.inputStream.use { stream ->
                 if (maxResponseBytes >= 0) {
                     MozcLearnedSync.readAtMost(stream, maxResponseBytes) ?: return NativeHttpTransport.tooLarge()
@@ -300,10 +304,11 @@ object Sync {
     }
 
     @Volatile private var mozcReplay: MozcLearnedSync.Replay? = null
+    private fun mozcRestartFile(context: Context) = File(context.noBackupFilesDir, "sync/mozc-restart")
 
     private fun replay(context: Context) = mozcReplay ?: synchronized(this) {
         val app = context.applicationContext
-        mozcReplay ?: MozcLearnedSync.Replay(lazy { File(app.noBackupFilesDir, "sync/mozc-restart") }, { NativeCore.post { it() } }) {
+        mozcReplay ?: MozcLearnedSync.Replay(lazy { mozcRestartFile(app) }, { NativeCore.post { it() } }) {
             if (NativeCore.running(NativeCore.JAPANESE)) {
                 NativeCore.save(NativeCore.JAPANESE)
                 NativeCore.deploy(NativeCore.JAPANESE)
@@ -395,7 +400,19 @@ object Sync {
         val legacyMozcDir = Engines.mozcDir(context)
         val ownZhFile = File(context.noBackupFilesDir, "sync/${ChineseWordSync.FILE}")
 
-        val pullPacked = NativeClient.syncAndroidPull(server, userDir.path, jaDir.path, legacyMozcDir.path, ownZhFile.path)
+        // android_pull persists each pending-merge/replay marker immediately after committing its
+        // downloaded learned snapshot, so a mid-pull failure, PersonalDictionarySync.takeIn error,
+        // or process kill never strands learned words on disk without scheduling a merge/replay.
+        val pullPacked = NativeClient.syncAndroidPull(
+            server,
+            userDir.path,
+            jaDir.path,
+            legacyMozcDir.path,
+            ownZhFile.path,
+            mergeFile(context).path,
+            wubiMergeFile(context).path,
+            mozcRestartFile(context).path,
+        )
         if (pullPacked.isEmpty() || pullPacked[0] != 0.toByte()) server.throwFromPackedError(pullPacked)
 
         val din = DataInputStream(pullPacked.inputStream(1, pullPacked.size - 1))
@@ -412,16 +429,17 @@ object Sync {
             PendingDict(name, localPath, newBytes, oldBytes)
         }
 
-        // Apply personal dictionary merges BEFORE saving their local diff-baseline copies.
+        if ((flags and 1) != 0) mergeMarked = true
+        if ((flags and 2) != 0) wubiMergeMarked = true
+        val hasOwnRemote = (flags and 8) != 0
+        val hasOwnWbRemote = (flags and 16) != 0
+
+        // Apply personal dictionary merges BEFORE saving their local diff-baseline copies so a
+        // crash or failure mid-merge retries the file on the next sync rather than skipping it.
         for (d in pendingDicts) {
             PersonalDictionarySync.takeIn(context, d.name, d.newBytes, d.oldBytes)
             ChineseWordSync.replace(File(d.localPath), d.newBytes)
         }
-        if ((flags and 1) != 0) markMerge(context)
-        if ((flags and 2) != 0) markWubiMerge(context)
-        if ((flags and 4) != 0) replay(context).mark()
-        val hasOwnRemote = (flags and 8) != 0
-        val hasOwnWbRemote = (flags and 16) != 0
 
         replay(context).arrange()
 

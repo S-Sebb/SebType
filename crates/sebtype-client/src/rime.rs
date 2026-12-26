@@ -2197,6 +2197,10 @@ pub fn parse_fuzzy_from_rime_custom_yaml(yaml: &str) -> u32 {
     mask
 }
 
+fn read_to_string_lossy(path: &Path) -> io::Result<String> {
+    Ok(String::from_utf8_lossy(&fs::read(path)?).into_owned())
+}
+
 /// Resolves legacy fuzzy pinyin settings when `sebtype.conf` does not already set `[Chinese] Fuzzy=...`.
 /// Returns `None` when `conf_fuzzy` is `Some(_)` (including explicit empty `Some("")`) or when no
 /// legacy pairs are enabled.
@@ -2212,15 +2216,21 @@ pub fn resolve_migrated_fuzzy(
     if from_prefs != 0 {
         return Some(from_prefs);
     }
-    let yaml = fs::read_to_string(user_dir.join(SCHEMA_PATCH)).ok()?;
+    let yaml = read_to_string_lossy(&user_dir.join(SCHEMA_PATCH)).ok()?;
     let from_yaml = parse_fuzzy_from_rime_custom_yaml(&yaml);
     (from_yaml != 0).then_some(from_yaml)
 }
 
 /// Reads `installation_id` from `<user_dir>/installation.yaml` if present and valid per
-/// `sync_client::is_valid_name`.
-pub fn read_installation_id_strict(user_dir: &Path) -> Option<String> {
-    let text = fs::read_to_string(user_dir.join("installation.yaml")).ok()?;
+/// `sync_client::is_valid_name`. Returns `Ok(None)` only when the file does not exist or has no
+/// valid ID; propagates all other I/O errors so callers never overwrite an unreadable file.
+pub fn read_installation_id_strict(user_dir: &Path) -> io::Result<Option<String>> {
+    let bytes = match fs::read(user_dir.join("installation.yaml")) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let text = String::from_utf8_lossy(&bytes);
     for line in text.lines() {
         if let Some(rest) = line.split_once("installation_id:").map(|(_, r)| r) {
             let token = rest
@@ -2230,17 +2240,18 @@ pub fn read_installation_id_strict(user_dir: &Path) -> Option<String> {
                 .next()
                 .unwrap_or("");
             if crate::sync_client::is_valid_name(token) {
-                return Some(token.to_string());
+                return Ok(Some(token.to_string()));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 /// Returns this device's sync ID from `<user_dir>/installation.yaml`, generating a UUID v4 and
-/// atomically writing `installation.yaml` on fresh installs.
+/// atomically writing `installation.yaml` on fresh installs. Propagates non-`NotFound` I/O errors
+/// instead of overwriting an unreadable file.
 pub fn ensure_installation_id_strict(user_dir: &Path) -> io::Result<String> {
-    if let Some(id) = read_installation_id_strict(user_dir) {
+    if let Some(id) = read_installation_id_strict(user_dir)? {
         return Ok(id);
     }
     let id = generate_device_id();
@@ -2272,11 +2283,11 @@ pub fn migrate_user_dir_in_place(
     }
     fs::create_dir_all(user_dir)?;
 
-    // 1. My words: custom_phrase.txt -> zh_my_words.tsv
+    // 1. My words: custom_phrase.txt -> zh_my_words.tsv (lossy UTF-8 for legacy GBK/mixed files)
     let my_words_file = user_dir.join(MY_WORDS);
     let legacy_phrases = user_dir.join(PHRASES);
     if !my_words_file.is_file() && legacy_phrases.is_file() {
-        let text = fs::read_to_string(&legacy_phrases)?;
+        let text = read_to_string_lossy(&legacy_phrases)?;
         if let Some(words) = parse_legacy_custom_phrases(&text) {
             crate::sync_client::write_file_atomic(
                 &my_words_file,
@@ -2290,7 +2301,7 @@ pub fn migrate_user_dir_in_place(
     let legacy_word_list = user_dir.join(LEGACY_WORD_LIST_YAML);
     let mut migrated_word_list = false;
     if !user_words_file.is_file() && legacy_word_list.is_file() {
-        let text = fs::read_to_string(&legacy_word_list)?;
+        let text = read_to_string_lossy(&legacy_word_list)?;
         if let Ok(converted) = convert_word_list(&text) {
             crate::sync_client::write_file_atomic(&user_words_file, converted.as_bytes())?;
             migrated_word_list = true;
@@ -2298,7 +2309,7 @@ pub fn migrate_user_dir_in_place(
     }
 
     // 3. Learned words: rime_ice.userdb/ + rime_ice.userdb.txt + sync/<own>/rime_ice.userdb.txt
-    let own_id = read_installation_id_strict(user_dir);
+    let own_id = read_installation_id_strict(user_dir)?;
     let own_sync_snap = own_id
         .as_deref()
         .map(|id| user_dir.join("sync").join(id).join("rime_ice.userdb.txt"));
@@ -2365,12 +2376,12 @@ pub fn migrate_user_dir_in_place(
 
         let text_db = user_dir.join("rime_ice.userdb.txt");
         if text_db.is_file() {
-            let text = fs::read_to_string(&text_db)?;
+            let text = read_to_string_lossy(&text_db)?;
             collect_snapshot(parse_rime_userdb_text_at(&text, now_sec));
         }
         if let Some(ref snap) = own_sync_snap {
             if snap.is_file() {
-                let text = fs::read_to_string(snap)?;
+                let text = read_to_string_lossy(snap)?;
                 collect_snapshot(parse_rime_userdb_text_at(&text, now_sec));
             }
         }
@@ -2387,7 +2398,7 @@ pub fn migrate_user_dir_in_place(
         if !to_write.is_empty() {
             let learned_file = user_dir.join(LEARNED_TSV);
             let existing = if learned_file.is_file() {
-                parse_learned_tsv_strict(&fs::read_to_string(&learned_file)?)
+                parse_learned_tsv_strict(&read_to_string_lossy(&learned_file)?)
             } else {
                 Vec::new()
             };
@@ -2733,6 +2744,66 @@ mod tests {
         assert!(wb_wm.here >= 1_700_000_555);
         assert_eq!(wb_wm.devices.get("phone"), Some(&1_700_000_777));
         assert_eq!(wubi_store_learned(&d).unwrap().len(), 0);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn migrate_user_dir_handles_invalid_utf8_bytes_lossily() {
+        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/test-tmp/rime-mig-lossy-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+
+        // Invalid UTF-8 (e.g. legacy GBK bytes) mixed alongside valid entries in all three legacy files.
+        let mut phrases = format!("{MARKER}\n").into_bytes();
+        phrases.extend_from_slice(b"\xc4\xe3\xba\xc3\tnihao\n");
+        phrases.extend_from_slice("小明\txiaoming\n".as_bytes());
+        fs::write(d.join(PHRASES), phrases).unwrap();
+
+        let mut word_list = b"---\nname: sebtype_words\nversion: \"1\"\n...\n".to_vec();
+        word_list.extend_from_slice(b"\xc4\xe3\xba\xc3\tgbk\t10\n");
+        word_list.extend_from_slice("测试词\tceshici\t100\n".as_bytes());
+        fs::write(d.join(LEGACY_WORD_LIST_YAML), word_list).unwrap();
+
+        let mut userdb = b"# Rime user dictionary\n#@/db_name\trime_ice\n".to_vec();
+        userdb.extend_from_slice(b"bad \t\xff\xfe\tc=1 d=0 t=1750000001\n");
+        userdb.extend_from_slice("ni hao \t你好\tc=2 d=0 t=1750000010\n".as_bytes());
+        fs::write(d.join("rime_ice.userdb.txt"), userdb).unwrap();
+
+        let res = migrate_user_dir_in_place(&d, None, 1_750_000_100).unwrap();
+        assert_eq!(res, UserDirMigration::Migrated);
+        assert!(d.join(ANDROID_ZH_MIGRATED_MARKER).is_file());
+        let my_words = parse_my_words_tsv(&read_to_string_lossy(&d.join(MY_WORDS)).unwrap());
+        assert!(my_words
+            .iter()
+            .any(|w| w.word == "小明" && w.pinyin == "xiaoming"));
+        let user_words = read_to_string_lossy(&d.join(USER_WORDS_TSV)).unwrap();
+        assert!(user_words.contains("测试词\tceshici"));
+        let learned =
+            parse_learned_tsv_strict(&read_to_string_lossy(&d.join(LEARNED_TSV)).unwrap());
+        assert!(learned
+            .iter()
+            .any(|e| e.code == "ni hao" && e.text == "你好"));
+
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn ensure_installation_id_strict_propagates_non_not_found_io_error() {
+        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/test-tmp/rime-inst-err-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&d);
+        // Make installation.yaml a directory so fs::read fails with IsADirectory (not NotFound).
+        fs::create_dir_all(d.join("installation.yaml")).unwrap();
+
+        assert!(read_installation_id_strict(&d).is_err());
+        assert!(ensure_installation_id_strict(&d).is_err());
+        assert!(d.join("installation.yaml").is_dir());
+
         fs::remove_dir_all(&d).unwrap();
     }
 }

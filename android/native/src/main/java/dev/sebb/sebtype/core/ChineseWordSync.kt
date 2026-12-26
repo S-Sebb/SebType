@@ -19,7 +19,11 @@ object ChineseWordSync {
 
     private fun save(own: File, entries: Map<Pair<String, String>, MozcWordSync.Entry>) = replace(own, MozcWordSync.format(entries.values))
 
-    /** Writes [file] atomically through Rust `sebtype-client::sync_client::write_file_atomic`. */
+    /**
+     * Writes [file] whole or not at all via `sebtype-client::sync_client::write_file_atomic`:
+     * a truncated in-place write would make My words look complete with entries missing, causing
+     * the next sync to propagate them everywhere as deletions (#272).
+     */
     fun replace(file: File, bytes: ByteArray) {
         if (!NativeClient.syncWriteFileAtomic(file.path, bytes)) throw IOException("can't save ${file.name}")
     }

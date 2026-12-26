@@ -214,7 +214,8 @@ pub fn detect_import(bytes: &[u8], fallback_ja_head: Option<&str>) -> Option<Det
 
     let utf8_lossy = String::from_utf8_lossy(head);
     let utf8_clean = utf8_lossy.strip_prefix('\u{feff}').unwrap_or(&utf8_lossy);
-    let mut lines: Vec<&str> = utf8_clean.lines().collect();
+    let utf8_norm = utf8_clean.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines: Vec<&str> = utf8_norm.lines().collect();
     if cut && !lines.is_empty() {
         lines.pop();
     }
@@ -223,7 +224,8 @@ pub fn detect_import(bytes: &[u8], fallback_ja_head: Option<&str>) -> Option<Det
         .or_else(|| fallback_ja_head.map(str::to_string))
         .unwrap_or_else(|| utf8_lossy.as_ref().to_string());
     let ja_clean = ja_decoded.strip_prefix('\u{feff}').unwrap_or(&ja_decoded);
-    let mut ja_lines: Vec<&str> = ja_clean.lines().map(|l| l.trim_end_matches('\r')).collect();
+    let ja_norm = ja_clean.replace("\r\n", "\n").replace('\r', "\n");
+    let mut ja_lines: Vec<&str> = ja_norm.lines().collect();
     if cut && !ja_lines.is_empty() {
         ja_lines.pop();
     }
@@ -280,6 +282,14 @@ mod tests {
         );
         assert_eq!(
             detect_import("\"りんご\",\"林檎\",\"普通名詞\"\n".as_bytes(), None),
+            Some(DetectedImport::MozcDictionary)
+        );
+        // Legacy Mac Kotoeri CSV using CR-only line endings.
+        assert_eq!(
+            detect_import(
+                "\"りんご\",\"林檎\",\"普通名詞\"\r\"みかん\",\"蜜柑\",\"普通名詞\"\r".as_bytes(),
+                None
+            ),
             Some(DetectedImport::MozcDictionary)
         );
         let en = r#"[{"word":"hello","frequency":250,"locale":"en","appId":0,"shortcut":null},{"word":"猫","frequency":250,"locale":"ja","appId":0,"shortcut":"ねこ\t1"}]"#.as_bytes();

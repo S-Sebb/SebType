@@ -15,11 +15,11 @@ use sebtype_client::import::{
 use sebtype_client::sync::Check;
 use sebtype_client::sync_client::{
     android_pull, android_push, check as sync_check_client, drop_old_chinese_copies,
-    format_entries, keep_own_learned_id, merge, merge_and_diff_entries, own_learned_all,
-    parse_entries, stamp, stamp_and_save_entries, write_file_atomic, AndroidPullPaths, Client,
-    ClientError, Entry, HttpResponse, HttpTransport, Key, RemoteFile, TransportError, WordTuple,
+    format_entries, keep_own_learned_id, merge, own_learned_all, parse_entries, stamp,
+    write_file_atomic, AndroidPullPaths, Client, ClientError, Entry, HttpResponse, HttpTransport,
+    Key, RemoteFile, TransportError, WordTuple,
 };
-use sebtype_client::{conf, leveldb, mozc, rime, sha256, sync, update};
+use sebtype_client::{conf, leveldb, mozc, rime, sync, update};
 use serde::{Deserialize, Serialize};
 
 use crate::env::{GlobalRef, LocalRef};
@@ -363,23 +363,6 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeClient_normalizeServer
     unsafe { to_jstring(env, &url).unwrap_or(ptr::null_mut()) }
 }
 
-/// JNI entrypoint for `NativeClient.sha256Hex`.
-///
-/// # Safety
-/// Standard JNI entrypoint called by the JVM with valid `env` and array handles.
-#[no_mangle]
-pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeClient_sha256Hex(
-    env: *mut JniEnv,
-    _cls: Jclass,
-    bytes: JbyteArray,
-) -> Jstring {
-    let Some(data) = (unsafe { from_jbyte_array(env, bytes) }) else {
-        return ptr::null_mut();
-    };
-    let hex = sha256::sha256_bytes(&data);
-    unsafe { to_jstring(env, &hex).unwrap_or(ptr::null_mut()) }
-}
-
 /// JNI entrypoint for `NativeClient.syncCheck`.
 ///
 /// # Safety
@@ -565,6 +548,7 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeClient_syncDeleteAll(
 /// # Safety
 /// Standard JNI entrypoint called by the JVM with valid `env` and arguments.
 #[no_mangle]
+#[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeClient_syncAndroidPull(
     env: *mut JniEnv,
     _cls: Jclass,
@@ -573,6 +557,9 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeClient_syncAndroidPull
     ja_dir: Jstring,
     legacy_mozc_dir: Jstring,
     own_zh_sync_file: Jstring,
+    zh_merge_marker: Jstring,
+    wb_merge_marker: Jstring,
+    ja_replay_marker: Jstring,
 ) -> JbyteArray {
     let Some(u_dir) = (unsafe { from_jstring(env, user_dir) }) else {
         return ptr::null_mut();
@@ -586,6 +573,15 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeClient_syncAndroidPull
     let Some(zh_own) = (unsafe { from_jstring(env, own_zh_sync_file) }) else {
         return ptr::null_mut();
     };
+    let Some(zh_marker) = (unsafe { from_jstring(env, zh_merge_marker) }) else {
+        return ptr::null_mut();
+    };
+    let Some(wb_marker) = (unsafe { from_jstring(env, wb_merge_marker) }) else {
+        return ptr::null_mut();
+    };
+    let Some(ja_marker) = (unsafe { from_jstring(env, ja_replay_marker) }) else {
+        return ptr::null_mut();
+    };
     let Some(t) = JniHttpTransport::new(env, transport) else {
         return unsafe { to_jbyte_array(env, &[3]) };
     };
@@ -597,6 +593,9 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeClient_syncAndroidPull
             ja_dir: Path::new(&j_dir),
             legacy_mozc_dir: Path::new(&m_dir),
             own_zh_sync_file: Path::new(&zh_own),
+            zh_merge_marker: Path::new(&zh_marker),
+            wb_merge_marker: Path::new(&wb_marker),
+            ja_replay_marker: Path::new(&ja_marker),
         },
     ) {
         Ok(res) => {
@@ -908,76 +907,6 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeClient_wordSyncMerge(
     unsafe { to_jstring(env, &json).unwrap_or(ptr::null_mut()) }
 }
 
-/// JNI entrypoint for `NativeClient.wordSyncStampAndSave`.
-///
-/// # Safety
-/// Standard JNI entrypoint called by the JVM with valid `env` and arguments.
-#[no_mangle]
-pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeClient_wordSyncStampAndSave(
-    env: *mut JniEnv,
-    _cls: Jclass,
-    own_path: Jstring,
-    words_json: Jstring,
-    now_ms: Jlong,
-) -> JbyteArray {
-    let Some(path) = (unsafe { from_jstring(env, own_path) }) else {
-        return ptr::null_mut();
-    };
-    let Some(w_opt) = (unsafe { from_opt_jstring(env, words_json) }) else {
-        return ptr::null_mut();
-    };
-    let words = w_opt.map(|j| parse_word_tuples(&j));
-    let Ok(bytes) =
-        stamp_and_save_entries(Path::new(&path), words.as_deref(), now_ms.max(0) as u64)
-    else {
-        return ptr::null_mut();
-    };
-    unsafe { to_jbyte_array(env, &bytes) }
-}
-
-/// JNI entrypoint for `NativeClient.wordSyncMergeAndDiff`.
-///
-/// # Safety
-/// Standard JNI entrypoint called by the JVM with valid `env` and arguments.
-#[no_mangle]
-pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeClient_wordSyncMergeAndDiff(
-    env: *mut JniEnv,
-    _cls: Jclass,
-    own_path: Jstring,
-    have_json: Jstring,
-    new_bytes: JbyteArray,
-    old_bytes: JbyteArray,
-    now_ms: Jlong,
-) -> JbyteArray {
-    let Some(path) = (unsafe { from_jstring(env, own_path) }) else {
-        return ptr::null_mut();
-    };
-    let Some(h_opt) = (unsafe { from_opt_jstring(env, have_json) }) else {
-        return ptr::null_mut();
-    };
-    let Some(new_b) = (unsafe { from_jbyte_array(env, new_bytes) }) else {
-        return ptr::null_mut();
-    };
-    let Some(old_b) = (unsafe { from_opt_jbyte_array(env, old_bytes) }) else {
-        return ptr::null_mut();
-    };
-    let have = h_opt.map(|j| parse_word_tuples(&j));
-    let Ok((changes, merged_bytes)) = merge_and_diff_entries(
-        Path::new(&path),
-        have.as_deref(),
-        &new_b,
-        old_b.as_deref(),
-        now_ms.max(0) as u64,
-    ) else {
-        return ptr::null_mut();
-    };
-    let changes_json = serde_json::to_vec(&changes).unwrap_or_else(|_| b"[]".to_vec());
-    let mut out = Vec::with_capacity(8 + changes_json.len() + merged_bytes.len());
-    push_len_bytes(&mut out, &changes_json);
-    push_len_bytes(&mut out, &merged_bytes);
-    unsafe { to_jbyte_array(env, &out) }
-}
-
 // ---- Personal words & import detection ----
 
 /// JNI entrypoint for `NativeClient.personalWordsParseJson`.
@@ -1132,7 +1061,7 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeClient_rimeReadInstall
     let Some(u_dir) = (unsafe { from_jstring(env, user_dir) }) else {
         return ptr::null_mut();
     };
-    let Some(id) = rime::read_installation_id_strict(Path::new(&u_dir)) else {
+    let Ok(Some(id)) = rime::read_installation_id_strict(Path::new(&u_dir)) else {
         return ptr::null_mut();
     };
     unsafe { to_jstring(env, &id).unwrap_or(ptr::null_mut()) }
@@ -2151,11 +2080,6 @@ pub(crate) unsafe fn register_native_client_with_class(env: *mut JniEnv, cls: Jc
             Java_dev_sebb_sebtype_core_NativeClient_normalizeServer as *const c_void,
         ),
         m(
-            c"sha256Hex",
-            c"([B)Ljava/lang/String;",
-            Java_dev_sebb_sebtype_core_NativeClient_sha256Hex as *const c_void,
-        ),
-        m(
             c"syncCheck",
             c"(Ldev/sebb/sebtype/core/NativeHttpTransport;)I",
             Java_dev_sebb_sebtype_core_NativeClient_syncCheck as *const c_void,
@@ -2187,7 +2111,7 @@ pub(crate) unsafe fn register_native_client_with_class(env: *mut JniEnv, cls: Jc
         ),
         m(
             c"syncAndroidPull",
-            c"(Ldev/sebb/sebtype/core/NativeHttpTransport;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)[B",
+            c"(Ldev/sebb/sebtype/core/NativeHttpTransport;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)[B",
             Java_dev_sebb_sebtype_core_NativeClient_syncAndroidPull as *const c_void,
         ),
         m(
@@ -2234,16 +2158,6 @@ pub(crate) unsafe fn register_native_client_with_class(env: *mut JniEnv, cls: Jc
             c"wordSyncMerge",
             c"(Ljava/lang/String;[B[B)Ljava/lang/String;",
             Java_dev_sebb_sebtype_core_NativeClient_wordSyncMerge as *const c_void,
-        ),
-        m(
-            c"wordSyncStampAndSave",
-            c"(Ljava/lang/String;Ljava/lang/String;J)[B",
-            Java_dev_sebb_sebtype_core_NativeClient_wordSyncStampAndSave as *const c_void,
-        ),
-        m(
-            c"wordSyncMergeAndDiff",
-            c"(Ljava/lang/String;Ljava/lang/String;[B[BJ)[B",
-            Java_dev_sebb_sebtype_core_NativeClient_wordSyncMergeAndDiff as *const c_void,
         ),
         m(
             c"personalWordsParseJson",

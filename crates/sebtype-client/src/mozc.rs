@@ -1461,9 +1461,10 @@ pub fn parse_csv_line(line: &str) -> Vec<String> {
 /// [`UserDictWord`] entries.
 pub fn parse_user_dict_text(text: &str) -> Vec<UserDictWord> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    // Normalize CRLF and legacy Mac CR-only line endings (e.g. Kotoeri CSV) before splitting.
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut out = Vec::new();
-    for raw_line in text.lines() {
-        let line = raw_line.trim_end_matches('\r');
+    for line in normalized.lines() {
         if line.trim().is_empty()
             || line.starts_with('#')
             || line.starts_with('!')
@@ -1795,9 +1796,47 @@ pub fn format_mozc_learned_txt_sorted(entries: &[JaLearnedEntry]) -> String {
     out
 }
 
+fn read_to_string_lossy(path: &Path) -> io::Result<String> {
+    Ok(String::from_utf8_lossy(&fs::read(path)?).into_owned())
+}
+
+fn read_optional_string_lossy(path: &Path) -> io::Result<String> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e),
+    }
+}
+
+fn read_store_learned_lossy(dir: &Path) -> io::Result<Vec<JaLearnedEntry>> {
+    let mut map: BTreeMap<(String, String), JaLearnedEntry> = BTreeMap::new();
+    let mut apply = |items: Vec<JaLearnedEntry>| {
+        for e in items {
+            let key = (e.reading.clone(), e.surface.clone());
+            match map.get_mut(&key) {
+                None => {
+                    map.insert(key, e);
+                }
+                Some(cur) if e.last_time >= cur.last_time => *cur = e,
+                Some(_) => {}
+            }
+        }
+    };
+    let tsv = read_optional_string_lossy(&dir.join(JA_LEARNED_TSV))?;
+    if !tsv.is_empty() {
+        apply(parse_ja_learned_tsv(&tsv));
+    }
+    let wal = read_optional_string_lossy(&dir.join(JA_LEARNED_WAL))?;
+    if !wal.is_empty() {
+        apply(parse_ja_learned_tsv(&wal));
+    }
+    Ok(map.into_values().collect())
+}
+
 /// Reads this device's own Japanese learned entries from `ja_dir` (`ja_learned.tsv` + `ja_learned.wal`,
 /// filtered by `ja_learned.forgotten`), falling back to `legacy_mozc_dir/mozc_learned.txt` before
 /// native migration completes (including partial migration where only `ja_learned.forgotten` exists).
+/// Uses lossy UTF-8 decoding (matching Android's `File.readText()`) so malformed bytes never block sync.
 pub fn read_own_ja_learned_with_fallback(
     ja_dir: &Path,
     legacy_mozc_dir: Option<&Path>,
@@ -1818,17 +1857,17 @@ pub fn read_own_ja_learned_with_fallback(
             let legacy_forgotten = legacy_mozc_dir
                 .map(|d| d.join(FORGOTTEN))
                 .filter(|p| p.is_file())
-                .map(|p| fs::read_to_string(p).map(|t| parse_ja_forgotten(&t)))
+                .map(|p| read_to_string_lossy(&p).map(|t| parse_ja_forgotten(&t)))
                 .transpose()?
                 .unwrap_or_default();
             let native_forgotten = if forgotten_file.is_file() {
-                parse_ja_forgotten(&fs::read_to_string(&forgotten_file)?)
+                parse_ja_forgotten(&read_to_string_lossy(&forgotten_file)?)
             } else {
                 JaForgottenState::default()
             };
             let cutoff = legacy_forgotten.here.max(native_forgotten.here);
             let mut merged: BTreeMap<(String, String), JaLearnedEntry> = BTreeMap::new();
-            for e in parse_mozc_learned_txt(&fs::read_to_string(lf)?) {
+            for e in parse_mozc_learned_txt(&read_to_string_lossy(lf)?) {
                 if cutoff > 0 && e.last_time <= cutoff {
                     continue;
                 }
@@ -1848,11 +1887,11 @@ pub fn read_own_ja_learned_with_fallback(
     }
 
     let forgotten = if forgotten_file.is_file() {
-        parse_ja_forgotten(&fs::read_to_string(&forgotten_file)?)
+        parse_ja_forgotten(&read_to_string_lossy(&forgotten_file)?)
     } else {
         JaForgottenState::default()
     };
-    let mut entries = try_read_store_learned(ja_dir)?;
+    let mut entries = read_store_learned_lossy(ja_dir)?;
     entries.retain(|e| forgotten.here <= 0 || e.last_time > forgotten.here);
     entries.sort_by(|a, b| (&a.reading, &a.surface).cmp(&(&b.reading, &b.surface)));
     Ok(entries)
@@ -2492,6 +2531,52 @@ mod tests {
         // Once LocalLow has user data, LocalLow\Mozc wins (matching windows/src/server.cpp)
         fs::write(low.join("user_dictionary.db"), b"").unwrap();
         assert_eq!(legacy_mozc_dir_in(&low, &local), low);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn parse_user_dict_text_handles_cr_only_mac_kotoeri_csv() {
+        let csv = "\"りんご\",\"林檎\",\"普通名詞\"\r\"みかん\",\"蜜柑\",\"普通名詞\"\r";
+        let words = parse_user_dict_text(csv);
+        assert_eq!(words.len(), 2);
+        assert_eq!(words[0].reading, "りんご");
+        assert_eq!(words[0].surface, "林檎");
+        assert_eq!(words[1].reading, "みかん");
+        assert_eq!(words[1].surface, "蜜柑");
+    }
+
+    #[test]
+    fn read_own_ja_learned_with_fallback_decodes_invalid_utf8_lossily() {
+        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/test-tmp/mozc-lossy-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&d);
+        let ja_dir = d.join("ja");
+        let mozc_dir = d.join("mozc");
+        fs::create_dir_all(&ja_dir).unwrap();
+        fs::create_dir_all(&mozc_dir).unwrap();
+
+        // Legacy fallback with invalid UTF-8 line alongside valid entry.
+        let mut legacy = LEARNED_HEADER.as_bytes().to_vec();
+        legacy.extend_from_slice(b"\xff\xfe\tbad\t1750000001\n");
+        legacy.extend_from_slice("かんじ\t漢字\t1750000010\n".as_bytes());
+        fs::write(mozc_dir.join(LEARNED), legacy).unwrap();
+        let entries = read_own_ja_learned_with_fallback(&ja_dir, Some(&mozc_dir)).unwrap();
+        assert!(entries
+            .iter()
+            .any(|e| e.reading == "かんじ" && e.surface == "漢字"));
+
+        // Native ja_learned.tsv with invalid UTF-8 line alongside valid entry.
+        let mut native = JA_LEARNED_HEADER.as_bytes().to_vec();
+        native.extend_from_slice(b"\xff\xfe\tbad\t1\t1750000001\t0\n");
+        native.extend_from_slice("にほん\t日本\t2\t1750000020\t0\n".as_bytes());
+        fs::write(ja_dir.join(JA_LEARNED_TSV), native).unwrap();
+        let entries = read_own_ja_learned_with_fallback(&ja_dir, Some(&mozc_dir)).unwrap();
+        assert!(entries
+            .iter()
+            .any(|e| e.reading == "にほん" && e.surface == "日本"));
+
         fs::remove_dir_all(&d).unwrap();
     }
 }

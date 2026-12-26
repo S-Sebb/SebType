@@ -1231,6 +1231,28 @@ pub struct AndroidPullPaths<'a> {
     pub ja_dir: &'a Path,
     pub legacy_mozc_dir: &'a Path,
     pub own_zh_sync_file: &'a Path,
+    /// Pending-merge marker for Chinese Pinyin (`no_backup/sync/merge-needed`).
+    /// Persisted right after each downloaded snapshot so an interrupted pull, later
+    /// personal-dictionary error, or process kill never strands learned words on disk.
+    pub zh_merge_marker: &'a Path,
+    /// Pending-merge marker for Chinese Wubi 86 (`no_backup/sync/wb-merge-needed`).
+    pub wb_merge_marker: &'a Path,
+    /// Pending-replay marker for Japanese learned conversions (`no_backup/sync/mozc-restart`).
+    pub ja_replay_marker: &'a Path,
+}
+
+fn touch_marker(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if !path.exists() {
+        fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(path)?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1377,11 +1399,17 @@ pub fn android_pull<T: HttpTransport>(
                     .join(format!("{}.txt", file.device)),
             );
         }
+        // Persist the pending-merge/replay marker immediately after committing each snapshot so a
+        // subsequent download failure, PersonalDictionarySync.takeIn error, or process kill never
+        // strands downloaded learned words without scheduling a merge/replay.
         if is_picks {
+            touch_marker(paths.ja_replay_marker)?;
             ja_changed = true;
         } else if is_wb_learned {
+            touch_marker(paths.wb_merge_marker)?;
             wb_changed = true;
         } else {
+            touch_marker(paths.zh_merge_marker)?;
             zh_changed = true;
         }
     }
@@ -1419,10 +1447,11 @@ pub fn android_push<T: HttpTransport>(
 
     let mut to_upload: Vec<(String, Vec<u8>)> = Vec::new();
 
-    // 1. Chinese Pinyin learned
+    // 1. Chinese Pinyin learned (lossy UTF-8 decode so legacy/corrupt bytes never block sync)
     let zh_file = user_dir.join(rime::LEARNED_TSV);
     let zh_entries = if zh_file.is_file() {
-        rime::parse_learned_tsv_strict(&fs::read_to_string(&zh_file)?)
+        let raw = fs::read(&zh_file)?;
+        rime::parse_learned_tsv_strict(&String::from_utf8_lossy(&raw))
     } else {
         Vec::new()
     };
@@ -1442,7 +1471,8 @@ pub fn android_push<T: HttpTransport>(
     // 2. Chinese Wubi 86 learned
     let wb_file = user_dir.join(rime::WUBI_LEARNED_TSV);
     let wb_entries = if wb_file.is_file() {
-        rime::parse_wubi_learned_tsv_strict(&fs::read_to_string(&wb_file)?)
+        let raw = fs::read(&wb_file)?;
+        rime::parse_wubi_learned_tsv_strict(&String::from_utf8_lossy(&raw))
     } else {
         Vec::new()
     };
@@ -2206,6 +2236,9 @@ mod tests {
         let b_ja = phone_b.join("ja");
         let b_mozc = phone_b.join("mozc");
         let b_own_zh = phone_b.join("no_backup/zh_my_words.userdb.txt");
+        let b_zh_marker = phone_b.join("no_backup/sync/merge-needed");
+        let b_wb_marker = phone_b.join("no_backup/sync/wb-merge-needed");
+        let b_ja_marker = phone_b.join("no_backup/sync/mozc-restart");
         fs::create_dir_all(&b_user).unwrap();
         fs::create_dir_all(&b_ja).unwrap();
         fs::create_dir_all(&b_mozc).unwrap();
@@ -2216,12 +2249,18 @@ mod tests {
                 ja_dir: &b_ja,
                 legacy_mozc_dir: &b_mozc,
                 own_zh_sync_file: &b_own_zh,
+                zh_merge_marker: &b_zh_marker,
+                wb_merge_marker: &b_wb_marker,
+                ja_replay_marker: &b_ja_marker,
             },
         )
         .unwrap();
         assert!(pull.zh_changed);
         assert!(pull.wb_changed);
         assert!(pull.ja_changed);
+        assert!(b_zh_marker.is_file());
+        assert!(b_wb_marker.is_file());
+        assert!(b_ja_marker.is_file());
         assert!(!pull.has_own_remote);
         assert_eq!(pull.pending_dicts.len(), 3);
         assert!(b_user.join("sync/phone-a/zh_learned.txt").is_file());
@@ -2230,6 +2269,143 @@ mod tests {
         // Legacy rime_ice.userdb.txt & mozc_learned.txt were superseded by native files!
         assert!(!b_user.join("sync/phone-a/rime_ice.userdb.txt").exists());
         assert!(!b_ja.join("mozc_learned/phone-a.txt").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn android_pull_persists_merge_marker_before_later_download_failure() {
+        struct FailSecondPeerTransport {
+            inner: MemoryTransport,
+            fail_path: String,
+        }
+        impl HttpTransport for FailSecondPeerTransport {
+            fn request(
+                &self,
+                method: &str,
+                path: &str,
+                body: Option<&[u8]>,
+            ) -> Result<HttpResponse, TransportError> {
+                if method == "GET" && path == self.fail_path {
+                    return Ok(HttpResponse {
+                        status: 500,
+                        body: Vec::new(),
+                    });
+                }
+                self.inner.request(method, path, body)
+            }
+        }
+
+        let root = temp_dir("android-pull-partial");
+        let mem = MemoryTransport::new();
+        let seed = Client::with_transport(mem.clone());
+        seed.request(
+            "PUT",
+            &format!("/v1/files/peer-1/{}", rime::ZH_LEARNED_SYNC_FILE),
+            Some("# SebType zh_learned 1\nni hao\t你好\t1\t1750000010\t0\n".as_bytes()),
+        )
+        .unwrap();
+        seed.request(
+            "PUT",
+            &format!("/v1/files/peer-2/{}", rime::ZH_LEARNED_SYNC_FILE),
+            Some("# SebType zh_learned 1\nxie xie\t谢谢\t1\t1750000020\t0\n".as_bytes()),
+        )
+        .unwrap();
+
+        let client = Client::with_transport(FailSecondPeerTransport {
+            inner: mem,
+            fail_path: format!("/v1/files/peer-2/{}", rime::ZH_LEARNED_SYNC_FILE),
+        });
+        let user_dir = root.join("user");
+        let ja_dir = root.join("ja");
+        let mozc_dir = root.join("mozc");
+        let own_zh = root.join("no_backup/zh_my_words.userdb.txt");
+        let zh_marker = root.join("no_backup/sync/merge-needed");
+        let wb_marker = root.join("no_backup/sync/wb-merge-needed");
+        let ja_marker = root.join("no_backup/sync/mozc-restart");
+        fs::create_dir_all(&user_dir).unwrap();
+        fs::create_dir_all(&ja_dir).unwrap();
+        fs::create_dir_all(&mozc_dir).unwrap();
+
+        let err = android_pull(
+            &client,
+            &AndroidPullPaths {
+                user_dir: &user_dir,
+                ja_dir: &ja_dir,
+                legacy_mozc_dir: &mozc_dir,
+                own_zh_sync_file: &own_zh,
+                zh_merge_marker: &zh_marker,
+                wb_merge_marker: &wb_marker,
+                ja_replay_marker: &ja_marker,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, ClientError::Http(500)));
+        // Peer 1's snapshot and its pending-merge marker must already be persisted on disk.
+        assert!(user_dir.join("sync/peer-1/zh_learned.txt").is_file());
+        assert!(zh_marker.is_file());
+        assert!(!wb_marker.exists());
+        assert!(!ja_marker.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn android_push_ignores_404_only_for_legacy_mozc_learned() {
+        struct RejectPath404 {
+            inner: MemoryTransport,
+            reject_suffix: String,
+        }
+        impl HttpTransport for RejectPath404 {
+            fn request(
+                &self,
+                method: &str,
+                path: &str,
+                body: Option<&[u8]>,
+            ) -> Result<HttpResponse, TransportError> {
+                if method == "PUT" && path.ends_with(&self.reject_suffix) {
+                    return Ok(HttpResponse {
+                        status: 404,
+                        body: Vec::new(),
+                    });
+                }
+                self.inner.request(method, path, body)
+            }
+        }
+
+        let root = temp_dir("android-push-404");
+        let user_dir = root.join("user");
+        let ja_dir = root.join("ja");
+        let mozc_dir = root.join("mozc");
+        fs::create_dir_all(&user_dir).unwrap();
+        fs::create_dir_all(&ja_dir).unwrap();
+        fs::create_dir_all(&mozc_dir).unwrap();
+        fs::write(
+            ja_dir.join(mozc::JA_LEARNED_TSV),
+            "# SebType ja_learned 1\nかんじ\t漢字\t2\t1750000030\t0\n",
+        )
+        .unwrap();
+
+        // 404 on legacy mozc_learned.txt is ignored; ja_learned.userdb.txt still uploads.
+        let mem = MemoryTransport::new();
+        let c1 = Client::with_transport(RejectPath404 {
+            inner: mem.clone(),
+            reject_suffix: format!("/{LEARNED_FILE}"),
+        });
+        let pushed = android_push(&c1, "phone-a", &[], &user_dir, &ja_dir, &mozc_dir, &[]).unwrap();
+        assert_eq!(pushed, 1);
+        let listed = Client::with_transport(mem).files().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, JA_LEARNED_REMOTE);
+
+        // 404 on any other file (e.g. ja_learned.userdb.txt) still fails the push.
+        let c2 = Client::with_transport(RejectPath404 {
+            inner: MemoryTransport::new(),
+            reject_suffix: format!("/{JA_LEARNED_REMOTE}"),
+        });
+        let err =
+            android_push(&c2, "phone-a", &[], &user_dir, &ja_dir, &mozc_dir, &[]).unwrap_err();
+        assert!(matches!(err, ClientError::Http(404)));
 
         let _ = fs::remove_dir_all(&root);
     }

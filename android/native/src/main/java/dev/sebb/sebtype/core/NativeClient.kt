@@ -67,7 +67,6 @@ object NativeClient {
     // --- Sync protocol & helpers ---
 
     @JvmStatic external fun normalizeServer(text: String): String?
-    @JvmStatic external fun sha256Hex(bytes: ByteArray): String
     @JvmStatic external fun syncCheck(transport: NativeHttpTransport): Int
     @JvmStatic external fun syncListFiles(transport: NativeHttpTransport): ByteArray
     @JvmStatic external fun syncDownload(transport: NativeHttpTransport, device: String, name: String, maxBytes: Long): ByteArray
@@ -80,6 +79,9 @@ object NativeClient {
         jaDir: String,
         legacyMozcDir: String,
         ownZhSyncFile: String,
+        zhMergeMarker: String,
+        wbMergeMarker: String,
+        jaReplayMarker: String,
     ): ByteArray
     @JvmStatic external fun syncAndroidPush(
         transport: NativeHttpTransport,
@@ -101,14 +103,6 @@ object NativeClient {
     @JvmStatic external fun wordSyncFormat(entriesJson: String): ByteArray
     @JvmStatic external fun wordSyncStamp(ownJson: String?, wordsJson: String, nowMs: Long): String
     @JvmStatic external fun wordSyncMerge(ownJson: String, newBytes: ByteArray, oldBytes: ByteArray?): String
-    @JvmStatic external fun wordSyncStampAndSave(ownPath: String, wordsJson: String?, nowMs: Long): ByteArray?
-    @JvmStatic external fun wordSyncMergeAndDiff(
-        ownPath: String,
-        haveJson: String?,
-        newBytes: ByteArray,
-        oldBytes: ByteArray?,
-        nowMs: Long,
-    ): ByteArray?
 
     // --- Personal words & import detection ---
 
