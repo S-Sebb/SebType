@@ -37,6 +37,7 @@ mod win32 {
     use super::*;
     use std::ffi::c_void;
 
+    #[allow(clippy::upper_case_acronyms)]
     pub type HKEY = isize;
     // Win32 predefined HKEY handles are sign-extended 32-bit values on 64-bit Windows (`(HKEY)(ULONG_PTR)(LONG)0x8000000x`).
     pub const HKEY_CURRENT_USER: HKEY = (0x8000_0001_u32 as i32) as isize;
@@ -238,8 +239,10 @@ mod win32 {
             return None;
         }
         let words: Vec<u16> = buf[..len as usize]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .collect();
         let trimmed = words
             .iter()

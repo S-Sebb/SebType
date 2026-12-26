@@ -1,11 +1,14 @@
-//! PC update transport, download, elevation helper, Slint release-notes styling, and desktop
+//! PC update transport, download, elevation helper, release-notes conversion, and desktop
 //! notifications (#422, #764, #766, #768, #862) over [`sebtype_client::update`].
 
 use crate::platform;
 use sebtype_client::update::notify_once;
+#[cfg(not(windows))]
+pub use sebtype_client::update::parse;
 pub use sebtype_client::update::{
-    apply_check, format_download_progress, newer, now, parse, parse_notes, parse_release, sha256,
-    sha256_file, should_auto_refresh, Asset, Available, NoteLine, NoteSpan, Update, API, DOWNLOADS,
+    apply_check, format_download_progress, newer, now, parse_notes, parse_release,
+    parse_releases_page, sha256, sha256_file, should_auto_refresh, Asset, Available, NoteLine,
+    ReleaseEntry, Update, API, DOWNLOADS, RELEASES_API,
 };
 use std::{
     fs,
@@ -30,50 +33,33 @@ pub fn save(u: &Update) -> io::Result<()> {
     sebtype_client::update::save_in(&file(), u)
 }
 
-fn escape_markdown(text: &str, out: &mut String) {
-    for c in text.chars() {
-        if c.is_ascii_punctuation() {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-}
-
-/// Converts parsed inline bold and code spans to Slint StyledText without interpreting raw HTML or
-/// other markdown. Inline code spans have their backticks stripped and render in the normal body
-/// font (preserving bold inside `**...**`) so CJK glyphs like `睡醒` aren't shrunk into a smaller
-/// fallback monospace font (#764).
-pub fn spans_to_styled_text(spans: &[NoteSpan]) -> slint::StyledText {
-    let mut md = String::new();
-    let mut i = 0;
-    while i < spans.len() {
-        let bold = spans[i].bold;
-        let mut run = String::new();
-        while i < spans.len() && spans[i].bold == bold {
-            run.push_str(&spans[i].text);
-            i += 1;
-        }
-        if bold {
-            let trimmed = run.trim();
-            if trimmed.is_empty() {
-                escape_markdown(&run, &mut md);
-            } else {
-                let start = run.find(trimmed).unwrap();
-                let end = start + trimmed.len();
-                md.push_str(&run[..start]);
-                md.push_str("**");
-                escape_markdown(trimmed, &mut md);
-                md.push_str("**");
-                md.push_str(&run[end..]);
-            }
-        } else {
-            escape_markdown(&run, &mut md);
-        }
-    }
-    slint::StyledText::from_markdown(&md).unwrap_or_else(|_| {
-        let plain: String = spans.iter().map(|s| s.text.as_str()).collect();
-        slint::StyledText::from_plain_text(&plain)
-    })
+/// Converts parsed release notes into `sebtype_ui::model::NoteLine` blocks (preserving inline bold
+/// spans while stripping raw backticks so CJK glyphs stay in the body font, #764).
+pub fn to_ui_notes(markdown: &str) -> Vec<sebtype_ui::model::NoteLine> {
+    parse_notes(markdown)
+        .into_iter()
+        .map(|line| match line {
+            NoteLine::Heading(h) => sebtype_ui::model::NoteLine::Heading(h),
+            NoteLine::Bullet(spans) => sebtype_ui::model::NoteLine::Bullet(
+                spans
+                    .into_iter()
+                    .map(|s| sebtype_ui::model::NoteSpan {
+                        text: s.text,
+                        bold: s.bold,
+                    })
+                    .collect(),
+            ),
+            NoteLine::Text(spans) => sebtype_ui::model::NoteLine::Text(
+                spans
+                    .into_iter()
+                    .map(|s| sebtype_ui::model::NoteSpan {
+                        text: s.text,
+                        bold: s.bold,
+                    })
+                    .collect(),
+            ),
+        })
+        .collect()
 }
 
 /// A test's release served on this PC: `http://127.0.0.1:<port>/<path>`, nothing else (no other host,
@@ -553,12 +539,38 @@ where
     Err("too many redirects".into())
 }
 
-fn latest_release() -> Result<Vec<u8>, String> {
-    let (api, _) = source();
-    let policy = redirect_policy_for(&api);
+pub const RELEASES_PER_PAGE: u32 = 10;
+
+fn releases_page_url(page: u32, per_page: u32) -> String {
+    #[cfg(any(test, feature = "update-test"))]
+    {
+        if let Some((u, _)) = std::env::var("SEBTYPE_RELEASES_URL")
+            .ok()
+            .and_then(|v| local(&v))
+        {
+            let sep = if u.contains('?') { '&' } else { '?' };
+            return format!("{u}{sep}per_page={per_page}&page={page}");
+        }
+        if let Some((u, origin)) = std::env::var("SEBTYPE_UPDATE_URL")
+            .ok()
+            .and_then(|v| local(&v))
+        {
+            let base = u
+                .strip_suffix("/latest")
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{origin}releases"));
+            let sep = if base.contains('?') { '&' } else { '?' };
+            return format!("{base}{sep}per_page={per_page}&page={page}");
+        }
+    }
+    format!("{RELEASES_API}?per_page={per_page}&page={page}")
+}
+
+fn fetch_github_json(url: &str) -> Result<Vec<u8>, String> {
+    let policy = redirect_policy_for(url);
     let mut body = Vec::new();
     fetch_with_redirects(
-        &api,
+        url,
         30,
         &["Accept: application/vnd.github+json"],
         policy,
@@ -583,6 +595,20 @@ fn latest_release() -> Result<Vec<u8>, String> {
     Ok(body)
 }
 
+fn latest_release() -> Result<Vec<u8>, String> {
+    let (api, _) = source();
+    fetch_github_json(&api)
+}
+
+/// Fetches one paginated page of published GitHub releases (`per_page = 10`, 1-indexed `page`),
+/// returning `(entries, has_more)` using the exact same proxy, TLS, and redirect checks as `check`.
+pub fn fetch_releases_page(page: u32) -> Result<(Vec<ReleaseEntry>, bool), String> {
+    let url = releases_page_url(page.max(1), RELEASES_PER_PAGE);
+    let json = fetch_github_json(&url)?;
+    let (entries, raw_count) = parse_releases_page(&json)?;
+    Ok((entries, raw_count >= RELEASES_PER_PAGE as usize))
+}
+
 /// The newer release and what this PC would install from it, or None when the installed one is current.
 /// A release without this PC's files counts as none.
 pub fn check() -> Result<Option<Available>, String> {
@@ -605,9 +631,14 @@ pub fn private_dir() -> io::Result<PathBuf> {
             let _ = fs::remove_dir_all(old.path());
         }
     }
-    let mut b = fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    let b = {
+        let mut b = fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        b
+    };
+    #[cfg(not(unix))]
+    let b = fs::DirBuilder::new();
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos());
@@ -1024,7 +1055,7 @@ mod tests {
     }
 
     #[test]
-    fn spans_to_styled_text_renders_bold_and_code_safely() {
+    fn to_ui_notes_preserves_bold_and_strips_backticks_safely() {
         let md = "\
 ### New
 - **Automatic updates.** Checks GitHub once a day.
@@ -1032,24 +1063,28 @@ mod tests {
 - Words like `睡醒` and **`--update`** render without raw backticks.
 <b>Raw HTML</b> and `<i>html in code</i>` stay safe.
 ";
-        for line in parse_notes(md) {
-            if let NoteLine::Bullet(spans) | NoteLine::Text(spans) = line {
-                let plain: String = spans.iter().map(|s| s.text.as_str()).collect();
-                let styled = spans_to_styled_text(&spans);
-                if spans.iter().any(|s| s.bold) {
-                    assert_ne!(styled, slint::StyledText::from_plain_text(&plain));
-                } else {
-                    assert_eq!(styled, slint::StyledText::from_plain_text(&plain));
-                }
-            }
+        let notes = to_ui_notes(md);
+        assert_eq!(notes.len(), 5);
+        assert_eq!(notes[0], sebtype_ui::model::NoteLine::Heading("New".into()));
+        if let sebtype_ui::model::NoteLine::Bullet(spans) = &notes[1] {
+            assert!(spans
+                .iter()
+                .any(|s| s.bold && s.text.contains("Automatic updates.")));
+        } else {
+            panic!("expected bullet at index 1");
+        }
+        if let sebtype_ui::model::NoteLine::Bullet(spans) = &notes[3] {
+            let plain: String = spans.iter().map(|s| s.text.as_str()).collect();
+            assert!(!plain.contains('`'));
+            assert!(plain.contains("睡醒"));
+            assert!(spans.iter().any(|s| s.bold && s.text == "--update"));
+        } else {
+            panic!("expected bullet at index 3");
         }
         let adjacent = parse_inline("**foo`bar`**");
         let plain: String = adjacent.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(plain, "foobar");
-        assert_ne!(
-            spans_to_styled_text(&adjacent),
-            slint::StyledText::from_plain_text(&plain)
-        );
+        assert!(adjacent.iter().all(|s| s.bold));
     }
 
     #[test]

@@ -49,6 +49,7 @@ SEBTYPE_SOURCES=(VERSION Cargo.toml Cargo.lock linux pc/icons pc/linux/setup-ime
   crates/sebtype-lm/Cargo.toml crates/sebtype-lm/src
   crates/sebtype-pinyin/Cargo.toml crates/sebtype-pinyin/src
   crates/sebtype-tools/Cargo.toml crates/sebtype-tools/src
+  crates/sebtype-ui/Cargo.toml crates/sebtype-ui/build.rs crates/sebtype-ui/src crates/sebtype-ui/assets crates/sebtype-ui/examples
   crates/sebtype-win-server/Cargo.toml crates/sebtype-win-server/src
   crates/sebtype-win-tip/Cargo.toml crates/sebtype-win-tip/src
   crates/sebtype-win-tip/dll/Cargo.toml crates/sebtype-win-tip/dll/build.rs crates/sebtype-win-tip/dll/sebtype.def crates/sebtype-win-tip/dll/src
@@ -112,8 +113,8 @@ sebtype_key() { sources_key "${SEBTYPE_SOURCES[@]}" "${SEBTYPE_NOT_BUILT[@]/#/:(
 configurator_sources() {
   local p skip=()
   for p in "${SEBTYPE_NOT_BUILT[@]}"; do skip+=(-path "$p" -o); done
-  (cd "$1" && find VERSION Cargo.toml Cargo.lock crates/sebtype-client pc/configurator android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png \
-    android/app/src/main/res/font/sebtype_nunito_extrabold.ttf \( "${skip[@]}" -path pc/configurator/target -o -path target \) -prune -o -type f -print0 |
+  (cd "$1" && find VERSION Cargo.toml Cargo.lock crates/sebtype-client crates/sebtype-ui pc/configurator android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png \
+    \( "${skip[@]}" -path pc/configurator/target -o -path target \) -prune -o -type f -print0 |
     LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | head -c 16)
 }
 # Per-component cache keys for linux/build.sh, linux/sebtype.spec and .github/workflows/linux-rpm.yml (#727).
@@ -154,7 +155,7 @@ sebtype_configurator_license_hash() {
   {
     printf '%s\n' "configurator-license-v1" "$(sebtype_builder_hash)" "${CARGO_ABOUT[*]}"
     _sebtype_spec_recipe "$root" configurator-license
-    (cd "$root" && sha256sum Cargo.toml Cargo.lock crates/sebtype-client/Cargo.toml pc/configurator/Cargo.toml pc/configurator/about.toml pc/configurator/about.hbs)
+    (cd "$root" && sha256sum Cargo.toml Cargo.lock crates/sebtype-client/Cargo.toml crates/sebtype-ui/Cargo.toml crates/sebtype-ui/assets/fonts/OFL-*.txt pc/configurator/Cargo.toml pc/configurator/about.toml pc/configurator/about.hbs)
   } | sha256sum | head -c 16
 }
 sebtype_configurator_deps_hash() {
@@ -163,7 +164,7 @@ sebtype_configurator_deps_hash() {
   {
     printf '%s\n' "configurator-deps-v1" "$(sebtype_builder_hash)"
     _sebtype_spec_recipe "$root" configurator
-    (cd "$root" && sha256sum Cargo.toml Cargo.lock crates/sebtype-client/Cargo.toml pc/configurator/Cargo.toml)
+    (cd "$root" && sha256sum Cargo.toml Cargo.lock crates/sebtype-client/Cargo.toml crates/sebtype-ui/Cargo.toml pc/configurator/Cargo.toml)
   } | sha256sum | head -c 16
 }
 # sebtype_rpm <key>: the cached RPM built from sources with that key (#326): two trees on different code

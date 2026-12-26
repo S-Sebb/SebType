@@ -2,23 +2,22 @@
 name = "sebtype-configurator"
 version = "0.1.0"
 edition = "2021"
+license = "Apache-2.0"
 publish = false
 description = "SebType Configurator: SebType's settings on Linux and Windows (#72)"
 
 [dependencies]
 sebtype-client = { path = "../../crates/sebtype-client" }
-# Only the winit backend: no Qt, one small binary on both systems. OpenGL draws.
-slint = { version = "1.18", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "accessibility"] }
+sebtype-ui = { path = "../../crates/sebtype-ui" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rfd = "0.15"
 sys-locale = "0.3"
-# The time of the last sync, in this PC's time zone (already linked by Slint's i-slint-core).
+# The time of the last sync, in this PC's time zone.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [dev-dependencies]
-# The wizard's widgets in a unit test, headless (#631); the same release as slint.
-i-slint-backend-testing = { version = "=1.18.1", default-features = false }
+# Headless Rune runtime for UI unit tests without a display server (#923).
+sebtype-ui = { path = "../../crates/sebtype-ui", features = ["headless"] }
 # In-process sync server for client round-trip and connection-check tests (#870).
 sebtype-sync = { path = "../../sync-server" }
 
@@ -26,22 +25,10 @@ sebtype-sync = { path = "../../sync-server" }
 # The tests' builds only (build.sh's sebtype-configurator-update-test): SEBTYPE_UPDATE_URL, a release
 # served on 127.0.0.1, in place of GitHub's (#422).
 update-test = []
-# The unit tests' builds only (build.sh, configurator.yml): Slint's element names, which the tests that find
-# widgets in a window need (#631).
-ui-test = []
 
-# Linux desktop notifications (#422) and Secret Service sync password (#180) over the pure-Rust
-# zbus 5 crate already linked by Slint's winit backend.
+# Linux desktop notifications (#422) and Secret Service sync password (#180).
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
-[target.'cfg(windows)'.dependencies]
-# Windows also has Slint's software renderer, for where there is no OpenGL 2: a Remote Desktop session, a VM
-# without a GPU (#471). Linux has Mesa's, and the RPM's LTO build runs out of memory with both.
-# `unstable-winit-030` exposes the window attributes hook for custom frameless chrome (#847) without adding crates.
-slint = { version = "1.18", default-features = false, features = ["renderer-software", "unstable-winit-030"] }
-
-[build-dependencies]
-slint-build = "1.18"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

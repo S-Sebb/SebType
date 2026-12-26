@@ -335,8 +335,12 @@ expected() {
     [[ ! -e /usr/share/licenses/sebtype/$f-LICENSE ]] || { echo "unexpected legacy licence: $f"; return 1; }
   done
   f=/usr/share/licenses/sebtype/configurator-crates-LICENSE
-  grep -q 'Slint Royalty-free Desktop, Mobile, and Web Applications License' "$f" ||
-    { echo "not the Configurator's crates' licences: $f"; return 1; }
+  grep -q 'rune ' "$f" &&
+    grep -q 'SIL Open Font License' "$f" &&
+    grep -q 'Rubik' "$f" &&
+    grep -q 'Pixelify Sans' "$f" &&
+    grep -q 'Jersey 10' "$f" ||
+    { echo "not the Configurator's crates' and bundled fonts' licences: $f"; return 1; }
   same_bytes() { [[ $(sha256sum < "$1") == $(sha256sum < "$2") ]]; }
   [[ $(tail -n +2 /src/pc/linux/setup-ime.sh | sha256sum) == $(tail -n +2 /usr/libexec/sebtype/setup-ime.sh | sha256sum) ]] &&
     same_bytes /src/linux/data/dev.sebb.SebType.desktop /usr/share/applications/dev.sebb.SebType.desktop &&
