@@ -15,45 +15,41 @@ use std::sync::{
 
 #[cfg(target_os = "android")]
 use protocol::{
-    InitConfigDto, SettingsSnapshotDto, apply_init_config, apply_open_page, apply_releases_page,
-    apply_snapshot, map_ui_event, parse_msg, parse_sync_check,
+    HostAction, InitConfigDto, SettingsSnapshotDto, apply_init_config, apply_open_page,
+    apply_releases_page, apply_snapshot, map_ui_event, parse_msg, parse_sync_check,
 };
 #[cfg(target_os = "android")]
 use rune::AppHandle;
 #[cfg(target_os = "android")]
 use sebtype_ui::i18n::Locale;
 #[cfg(target_os = "android")]
-use sebtype_ui::model::{FormFactor, Msg, SubPage, SyncCheck, UiState};
+use sebtype_ui::model::{AppMode, FormFactor, Msg, SubPage, SyncCheck, UiState};
 
 #[cfg(target_os = "android")]
-static APP_HANDLE: OnceLock<Mutex<Option<AppHandle<UiState>>>> = OnceLock::new();
+#[derive(Default)]
+struct BridgeRuntime {
+    handle: Option<AppHandle<UiState>>,
+    pending_init: Option<InitConfigDto>,
+    pending_snaps: Vec<SettingsSnapshotDto>,
+    pending_open_pages: Vec<String>,
+}
+
 #[cfg(target_os = "android")]
-static PENDING_INIT: OnceLock<Mutex<Option<InitConfigDto>>> = OnceLock::new();
-#[cfg(target_os = "android")]
-static PENDING_SNAPS: OnceLock<Mutex<Vec<SettingsSnapshotDto>>> = OnceLock::new();
+static RUNTIME: OnceLock<Mutex<BridgeRuntime>> = OnceLock::new();
 #[cfg(target_os = "android")]
 static TOAST_GEN: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(target_os = "android")]
-fn app_handle_slot() -> &'static Mutex<Option<AppHandle<UiState>>> {
-    APP_HANDLE.get_or_init(|| Mutex::new(None))
-}
-
-#[cfg(target_os = "android")]
-fn pending_init_slot() -> &'static Mutex<Option<InitConfigDto>> {
-    PENDING_INIT.get_or_init(|| Mutex::new(None))
-}
-
-#[cfg(target_os = "android")]
-fn pending_snaps_slot() -> &'static Mutex<Vec<SettingsSnapshotDto>> {
-    PENDING_SNAPS.get_or_init(|| Mutex::new(Vec::new()))
+fn runtime_lock() -> &'static Mutex<BridgeRuntime> {
+    RUNTIME.get_or_init(|| Mutex::new(BridgeRuntime::default()))
 }
 
 #[cfg(target_os = "android")]
 fn current_handle() -> Option<AppHandle<UiState>> {
-    app_handle_slot()
+    runtime_lock()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
+        .handle
         .clone()
 }
 
@@ -158,7 +154,9 @@ mod android_bridge {
                     let fns = &*(*env).functions;
                     let args = [JValue::obj(jstr)];
                     (fns.call_static_void_method_a)(env, cls, mid as *mut c_void, args.as_ptr());
-                    clear_if_exception(env);
+                    if clear_if_exception(env) {
+                        eprintln!("sebtype-android-settings: Java exception in onRustAction");
+                    }
                     (fns.delete_local_ref)(env, jstr);
                 }
             }
@@ -170,27 +168,23 @@ mod android_bridge {
 
     pub(crate) fn rune_android_entry() {
         let mut initial = UiState::new(FormFactor::Mobile, Locale::En);
-        if let Some(cfg) = pending_init_slot()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
-        {
-            apply_init_config(&mut initial, cfg);
-        }
-        let queued = {
-            let mut snaps = pending_snaps_slot()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            std::mem::take(&mut *snaps)
+        initial.settings_ready = false;
+        let app = {
+            let mut rt = runtime_lock().lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(cfg) = rt.pending_init.clone() {
+                apply_init_config(&mut initial, cfg);
+            }
+            for snap in std::mem::take(&mut rt.pending_snaps) {
+                apply_snapshot(&mut initial, snap);
+            }
+            for page in std::mem::take(&mut rt.pending_open_pages) {
+                apply_open_page(&mut initial, &page);
+            }
+            let app = sebtype_ui::build_app(initial, (412.0, 915.0), "dev.sebb.sebtype")
+                .turn_scope(|_| {}, drain_events_and_dispatch);
+            rt.handle = Some(app.handle());
+            app
         };
-        for snap in queued {
-            apply_snapshot(&mut initial, snap);
-        }
-
-        let app = sebtype_ui::build_app(initial, (412.0, 915.0), "dev.sebb.sebtype")
-            .turn_scope(|_| {}, drain_events_and_dispatch);
-        let handle = app.handle();
-        *app_handle_slot().lock().unwrap_or_else(|p| p.into_inner()) = Some(handle);
         app.run();
     }
 
@@ -240,14 +234,27 @@ mod android_bridge {
             return JNI_TRUE;
         };
         if let Ok(cfg) = serde_json::from_str::<InitConfigDto>(&raw) {
-            *pending_init_slot()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner()) = Some(cfg.clone());
-            if let Some(handle) = current_handle() {
+            let handle = {
+                let mut rt = runtime_lock().lock().unwrap_or_else(|p| p.into_inner());
+                rt.pending_init = Some(cfg.clone());
+                rt.handle.clone()
+            };
+            if let Some(handle) = handle {
                 handle.update(move |st, _| apply_init_config(st, cfg));
             }
         }
         JNI_TRUE
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "system" fn Java_dev_sebb_sebtype_settings_SettingsBridge_nativeClearHandle(
+        _env: *mut JniEnv,
+        _class: Jclass,
+    ) {
+        let mut rt = runtime_lock().lock().unwrap_or_else(|p| p.into_inner());
+        rt.handle = None;
+        rt.pending_snaps.clear();
+        rt.pending_open_pages.clear();
     }
 
     #[unsafe(no_mangle)]
@@ -262,13 +269,17 @@ mod android_bridge {
         let Ok(snap) = serde_json::from_str::<SettingsSnapshotDto>(&raw) else {
             return;
         };
-        if let Some(handle) = current_handle() {
+        let handle = {
+            let mut rt = runtime_lock().lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(h) = rt.handle.clone() {
+                Some(h)
+            } else {
+                rt.pending_snaps.push(snap);
+                return;
+            }
+        };
+        if let Some(handle) = handle {
             handle.update(move |st, _| apply_snapshot(st, snap));
-        } else {
-            pending_snaps_slot()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(snap);
         }
     }
 
@@ -281,19 +292,23 @@ mod android_bridge {
     ) {
         let en = enabled != 0;
         let ch = chosen != 0;
-        if let Some(handle) = current_handle() {
+        let handle = {
+            let mut rt = runtime_lock().lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(h) = rt.handle.clone() {
+                Some(h)
+            } else {
+                let mut snap = SettingsSnapshotDto::default();
+                snap.setup_enabled = Some(en);
+                snap.setup_chosen = Some(ch);
+                rt.pending_snaps.push(snap);
+                return;
+            }
+        };
+        if let Some(handle) = handle {
             handle.update(move |st, _| {
                 st.setup.android_enabled = en;
                 st.setup.android_chosen = ch;
             });
-        } else {
-            let mut snap = SettingsSnapshotDto::default();
-            snap.setup_enabled = Some(en);
-            snap.setup_chosen = Some(ch);
-            pending_snaps_slot()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(snap);
         }
     }
 
@@ -306,8 +321,33 @@ mod android_bridge {
         let Some(target) = (unsafe { read_jstring(env, page) }) else {
             return;
         };
-        if let Some(handle) = current_handle() {
+        let handle = {
+            let mut rt = runtime_lock().lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(h) = rt.handle.clone() {
+                Some(h)
+            } else {
+                rt.pending_open_pages.push(target);
+                return;
+            }
+        };
+        if let Some(handle) = handle {
             handle.update(move |st, _| apply_open_page(st, &target));
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "system" fn Java_dev_sebb_sebtype_settings_SettingsBridge_nativeCloseImport(
+        _env: *mut JniEnv,
+        _class: Jclass,
+    ) {
+        if let Some(handle) = current_handle() {
+            handle.update(|st, _| {
+                st.import.importing = false;
+                st.import.loading = false;
+                if st.mode == AppMode::Import {
+                    st.mode = AppMode::Configurator;
+                }
+            });
         }
     }
 
@@ -383,27 +423,58 @@ mod android_bridge {
         _class: Jclass,
         target: Jstring,
         check_code: Jstring,
+        check_gen: i64,
     ) {
         let target_s = unsafe { read_jstring(env, target) }.unwrap_or_default();
         let code_s = unsafe { read_jstring(env, check_code) }.unwrap_or_default();
         let check = parse_sync_check(&code_s);
+        let expected_gen = check_gen as u64;
         if let Some(handle) = current_handle() {
             handle.update(move |st, _| {
+                st.track_credential_edits();
                 if target_s == "setup" {
+                    if st.setup.sync_check_gen != expected_gen {
+                        return;
+                    }
                     st.setup.sync_busy = false;
                     st.setup.sync_check = check;
                     if check == SyncCheck::Connected {
+                        let server = st.setup.edit_sync_server.text.clone();
+                        let user = st.setup.edit_sync_user.text.trim().to_owned();
+                        let password = st.setup.sync_password_string();
                         st.setup.sync_check = SyncCheck::None;
                         st.setup.edit_sync_password = sebtype_ui::rune::SecretInput::new("");
                         st.setup.android_sync_passed = true;
+                        let action = HostAction::SaveLogin {
+                            server,
+                            user,
+                            password,
+                        };
+                        if let Ok(json) = serde_json::to_string(&action) {
+                            dispatch_action_to_kotlin(&json);
+                        }
                     }
                 } else {
+                    if st.login_check_gen != expected_gen {
+                        return;
+                    }
                     st.login_check = check;
                     if check == SyncCheck::Connected {
+                        let server = st.edit_login_server.text.clone();
+                        let user = st.edit_login_user.text.trim().to_owned();
+                        let password = st.edit_login_password.expose_secret(|p| p.to_owned());
                         st.sync_check = SyncCheck::Connected;
                         st.login_check = SyncCheck::None;
                         st.edit_login_password = sebtype_ui::rune::SecretInput::new("");
                         st.sub = SubPage::None;
+                        let action = HostAction::SaveLogin {
+                            server,
+                            user,
+                            password,
+                        };
+                        if let Ok(json) = serde_json::to_string(&action) {
+                            dispatch_action_to_kotlin(&json);
+                        }
                     }
                 }
             });

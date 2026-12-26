@@ -274,11 +274,31 @@ object Sync {
     fun checkConnection(context: Context) {
         val app = context.applicationContext
         if (mutableConnection.value == Check.Checking) return
-        mutableConnection.value = Check.Checking
+        setConnection(app, Check.Checking)
         scope.launch {
             val account = if (app.unlocked) SyncAccountStore.load(app) else null
-            mutableConnection.value = account?.let { check(SyncServer(it)) }
+            setConnection(app, account?.let { check(SyncServer(it)) })
         }
+    }
+
+    const val ACTION_SYNC_STATE = "dev.sebb.sebtype.ACTION_SYNC_STATE"
+
+    private fun broadcastSyncState(context: Context) {
+        runCatching {
+            context.sendBroadcast(
+                android.content.Intent(ACTION_SYNC_STATE).setPackage(context.packageName),
+            )
+        }
+    }
+
+    private fun setStatus(context: Context, next: Status) {
+        mutableStatus.value = next
+        broadcastSyncState(context)
+    }
+
+    private fun setConnection(context: Context, next: Check?) {
+        mutableConnection.value = next
+        broadcastSyncState(context)
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -334,9 +354,11 @@ object Sync {
     suspend fun refresh(context: Context) = withContext(Dispatchers.IO) {
         if (!context.unlocked) return@withContext
         val account = SyncAccountStore.load(context)
-        if (account?.enabled != true) mutableStatus.value = Status.Off
-        else if (mutableStatus.value == Status.Off) mutableStatus.value =
-            stateFile(context).takeIf { it.isFile }?.lastModified()?.let { Status.Synced(it) } ?: Status.NotYet
+        if (account?.enabled != true) setStatus(context, Status.Off)
+        else if (mutableStatus.value == Status.Off) setStatus(
+            context,
+            stateFile(context).takeIf { it.isFile }?.lastModified()?.let { Status.Synced(it) } ?: Status.NotYet,
+        )
     }
 
     private fun user(context: Context) = Engines.userDir(context)
@@ -377,10 +399,10 @@ object Sync {
         if (!context.unlocked) return@withContext
         mutex.withLock {
             val account = SyncAccountStore.load(context)
-            if (account?.enabled != true) { mutableStatus.value = Status.Off; return@withLock }
+            if (account?.enabled != true) { setStatus(context, Status.Off); return@withLock }
             val previous = mutableStatus.value
-            mutableStatus.value = Status.Syncing
-            mutableStatus.value = try {
+            setStatus(context, Status.Syncing)
+            val next = try {
                 val server = SyncServer(account)
                 syncWith(context, server).also { CrashReports.upload(context, server) }
             } catch (e: SyncLoginFailed) {
@@ -389,6 +411,7 @@ object Sync {
                 Log.w(TAG, "Sync failed (${e.javaClass.simpleName})")
                 Status.Offline
             } ?: previous
+            setStatus(context, next)
         }
     }
 
@@ -496,11 +519,11 @@ object Sync {
     }
 
     fun setEnabled(context: Context, account: SyncAccount, enabled: Boolean, checked: Check? = null) {
-        if (checked != null) mutableConnection.value = checked
         val app = context.applicationContext
+        if (checked != null) setConnection(app, checked)
         scope.launch {
             SyncAccountStore.save(app, account.copy(enabled = enabled))
-            mutableStatus.value = if (enabled) Status.NotYet else Status.Off
+            setStatus(app, if (enabled) Status.NotYet else Status.Off)
             if (enabled) sync(app)
         }
     }
@@ -517,7 +540,7 @@ object Sync {
                     return@withLock false
                 }
                 SyncAccountStore.save(app, account.copy(enabled = false))
-                mutableStatus.value = Status.Off
+                setStatus(app, Status.Off)
                 true
             }
             withContext(Dispatchers.Main) { onDone(deleted) }

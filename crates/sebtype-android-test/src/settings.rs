@@ -23,7 +23,6 @@ use crate::ui::{
     parse_uiautomator_xml, unescape_xml, Bounds, UiNode,
 };
 
-const IMPORT_ACTIVITY: &str = "settings.ImportActivity";
 const BACKUP_FILES: &str = "SebTypeSettings_*.backup";
 const PREPARING: &[&str] = &["正在准备中文", "Preparing Chinese"];
 const NOT_CANDIDATES: &[&str] = &[
@@ -35,7 +34,7 @@ const NOT_CANDIDATES: &[&str] = &[
 
 // --- Labels (EN / zh / ja) ---
 
-const LANGUAGE_NAMES: &[&str] = &["English", "中文 (拼音)", "日本語"];
+const LANGUAGE_NAMES: &[&str] = &["English", "中文（拼音）", "日本語"];
 const OTHER_KEYBOARDS: &[&str] = &["其他键盘", "Other keyboards", "ほかのキーボード"];
 const QUICK_SWITCH: &[&str] = &["快速切换", "Quick switch", "クイック切り替え"];
 const CHOOSER: &[&str] = &["Choose input method", "Select input method"];
@@ -55,7 +54,7 @@ const TIPS_SPACE: &[&str] = &[
     "Slide the space bar to move the cursor.",
     "スペースキーを左右にスライドすると、カーソルが動きます。",
 ];
-const NAVIGATE_UP: &[&str] = &["转到上一层级", "Navigate up", "上へ移動"];
+const NAVIGATE_UP: &[&str] = &["返回", "Back", "戻る"];
 const THEME: &[&str] = &["主题", "Theme"];
 
 const INCOGNITO: &[&str] = &["无痕模式", "Incognito", "シークレットモード"];
@@ -79,9 +78,9 @@ const MORE_CANDIDATES: &[&str] = &["更多候选词", "More candidates", "候補
 const FEWER_CANDIDATES: &[&str] = &["收起候选词", "Fewer candidates", "候補を閉じる"];
 
 const CLIP_BOX: &[&str] = &[
-    "包含剪贴板历史",
-    "Include clipboard history",
-    "クリップボード履歴を含める",
+    "导出时包含剪贴板历史",
+    "Include clipboard history in export",
+    "エクスポートにクリップボード履歴を含める",
 ];
 const EXPORT: &[&str] = &["导出设置", "Export settings", "設定をエクスポート"];
 const IMPORT: &[&str] = &["导入设置", "Import settings", "設定をインポート"];
@@ -147,7 +146,7 @@ const SYNC_OFFLINE: &[&str] = &[
 const SYNC_SYNCED: &[&str] = &["上次同步", "Last synced", "前回の同期"];
 const SYNC_OFF: &[&str] = &[
     "通过你自己的服务器",
-    "with your own server",
+    "on your own server",
     "自分のサーバーと",
 ];
 const SYNC_CONNECTED: &[&str] = &["已连接", "Connected. The server", "接続しました"];
@@ -5718,15 +5717,6 @@ impl SettingsSuite {
         Ok(got)
     }
 
-    fn import_done(&self) -> Result<bool> {
-        let dump = self.kb.adb.shell(&["dumpsys", "activity", "activities"])?;
-        let resumed: Vec<&str> = dump
-            .lines()
-            .filter(|l| l.contains("ResumedActivity"))
-            .collect();
-        Ok(!resumed.is_empty() && !resumed.iter().any(|l| l.contains(IMPORT_ACTIVITY)))
-    }
-
     fn drop_personal_word(&self, word: &str) -> Result<()> {
         self.kb.adb.shell(&[&format!(
             "su 0 content delete --uri {WORDS_URI} --where \"word='{word}'\""
@@ -5756,23 +5746,16 @@ impl SettingsSuite {
             .push(&local, &format!("/sdcard/Download/{}", spec.file))?;
         let import_body = (|| -> Result<()> {
             self.pick_import(spec.file)?;
-            let tag = format!("({}", spec.language);
-            let (rx, ry) = wait_for(
-                &format!("the import screen's {} row", spec.language),
-                || {
-                    let ns = self.nodes()?;
-                    Ok(ns
-                        .iter()
-                        .find(|n| n.label().contains(&tag))
-                        .and_then(|n| n.center()))
-                },
-                30,
-                Duration::from_secs(1),
-            )?;
-            self.tap(rx, ry)?;
+            self.tap_text(IMPORT_BUTTON, 0)?;
             wait_for(
                 "the import to finish",
-                || Ok(if self.import_done()? { Some(()) } else { None }),
+                || {
+                    Ok(if !self.screen_has(IMPORT_BUTTON)? {
+                        Some(())
+                    } else {
+                        None
+                    })
+                },
                 300,
                 Duration::from_secs(2),
             )

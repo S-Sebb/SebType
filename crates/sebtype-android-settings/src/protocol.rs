@@ -3,9 +3,9 @@
 use sebtype_client::update as client_update;
 use sebtype_ui::i18n::Locale;
 use sebtype_ui::model::{
-    AndroidPrefs, AppMode, CreditItem, EnWordItem, FuzzyItem, ImportKind, JaWordItem, LangItem,
-    Msg, NoteLine, NoteSpan, Page, ReleaseNoteEntry, SubPage, SyncCheck, SyncStatus, UiEvent,
-    UiState, UpdateStatus, ZhWordItem,
+    AndroidPrefValue, AndroidPrefs, AppMode, CreditItem, EnWordItem, FuzzyItem, ImportKind,
+    JaWordItem, LangItem, Msg, NoteLine, NoteSpan, Page, ReleaseNoteEntry, SubPage, SyncCheck,
+    SyncStatus, UiEvent, UiState, UpdateStatus, ZhWordItem,
 };
 use serde::{Deserialize, Serialize};
 
@@ -118,6 +118,7 @@ pub struct JaWordDto {
     pub reading: String,
     pub word: String,
     pub pos: usize,
+    pub raw_pos: Option<i32>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -185,14 +186,11 @@ pub struct SettingsSnapshotDto {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HostAction {
     OpenedSyncPage,
-    OpenedAboutPage,
+    OpenedAboutPage {
+        auto_fetch_releases: bool,
+    },
     SetLanguages {
         order: Vec<String>,
-    },
-    SetConf {
-        section: String,
-        key: String,
-        value: String,
     },
     SetZhSettings {
         traditional: bool,
@@ -208,31 +206,40 @@ pub enum HostAction {
     SetLearn {
         on: bool,
     },
-    SetAndroidPrefs {
-        prefs: AndroidPrefsDto,
+    SetAndroidPref {
+        key: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bool_val: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        int_val: Option<i32>,
+    },
+    LoadWords {
+        language: String,
     },
     OpenKeyboardModes,
     AddEnWord {
         word: String,
     },
     EditEnWord {
-        index: usize,
+        old_word: String,
         word: String,
     },
     RemoveEnWord {
-        index: usize,
+        old_word: String,
     },
     AddZhWord {
         word: String,
         code: String,
     },
     EditZhWord {
-        index: usize,
+        old_word: String,
+        old_code: String,
         word: String,
         code: String,
     },
     RemoveZhWord {
-        index: usize,
+        old_word: String,
+        old_code: String,
     },
     AddJaWord {
         reading: String,
@@ -240,13 +247,20 @@ pub enum HostAction {
         pos: usize,
     },
     EditJaWord {
-        index: usize,
+        old_reading: String,
+        old_word: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        old_raw_pos: Option<i32>,
         reading: String,
         word: String,
         pos: usize,
+        pos_changed: bool,
     },
     RemoveJaWord {
-        index: usize,
+        old_reading: String,
+        old_word: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        old_raw_pos: Option<i32>,
     },
     ImportJaDictFile,
     Forget {
@@ -265,6 +279,7 @@ pub enum HostAction {
         user: String,
         password: String,
         target: String,
+        check_gen: u64,
     },
     CheckConnection,
     DeleteOnServer,
@@ -602,6 +617,7 @@ pub fn apply_snapshot(state: &mut UiState, snap: SettingsSnapshotDto) {
         if !state.android.export_clipboard {
             state.android.export_clipboard = keep_export_clip;
         }
+        state.settings_ready = true;
     }
     if let Some(en) = snap.en_words {
         state.en_words = en.into_iter().map(|word| EnWordItem { word }).collect();
@@ -622,6 +638,7 @@ pub fn apply_snapshot(state: &mut UiState, snap: SettingsSnapshotDto) {
                 reading: w.reading,
                 word: w.word,
                 pos: w.pos,
+                raw_pos: w.raw_pos,
             })
             .collect();
     }
@@ -669,10 +686,16 @@ pub fn map_ui_event(state: &mut UiState, ev: UiEvent) -> Option<HostAction> {
     match ev {
         UiEvent::OpenedSyncPage => Some(HostAction::OpenedSyncPage),
         UiEvent::OpenedAboutPage => {
-            if state.updates_enabled && state.releases_page == 0 && !state.releases_loading {
+            let auto_fetch = state.updates_enabled
+                && state.update_auto
+                && state.releases_page == 0
+                && !state.releases_loading;
+            if auto_fetch {
                 state.releases_loading = true;
             }
-            Some(HostAction::OpenedAboutPage)
+            Some(HostAction::OpenedAboutPage {
+                auto_fetch_releases: auto_fetch,
+            })
         }
         UiEvent::SetLang { .. } | UiEvent::MoveLang { .. } => {
             let order: Vec<String> = state
@@ -701,13 +724,28 @@ pub fn map_ui_event(state: &mut UiState, ev: UiEvent) -> Option<HostAction> {
             half_space: state.ja_half_space,
         }),
         UiEvent::LearnChanged => Some(HostAction::SetLearn { on: state.learn }),
-        UiEvent::AndroidPrefChanged => Some(HostAction::SetAndroidPrefs {
-            prefs: AndroidPrefsDto::from(&state.android),
-        }),
+        UiEvent::SetAndroidPref { key, value } => {
+            let (bool_val, int_val) = match value {
+                AndroidPrefValue::Bool(b) => (Some(b), None),
+                AndroidPrefValue::Int(i) => (None, Some(i)),
+            };
+            Some(HostAction::SetAndroidPref {
+                key: key.to_owned(),
+                bool_val,
+                int_val,
+            })
+        }
+        UiEvent::LoadWords(language) => Some(HostAction::LoadWords { language }),
         UiEvent::OpenKeyboardModes => Some(HostAction::OpenKeyboardModes),
         UiEvent::AddEnWord { word } => Some(HostAction::AddEnWord { word }),
-        UiEvent::EditEnWord { index, word } => Some(HostAction::EditEnWord { index, word }),
-        UiEvent::RemoveEnWord(index) => Some(HostAction::RemoveEnWord { index }),
+        UiEvent::EditEnWord { index, word } => {
+            let old_word = state.en_words.get(index)?.word.clone();
+            Some(HostAction::EditEnWord { old_word, word })
+        }
+        UiEvent::RemoveEnWord(index) => {
+            let old_word = state.en_words.get(index)?.word.clone();
+            Some(HostAction::RemoveEnWord { old_word })
+        }
         UiEvent::AddZhWord { word, code } => {
             let pinyin = sebtype_client::rime::normalize_pinyin(&code);
             if !sebtype_client::rime::valid_word(&word, &pinyin) {
@@ -729,14 +767,22 @@ pub fn map_ui_event(state: &mut UiState, ev: UiEvent) -> Option<HostAction> {
                 state.toast_arg.clear();
                 return None;
             }
+            let old = state.zh_words.get(index)?.clone();
             state.zh_editing = None;
             Some(HostAction::EditZhWord {
-                index,
+                old_word: old.word,
+                old_code: old.code,
                 word: word.trim().to_owned(),
                 code: pinyin,
             })
         }
-        UiEvent::RemoveZhWord(index) => Some(HostAction::RemoveZhWord { index }),
+        UiEvent::RemoveZhWord(index) => {
+            let old = state.zh_words.get(index)?.clone();
+            Some(HostAction::RemoveZhWord {
+                old_word: old.word,
+                old_code: old.code,
+            })
+        }
         UiEvent::AddJaWord { reading, word, pos } => {
             if !sebtype_client::mozc::valid_word(&reading, &word) {
                 state.toast = Msg::ReadingHiraganaOnly;
@@ -762,15 +808,27 @@ pub fn map_ui_event(state: &mut UiState, ev: UiEvent) -> Option<HostAction> {
                 state.toast_arg.clear();
                 return None;
             }
+            let old = state.ja_words.get(index)?.clone();
+            let pos_changed = pos != state.ja_edit_orig_pos;
             state.ja_editing = None;
             Some(HostAction::EditJaWord {
-                index,
+                old_reading: old.reading,
+                old_word: old.word,
+                old_raw_pos: old.raw_pos,
                 reading: reading.trim().to_owned(),
                 word: word.trim().to_owned(),
                 pos,
+                pos_changed,
             })
         }
-        UiEvent::RemoveJaWord(index) => Some(HostAction::RemoveJaWord { index }),
+        UiEvent::RemoveJaWord(index) => {
+            let old = state.ja_words.get(index)?.clone();
+            Some(HostAction::RemoveJaWord {
+                old_reading: old.reading,
+                old_word: old.word,
+                old_raw_pos: old.raw_pos,
+            })
+        }
         UiEvent::ImportJaDictFile => Some(HostAction::ImportJaDictFile),
         UiEvent::Forget(language) => Some(HostAction::Forget { language }),
         UiEvent::SyncToggled(on) => Some(HostAction::SyncToggled { on }),
@@ -788,15 +846,21 @@ pub fn map_ui_event(state: &mut UiState, ev: UiEvent) -> Option<HostAction> {
             user,
             password,
         } => {
+            state.login_check_gen = state.login_check_gen.wrapping_add(1);
+            let check_gen = state.login_check_gen;
             state.login_check = SyncCheck::Checking;
             Some(HostAction::CheckLogin {
                 server,
                 user: user.trim().to_owned(),
                 password,
                 target: "login".into(),
+                check_gen,
             })
         }
-        UiEvent::CheckConnection => Some(HostAction::CheckConnection),
+        UiEvent::CheckConnection => {
+            state.sync_check = SyncCheck::Checking;
+            Some(HostAction::CheckConnection)
+        }
         UiEvent::DeleteOnServer => Some(HostAction::DeleteOnServer),
         UiEvent::ExportSettings => Some(HostAction::ExportSettings {
             include_clipboard: state.android.export_clipboard,
@@ -815,7 +879,10 @@ pub fn map_ui_event(state: &mut UiState, ev: UiEvent) -> Option<HostAction> {
         UiEvent::UpdateAutoChanged => Some(HostAction::UpdateAutoChanged {
             auto: state.update_auto,
         }),
-        UiEvent::CheckUpdates => Some(HostAction::CheckUpdates),
+        UiEvent::CheckUpdates => {
+            state.update_status = UpdateStatus::Checking;
+            Some(HostAction::CheckUpdates)
+        }
         UiEvent::InstallUpdate => Some(HostAction::InstallUpdate),
         UiEvent::LoadMoreReleases => {
             let page = state.releases_page + 1;
@@ -838,6 +905,8 @@ pub fn map_ui_event(state: &mut UiState, ev: UiEvent) -> Option<HostAction> {
                     password,
                 })
             } else {
+                state.setup.sync_check_gen = state.setup.sync_check_gen.wrapping_add(1);
+                let check_gen = state.setup.sync_check_gen;
                 state.setup.sync_busy = true;
                 state.setup.sync_check = SyncCheck::Checking;
                 Some(HostAction::CheckLogin {
@@ -845,6 +914,7 @@ pub fn map_ui_event(state: &mut UiState, ev: UiEvent) -> Option<HostAction> {
                     user: user.trim().to_owned(),
                     password,
                     target: "setup".into(),
+                    check_gen,
                 })
             }
         }
@@ -882,16 +952,64 @@ mod tests {
         assert_eq!(items[1].name, "Rune");
 
         let mut st = UiState::new(FormFactor::Mobile, Locale::En);
-        st.android.number_row = true;
-        st.android.long_press_ms = 350;
-        let act = map_ui_event(&mut st, UiEvent::AndroidPrefChanged).unwrap();
-        match act {
-            HostAction::SetAndroidPrefs { prefs } => {
-                assert!(prefs.number_row);
-                assert_eq!(prefs.long_press_ms, 350);
+        let act = map_ui_event(
+            &mut st,
+            UiEvent::SetAndroidPref {
+                key: "number_row",
+                value: AndroidPrefValue::Bool(true),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            act,
+            HostAction::SetAndroidPref {
+                key: "number_row".into(),
+                bool_val: Some(true),
+                int_val: None,
             }
-            other => panic!("unexpected action: {other:?}"),
-        }
+        );
+
+        // Word edit sends original identity and preserves Japanese POS when unchanged.
+        st.ja_words.push(JaWordItem {
+            reading: "せぶ".into(),
+            word: "SebType".into(),
+            pos: 0,
+            raw_pos: Some(42),
+        });
+        st.ja_edit_orig_pos = 0;
+        let ja_edit = map_ui_event(
+            &mut st,
+            UiEvent::EditJaWord {
+                index: 0,
+                reading: "せぶたいぷ".into(),
+                word: "SebType".into(),
+                pos: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            ja_edit,
+            HostAction::EditJaWord {
+                old_reading: "せぶ".into(),
+                old_word: "SebType".into(),
+                old_raw_pos: Some(42),
+                reading: "せぶたいぷ".into(),
+                word: "SebType".into(),
+                pos: 0,
+                pos_changed: false,
+            }
+        );
+
+        // Offline-first privacy: OpenedAboutPage does not auto-fetch when update_auto is off.
+        st.update_auto = false;
+        let about = map_ui_event(&mut st, UiEvent::OpenedAboutPage).unwrap();
+        assert_eq!(
+            about,
+            HostAction::OpenedAboutPage {
+                auto_fetch_releases: false,
+            }
+        );
+        assert!(!st.releases_loading);
 
         // Invalid pinyin triggers toast locally without emitting AddZhWord
         let bad = map_ui_event(

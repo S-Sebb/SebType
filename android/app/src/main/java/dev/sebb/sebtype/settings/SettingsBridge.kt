@@ -19,6 +19,7 @@ import dev.sebb.sebtype.data.Backup
 import dev.sebb.sebtype.data.Prefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -28,26 +29,38 @@ import org.json.JSONObject
 import java.lang.ref.WeakReference
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Isolated `:settings` process bridge to `libsebtype_settings.so` (Rune UI + `sebtype-ui`).
  *
  * Never loads `libsebtype.so`; routes engine/word/sync/backup/update operations through the
  * unexported main-process [dev.sebb.sebtype.SettingsIpcProvider] and persists phone-only prefs via
- * multi-process [Prefs].
+ * serialized single-key writes to multi-process [Prefs].
  */
 object SettingsBridge {
     private const val TAG = "SebTypeSettings"
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val prefsDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+    private data class PendingImport(
+        val gen: Long,
+        val uri: Uri,
+        val name: String,
+        val standalone: Boolean,
+        val kind: String? = null,
+    )
+
     @Volatile private var loaded = false
     @Volatile private var appContext: Context? = null
     @Volatile private var activityRef: WeakReference<SettingsActivity>? = null
-    @Volatile private var pendingImportUri: Uri? = null
-    @Volatile private var pendingImportName: String = ""
-    @Volatile private var pendingImportStandalone: Boolean = false
+    @Volatile private var pendingImport: PendingImport? = null
     @Volatile private var pendingExportClipboard: Boolean = false
+    @Volatile private var fetchedReleasesOnce: Boolean = false
+    private val importGenCounter = AtomicLong(0L)
 
     fun ensureLoaded() {
         if (loaded) return
@@ -70,6 +83,25 @@ object SettingsBridge {
         }
     }
 
+    fun onHostFinishing() {
+        if (loaded) nativeClearHandle()
+    }
+
+    fun onSettingsResumed(context: Context) {
+        val app = context.applicationContext
+        scope.launch {
+            val json = SettingsIpc.call(app, "updates_resumed")?.getString("json")
+            if (json != null) nativePushSnapshot(json)
+        }
+    }
+
+    fun onSettingsPaused(context: Context) {
+        val app = context.applicationContext
+        scope.launch {
+            SettingsIpc.call(app, "updates_paused")
+        }
+    }
+
     fun initForLaunch(
         activity: SettingsActivity,
         localeTag: String,
@@ -84,19 +116,18 @@ object SettingsBridge {
             app.assets.open("credits.tsv").bufferedReader().use { it.readText() }
         }.getOrDefault("")
 
-        val (mode, fileName) = if (importUri != null) {
+        val (mode, fileName, importGen) = if (importUri != null) {
             val name = queryDisplayName(app, importUri)
-            pendingImportUri = importUri
-            pendingImportName = name
-            pendingImportStandalone = importStandalone
-            "import" to name
+            val gen = importGenCounter.incrementAndGet()
+            pendingImport = PendingImport(gen, importUri, name, importStandalone)
+            Triple("import", name, gen)
         } else {
             val (saved, todaysApp) = runBlocking { Prefs.setup(app).first() }
             val route = setupRoute(saved, todaysApp, atHome = openPage == null)
             if (route.record != saved) {
                 Prefs.set(app, Prefs.SETUP, route.record)
             }
-            (if (route.setup) "setup" else "settings") to null
+            Triple(if (route.setup) "setup" else "settings", null, 0L)
         }
 
         val cfg = JSONObject()
@@ -113,18 +144,20 @@ object SettingsBridge {
         nativeSetKeyboardState(en, ch)
 
         if (importUri != null) {
-            startDetectImport(app, importUri, fileName ?: "import")
+            startDetectImport(app, importGen, importUri, fileName ?: "import")
         } else {
             refreshSnapshot(app)
+            if (openPage == "words/en") loadWords(app, "en")
+            else if (openPage == "words/zh") loadWords(app, "zh")
+            else if (openPage == "words/ja") loadWords(app, "ja")
         }
     }
 
     fun openImportUri(activity: SettingsActivity, uri: Uri, standalone: Boolean) {
         val app = activity.applicationContext
         val name = queryDisplayName(app, uri)
-        pendingImportUri = uri
-        pendingImportName = name
-        pendingImportStandalone = standalone
+        val gen = importGenCounter.incrementAndGet()
+        pendingImport = PendingImport(gen, uri, name, standalone)
         val snap = JSONObject()
             .put("mode", "import")
             .put(
@@ -136,18 +169,21 @@ object SettingsBridge {
                     .put("language", ""),
             )
         nativePushSnapshot(snap.toString())
-        startDetectImport(app, uri, name)
+        startDetectImport(app, gen, uri, name)
     }
 
-    private fun startDetectImport(app: Context, uri: Uri, name: String) {
+    private fun startDetectImport(app: Context, gen: Long, uri: Uri, name: String) {
         scope.launch {
             val res = SettingsIpc.call(
                 app,
                 "import_detect",
                 extras = Bundle().apply { putString("uri", uri.toString()) },
             )
+            val current = pendingImport
+            if (current == null || current.gen != gen) return@launch
             val kind = res?.getString("kind")
             val lang = res?.getString("language") ?: ""
+            pendingImport = current.copy(kind = kind)
             val snap = JSONObject()
                 .put("mode", "import")
                 .put(
@@ -171,6 +207,13 @@ object SettingsBridge {
         }
     }
 
+    private fun loadWords(app: Context, lang: String) {
+        scope.launch {
+            val json = SettingsIpc.readWordsJson(app, lang) ?: return@launch
+            nativePushSnapshot(json)
+        }
+    }
+
     fun updateKeyboardState(context: Context) {
         if (!loaded) return
         val (en, ch) = keyboardState(context)
@@ -180,6 +223,12 @@ object SettingsBridge {
     fun openPage(page: String) {
         if (!loaded) return
         nativeOpenPage(page)
+        val app = appContext ?: return
+        when (page) {
+            "words/en" -> loadWords(app, "en")
+            "words/zh" -> loadWords(app, "zh")
+            "words/ja" -> loadWords(app, "ja")
+        }
     }
 
     fun onExportDocumentPicked(uri: Uri?) {
@@ -230,6 +279,7 @@ object SettingsBridge {
     }
 
     private fun fetchReleasesPage(page: Int) {
+        fetchedReleasesOnce = true
         scope.launch {
             try {
                 val url = "https://api.github.com/repos/S-Sebb/SebType/releases?per_page=10&page=$page"
@@ -274,6 +324,7 @@ object SettingsBridge {
                 }
             }
             "opened_about_page" -> {
+                val autoFetch = obj.optBoolean("auto_fetch_releases", false)
                 scope.launch {
                     val snap = SettingsIpc.call(app, "updates_refresh")?.getString("json")
                     if (snap != null) nativePushSnapshot(snap)
@@ -282,12 +333,14 @@ object SettingsBridge {
                         main.post { activityRef?.get()?.requestNotificationsPermissionIfNeeded() }
                     }
                 }
-                fetchReleasesPage(1)
+                if (autoFetch) {
+                    fetchReleasesPage(1)
+                }
             }
             "set_languages" -> {
                 val arr = obj.optJSONArray("order") ?: return
                 val order = (0 until arr.length()).map { arr.getString(it) }.joinToString(",")
-                scope.launch {
+                scope.launch(prefsDispatcher) {
                     SettingsIpc.call(app, "set_languages", arg = order)
                 }
             }
@@ -297,50 +350,69 @@ object SettingsBridge {
                     putBoolean("full_punct", obj.optBoolean("full_punct", true))
                     putBoolean("emoji", obj.optBoolean("emoji", true))
                 }
-                scope.launch { SettingsIpc.call(app, "set_zh_settings", extras = b) }
+                scope.launch(prefsDispatcher) { SettingsIpc.call(app, "set_zh_settings", extras = b) }
             }
             "set_fuzzy" -> {
                 val mask = obj.optInt("mask", 0)
-                scope.launch {
+                scope.launch(prefsDispatcher) {
                     SettingsIpc.call(app, "set_fuzzy", extras = Bundle().apply { putInt("mask", mask) })
                 }
             }
             "set_ja_settings" -> {
                 val half = obj.optBoolean("half_space", false)
-                scope.launch {
+                scope.launch(prefsDispatcher) {
                     SettingsIpc.call(app, "set_ja_settings", extras = Bundle().apply { putBoolean("half_space", half) })
                 }
             }
             "set_learn" -> {
                 val on = obj.optBoolean("on", true)
-                scope.launch {
+                scope.launch(prefsDispatcher) {
                     SettingsIpc.call(app, "set_learn", extras = Bundle().apply { putBoolean("on", on) })
                 }
             }
-            "set_android_prefs" -> {
-                val p = obj.optJSONObject("prefs") ?: return
-                pendingExportClipboard = p.optBoolean("export_clipboard", false)
-                val incognito = p.optBoolean("incognito", false)
-                scope.launch {
-                    Prefs.editAll(app) { e ->
-                        e[Prefs.QUICK_SWITCH.key] = p.optBoolean("quick_switch", Prefs.QUICK_SWITCH.default)
-                        e[Prefs.ENGLISH_LAYOUT.key] = if (p.optBoolean("en_layout_9key", false)) Prefs.LAYOUT_9KEY else Prefs.LAYOUT_QWERTY
-                        e[Prefs.CHINESE_LAYOUT.key] = if (p.optBoolean("zh_layout_9key", false)) Prefs.LAYOUT_9KEY else Prefs.LAYOUT_QWERTY
-                        e[Prefs.AUTOCORRECT.key] = p.optBoolean("autocorrect", Prefs.AUTOCORRECT.default)
-                        e[Prefs.CAPITALISE.key] = p.optBoolean("capitalise", Prefs.CAPITALISE.default)
-                        e[Prefs.DOUBLE_SPACE_PERIOD.key] = p.optBoolean("double_space_period", Prefs.DOUBLE_SPACE_PERIOD.default)
-                        e[Prefs.EMOJI_SUGGESTIONS.key] = p.optBoolean("emoji_suggestions", Prefs.EMOJI_SUGGESTIONS.default)
-                        e[Prefs.NUMBER_ROW.key] = p.optBoolean("number_row", Prefs.NUMBER_ROW.default)
-                        e[Prefs.SHOW_HINTS.key] = p.optBoolean("show_hints", Prefs.SHOW_HINTS.default)
-                        e[Prefs.LONG_PRESS_MS.key] = p.optInt("long_press_ms", Prefs.LONG_PRESS_MS.default)
-                        e[Prefs.KEY_POPUP.key] = p.optBoolean("key_popup", Prefs.KEY_POPUP.default)
-                        e[Prefs.VIBRATE.key] = p.optBoolean("vibrate", Prefs.VIBRATE.default)
-                        e[Prefs.VIBRATE_STRENGTH.key] = p.optInt("vibrate_strength", Prefs.VIBRATE_STRENGTH.default)
-                        e[Prefs.SOUND.key] = p.optBoolean("sound", Prefs.SOUND.default)
-                        e[Prefs.CLIPBOARD_HISTORY.key] = p.optBoolean("clipboard_history", Prefs.CLIPBOARD_HISTORY.default)
+            "set_android_pref" -> {
+                val key = obj.optString("key")
+                val hasBool = obj.has("bool_val") && !obj.isNull("bool_val")
+                val hasInt = obj.has("int_val") && !obj.isNull("int_val")
+                val boolVal = if (hasBool) obj.optBoolean("bool_val") else false
+                val intVal = if (hasInt) obj.optInt("int_val") else 0
+                if (key == "export_clipboard") {
+                    pendingExportClipboard = boolVal
+                    return
+                }
+                scope.launch(prefsDispatcher) {
+                    if (key == "incognito") {
+                        SettingsIpc.call(app, "set_incognito", extras = Bundle().apply { putBoolean("on", boolVal) })
+                        return@launch
                     }
-                    SettingsIpc.call(app, "set_incognito", extras = Bundle().apply { putBoolean("on", incognito) })
+                    Prefs.editAll(app) { e ->
+                        when (key) {
+                            "quick_switch" -> e[Prefs.QUICK_SWITCH.key] = boolVal
+                            "en_layout_9key" -> e[Prefs.ENGLISH_LAYOUT.key] =
+                                if (boolVal) Prefs.LAYOUT_9KEY else Prefs.LAYOUT_QWERTY
+                            "zh_layout_9key" -> e[Prefs.CHINESE_LAYOUT.key] =
+                                if (boolVal) Prefs.LAYOUT_9KEY else Prefs.LAYOUT_QWERTY
+                            "autocorrect" -> e[Prefs.AUTOCORRECT.key] = boolVal
+                            "capitalise" -> e[Prefs.CAPITALISE.key] = boolVal
+                            "double_space_period" -> e[Prefs.DOUBLE_SPACE_PERIOD.key] = boolVal
+                            "emoji_suggestions" -> e[Prefs.EMOJI_SUGGESTIONS.key] = boolVal
+                            "number_row" -> e[Prefs.NUMBER_ROW.key] = boolVal
+                            "show_hints" -> e[Prefs.SHOW_HINTS.key] = boolVal
+                            "long_press_ms" -> e[Prefs.LONG_PRESS_MS.key] = intVal
+                            "key_popup" -> e[Prefs.KEY_POPUP.key] = boolVal
+                            "vibrate" -> e[Prefs.VIBRATE.key] = boolVal
+                            "vibrate_strength" -> e[Prefs.VIBRATE_STRENGTH.key] = intVal
+                            "sound" -> e[Prefs.SOUND.key] = boolVal
+                            "clipboard_history" -> e[Prefs.CLIPBOARD_HISTORY.key] = boolVal
+                        }
+                    }
                     SettingsIpc.call(app, "notify_prefs")
+                }
+            }
+            "load_words" -> {
+                val lang = obj.optString("language")
+                if (lang in listOf("en", "zh", "ja")) {
+                    loadWords(app, lang)
                 }
             }
             "open_keyboard_modes" -> {
@@ -349,56 +421,75 @@ object SettingsBridge {
             "add_en_word" -> {
                 val word = obj.optString("word")
                 scope.launch {
-                    val snap = SettingsIpc.call(app, "add_en_word", extras = Bundle().apply { putString("word", word) })?.getString("json")
-                    if (snap != null) nativePushSnapshot(snap)
+                    val status = SettingsIpc.call(app, "add_en_word", extras = Bundle().apply { putString("word", word) })?.getString("status")
+                    loadWords(app, "en")
+                    if (status == "failed") nativeShowToast("failed", "")
                 }
             }
             "edit_en_word" -> {
-                val idx = obj.optInt("index", -1)
+                val oldWord = obj.optString("old_word")
                 val word = obj.optString("word")
                 scope.launch {
-                    val snap = SettingsIpc.call(app, "edit_en_word", extras = Bundle().apply {
-                        putInt("index", idx); putString("word", word)
-                    })?.getString("json")
-                    if (snap != null) nativePushSnapshot(snap)
+                    val status = SettingsIpc.call(app, "edit_en_word", extras = Bundle().apply {
+                        putString("old_word", oldWord); putString("word", word)
+                    })?.getString("status")
+                    loadWords(app, "en")
+                    if (status == "word_gone" || status == "words_changed") nativeShowToast(status, "")
                 }
             }
             "remove_en_word" -> {
-                val idx = obj.optInt("index", -1)
+                val oldWord = obj.optString("old_word")
                 scope.launch {
-                    val snap = SettingsIpc.call(app, "remove_en_word", extras = Bundle().apply { putInt("index", idx) })?.getString("json")
-                    if (snap != null) nativePushSnapshot(snap)
+                    val status = SettingsIpc.call(app, "remove_en_word", extras = Bundle().apply {
+                        putString("old_word", oldWord)
+                    })?.getString("status")
+                    loadWords(app, "en")
+                    if (status == "word_gone" || status == "words_changed") nativeShowToast(status, "")
                 }
             }
             "add_zh_word" -> {
                 val word = obj.optString("word")
                 val code = obj.optString("code")
                 scope.launch {
-                    val res = SettingsIpc.call(app, "add_zh_word", extras = Bundle().apply {
+                    val status = SettingsIpc.call(app, "add_zh_word", extras = Bundle().apply {
                         putString("word", word); putString("code", code)
-                    })
-                    res?.getString("json")?.let { nativePushSnapshot(it) }
-                    if (res?.getBoolean("ok", false) == true) nativeShowToast("saved_zh", "")
+                    })?.getString("status")
+                    loadWords(app, "zh")
+                    if (status == "ok") nativeShowToast("saved_zh", "")
+                    else if (status != null) nativeShowToast("failed", "")
                 }
             }
             "edit_zh_word" -> {
-                val idx = obj.optInt("index", -1)
+                val oldWord = obj.optString("old_word")
+                val oldCode = obj.optString("old_code")
                 val word = obj.optString("word")
                 val code = obj.optString("code")
                 scope.launch {
-                    val res = SettingsIpc.call(app, "edit_zh_word", extras = Bundle().apply {
-                        putInt("index", idx); putString("word", word); putString("code", code)
-                    })
-                    res?.getString("json")?.let { nativePushSnapshot(it) }
-                    if (res?.getBoolean("ok", false) == true) nativeShowToast("saved_zh", "")
+                    val status = SettingsIpc.call(app, "edit_zh_word", extras = Bundle().apply {
+                        putString("old_word", oldWord); putString("old_code", oldCode)
+                        putString("word", word); putString("code", code)
+                    })?.getString("status")
+                    loadWords(app, "zh")
+                    when (status) {
+                        "ok" -> nativeShowToast("saved_zh", "")
+                        "word_gone", "words_changed" -> nativeShowToast(status, "")
+                        else -> nativeShowToast("failed", "")
+                    }
                 }
             }
             "remove_zh_word" -> {
-                val idx = obj.optInt("index", -1)
+                val oldWord = obj.optString("old_word")
+                val oldCode = obj.optString("old_code")
                 scope.launch {
-                    val res = SettingsIpc.call(app, "remove_zh_word", extras = Bundle().apply { putInt("index", idx) })
-                    res?.getString("json")?.let { nativePushSnapshot(it) }
-                    if (res?.getBoolean("ok", false) == true) nativeShowToast("deleted_zh", "")
+                    val status = SettingsIpc.call(app, "remove_zh_word", extras = Bundle().apply {
+                        putString("old_word", oldWord); putString("old_code", oldCode)
+                    })?.getString("status")
+                    loadWords(app, "zh")
+                    when (status) {
+                        "ok" -> nativeShowToast("deleted_zh", "")
+                        "word_gone", "words_changed" -> nativeShowToast(status, "")
+                        else -> nativeShowToast("failed", "")
+                    }
                 }
             }
             "add_ja_word" -> {
@@ -406,32 +497,53 @@ object SettingsBridge {
                 val word = obj.optString("word")
                 val pos = obj.optInt("pos", 0)
                 scope.launch {
-                    val snap = SettingsIpc.call(app, "add_ja_word", extras = Bundle().apply {
+                    val status = SettingsIpc.call(app, "add_ja_word", extras = Bundle().apply {
                         putString("reading", reading); putString("word", word); putInt("pos", pos)
-                    })?.getString("json")
-                    if (snap != null) nativePushSnapshot(snap)
-                    nativeShowToast("saved_ja", "")
+                    })?.getString("status")
+                    loadWords(app, "ja")
+                    if (status == "ok") nativeShowToast("saved_ja", "")
                 }
             }
             "edit_ja_word" -> {
-                val idx = obj.optInt("index", -1)
+                val oldReading = obj.optString("old_reading")
+                val oldWord = obj.optString("old_word")
+                val hasRawPos = obj.has("old_raw_pos") && !obj.isNull("old_raw_pos")
+                val oldRawPos = if (hasRawPos) obj.optInt("old_raw_pos") else 0
                 val reading = obj.optString("reading")
                 val word = obj.optString("word")
                 val pos = obj.optInt("pos", 0)
+                val posChanged = obj.optBoolean("pos_changed", true)
                 scope.launch {
-                    val snap = SettingsIpc.call(app, "edit_ja_word", extras = Bundle().apply {
-                        putInt("index", idx); putString("reading", reading); putString("word", word); putInt("pos", pos)
-                    })?.getString("json")
-                    if (snap != null) nativePushSnapshot(snap)
-                    nativeShowToast("saved_ja", "")
+                    val status = SettingsIpc.call(app, "edit_ja_word", extras = Bundle().apply {
+                        putString("old_reading", oldReading); putString("old_word", oldWord)
+                        if (hasRawPos) putInt("old_raw_pos", oldRawPos)
+                        putString("reading", reading); putString("word", word)
+                        putInt("pos", pos); putBoolean("pos_changed", posChanged)
+                    })?.getString("status")
+                    loadWords(app, "ja")
+                    when (status) {
+                        "ok" -> nativeShowToast("saved_ja", "")
+                        "word_gone", "words_changed" -> nativeShowToast(status, "")
+                        else -> nativeShowToast("failed", "")
+                    }
                 }
             }
             "remove_ja_word" -> {
-                val idx = obj.optInt("index", -1)
+                val oldReading = obj.optString("old_reading")
+                val oldWord = obj.optString("old_word")
+                val hasRawPos = obj.has("old_raw_pos") && !obj.isNull("old_raw_pos")
+                val oldRawPos = if (hasRawPos) obj.optInt("old_raw_pos") else 0
                 scope.launch {
-                    val snap = SettingsIpc.call(app, "remove_ja_word", extras = Bundle().apply { putInt("index", idx) })?.getString("json")
-                    if (snap != null) nativePushSnapshot(snap)
-                    nativeShowToast("deleted", "")
+                    val status = SettingsIpc.call(app, "remove_ja_word", extras = Bundle().apply {
+                        putString("old_reading", oldReading); putString("old_word", oldWord)
+                        if (hasRawPos) putInt("old_raw_pos", oldRawPos)
+                    })?.getString("status")
+                    loadWords(app, "ja")
+                    when (status) {
+                        "ok" -> nativeShowToast("deleted", "")
+                        "word_gone", "words_changed" -> nativeShowToast(status, "")
+                        else -> nativeShowToast("failed", "")
+                    }
                 }
             }
             "import_ja_dict_file" -> {
@@ -456,13 +568,13 @@ object SettingsBridge {
                 val user = obj.optString("user")
                 val password = obj.optString("password")
                 val target = obj.optString("target", "login")
+                val checkGen = obj.optLong("check_gen", 0L)
                 scope.launch {
                     val res = SettingsIpc.call(app, "sync_check_login", extras = Bundle().apply {
                         putString("server", server); putString("user", user); putString("password", password)
                     })
                     val check = res?.getString("check") ?: "unreachable"
-                    nativeSyncCheckResult(target, check)
-                    res?.getString("json")?.let { nativePushSnapshot(it) }
+                    nativeSyncCheckResult(target, check, checkGen)
                 }
             }
             "save_login" -> {
@@ -523,7 +635,7 @@ object SettingsBridge {
             }
             "update_auto_changed" -> {
                 val auto = obj.optBoolean("auto", true)
-                scope.launch {
+                scope.launch(prefsDispatcher) {
                     Prefs.editAll(app) { it[Prefs.UPDATE_CHECK.key] = auto }
                     SettingsIpc.call(app, "notify_prefs")
                 }
@@ -535,6 +647,9 @@ object SettingsBridge {
                 scope.launch {
                     val snap = SettingsIpc.call(app, "updates_check_now")?.getString("json")
                     if (snap != null) nativePushSnapshot(snap)
+                }
+                if (!fetchedReleasesOnce) {
+                    fetchReleasesPage(1)
                 }
             }
             "install_update" -> {
@@ -571,48 +686,58 @@ object SettingsBridge {
                 }
             }
             "setup_finish" -> {
-                scope.launch {
+                scope.launch(prefsDispatcher) {
                     Prefs.editAll(app) { it[Prefs.SETUP.key] = Prefs.SETUP_DONE }
                     SettingsIpc.call(app, "notify_prefs")
                 }
             }
             "import_confirm" -> {
-                val uri = pendingImportUri ?: return
-                val name = pendingImportName
-                val standalone = pendingImportStandalone
+                val current = pendingImport ?: return
+                val expectedKind = current.kind ?: return
                 scope.launch {
                     val ok = SettingsIpc.call(
                         app,
                         "import_run",
                         extras = Bundle().apply {
-                            putString("uri", uri.toString())
-                            putString("name", name)
+                            putString("uri", current.uri.toString())
+                            putString("name", current.name)
+                            putString("expected_kind", expectedKind)
                         },
                     )?.getBoolean("ok", false) ?: false
-                    pendingImportUri = null
+                    if (pendingImport?.gen == current.gen) {
+                        pendingImport = null
+                    }
                     main.post {
                         Toast.makeText(
                             app,
                             if (ok) R.string.import_done else R.string.import_failed,
                             Toast.LENGTH_SHORT,
                         ).show()
-                        if (standalone) {
+                        if (current.standalone) {
                             activityRef?.get()?.finish()
                         } else {
-                            nativeOpenPage("home")
+                            nativeCloseImport()
                             refreshSnapshot(app)
+                            if (expectedKind == "rime_word_list" || expectedKind == "rime_learned_words") {
+                                loadWords(app, "zh")
+                            } else if (expectedKind == "mozc_dictionary") {
+                                loadWords(app, "ja")
+                            } else if (expectedKind == "english_words") {
+                                loadWords(app, "en")
+                            }
                         }
                     }
                 }
             }
             "import_cancel" -> {
-                val standalone = pendingImportStandalone
-                pendingImportUri = null
+                val current = pendingImport
+                importGenCounter.incrementAndGet()
+                pendingImport = null
                 main.post {
-                    if (standalone) {
+                    if (current?.standalone == true) {
                         activityRef?.get()?.finish()
                     } else {
-                        nativeOpenPage("home")
+                        nativeCloseImport()
                     }
                 }
             }
@@ -631,11 +756,13 @@ object SettingsBridge {
     }
 
     @JvmStatic private external fun nativeInit(configJson: String): Boolean
+    @JvmStatic private external fun nativeClearHandle()
     @JvmStatic private external fun nativePushSnapshot(snapshotJson: String)
     @JvmStatic private external fun nativeSetKeyboardState(enabled: Boolean, chosen: Boolean)
     @JvmStatic private external fun nativeOpenPage(page: String)
+    @JvmStatic private external fun nativeCloseImport()
     @JvmStatic private external fun nativeDeliverLicense(filesJson: String)
     @JvmStatic private external fun nativeDeliverReleasesPage(page: Int, rawJson: String, error: String)
     @JvmStatic private external fun nativeShowToast(msgKey: String, arg: String)
-    @JvmStatic private external fun nativeSyncCheckResult(target: String, checkCode: String)
+    @JvmStatic private external fun nativeSyncCheckResult(target: String, checkCode: String, checkGen: Long)
 }

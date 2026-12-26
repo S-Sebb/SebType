@@ -21,8 +21,8 @@ class ImportActivity : Activity() {
                 putExtra(SettingsActivity.EXTRA_IMPORT_STANDALONE, true)
                 addFlags(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP,
                 )
             }
             runCatching { startActivity(forward) }

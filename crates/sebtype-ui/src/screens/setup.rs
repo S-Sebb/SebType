@@ -7,8 +7,8 @@ use rune::{Align, Anim, El, ScrollSpec, SecretInput, col, el, row, spacer, text}
 use crate::art::icons;
 use crate::i18n::{Locale, Strs};
 use crate::model::{
-    InstallPhase, ReadyCheck, SetupStep, SyncCheck, UiEvent, UiState, can_submit_sync,
-    server_input_valid,
+    AndroidPrefValue, InstallPhase, ReadyCheck, SetupStep, SyncCheck, UiEvent, UiState,
+    can_submit_sync, server_input_valid,
 };
 use crate::screens::ViewCtx;
 use crate::screens::configurator::mobile_tips_card;
@@ -1096,6 +1096,7 @@ fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
             langs_card = langs_card.child(row_el);
         }
 
+        let ready = state.settings_ready;
         let layouts_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
             .key("mobile-setup-layouts-card")
             .w_full()
@@ -1115,15 +1116,18 @@ fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
                             (t.tr("9-key", "9 键", "9 キー"), true),
                         ],
                         state.android.en_layout_9key,
-                        true,
+                        ready,
                         true,
                         state.locale,
                         false,
-                        false,
+                        true,
                         |s, is_9key| {
-                            if s.android.en_layout_9key != is_9key {
+                            if s.settings_ready && s.android.en_layout_9key != is_9key {
                                 s.android.en_layout_9key = is_9key;
-                                s.emit(UiEvent::AndroidPrefChanged);
+                                s.emit(UiEvent::SetAndroidPref {
+                                    key: "en_layout_9key",
+                                    value: AndroidPrefValue::Bool(is_9key),
+                                });
                             }
                         },
                     )),
@@ -1134,9 +1138,9 @@ fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
                     .gap(8.0)
                     .child(
                         text(t.tr(
-                            "中文（拼音） layout",
-                            "中文（拼音）布局",
-                            "中文（拼音）レイアウト",
+                            "Pinyin keyboard layout",
+                            "拼音键盘布局",
+                            "ピンインキーボード配列",
                         ))
                         .font(typo::body())
                         .color(palette::INK),
@@ -1145,18 +1149,21 @@ fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
                         "setup-zh-layout",
                         &[
                             (t.tr("26-key", "26 键", "26 キー"), false),
-                            (t.tr("9-key (九宫格)", "九宫格", "9 キー (九宮格)"), true),
+                            (t.tr("9-key（九宫格）", "九宫格", "9 キー（九宮格）"), true),
                         ],
                         state.android.zh_layout_9key,
-                        true,
+                        ready,
                         true,
                         state.locale,
                         false,
-                        false,
+                        true,
                         |s, is_9key| {
-                            if s.android.zh_layout_9key != is_9key {
+                            if s.settings_ready && s.android.zh_layout_9key != is_9key {
                                 s.android.zh_layout_9key = is_9key;
-                                s.emit(UiEvent::AndroidPrefChanged);
+                                s.emit(UiEvent::SetAndroidPref {
+                                    key: "zh_layout_9key",
+                                    value: AndroidPrefValue::Bool(is_9key),
+                                });
                             }
                         },
                     )),
@@ -1165,29 +1172,46 @@ fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
         let common_switches = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
             .key("mobile-setup-switches-card")
             .w_full()
-            .child(settings_row(
-                t.tr("Traditional Chinese", "繁体中文", "繁体字"),
-                Some(t.tr(
-                    "中文 starts in 繁體 instead of 简体",
-                    "中文默认使用繁體而不是简体",
-                    "中文を简体ではなく繁體で開始",
-                )),
-                true,
-                false,
-                pixel_switch_touch(
-                    "setup-trad-sw",
-                    t.tr("Traditional Chinese", "繁体中文", "繁体字"),
-                    state.zh_traditional,
-                    false,
-                    true,
-                    true,
-                    false,
-                    |s| {
-                        s.zh_traditional = !s.zh_traditional;
-                        s.emit(UiEvent::ZhChanged);
-                    },
-                ),
-            ))
+            .child(
+                col()
+                    .w_full()
+                    .gap(8.0)
+                    .child(
+                        col()
+                            .gap(2.0)
+                            .child(
+                                text(t.tr("Default characters", "默认字形", "既定の字体"))
+                                    .font(typo::body())
+                                    .color(palette::INK),
+                            )
+                            .child(
+                                text(t.tr(
+                                    "Switch anytime from the keyboard toolbar",
+                                    "随时可从键盘工具栏切换",
+                                    "キーボードのツールバーからいつでも切り替え",
+                                ))
+                                .font(typo::status())
+                                .color(palette::MUTED)
+                                .wrap(),
+                            ),
+                    )
+                    .child(segmented_row(
+                        "setup-zh-script",
+                        &[("简体", false), ("繁體", true)],
+                        state.zh_traditional,
+                        ready,
+                        true,
+                        state.locale,
+                        false,
+                        true,
+                        |s, trad| {
+                            if s.settings_ready && s.zh_traditional != trad {
+                                s.zh_traditional = trad;
+                                s.emit(UiEvent::ZhChanged);
+                            }
+                        },
+                    )),
+            )
             .child(settings_row(
                 t.tr("Quick switch", "快速切换", "クイック切替"),
                 Some(t.tr(
@@ -1195,7 +1219,7 @@ fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
                     "点按地球键在英文和上次使用的其他语言间切换；长按显示列表",
                     "地球儀キーをタップで英語と前回使った言語を切り替え、長押しで一覧を表示",
                 )),
-                true,
+                ready,
                 false,
                 pixel_switch_touch(
                     "setup-quick-sw",
@@ -1203,11 +1227,16 @@ fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
                     state.android.quick_switch,
                     false,
                     true,
-                    true,
+                    ready,
                     false,
                     |s| {
-                        s.android.quick_switch = !s.android.quick_switch;
-                        s.emit(UiEvent::AndroidPrefChanged);
+                        if s.settings_ready {
+                            s.android.quick_switch = !s.android.quick_switch;
+                            s.emit(UiEvent::SetAndroidPref {
+                                key: "quick_switch",
+                                value: AndroidPrefValue::Bool(s.android.quick_switch),
+                            });
+                        }
                     },
                 ),
             ))
@@ -1218,7 +1247,7 @@ fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
                     "在字母上方显示一行数字",
                     "文字キーの上に数字の行を表示",
                 )),
-                true,
+                ready,
                 false,
                 pixel_switch_touch(
                     "setup-numrow-sw",
@@ -1226,18 +1255,23 @@ fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
                     state.android.number_row,
                     false,
                     true,
-                    true,
+                    ready,
                     false,
                     |s| {
-                        s.android.number_row = !s.android.number_row;
-                        s.emit(UiEvent::AndroidPrefChanged);
+                        if s.settings_ready {
+                            s.android.number_row = !s.android.number_row;
+                            s.emit(UiEvent::SetAndroidPref {
+                                key: "number_row",
+                                value: AndroidPrefValue::Bool(s.android.number_row),
+                            });
+                        }
                     },
                 ),
             ))
             .child(settings_row(
                 t.tr("Vibrate on keypress", "按键振动", "キー押下時にバイブレーション"),
                 None,
-                true,
+                ready,
                 false,
                 pixel_switch_touch(
                     "setup-vibrate-sw",
@@ -1245,18 +1279,23 @@ fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
                     state.android.vibrate,
                     false,
                     true,
-                    true,
+                    ready,
                     false,
                     |s| {
-                        s.android.vibrate = !s.android.vibrate;
-                        s.emit(UiEvent::AndroidPrefChanged);
+                        if s.settings_ready {
+                            s.android.vibrate = !s.android.vibrate;
+                            s.emit(UiEvent::SetAndroidPref {
+                                key: "vibrate",
+                                value: AndroidPrefValue::Bool(s.android.vibrate),
+                            });
+                        }
                     },
                 ),
             ))
             .child(settings_row(
                 t.tr("Sound on keypress", "按键音", "キー押下時に音を鳴らす"),
                 None,
-                true,
+                ready,
                 false,
                 pixel_switch_touch(
                     "setup-sound-sw",
@@ -1264,11 +1303,16 @@ fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
                     state.android.sound,
                     false,
                     true,
-                    true,
+                    ready,
                     false,
                     |s| {
-                        s.android.sound = !s.android.sound;
-                        s.emit(UiEvent::AndroidPrefChanged);
+                        if s.settings_ready {
+                            s.android.sound = !s.android.sound;
+                            s.emit(UiEvent::SetAndroidPref {
+                                key: "sound",
+                                value: AndroidPrefValue::Bool(s.android.sound),
+                            });
+                        }
                     },
                 ),
             ));
@@ -1276,7 +1320,8 @@ fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
         scroll_col = scroll_col
             .child(langs_card)
             .child(layouts_card)
-            .child(common_switches);
+            .child(common_switches)
+            .child(el().h(12.0));
     } else if step == 4 {
         if !state.sync_user.is_empty() {
             let summary = format!("{} · {}", state.sync_user, state.sync_server);
@@ -1407,13 +1452,13 @@ fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
             actions = actions.child(pixel_button(
                 ButtonOpts {
                     key: "mobile-setup-continue",
-                    label: t.tr("Continue", "继续", "続ける"),
+                    label: t.tr("Continue", "继续", "次へ"),
                     primary: true,
                     mobile: true,
                     locale: state.locale,
                     ..ButtonOpts::primary(
                         "mobile-setup-continue",
-                        t.tr("Continue", "继续", "続ける"),
+                        t.tr("Continue", "继续", "次へ"),
                         state.locale,
                     )
                 },
@@ -1425,13 +1470,13 @@ fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
                 actions = actions.child(pixel_button(
                     ButtonOpts {
                         key: "mobile-setup-sync-continue",
-                        label: t.tr("Continue", "继续", "続ける"),
+                        label: t.tr("Continue", "继续", "次へ"),
                         primary: true,
                         mobile: true,
                         locale: state.locale,
                         ..ButtonOpts::primary(
                             "mobile-setup-sync-continue",
-                            t.tr("Continue", "继续", "続ける"),
+                            t.tr("Continue", "继续", "次へ"),
                             state.locale,
                         )
                     },
@@ -1507,25 +1552,45 @@ fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
         }
     }
 
+    // Give the pinned bottom action footer a clean solid Picnic cream dock separated by a crisp
+    // pixel hairline so scrolling cards tuck smoothly behind the footer without a floating slice.
+    let footer_dock = col()
+        .w_full()
+        .fill(palette::SURFACE)
+        .child(el().w_full().h(2.0).fill(palette::OUTLINE))
+        .child(
+            col()
+                .w_full()
+                .pt(8.0)
+                .pb(ctx.bottom_pad(14.0))
+                .pl(ctx.left_pad(16.0))
+                .pr(ctx.right_pad(16.0))
+                .gap(6.0)
+                .child(actions),
+        );
+
     let outer = col()
         .key(format!("mobile-setup-step-{step}"))
         .w_full()
         .h_full()
         .min_h(0.0)
-        .pt(ctx.top_pad(16.0))
-        .pb(ctx.bottom_pad(16.0))
-        .pl(ctx.left_pad(16.0))
-        .pr(ctx.right_pad(16.0))
-        .gap(12.0)
         .child(
             col()
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
-                .child(scroll_col),
+                .child(
+                    col()
+                        .w_full()
+                        .pt(ctx.top_pad(16.0))
+                        .pb(16.0)
+                        .pl(ctx.left_pad(16.0))
+                        .pr(ctx.right_pad(16.0))
+                        .child(scroll_col),
+                ),
         )
-        .child(actions);
+        .child(footer_dock);
 
     cloth_surface(false, outer)
 }

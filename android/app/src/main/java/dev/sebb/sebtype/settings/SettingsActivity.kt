@@ -13,10 +13,12 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import dev.rune.RuneActivity
 import dev.rune.RuneView
 import dev.sebb.sebtype.Updates
+import dev.sebb.sebtype.sync.Sync
 
 /**
  * SebType's Settings, Setup Wizard, and Import UI running in the isolated `:settings` process
@@ -29,16 +31,18 @@ class SettingsActivity : RuneActivity() {
         }
     }
 
-    private val updateReceiver = object : BroadcastReceiver() {
+    private val stateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             SettingsBridge.refreshSnapshot(this@SettingsActivity)
-            val confirm = IntentCompat.getParcelableExtra(
-                intent,
-                Updates.EXTRA_CONFIRM_INTENT,
-                Intent::class.java,
-            )
-            if (confirm != null && !isFinishing && !isDestroyed) {
-                runCatching { startActivity(confirm) }
+            if (intent.action == Updates.ACTION_UPDATE_STATE) {
+                val confirm = IntentCompat.getParcelableExtra(
+                    intent,
+                    Updates.EXTRA_CONFIRM_INTENT,
+                    Intent::class.java,
+                )
+                if (confirm != null && !isFinishing && !isDestroyed) {
+                    runCatching { startActivity(confirm) }
+                }
             }
         }
     }
@@ -70,19 +74,18 @@ class SettingsActivity : RuneActivity() {
 
         super.onCreate(savedInstanceState)
 
-        // Picnic stays warm & light even in system dark mode (#111): keep dark system bar icons.
-        RuneView.applySystemBarAppearance(window, RuneView.COLOR_SCHEME_LIGHT, false)
+        // Picnic stays warm & light even in system dark mode (#111): pin RuneView's color scheme
+        // to Light so status & navigation bar icons stay dark from frame 0 and across config changes.
+        runeView.setColorScheme(RuneView.COLOR_SCHEME_LIGHT)
 
         for (name in listOf(Settings.Secure.DEFAULT_INPUT_METHOD, Settings.Secure.ENABLED_INPUT_METHODS)) {
             contentResolver.registerContentObserver(Settings.Secure.getUriFor(name), false, keyboards)
         }
-        val filter = IntentFilter(Updates.ACTION_UPDATE_STATE)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(updateReceiver, filter, RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            registerReceiver(updateReceiver, filter)
+        val filter = IntentFilter().apply {
+            addAction(Updates.ACTION_UPDATE_STATE)
+            addAction(Sync.ACTION_SYNC_STATE)
         }
+        ContextCompat.registerReceiver(this, stateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
 
         if (savedInstanceState == null && intent?.getBooleanExtra(Updates.EXTRA_INSTALL, false) == true) {
             SettingsBridge.onRustAction("""{"type":"install_update"}""")
@@ -114,7 +117,8 @@ class SettingsActivity : RuneActivity() {
         super.onResume()
         SettingsBridge.attach(this)
         SettingsBridge.updateKeyboardState(this)
-        RuneView.applySystemBarAppearance(window, RuneView.COLOR_SCHEME_LIGHT, false)
+        runeView.setColorScheme(RuneView.COLOR_SCHEME_LIGHT)
+        SettingsBridge.onSettingsResumed(this)
         if (awaitingInstallPermission) {
             awaitingInstallPermission = false
             SettingsBridge.onInstallPermissionReturned(this)
@@ -123,9 +127,17 @@ class SettingsActivity : RuneActivity() {
         }
     }
 
+    override fun onPause() {
+        SettingsBridge.onSettingsPaused(this)
+        super.onPause()
+    }
+
     override fun onDestroy() {
         runCatching { contentResolver.unregisterContentObserver(keyboards) }
-        runCatching { unregisterReceiver(updateReceiver) }
+        runCatching { unregisterReceiver(stateReceiver) }
+        if (isFinishing) {
+            SettingsBridge.onHostFinishing()
+        }
         SettingsBridge.detach(this)
         super.onDestroy()
     }

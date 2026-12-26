@@ -24,7 +24,7 @@
             android:process=":settings"
             android:exported="true"
             android:hardwareAccelerated="false"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|uiMode|fontScale|locale|layoutDirection"
             android:theme="@android:style/Theme.Material.Light.NoActionBar"
             android:windowSoftInputMode="adjustNothing">

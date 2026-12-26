@@ -356,4 +356,21 @@ fn credential_revision_word_filter_reset_ipv6_and_mobile_touch_targets() {
     assert!(msrt.presented("mobile-tips-card").is_some());
     click(&mut msrt, "mobile-setup-done");
     assert!(msrt.state.events.contains(&UiEvent::SetupFinish));
+
+    // Narrow Desktop window (560px) Back button clears narrow_page_open cleanly
+    let mut nd = UiState::demo(FormFactor::Desktop, Locale::En, Page::Languages);
+    nd.narrow_page_open = true;
+    let mut ndrt = headless(nd, (560.0, 680.0), 1.0);
+    assert!(ndrt.presented("configurator-back").is_some());
+    click(&mut ndrt, "configurator-back");
+    assert!(!ndrt.state.narrow_page_open);
+
+    // AppMode::Import Back cancels preview (unless already importing)
+    let mut imp = UiState::new(FormFactor::Mobile, Locale::En);
+    imp.mode = crate::model::AppMode::Import;
+    assert!(imp.can_go_back());
+    assert!(imp.handle_back());
+    assert!(imp.events.contains(&UiEvent::ImportCancel));
+    imp.import.importing = true;
+    assert!(!imp.can_go_back());
 }

@@ -64,19 +64,20 @@ pub struct JavaVm {
 
 #[repr(C)]
 pub struct JniNativeInterface {
-    pub _pad0: [*const c_void; 17],
-    pub exception_clear: unsafe extern "C" fn(*mut JniEnv), // 17
-    pub _pad2: [*const c_void; 3],                          // 18..=20
+    pub _pad0: [*const c_void; 16],
+    pub exception_describe: unsafe extern "C" fn(*mut JniEnv), // 16
+    pub exception_clear: unsafe extern "C" fn(*mut JniEnv),    // 17
+    pub _pad2: [*const c_void; 3],                             // 18..=20
     pub new_global_ref: unsafe extern "C" fn(*mut JniEnv, Jobject) -> Jobject, // 21
     pub delete_global_ref: unsafe extern "C" fn(*mut JniEnv, Jobject), // 22
     pub delete_local_ref: unsafe extern "C" fn(*mut JniEnv, Jobject), // 23
-    pub _pad3: [*const c_void; 89],                         // 24..=112
+    pub _pad3: [*const c_void; 89],                            // 24..=112
     pub get_static_method_id:
         unsafe extern "C" fn(*mut JniEnv, Jclass, *const c_char, *const c_char) -> JmethodId, // 113
-    pub _pad4: [*const c_void; 29],                         // 114..=142
+    pub _pad4: [*const c_void; 29],                            // 114..=142
     pub call_static_void_method_a:
         unsafe extern "C" fn(*mut JniEnv, Jclass, JmethodId, *const JValue), // 143
-    pub _pad5: [*const c_void; 19],                         // 144..=162
+    pub _pad5: [*const c_void; 19],                            // 144..=162
     pub new_string: unsafe extern "C" fn(*mut JniEnv, *const Jchar, Jsize) -> Jstring, // 163
     pub get_string_length: unsafe extern "C" fn(*mut JniEnv, Jstring) -> Jsize, // 164
     pub get_string_chars: unsafe extern "C" fn(*mut JniEnv, Jstring, *mut Jboolean) -> *const Jchar, // 165
@@ -136,7 +137,7 @@ pub unsafe fn new_jstring(env: *mut JniEnv, text: &str) -> Jstring {
     }
 }
 
-/// Clears any pending Java exception on `env`.
+/// Clears any pending Java exception on `env`, describing it to logcat when present.
 ///
 /// # Safety
 /// `env` must be a valid JNI environment pointer for the current thread.
@@ -147,6 +148,7 @@ pub unsafe fn clear_if_exception(env: *mut JniEnv) -> bool {
     unsafe {
         let fns = &*(*env).functions;
         if (fns.exception_check)(env) != 0 {
+            (fns.exception_describe)(env);
             (fns.exception_clear)(env);
             return true;
         }
@@ -163,6 +165,7 @@ mod tests {
     fn jni_vtable_offsets_match_spec() {
         let p = size_of::<*const c_void>();
         assert_eq!(size_of::<JniNativeInterface>(), 233 * p);
+        assert_eq!(offset_of!(JniNativeInterface, exception_describe), 16 * p);
         assert_eq!(offset_of!(JniNativeInterface, exception_clear), 17 * p);
         assert_eq!(offset_of!(JniNativeInterface, new_global_ref), 21 * p);
         assert_eq!(offset_of!(JniNativeInterface, delete_global_ref), 22 * p);

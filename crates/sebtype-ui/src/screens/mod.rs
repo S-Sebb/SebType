@@ -98,7 +98,7 @@ fn mobile_root_view(
         .w_full()
         .h_full()
         .fill(th.bg)
-        .on_key_preview(handle_global_key)
+        .on_key_preview(|s, ev, tx| handle_global_key(s, ev, tx, true))
         .child(body);
 
     if state.can_go_back() {
@@ -192,11 +192,12 @@ fn desktop_root_view(
         .child(chrome::title_bar(state, maximized, badge))
         .child(body_stack);
 
+    let narrow = ctx.layout.is_narrow();
     el().key("sebtype-root")
         .instant_changes()
         .w_full()
         .h_full()
-        .on_key_preview(handle_global_key)
+        .on_key_preview(move |s, ev, tx| handle_global_key(s, ev, tx, narrow))
         .child(chrome::window_body(
             vw,
             vh,
@@ -207,9 +208,9 @@ fn desktop_root_view(
         ))
 }
 
-fn handle_global_key(state: &mut UiState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+fn handle_global_key(state: &mut UiState, ev: &KeyEvent, _tx: &mut Tx, narrow: bool) -> bool {
     if ev.key == Key::Escape {
-        return state.handle_back();
+        return state.handle_back_in(narrow);
     }
     false
 }

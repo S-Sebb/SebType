@@ -146,6 +146,9 @@ pub struct JaWordItem {
     pub reading: String,
     pub word: String,
     pub pos: usize,
+    /// Optional platform-native POS code (e.g. Android `MozcPos`) preserved verbatim when editing
+    /// a word without changing its part of speech.
+    pub raw_pos: Option<i32>,
 }
 
 /// One component entry from `assets/credits.tsv` (Android About › Licence and credits).
@@ -505,6 +508,14 @@ pub fn word_matches(query: &str, word: &str, code: &str) -> bool {
         || (!pinyin.is_empty() && code.to_lowercase().contains(&pinyin))
 }
 
+/// Typed single-preference value emitted on Android so toggling one setting never overwrites
+/// unrelated preferences or incognito state (#923).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AndroidPrefValue {
+    Bool(bool),
+    Int(i32),
+}
+
 /// Events emitted by `sebtype-ui` for the platform host (`pc/configurator` or Android) to handle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiEvent {
@@ -591,7 +602,11 @@ pub enum UiEvent {
     SetupRecheck,
     SetupFix(usize),
     // Android-specific settings, setup, words, credits, and import events
-    AndroidPrefChanged,
+    SetAndroidPref {
+        key: &'static str,
+        value: AndroidPrefValue,
+    },
+    LoadWords(String),
     OpenKeyboardModes,
     AddEnWord {
         word: String,
@@ -656,8 +671,10 @@ pub struct UiState {
     pub edit_ja_edit_reading: TextEdit,
     pub edit_ja_edit_word: TextEdit,
     pub ja_edit_pos: usize,
+    pub ja_edit_orig_pos: usize,
 
     // Android English personal words, Try Typing field, and phone-only preferences
+    pub settings_ready: bool,
     pub en_words: Vec<EnWordItem>,
     pub en_editing: Option<usize>,
     pub edit_en_add_word: TextEdit,
@@ -791,6 +808,8 @@ impl UiState {
             edit_ja_edit_reading: TextEdit::new(""),
             edit_ja_edit_word: TextEdit::new(""),
             ja_edit_pos: 0,
+            ja_edit_orig_pos: 0,
+            settings_ready: true,
             en_words: Vec::new(),
             en_editing: None,
             edit_en_add_word: TextEdit::new(""),
@@ -897,12 +916,18 @@ impl UiState {
                 self.en_editing = None;
                 self.edit_en_add_word = TextEdit::new("");
                 self.edit_en_query = TextEdit::new("");
+                if self.form_factor == FormFactor::Mobile {
+                    self.emit(UiEvent::LoadWords("en".into()));
+                }
             }
             SubPage::ZhWords => {
                 self.zh_editing = None;
                 self.edit_zh_add_word = TextEdit::new("");
                 self.edit_zh_add_code = TextEdit::new("");
                 self.edit_zh_query = TextEdit::new("");
+                if self.form_factor == FormFactor::Mobile {
+                    self.emit(UiEvent::LoadWords("zh".into()));
+                }
             }
             SubPage::JaWords => {
                 self.ja_editing = None;
@@ -910,6 +935,9 @@ impl UiState {
                 self.edit_ja_add_word = TextEdit::new("");
                 self.edit_ja_query = TextEdit::new("");
                 self.ja_add_pos = 0;
+                if self.form_factor == FormFactor::Mobile {
+                    self.emit(UiEvent::LoadWords("ja".into()));
+                }
             }
             SubPage::SyncLogin => {
                 self.login_check_gen = self.login_check_gen.wrapping_add(1);
@@ -934,14 +962,23 @@ impl UiState {
 
     /// Whether Back / Escape currently has an in-app navigation target to pop before exiting.
     pub fn can_go_back(&self) -> bool {
+        self.can_go_back_in(self.form_factor == FormFactor::Mobile)
+    }
+
+    /// Viewport-aware [`Self::can_go_back`] so narrow Desktop windows (`520–619 px`) also pop
+    /// `narrow_page_open` back to the section list.
+    pub fn can_go_back_in(&self, narrow: bool) -> bool {
         if self.confirm.is_some() {
             return true;
+        }
+        if self.mode == AppMode::Import {
+            return !self.import.importing;
         }
         if self.mode == AppMode::Configurator {
             if self.sub != SubPage::None {
                 return true;
             }
-            if self.form_factor == FormFactor::Mobile && self.narrow_page_open {
+            if narrow && self.narrow_page_open {
                 return true;
             }
         }
@@ -949,12 +986,24 @@ impl UiState {
     }
 
     /// Handles a Back press / Escape key. Returns `true` if consumed by closing a dialog,
-    /// popping a sub-page, or returning to the mobile home list; `false` if the host activity
-    /// should finish or move to back.
+    /// popping a sub-page, cancelling an in-progress import preview, or returning to the
+    /// narrow/mobile home list; `false` if the host activity should finish or move to back.
     pub fn handle_back(&mut self) -> bool {
+        self.handle_back_in(self.form_factor == FormFactor::Mobile)
+    }
+
+    /// Viewport-aware [`Self::handle_back`].
+    pub fn handle_back_in(&mut self, narrow: bool) -> bool {
         if self.confirm.is_some() {
             self.confirm = None;
             return true;
+        }
+        if self.mode == AppMode::Import {
+            if !self.import.importing {
+                self.emit(UiEvent::ImportCancel);
+                return true;
+            }
+            return false;
         }
         if self.mode == AppMode::Configurator {
             match self.sub {
@@ -968,7 +1017,7 @@ impl UiState {
                     return true;
                 }
             }
-            if self.form_factor == FormFactor::Mobile && self.narrow_page_open {
+            if narrow && self.narrow_page_open {
                 self.narrow_page_open = false;
                 return true;
             }
@@ -1053,16 +1102,19 @@ impl UiState {
                 reading: "せぶ".into(),
                 word: "SebType".into(),
                 pos: 1,
+                raw_pos: None,
             },
             JaWordItem {
                 reading: "もふ".into(),
                 word: "モフモフ".into(),
                 pos: 0,
+                raw_pos: None,
             },
             JaWordItem {
                 reading: "ぴくにっく".into(),
                 word: "ピクニック".into(),
                 pos: 0,
+                raw_pos: None,
             },
         ];
         s.sync_on = true;

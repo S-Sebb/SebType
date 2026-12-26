@@ -17,7 +17,7 @@ UniDic (Japanese lexicon in ja.dict)	BSD-3-Clause	https://clrd.ninjal.ac.jp/unid
 Mozc OSS dictionary data (in ja.dict)	BSD-3-Clause	https://github.com/google/mozc	licenses/Japanese-dict-LICENSE.txt
 NAIST IPAdic / ICOT (in ja.dict)	BSD-like / ICOT	https://github.com/google/mozc	licenses/Japanese-dict-LICENSE.txt
 AndroidX	Apache-2.0	https://developer.android.com/jetpack/androidx	licenses/Apache-2.0.txt
-Rune UI	MIT	https://github.com/anomalyco/rune	licenses/MIT.txt
+Rune UI	MIT	https://github.com/anomalyco/rune	licenses/Rune-LICENSE.txt
 Kotlin and kotlinx.coroutines	Apache-2.0	https://kotlinlang.org	licenses/Apache-2.0.txt
 Okio	Apache-2.0	https://github.com/square/okio	licenses/Apache-2.0.txt
 Rubik	OFL-1.1	https://github.com/googlefonts/rubik	licenses/Rubik-OFL.txt

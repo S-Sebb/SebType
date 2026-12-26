@@ -362,6 +362,7 @@ object Updates {
                     versionName = BuildConfig.VERSION_NAME,
                 ) { gen, release ->
                     completeCheckGeneration(gen, notify = true, release = release) { persistRelease(app, it) }
+                    broadcastUpdateState(app)
                 }
             }
         }
@@ -396,6 +397,7 @@ object Updates {
             return@withContext false
         }
         val applied = completeCheckGeneration(gen, notify, release) { persistRelease(context, it) }
+        broadcastUpdateState(context)
         // Not once the switch is off: turning it off stops the job, but its request may have finished already.
         val p = store(context)
         if (applied && notify && release != null && p.getString("notified", null) != release.version &&
@@ -466,46 +468,36 @@ object Updates {
         }
     }
 
-    /** Refreshes the latest release, downloads its APK and hands it to Android's installer, asking permission first if needed. */
-    fun install(activity: Activity) {
-        if (status.value == Status.Installing) reconcileInstalling(activityHost(activity))
-        if (available.value == null) return
-        val now = status.value
-        if (now is Status.Downloading || now == Status.Installing) return
-        if (Build.VERSION.SDK_INT >= 26 && !activity.packageManager.canRequestPackageInstalls()) {
-            status.value = Status.NeedsPermission
-            activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")))
-            return
-        }
-        val app = activity.applicationContext
-        val url = updateSource(app) ?: return
-        synchronized(installLock) {
-            if (installJob?.isActive == true) return
-            checkJob?.cancel()
-            val gen = ++fetchGeneration
-            status.value = Status.Downloading(0)
-            installJob = scope.launch {
-                when (val refreshed = resolveForInstall({ get(url) }, BuildConfig.VERSION_NAME) {
-                    persistReleaseIfLatest(app, gen, it)
-                }) {
-                    is InstallRefresh.Ready -> download(app, refreshed.release)
-                    InstallRefresh.UpToDate -> status.value = Status.UpToDate
-                    InstallRefresh.Failed -> status.value = Status.Failed(R.string.update_check_failed)
-                }
-            }
-        }
-    }
-
     /** Broadcast emitted to `:settings` whenever update download/install state changes (#923). */
     const val ACTION_UPDATE_STATE = "dev.sebb.sebtype.ACTION_UPDATE_STATE"
     const val EXTRA_CONFIRM_INTENT = "confirm_intent"
 
+    private var settingsForeground = false
+
+    private fun ipcInstallHost(app: Context) = object : InstallHost {
+        override fun sessionState(sessionId: Int) = sessionState(app, sessionId)
+        override fun abandonSession(sessionId: Int) = abandonSession(app, sessionId)
+        override fun launchConfirmation(intent: Intent) {
+            NotificationManagerCompat.from(app).cancel(JOB)
+            broadcastUpdateState(app, confirmIntent = intent)
+        }
+    }
+
     /** Starts an update download & PackageInstaller commit from IPC (`:settings` process). */
     fun startInstallFromIpc(context: Context) {
         val app = context.applicationContext
+        if (status.value == Status.Installing) {
+            val fg = synchronized(installLock) { settingsForeground }
+            if (fg) reconcileInstalling(ipcInstallHost(app))
+        }
         if (available.value == null) return
         val now = status.value
         if (now is Status.Downloading || now == Status.Installing) return
+        if (Build.VERSION.SDK_INT >= 26 && !app.packageManager.canRequestPackageInstalls()) {
+            status.value = Status.NeedsPermission
+            broadcastUpdateState(app)
+            return
+        }
         val url = updateSource(app) ?: return
         synchronized(installLock) {
             if (installJob?.isActive == true) return
@@ -533,20 +525,57 @@ object Updates {
         }
     }
 
+    /** Called over IPC when `:settings` [SettingsActivity] resumes (#768, #923). */
+    fun onSettingsResumed(context: Context) {
+        val app = context.applicationContext
+        synchronized(installLock) {
+            settingsForeground = true
+        }
+        if (status.value == Status.NeedsPermission) {
+            if (Build.VERSION.SDK_INT >= 26 && app.packageManager.canRequestPackageInstalls()) {
+                startInstallFromIpc(app)
+            } else {
+                status.value = Status.Idle
+                broadcastUpdateState(app)
+            }
+            return
+        }
+        if (status.value == Status.Installing) {
+            reconcileInstalling(ipcInstallHost(app))
+            broadcastUpdateState(app)
+        }
+    }
+
+    /** Called over IPC when `:settings` [SettingsActivity] pauses (#768, #923). */
+    fun onSettingsPaused() {
+        synchronized(installLock) {
+            settingsForeground = false
+            val cur = activeAttempt
+            if (cur != null && cur.confirmationLaunched && !cur.sawPauseAfterLaunch) {
+                activeAttempt = cur.copy(sawPauseAfterLaunch = true)
+                watchdogJob?.cancel()
+                watchdogJob = null
+            }
+        }
+    }
+
     private fun broadcastUpdateState(context: Context, confirmIntent: Intent? = null) {
         val intent = Intent(ACTION_UPDATE_STATE).setPackage(context.packageName)
         if (confirmIntent != null) intent.putExtra(EXTRA_CONFIRM_INTENT, confirmIntent)
         runCatching { context.sendBroadcast(intent) }
     }
 
-    /** From the settings' onResume: continues after permission, launches queued confirmation, or reconciles a finished session. */
+    /** From in-process tests / activity onResume: continues after permission, launches queued confirmation, or reconciles a finished session. */
     fun resumed(activity: Activity) {
         synchronized(installLock) {
             foregroundActivity = WeakReference(activity)
         }
         if (status.value == Status.NeedsPermission) {
-            if (Build.VERSION.SDK_INT >= 26 && activity.packageManager.canRequestPackageInstalls()) install(activity)
-            else status.value = Status.Idle
+            if (Build.VERSION.SDK_INT >= 26 && activity.packageManager.canRequestPackageInstalls()) {
+                startInstallFromIpc(activity.applicationContext)
+            } else {
+                status.value = Status.Idle
+            }
             return
         }
         if (status.value == Status.Installing) {
@@ -744,17 +773,14 @@ object Updates {
         message: String,
     ) {
         val app = context.applicationContext
-        val activity = synchronized(installLock) {
-            foregroundActivity?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+        val (activity, isSettingsFg) = synchronized(installLock) {
+            foregroundActivity?.get()?.takeIf { !it.isFinishing && !it.isDestroyed } to settingsForeground
         }
-        val host = activity?.let { activityHost(it) } ?: object : InstallHost {
-            override fun sessionState(sessionId: Int) = sessionState(app, sessionId)
-            override fun abandonSession(sessionId: Int) = abandonSession(app, sessionId)
-            override fun launchConfirmation(intent: Intent) {
-                NotificationManagerCompat.from(app).cancel(JOB)
-                broadcastUpdateState(app, confirmIntent = intent)
-            }
-        }
+        // Only pass a foreground host when SettingsActivity is genuinely resumed; when backgrounded
+        // or closed, pass null so onInstallerResult queues pendingConfirmation and posts the
+        // notification fallback (#768).
+        val host: InstallHost? = activity?.let { activityHost(it) }
+            ?: if (isSettingsFg) ipcInstallHost(app) else null
         onInstallerResult(
             sessionId = sessionId,
             resultStatus = resultStatus,

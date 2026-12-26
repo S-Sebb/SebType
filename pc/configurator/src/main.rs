@@ -174,6 +174,7 @@ impl ControllerMirror {
                 reading: w.reading.clone(),
                 word: w.word.clone(),
                 pos: w.pos,
+                raw_pos: None,
             })
             .collect();
         st.vertical = self.candidates.vertical;
@@ -336,6 +337,7 @@ fn show_ja_in_ui(
             reading: w.reading,
             word: w.word,
             pos: w.pos,
+            raw_pos: None,
         })
         .collect();
     handle.update(move |st, _| {
@@ -1616,7 +1618,8 @@ fn handle_event(
         | UiEvent::SetupFinish
         | UiEvent::SetupRecheck
         | UiEvent::SetupFix(_)
-        | UiEvent::AndroidPrefChanged
+        | UiEvent::SetAndroidPref { .. }
+        | UiEvent::LoadWords(_)
         | UiEvent::OpenKeyboardModes
         | UiEvent::AddEnWord { .. }
         | UiEvent::EditEnWord { .. }

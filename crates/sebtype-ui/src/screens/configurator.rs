@@ -10,8 +10,8 @@ use rune::{
 use crate::art::icons;
 use crate::i18n::{Locale, Strs};
 use crate::model::{
-    ConfirmDialog, NoteLine, NoteSpan, Page, SubPage, SyncCheck, SyncStatus, UiEvent, UiState,
-    UpdateStatus, word_matches,
+    AndroidPrefValue, ConfirmDialog, NoteLine, NoteSpan, Page, SubPage, SyncCheck, SyncStatus,
+    UiEvent, UiState, UpdateStatus, word_matches,
 };
 use crate::screens::ViewCtx;
 use crate::theme::{metrics, motion, palette, typo};
@@ -90,7 +90,7 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
                 mobile,
                 false,
                 |s| {
-                    s.handle_back();
+                    s.handle_back_in(true);
                 },
             )
         } else if mobile {
@@ -173,13 +173,16 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
         build_sidebar(state, &t, narrow)
     };
     let content_w = if narrow {
-        (ctx.width - 28.0 - 4.0).max(0.0)
+        (ctx.width - 28.0 - if mobile { 0.0 } else { 4.0 }).max(0.0)
     } else {
-        let bar_pad = if mobile { 4.0 } else { 24.0 };
+        let bar_pad = if mobile { 0.0 } else { 24.0 };
         (ctx.width - 28.0 - metrics::SETTINGS_SIDEBAR_W - 16.0 - bar_pad)
             .clamp(0.0, metrics::SETTINGS_CONTENT_MAX_W)
     };
     let content = build_active_content(state, &t, ctx, content_w);
+
+    let mobile_scroll_pb = if mobile { ctx.bottom_pad(16.0) } else { 0.0 };
+    let narrow_pr = if mobile { 0.0 } else { 4.0 };
 
     let body = if narrow {
         if state.narrow_page_open || state.sub != SubPage::None {
@@ -197,10 +200,10 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
                         .w_full()
                         .h_full()
                         .min_h(0.0)
-                        .pr(4.0)
+                        .pr(narrow_pr)
                         .scroll(ScrollSpec::default())
                         .on_scroll_tail_gap_if(180.0, on_content_tail_gap)
-                        .child(content),
+                        .child(col().w_full().pb(mobile_scroll_pb).child(content)),
                 )
         } else {
             el().key("cfg-narrow-list")
@@ -217,9 +220,9 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
                         .w_full()
                         .h_full()
                         .min_h(0.0)
-                        .pr(4.0)
+                        .pr(narrow_pr)
                         .scroll(ScrollSpec::default())
-                        .child(sidebar),
+                        .child(col().w_full().pb(mobile_scroll_pb).child(sidebar)),
                 )
         }
     } else {
@@ -269,13 +272,16 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
             )
     };
 
+    // On Mobile, keep bottom padding inside the scrollable content so cards scroll smoothly
+    // behind the transparent bottom navigation bar (and clear the soft keyboard when open).
+    let outer_pb = if mobile { 0.0 } else { ctx.bottom_pad(12.0) };
     let main_col = col()
         .key("configurator-screen")
         .w_full()
         .h_full()
         .min_h(0.0)
         .pt(ctx.top_pad(12.0))
-        .pb(ctx.bottom_pad(12.0))
+        .pb(outer_pb)
         .pl(ctx.left_pad(14.0))
         .pr(ctx.right_pad(14.0))
         .gap(12.0)
@@ -910,22 +916,26 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
         .key("languages-zh-card")
         .w_full();
     if mobile {
+        let ready = state.settings_ready;
         let zh_layout_seg = segmented_row(
             "zh-layout",
             &[
                 (t.tr("26-key", "26 键", "26 キー"), false),
-                (t.tr("9-key (九宫格)", "九宫格", "9 キー (九宮格)"), true),
+                (t.tr("9-key（九宫格）", "九宫格", "9 キー（九宮格）"), true),
             ],
             state.android.zh_layout_9key,
-            true,
+            ready,
             mobile,
             state.locale,
             false,
-            false,
+            true,
             |s, is_9key| {
-                if s.android.zh_layout_9key != is_9key {
+                if s.settings_ready && s.android.zh_layout_9key != is_9key {
                     s.android.zh_layout_9key = is_9key;
-                    s.emit(UiEvent::AndroidPrefChanged);
+                    s.emit(UiEvent::SetAndroidPref {
+                        key: "zh_layout_9key",
+                        value: AndroidPrefValue::Bool(is_9key),
+                    });
                 }
             },
         );
@@ -1072,6 +1082,7 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
 
     // English card
     let en_card = if mobile {
+        let ready = state.settings_ready;
         let en_layout_seg = segmented_row(
             "en-layout",
             &[
@@ -1079,15 +1090,18 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
                 (t.tr("9-key (T9)", "9 键 (T9)", "9 キー (T9)"), true),
             ],
             state.android.en_layout_9key,
-            true,
+            ready,
             mobile,
             state.locale,
             false,
-            false,
+            true,
             |s, is_9key| {
-                if s.android.en_layout_9key != is_9key {
+                if s.settings_ready && s.android.en_layout_9key != is_9key {
                     s.android.en_layout_9key = is_9key;
-                    s.emit(UiEvent::AndroidPrefChanged);
+                    s.emit(UiEvent::SetAndroidPref {
+                        key: "en_layout_9key",
+                        value: AndroidPrefValue::Bool(is_9key),
+                    });
                 }
             },
         );
@@ -1108,7 +1122,7 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
             .child(settings_row(
                 t.tr("Autocorrect", "自动纠错", "自動修正"),
                 None,
-                true,
+                ready,
                 false,
                 pixel_switch_touch(
                     "en-autocorrect-switch",
@@ -1116,11 +1130,16 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
                     state.android.autocorrect,
                     false,
                     mobile,
-                    true,
+                    ready,
                     false,
                     |s| {
-                        s.android.autocorrect = !s.android.autocorrect;
-                        s.emit(UiEvent::AndroidPrefChanged);
+                        if s.settings_ready {
+                            s.android.autocorrect = !s.android.autocorrect;
+                            s.emit(UiEvent::SetAndroidPref {
+                                key: "autocorrect",
+                                value: AndroidPrefValue::Bool(s.android.autocorrect),
+                            });
+                        }
                     },
                 ),
             ))
@@ -1131,7 +1150,7 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
                     "文頭を自動で大文字にする",
                 ),
                 None,
-                true,
+                ready,
                 false,
                 pixel_switch_touch(
                     "en-capitalise-switch",
@@ -1143,11 +1162,16 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
                     state.android.capitalise,
                     false,
                     mobile,
-                    true,
+                    ready,
                     false,
                     |s| {
-                        s.android.capitalise = !s.android.capitalise;
-                        s.emit(UiEvent::AndroidPrefChanged);
+                        if s.settings_ready {
+                            s.android.capitalise = !s.android.capitalise;
+                            s.emit(UiEvent::SetAndroidPref {
+                                key: "capitalise",
+                                value: AndroidPrefValue::Bool(s.android.capitalise),
+                            });
+                        }
                     },
                 ),
             ))
@@ -1158,7 +1182,7 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
                     "スペース 2 回でピリオドを入力",
                 ),
                 None,
-                true,
+                ready,
                 false,
                 pixel_switch_touch(
                     "en-double-space-switch",
@@ -1170,18 +1194,23 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
                     state.android.double_space_period,
                     false,
                     mobile,
-                    true,
+                    ready,
                     false,
                     |s| {
-                        s.android.double_space_period = !s.android.double_space_period;
-                        s.emit(UiEvent::AndroidPrefChanged);
+                        if s.settings_ready {
+                            s.android.double_space_period = !s.android.double_space_period;
+                            s.emit(UiEvent::SetAndroidPref {
+                                key: "double_space_period",
+                                value: AndroidPrefValue::Bool(s.android.double_space_period),
+                            });
+                        }
                     },
                 ),
             ))
             .child(settings_row(
                 t.tr("Emoji suggestions", "表情建议", "絵文字候補"),
                 None,
-                true,
+                ready,
                 false,
                 pixel_switch_touch(
                     "en-emoji-switch",
@@ -1189,11 +1218,16 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
                     state.android.emoji_suggestions,
                     false,
                     mobile,
-                    true,
+                    ready,
                     false,
                     |s| {
-                        s.android.emoji_suggestions = !s.android.emoji_suggestions;
-                        s.emit(UiEvent::AndroidPrefChanged);
+                        if s.settings_ready {
+                            s.android.emoji_suggestions = !s.android.emoji_suggestions;
+                            s.emit(UiEvent::SetAndroidPref {
+                                key: "emoji_suggestions",
+                                value: AndroidPrefValue::Bool(s.android.emoji_suggestions),
+                            });
+                        }
                     },
                 ),
             ))
@@ -1242,6 +1276,7 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
         .child(langs_card);
 
     if mobile {
+        let ready = state.settings_ready;
         let quick_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
             .key("languages-quick-switch-card")
             .w_full()
@@ -1252,7 +1287,7 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
                     "点按地球键在英文和上次使用的其他语言间切换；长按显示列表",
                     "地球儀キーをタップで英語と前回使った言語を切り替え、長押しで一覧を表示",
                 )),
-                true,
+                ready,
                 false,
                 pixel_switch_touch(
                     "lang-quick-switch",
@@ -1260,11 +1295,16 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
                     state.android.quick_switch,
                     false,
                     mobile,
-                    true,
+                    ready,
                     false,
                     |s| {
-                        s.android.quick_switch = !s.android.quick_switch;
-                        s.emit(UiEvent::AndroidPrefChanged);
+                        if s.settings_ready {
+                            s.android.quick_switch = !s.android.quick_switch;
+                            s.emit(UiEvent::SetAndroidPref {
+                                key: "quick_switch",
+                                value: AndroidPrefValue::Bool(s.android.quick_switch),
+                            });
+                        }
                     },
                 ),
             ));
@@ -2138,6 +2178,7 @@ fn ja_words_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                                 s.edit_ja_edit_reading = TextEdit::new(cur_reading.clone());
                                 s.edit_ja_edit_word = TextEdit::new(cur_word.clone());
                                 s.ja_edit_pos = cur_pos;
+                                s.ja_edit_orig_pos = cur_pos;
                                 s.ja_editing = Some(i);
                             },
                         ))
@@ -2432,6 +2473,7 @@ fn keyboard_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
 
 fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
     let bank = icons();
+    let ready = state.settings_ready;
     let ms = state.android.long_press_ms.clamp(100, 700);
     let ms_label = format!("{ms} ms");
     let ms_frac = ((ms - 100) as f32 / 600.0).clamp(0.0, 1.0);
@@ -2450,7 +2492,7 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
                 "在字母上方显示一行数字",
                 "文字キーの上に数字の行を表示",
             )),
-            true,
+            ready,
             false,
             pixel_switch_touch(
                 "kb-number-row-switch",
@@ -2458,17 +2500,22 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
                 state.android.number_row,
                 false,
                 true,
-                true,
+                ready,
                 false,
                 |s| {
-                    s.android.number_row = !s.android.number_row;
-                    s.emit(UiEvent::AndroidPrefChanged);
+                    if s.settings_ready {
+                        s.android.number_row = !s.android.number_row;
+                        s.emit(UiEvent::SetAndroidPref {
+                            key: "number_row",
+                            value: AndroidPrefValue::Bool(s.android.number_row),
+                        });
+                    }
                 },
             ),
         ))
         .child(nav_row(
             "kb-size-position",
-            t.tr("Size and position", "大小和位置", "サイズと位置"),
+            t.tr("Size and position", "尺寸和位置", "サイズと位置"),
             t.tr(
                 "Keyboard modes and the keyboard's height",
                 "键盘模式与键盘高度",
@@ -2506,7 +2553,7 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
                 "按键角落里的数字和符号",
                 "キーの角に数字や記号を表示",
             )),
-            true,
+            ready,
             false,
             pixel_switch_touch(
                 "kb-hints-switch",
@@ -2514,11 +2561,16 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
                 state.android.show_hints,
                 false,
                 true,
-                true,
+                ready,
                 false,
                 |s| {
-                    s.android.show_hints = !s.android.show_hints;
-                    s.emit(UiEvent::AndroidPrefChanged);
+                    if s.settings_ready {
+                        s.android.show_hints = !s.android.show_hints;
+                        s.emit(UiEvent::SetAndroidPref {
+                            key: "show_hints",
+                            value: AndroidPrefValue::Bool(s.android.show_hints),
+                        });
+                    }
                 },
             ),
         ))
@@ -2562,19 +2614,28 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
                         .child(pixel_button(
                             ButtonOpts {
                                 key: "kb-long-press-dec",
-                                label: "−",
+                                label: "",
+                                a11y_label: Some(t.tr(
+                                    "Decrease long press duration",
+                                    "减少长按延迟",
+                                    "長押し時間を短くする",
+                                )),
+                                icon: Some(&bank.minus),
+                                icon_scale: 2.0,
                                 compact: true,
                                 mobile: true,
-                                enabled: ms > 100,
+                                enabled: ready && ms > 100,
                                 locale: state.locale,
-                                rubik_label: true,
-                                ..ButtonOpts::secondary("kb-long-press-dec", "−", state.locale)
+                                ..ButtonOpts::secondary("kb-long-press-dec", "", state.locale)
                             },
                             |s| {
-                                if s.android.long_press_ms > 100 {
+                                if s.settings_ready && s.android.long_press_ms > 100 {
                                     s.android.long_press_ms =
                                         (s.android.long_press_ms - 25).max(100);
-                                    s.emit(UiEvent::AndroidPrefChanged);
+                                    s.emit(UiEvent::SetAndroidPref {
+                                        key: "long_press_ms",
+                                        value: AndroidPrefValue::Int(s.android.long_press_ms),
+                                    });
                                 }
                             },
                         ))
@@ -2586,19 +2647,28 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
                         .child(pixel_button(
                             ButtonOpts {
                                 key: "kb-long-press-inc",
-                                label: "+",
+                                label: "",
+                                a11y_label: Some(t.tr(
+                                    "Increase long press duration",
+                                    "增加长按延迟",
+                                    "長押し時間を長くする",
+                                )),
+                                icon: Some(&bank.plus),
+                                icon_scale: 2.0,
                                 compact: true,
                                 mobile: true,
-                                enabled: ms < 700,
+                                enabled: ready && ms < 700,
                                 locale: state.locale,
-                                rubik_label: true,
-                                ..ButtonOpts::secondary("kb-long-press-inc", "+", state.locale)
+                                ..ButtonOpts::secondary("kb-long-press-inc", "", state.locale)
                             },
                             |s| {
-                                if s.android.long_press_ms < 700 {
+                                if s.settings_ready && s.android.long_press_ms < 700 {
                                     s.android.long_press_ms =
                                         (s.android.long_press_ms + 25).min(700);
-                                    s.emit(UiEvent::AndroidPrefChanged);
+                                    s.emit(UiEvent::SetAndroidPref {
+                                        key: "long_press_ms",
+                                        value: AndroidPrefValue::Int(s.android.long_press_ms),
+                                    });
                                 }
                             },
                         )),
@@ -2615,7 +2685,7 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
                 "キー押下時にポップアップ",
             ),
             None,
-            true,
+            ready,
             false,
             pixel_switch_touch(
                 "kb-popup-switch",
@@ -2627,11 +2697,16 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
                 state.android.key_popup,
                 false,
                 true,
-                true,
+                ready,
                 false,
                 |s| {
-                    s.android.key_popup = !s.android.key_popup;
-                    s.emit(UiEvent::AndroidPrefChanged);
+                    if s.settings_ready {
+                        s.android.key_popup = !s.android.key_popup;
+                        s.emit(UiEvent::SetAndroidPref {
+                            key: "key_popup",
+                            value: AndroidPrefValue::Bool(s.android.key_popup),
+                        });
+                    }
                 },
             ),
         ))
@@ -2642,7 +2717,7 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
                 "キー押下時にバイブレーション",
             ),
             None,
-            true,
+            ready,
             false,
             pixel_switch_touch(
                 "kb-vibrate-switch",
@@ -2654,11 +2729,16 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
                 state.android.vibrate,
                 false,
                 true,
-                true,
+                ready,
                 false,
                 |s| {
-                    s.android.vibrate = !s.android.vibrate;
-                    s.emit(UiEvent::AndroidPrefChanged);
+                    if s.settings_ready {
+                        s.android.vibrate = !s.android.vibrate;
+                        s.emit(UiEvent::SetAndroidPref {
+                            key: "vibrate",
+                            value: AndroidPrefValue::Bool(s.android.vibrate),
+                        });
+                    }
                 },
             ),
         ))
@@ -2697,19 +2777,28 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
                         .child(pixel_button(
                             ButtonOpts {
                                 key: "kb-vibrate-dec",
-                                label: "−",
+                                label: "",
+                                a11y_label: Some(t.tr(
+                                    "Decrease vibration strength",
+                                    "降低振动强度",
+                                    "バイブレーションを弱くする",
+                                )),
+                                icon: Some(&bank.minus),
+                                icon_scale: 2.0,
                                 compact: true,
                                 mobile: true,
-                                enabled: state.android.vibrate && strength > 10,
+                                enabled: ready && state.android.vibrate && strength > 10,
                                 locale: state.locale,
-                                rubik_label: true,
-                                ..ButtonOpts::secondary("kb-vibrate-dec", "−", state.locale)
+                                ..ButtonOpts::secondary("kb-vibrate-dec", "", state.locale)
                             },
                             |s| {
-                                if s.android.vibrate_strength > 10 {
+                                if s.settings_ready && s.android.vibrate_strength > 10 {
                                     s.android.vibrate_strength =
                                         (s.android.vibrate_strength - 5).max(10);
-                                    s.emit(UiEvent::AndroidPrefChanged);
+                                    s.emit(UiEvent::SetAndroidPref {
+                                        key: "vibrate_strength",
+                                        value: AndroidPrefValue::Int(s.android.vibrate_strength),
+                                    });
                                 }
                             },
                         ))
@@ -2721,19 +2810,28 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
                         .child(pixel_button(
                             ButtonOpts {
                                 key: "kb-vibrate-inc",
-                                label: "+",
+                                label: "",
+                                a11y_label: Some(t.tr(
+                                    "Increase vibration strength",
+                                    "提高振动强度",
+                                    "バイブレーションを強くする",
+                                )),
+                                icon: Some(&bank.plus),
+                                icon_scale: 2.0,
                                 compact: true,
                                 mobile: true,
-                                enabled: state.android.vibrate && strength < 100,
+                                enabled: ready && state.android.vibrate && strength < 100,
                                 locale: state.locale,
-                                rubik_label: true,
-                                ..ButtonOpts::secondary("kb-vibrate-inc", "+", state.locale)
+                                ..ButtonOpts::secondary("kb-vibrate-inc", "", state.locale)
                             },
                             |s| {
-                                if s.android.vibrate_strength < 100 {
+                                if s.settings_ready && s.android.vibrate_strength < 100 {
                                     s.android.vibrate_strength =
                                         (s.android.vibrate_strength + 5).min(100);
-                                    s.emit(UiEvent::AndroidPrefChanged);
+                                    s.emit(UiEvent::SetAndroidPref {
+                                        key: "vibrate_strength",
+                                        value: AndroidPrefValue::Int(s.android.vibrate_strength),
+                                    });
                                 }
                             },
                         )),
@@ -2742,7 +2840,7 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
         .child(settings_row(
             t.tr("Sound on keypress", "按键音", "キー押下時に音を鳴らす"),
             None,
-            true,
+            ready,
             false,
             pixel_switch_touch(
                 "kb-sound-switch",
@@ -2750,11 +2848,16 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
                 state.android.sound,
                 false,
                 true,
-                true,
+                ready,
                 false,
                 |s| {
-                    s.android.sound = !s.android.sound;
-                    s.emit(UiEvent::AndroidPrefChanged);
+                    if s.settings_ready {
+                        s.android.sound = !s.android.sound;
+                        s.emit(UiEvent::SetAndroidPref {
+                            key: "sound",
+                            value: AndroidPrefValue::Bool(s.android.sound),
+                        });
+                    }
                 },
             ),
         ));
@@ -2788,8 +2891,7 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
                             .color(palette::MUTED)
                             .wrap(),
                         ),
-                )
-                .child(tag_pill("Picnic", palette::PINK, palette::ACCENT, false)),
+                ),
         );
 
     col()
@@ -2979,6 +3081,7 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
         ));
 
     if mobile {
+        let ready = state.settings_ready;
         learn_card = learn_card.child(settings_row(
             t.tr("Incognito", "无痕模式", "シークレットモード"),
             Some(t.tr(
@@ -2986,7 +3089,7 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
                 "关闭前不学习新词也不保留剪贴板历史。密码框和隐私标签页始终为无痕模式。",
                 "オフにするまで単語の学習もクリップボード履歴の保存もしません。パスワード欄とシークレットタブは常にシークレットです。",
             )),
-            true,
+            ready,
             false,
             pixel_switch_touch(
                 "privacy-incognito-switch",
@@ -2994,11 +3097,16 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
                 state.android.incognito,
                 false,
                 true,
-                true,
+                ready,
                 false,
                 |s| {
-                    s.android.incognito = !s.android.incognito;
-                    s.emit(UiEvent::AndroidPrefChanged);
+                    if s.settings_ready {
+                        s.android.incognito = !s.android.incognito;
+                        s.emit(UiEvent::SetAndroidPref {
+                            key: "incognito",
+                            value: AndroidPrefValue::Bool(s.android.incognito),
+                        });
+                    }
                 },
             ),
         ));
@@ -3105,6 +3213,7 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
         .child(learn_card);
 
     if mobile {
+        let ready = state.settings_ready;
         let clip_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
             .key("privacy-clipboard-card")
             .w_full()
@@ -3115,7 +3224,7 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
                     "クリップボード履歴を残す",
                 ),
                 None,
-                true,
+                ready,
                 false,
                 pixel_switch_touch(
                     "privacy-clipboard-switch",
@@ -3127,11 +3236,16 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
                     state.android.clipboard_history,
                     false,
                     true,
-                    true,
+                    ready,
                     false,
                     |s| {
-                        s.android.clipboard_history = !s.android.clipboard_history;
-                        s.emit(UiEvent::AndroidPrefChanged);
+                        if s.settings_ready {
+                            s.android.clipboard_history = !s.android.clipboard_history;
+                            s.emit(UiEvent::SetAndroidPref {
+                                key: "clipboard_history",
+                                value: AndroidPrefValue::Bool(s.android.clipboard_history),
+                            });
+                        }
                     },
                 ),
             ));
@@ -3174,7 +3288,7 @@ fn sync_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
     let status_detail = match state.sync_status {
         SyncStatus::Off => t
             .tr(
-                "中文's learned words and your Japanese and English dictionaries, with your own server",
+                "Chinese learned words, plus your Japanese and English dictionaries, on your own server",
                 "中文学到的词和你的日语、英语词典，通过你自己的服务器",
                 "中文の学習した単語と日本語・英語の辞書を、自分のサーバーと",
             )
@@ -3335,37 +3449,7 @@ fn sync_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
 
     let mut backup_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
         .key("sync-backup-card")
-        .w_full();
-    if mobile {
-        backup_card = backup_card.child(settings_row(
-            t.tr(
-                "Include clipboard history",
-                "包含剪贴板历史",
-                "クリップボード履歴を含める",
-            ),
-            None,
-            true,
-            false,
-            pixel_switch_touch(
-                "backup-clipboard-switch",
-                t.tr(
-                    "Include clipboard history",
-                    "包含剪贴板历史",
-                    "クリップボード履歴を含める",
-                ),
-                state.android.export_clipboard,
-                false,
-                true,
-                true,
-                false,
-                |s| {
-                    s.android.export_clipboard = !s.android.export_clipboard;
-                    s.emit(UiEvent::AndroidPrefChanged);
-                },
-            ),
-        ));
-    }
-    backup_card = backup_card
+        .w_full()
         .child(settings_row(
             t.tr("Export settings", "导出设置", "設定をエクスポート"),
             Some(t.tr(
@@ -3390,8 +3474,43 @@ fn sync_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                 },
                 |s| s.emit(UiEvent::ExportSettings),
             ),
-        ))
-        .child(settings_row(
+        ));
+    if mobile {
+        let ready = state.settings_ready;
+        backup_card = backup_card.child(settings_row(
+            t.tr(
+                "Include clipboard history in export",
+                "导出时包含剪贴板历史",
+                "エクスポートにクリップボード履歴を含める",
+            ),
+            None,
+            ready,
+            false,
+            pixel_switch_touch(
+                "backup-clipboard-switch",
+                t.tr(
+                    "Include clipboard history in export",
+                    "导出时包含剪贴板历史",
+                    "エクスポートにクリップボード履歴を含める",
+                ),
+                state.android.export_clipboard,
+                false,
+                true,
+                ready,
+                false,
+                |s| {
+                    if s.settings_ready {
+                        s.android.export_clipboard = !s.android.export_clipboard;
+                        s.emit(UiEvent::SetAndroidPref {
+                            key: "export_clipboard",
+                            value: AndroidPrefValue::Bool(s.android.export_clipboard),
+                        });
+                    }
+                },
+            ),
+        ));
+    }
+    backup_card = backup_card.child(settings_row(
             t.tr("Import settings", "导入设置", "設定をインポート"),
             Some(if mobile {
                 t.tr(
@@ -3845,7 +3964,10 @@ fn about_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
         ));
     }
 
-    let update_header = if compact {
+    // Keep single-button status rows (e.g. "Not checked yet" + "Check now") cleanly on one line
+    // even on mobile; stack only when multiple buttons or a long detail subtitle needs room.
+    let single_row_header = !compact || (!offer && update_detail.is_empty());
+    let update_header = if !single_row_header {
         let mut c = col().w_full().gap(8.0).child(
             col()
                 .gap(2.0)
@@ -3991,7 +4113,9 @@ fn about_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
             .child(updates_card);
     }
 
-    if state.updates_enabled && (!feed_versions.is_empty() || state.releases_loading) {
+    if state.updates_enabled
+        && (!feed_versions.is_empty() || state.releases_loading || !state.update_auto)
+    {
         let mut notes_col = col().key("about-update-notes").w_full().gap(6.0).child(
             text(t.tr("What's new", "更新内容", "新機能・変更点"))
                 .font(typo::card_title())
@@ -3999,11 +4123,8 @@ fn about_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
         );
 
         for (ver_idx, (ver, lines)) in feed_versions.iter().enumerate() {
-            let ver_label = if ver.starts_with('v') {
-                (*ver).to_string()
-            } else {
-                format!("v{ver}")
-            };
+            let clean_ver = ver.trim_start_matches('v');
+            let ver_label = format!("v{clean_ver}");
             let mut pill_row =
                 row()
                     .w_full()
@@ -4013,7 +4134,29 @@ fn about_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
             }
             notes_col = notes_col.child(pill_row);
 
-            for line in *lines {
+            for (line_idx, line) in lines.iter().enumerate() {
+                // Suppress redundant leading "SebType X.Y.Z" title directly beneath the `vX.Y.Z` pill.
+                if line_idx == 0 {
+                    let redundant = match line {
+                        NoteLine::Heading(h) => {
+                            let low = h.trim().to_ascii_lowercase();
+                            low == format!("sebtype {clean_ver}").to_ascii_lowercase()
+                                || low == format!("sebtype v{clean_ver}").to_ascii_lowercase()
+                                || low == ver_label.to_ascii_lowercase()
+                        }
+                        NoteLine::Text(spans) => {
+                            let joined: String = spans.iter().map(|s| s.text.as_str()).collect();
+                            let low = joined.trim().to_ascii_lowercase();
+                            low == format!("sebtype {clean_ver}").to_ascii_lowercase()
+                                || low == format!("sebtype v{clean_ver}").to_ascii_lowercase()
+                                || low == ver_label.to_ascii_lowercase()
+                        }
+                        NoteLine::Bullet(_) => false,
+                    };
+                    if redundant {
+                        continue;
+                    }
+                }
                 match line {
                     NoteLine::Heading(h) => {
                         notes_col = notes_col.child(
@@ -4051,6 +4194,32 @@ fn about_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                 .color(palette::MUTED)
                 .pt(8.0),
             );
+        } else if feed_versions.is_empty() {
+            let load_notes_label = t.tr(
+                "Load release notes",
+                "加载更新日志",
+                "リリースノートを読み込む",
+            );
+            notes_col = notes_col.child(row().w_full().pt(4.0).child(pixel_button(
+                ButtonOpts {
+                    key: "about-load-release-notes",
+                    label: load_notes_label,
+                    compact: true,
+                    mobile,
+                    locale: state.locale,
+                    ..ButtonOpts::secondary(
+                        "about-load-release-notes",
+                        load_notes_label,
+                        state.locale,
+                    )
+                },
+                |s| {
+                    if !s.releases_loading {
+                        s.releases_loading = true;
+                        s.emit(UiEvent::LoadMoreReleases);
+                    }
+                },
+            )));
         } else if state.releases_has_more {
             let load_more_label = t.tr("Load more", "加载更多", "もっと読み込む");
             notes_col = notes_col.child(row().w_full().pt(8.0).child(pixel_button(

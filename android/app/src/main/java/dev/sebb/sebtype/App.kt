@@ -23,16 +23,32 @@ class App : Application() {
             Prefs.watch(this, runMigration = false)
             return
         }
-        // Eagerly initialize libsebtype.so and NativeCore on the main thread before background sync starts.
-        NativeCore.ensureLoaded()
-        // Before anything reads the data it moves.
-        Migration.run(this)
-        Prefs.watch(this, runMigration = true)
-        Sync.start(this)
-        Updates.start(this)
+        ensureMainInitialized(this)
     }
 
     companion object {
+        @Volatile private var mainInitialized = false
+        private val initLock = Any()
+
+        /**
+         * Ensures the main IME process's native core, data migrations, multi-process prefs,
+         * sync scheduler, and update monitor are initialized before any [SettingsIpcProvider]
+         * call runs (Android creates ContentProviders before `Application.onCreate()`).
+         */
+        fun ensureMainInitialized(context: android.content.Context) {
+            if (mainInitialized || isSettingsProcess()) return
+            synchronized(initLock) {
+                if (mainInitialized || isSettingsProcess()) return
+                val app = context.applicationContext
+                NativeCore.ensureLoaded()
+                Migration.run(app)
+                Prefs.watch(app, runMigration = true)
+                Sync.start(app)
+                Updates.start(app)
+                mainInitialized = true
+            }
+        }
+
         fun currentProcessName(): String {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 return Application.getProcessName()

@@ -106,13 +106,6 @@ open class RuneView @JvmOverloads constructor(
     private var currentPointerIconType: Int = POINTER_ICON_ARROW
     private var mousePrimaryPressed = false
     private var votedRefreshHz: Float = 0f
-    private var callPowerSaveMode: Boolean = false
-    private var callPowerSaveTouchBoosted: Boolean = false
-    private val callPowerSaveDropRunnable = Runnable {
-        if (detached || !callPowerSaveMode) return@Runnable
-        callPowerSaveTouchBoosted = false
-        applyEffectiveRefreshRate(holder.surface)
-    }
     private var imeEnabled = false
     private var imeInputType: Int = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
     private var imeOptions: Int = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
@@ -1792,9 +1785,6 @@ open class RuneView @JvmOverloads constructor(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (detached) return super.onTouchEvent(event)
-        if (callPowerSaveMode) {
-            boostRefreshForTouch()
-        }
         val action = event.actionMasked
         val flags = event.flags
         val count = event.pointerCount
@@ -1960,44 +1950,8 @@ open class RuneView @JvmOverloads constructor(
         return null
     }
 
-    /**
-     * Toggles call power-save refresh mode: while [active] and idle (no touch in the last
-     * [CALL_POWER_SAVE_TOUCH_BOOST_MS]), votes 30 Hz via `Surface.setFrameRate` so LTPO panels
-     * drop from 120 Hz during 30 fps calls. Any touch interaction immediately boosts back to
-     * [maxDisplayRefreshHz] for [CALL_POWER_SAVE_TOUCH_BOOST_MS].
-     *
-     * Note: [targetRefreshHz] stays at [maxDisplayRefreshHz] because Rune's Android host only
-     * queries it on resume / surface create / surface change (not on dynamic `setFrameRate` votes),
-     * preventing ADPF from getting stuck at 30 Hz after rotating during or leaving a call.
-     */
-    fun setCallPowerSaveMode(active: Boolean) {
-        if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { setCallPowerSaveMode(active) }
-            return
-        }
-        if (detached) return
-        if (callPowerSaveMode == active) return
-        callPowerSaveMode = active
-        mainHandler.removeCallbacks(callPowerSaveDropRunnable)
-        callPowerSaveTouchBoosted = false
-        applyEffectiveRefreshRate(holder.surface)
-    }
-
-    private fun boostRefreshForTouch() {
-        if (!callPowerSaveTouchBoosted) {
-            callPowerSaveTouchBoosted = true
-            voteHighRefreshRate(holder.surface)
-        }
-        mainHandler.removeCallbacks(callPowerSaveDropRunnable)
-        mainHandler.postDelayed(callPowerSaveDropRunnable, CALL_POWER_SAVE_TOUCH_BOOST_MS)
-    }
-
     private fun applyEffectiveRefreshRate(surface: Surface?) {
-        if (callPowerSaveMode && !callPowerSaveTouchBoosted) {
-            applySurfaceFrameRate(surface, CALL_POWER_SAVE_HZ)
-        } else {
-            voteHighRefreshRate(surface)
-        }
+        voteHighRefreshRate(surface)
     }
 
     /** Called by Rust (UI thread) to align ADPF target work duration with the active display refresh rate. */
@@ -2107,8 +2061,6 @@ open class RuneView @JvmOverloads constructor(
         surfaceAttached = false
         mousePrimaryPressed = false
         votedRefreshHz = 0f
-        callPowerSaveTouchBoosted = false
-        mainHandler.removeCallbacks(callPowerSaveDropRunnable)
         selectionOverlay.dismissAll()
         cancelFrame()
         if (!detached) {
@@ -2979,8 +2931,6 @@ open class RuneView @JvmOverloads constructor(
 
     fun onPause() {
         mousePrimaryPressed = false
-        callPowerSaveTouchBoosted = false
-        mainHandler.removeCallbacks(callPowerSaveDropRunnable)
         clearRefreshRateVote(holder.surface)
         selectionOverlay.dismissAll()
         cancelFrame()
@@ -3688,10 +3638,6 @@ open class RuneView @JvmOverloads constructor(
         private const val CLOCK_CHANGE_SIGNIFICANT_TIME = 2
         /** Refresh-rate floor above standard 60 Hz panels (accounts for 60.02 Hz reports). */
         private const val BASE_REFRESH_HZ: Float = 60.5f
-        /** LTPO `Surface.setFrameRate` vote while idle in a 30 fps call. */
-        private const val CALL_POWER_SAVE_HZ: Float = 30f
-        /** Duration to hold peak refresh rate after a touch interaction during call power-save. */
-        private const val CALL_POWER_SAVE_TOUCH_BOOST_MS: Long = 1_200L
         /** Bounded timeout before an unclaimed config-change parked host is torn down. */
         private const val PARKED_HOST_TIMEOUT_MS: Long = 15_000L
         private val parkedWatchdogHandler = Handler(Looper.getMainLooper())

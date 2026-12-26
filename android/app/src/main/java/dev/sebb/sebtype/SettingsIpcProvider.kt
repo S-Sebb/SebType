@@ -7,9 +7,9 @@ import android.content.Intent
 import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.text.format.DateUtils
 import android.util.Log
-import dev.sebb.sebtype.core.NativeCore
 import dev.sebb.sebtype.data.Backup
 import dev.sebb.sebtype.data.ChineseData
 import dev.sebb.sebtype.data.ChineseWord
@@ -23,11 +23,14 @@ import dev.sebb.sebtype.sync.Sync
 import dev.sebb.sebtype.sync.SyncAccount
 import dev.sebb.sebtype.sync.SyncAccountStore
 import dev.sebb.sebtype.sync.unlocked
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.FileNotFoundException
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
@@ -38,12 +41,25 @@ object SettingsIpc {
 
     fun authority(context: Context): String = "${context.packageName}.settings_ipc"
     fun uri(context: Context): Uri = Uri.parse("content://${authority(context)}")
+    fun wordsUri(context: Context, lang: String): Uri =
+        Uri.parse("content://${authority(context)}/words/$lang")
 
     fun call(context: Context, method: String, arg: String? = null, extras: Bundle? = null): Bundle? =
         runCatching {
             context.contentResolver.call(uri(context), method, arg, extras)
         }.onFailure {
             Log.w(Engines.TAG, "SettingsIpc.$method failed", it)
+        }.getOrNull()
+
+    fun readWordsJson(context: Context, lang: String): String? =
+        runCatching {
+            context.contentResolver.openFileDescriptor(wordsUri(context, lang), "r")?.use { pfd ->
+                ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader(Charsets.UTF_8).use {
+                    it.readText()
+                }
+            }
+        }.onFailure {
+            Log.w(Engines.TAG, "SettingsIpc.readWordsJson($lang) failed", it)
         }.getOrNull()
 
     fun notifyIme(context: Context) {
@@ -58,12 +74,46 @@ object SettingsIpc {
  * `:settings` Rune process can read/write `sebtype.conf`, personal words, learned-word clears,
  * sync state, backups, imports, and update checks without loading `libsebtype.so` into `:settings`
  * or racing with running IME engines (#923 Phase 3B).
+ *
+ * Personal word lists are streamed out-of-band over [openFile] (`ParcelFileDescriptor` pipes) so
+ * large dictionaries (10,000+ entries) never exceed Android's ~1 MB Binder transaction cap and
+ * routine snapshot refreshes never re-query dictionaries.
  */
 class SettingsIpcProvider : ContentProvider() {
+    private val pipeExecutor = Executors.newCachedThreadPool()
+
     override fun onCreate(): Boolean = true
+
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        val ctx = context?.applicationContext ?: throw FileNotFoundException("No context")
+        App.ensureMainInitialized(ctx)
+        Engines.configure(ctx)
+        val segments = uri.pathSegments
+        if (segments.size != 2 || segments[0] != "words") {
+            throw FileNotFoundException("Unknown IPC stream: $uri")
+        }
+        val lang = segments[1]
+        val pipe = ParcelFileDescriptor.createPipe()
+        val readEnd = pipe[0]
+        val writeEnd = pipe[1]
+        pipeExecutor.execute {
+            runCatching {
+                val payload = buildSingleLanguageWordsJson(ctx, lang).toByteArray(Charsets.UTF_8)
+                ParcelFileDescriptor.AutoCloseOutputStream(writeEnd).use { out ->
+                    out.write(payload)
+                    out.flush()
+                }
+            }.onFailure {
+                Log.w(Engines.TAG, "SettingsIpcProvider pipe write failed for $lang", it)
+                runCatching { writeEnd.close() }
+            }
+        }
+        return readEnd
+    }
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         val ctx = context?.applicationContext ?: return Bundle()
+        App.ensureMainInitialized(ctx)
         Engines.configure(ctx)
         val out = Bundle()
         when (method) {
@@ -136,29 +186,35 @@ class SettingsIpcProvider : ContentProvider() {
                 if (word.isNotEmpty()) {
                     PersonalWords.add(ctx, listOf(PersonalWord(word, 250, null, 0, null)))
                     SettingsIpc.notifyIme(ctx)
+                    out.putString("status", "ok")
+                } else {
+                    out.putString("status", "failed")
                 }
-                out.putString("json", buildWordsSnapshotJson(ctx))
             }
             "edit_en_word" -> {
-                val idx = extras?.getInt("index", -1) ?: -1
+                val oldWord = extras?.getString("old_word").orEmpty()
                 val word = extras?.getString("word")?.trim().orEmpty()
                 val existing = englishWordsSorted(ctx)
-                if (idx in existing.indices && word.isNotEmpty()) {
-                    val old = existing[idx]
-                    PersonalWords.delete(ctx, old)
-                    PersonalWords.add(ctx, listOf(old.copy(word = word)))
+                val match = existing.firstOrNull { it.word == oldWord }
+                if (match != null && word.isNotEmpty()) {
+                    PersonalWords.delete(ctx, match)
+                    PersonalWords.add(ctx, listOf(match.copy(word = word)))
                     SettingsIpc.notifyIme(ctx)
+                    out.putString("status", "ok")
+                } else {
+                    out.putString("status", if (match == null) "word_gone" else "failed")
                 }
-                out.putString("json", buildWordsSnapshotJson(ctx))
             }
             "remove_en_word" -> {
-                val idx = extras?.getInt("index", -1) ?: -1
-                val existing = englishWordsSorted(ctx)
-                if (idx in existing.indices) {
-                    PersonalWords.delete(ctx, existing[idx])
+                val oldWord = extras?.getString("old_word").orEmpty()
+                val match = englishWordsSorted(ctx).firstOrNull { it.word == oldWord }
+                if (match != null) {
+                    PersonalWords.delete(ctx, match)
                     SettingsIpc.notifyIme(ctx)
+                    out.putString("status", "ok")
+                } else {
+                    out.putString("status", "word_gone")
                 }
-                out.putString("json", buildWordsSnapshotJson(ctx))
             }
             "add_zh_word" -> {
                 val word = extras?.getString("word")?.trim().orEmpty()
@@ -169,37 +225,60 @@ class SettingsIpcProvider : ContentProvider() {
                     false
                 }
                 if (ok) SettingsIpc.notifyIme(ctx)
-                out.putBoolean("ok", ok)
-                out.putString("json", buildWordsSnapshotJson(ctx))
+                out.putString("status", if (ok) "ok" else "failed")
             }
             "edit_zh_word" -> {
-                val idx = extras?.getInt("index", -1) ?: -1
+                val oldWord = extras?.getString("old_word").orEmpty()
+                val oldCode = extras?.getString("old_code").orEmpty()
                 val word = extras?.getString("word")?.trim().orEmpty()
                 val code = ChineseData.normalizePinyin(extras?.getString("code").orEmpty())
-                val shown = ChineseData.myWords(ctx)
-                val ok = if (idx in shown.indices && ChineseData.isValid(word, code)) {
-                    val old = shown[idx]
+                val old = ChineseWord(oldWord, oldCode)
+                var found = false
+                val ok = if (ChineseData.isValid(word, code)) {
                     val next = ChineseWord(word, code)
-                    editZhWordsBlocking(ctx) { list -> list.map { if (it == old) next else it } }
+                    editZhWordsBlocking(ctx) { list ->
+                        val idx = list.indexOfFirst { it == old }
+                        if (idx >= 0) {
+                            found = true
+                            list.toMutableList().apply { set(idx, next) }
+                        } else {
+                            list
+                        }
+                    }
                 } else {
                     false
                 }
-                if (ok) SettingsIpc.notifyIme(ctx)
-                out.putBoolean("ok", ok)
-                out.putString("json", buildWordsSnapshotJson(ctx))
+                if (found && ok) {
+                    SettingsIpc.notifyIme(ctx)
+                    out.putString("status", "ok")
+                } else if (!found) {
+                    out.putString("status", "word_gone")
+                } else {
+                    out.putString("status", "failed")
+                }
             }
             "remove_zh_word" -> {
-                val idx = extras?.getInt("index", -1) ?: -1
-                val shown = ChineseData.myWords(ctx)
-                val ok = if (idx in shown.indices) {
-                    val old = shown[idx]
-                    editZhWordsBlocking(ctx) { it - old }
-                } else {
-                    false
+                val oldWord = extras?.getString("old_word").orEmpty()
+                val oldCode = extras?.getString("old_code").orEmpty()
+                val old = ChineseWord(oldWord, oldCode)
+                var found = false
+                val ok = editZhWordsBlocking(ctx) { list ->
+                    val idx = list.indexOfFirst { it == old }
+                    if (idx >= 0) {
+                        found = true
+                        list.toMutableList().apply { removeAt(idx) }
+                    } else {
+                        list
+                    }
                 }
-                if (ok) SettingsIpc.notifyIme(ctx)
-                out.putBoolean("ok", ok)
-                out.putString("json", buildWordsSnapshotJson(ctx))
+                if (found && ok) {
+                    SettingsIpc.notifyIme(ctx)
+                    out.putString("status", "ok")
+                } else if (!found) {
+                    out.putString("status", "word_gone")
+                } else {
+                    out.putString("status", "failed")
+                }
             }
             "add_ja_word" -> {
                 val reading = extras?.getString("reading")?.trim().orEmpty()
@@ -208,31 +287,52 @@ class SettingsIpcProvider : ContentProvider() {
                 if (reading.isNotEmpty() && word.isNotEmpty()) {
                     PersonalWords.add(ctx, listOf(PersonalWord.japanese(reading, word, uiPosToMozcPos(uiPos))))
                     SettingsIpc.notifyIme(ctx)
+                    out.putString("status", "ok")
+                } else {
+                    out.putString("status", "failed")
                 }
-                out.putString("json", buildWordsSnapshotJson(ctx))
             }
             "edit_ja_word" -> {
-                val idx = extras?.getInt("index", -1) ?: -1
+                val oldReading = extras?.getString("old_reading").orEmpty()
+                val oldWord = extras?.getString("old_word").orEmpty()
+                val hasRawPos = extras?.containsKey("old_raw_pos") == true
+                val oldRawPos = if (hasRawPos) extras!!.getInt("old_raw_pos") else Int.MIN_VALUE
                 val reading = extras?.getString("reading")?.trim().orEmpty()
                 val word = extras?.getString("word")?.trim().orEmpty()
                 val uiPos = extras?.getInt("pos", 0) ?: 0
+                val posChanged = extras?.getBoolean("pos_changed", true) ?: true
                 val existing = japaneseWordsSorted(ctx)
-                if (idx in existing.indices && reading.isNotEmpty() && word.isNotEmpty()) {
-                    val old = existing[idx]
-                    PersonalWords.delete(ctx, old)
-                    PersonalWords.add(ctx, listOf(PersonalWord.japanese(reading, word, uiPosToMozcPos(uiPos))))
+                val match = existing.firstOrNull {
+                    it.reading == oldReading && it.word == oldWord && (!hasRawPos || it.pos == oldRawPos)
+                } ?: existing.firstOrNull { it.reading == oldReading && it.word == oldWord }
+                if (match != null && reading.isNotEmpty() && word.isNotEmpty()) {
+                    // Preserve the original Mozc POS verbatim unless the user explicitly changed it,
+                    // so non-top-6 imported POS codes are never clobbered into NOUN.
+                    val nextPos = if (posChanged) uiPosToMozcPos(uiPos) else match.pos
+                    PersonalWords.delete(ctx, match)
+                    PersonalWords.add(ctx, listOf(PersonalWord.japanese(reading, word, nextPos)))
                     SettingsIpc.notifyIme(ctx)
+                    out.putString("status", "ok")
+                } else {
+                    out.putString("status", if (match == null) "word_gone" else "failed")
                 }
-                out.putString("json", buildWordsSnapshotJson(ctx))
             }
             "remove_ja_word" -> {
-                val idx = extras?.getInt("index", -1) ?: -1
+                val oldReading = extras?.getString("old_reading").orEmpty()
+                val oldWord = extras?.getString("old_word").orEmpty()
+                val hasRawPos = extras?.containsKey("old_raw_pos") == true
+                val oldRawPos = if (hasRawPos) extras!!.getInt("old_raw_pos") else Int.MIN_VALUE
                 val existing = japaneseWordsSorted(ctx)
-                if (idx in existing.indices) {
-                    PersonalWords.delete(ctx, existing[idx])
+                val match = existing.firstOrNull {
+                    it.reading == oldReading && it.word == oldWord && (!hasRawPos || it.pos == oldRawPos)
+                } ?: existing.firstOrNull { it.reading == oldReading && it.word == oldWord }
+                if (match != null) {
+                    PersonalWords.delete(ctx, match)
                     SettingsIpc.notifyIme(ctx)
+                    out.putString("status", "ok")
+                } else {
+                    out.putString("status", "word_gone")
                 }
-                out.putString("json", buildWordsSnapshotJson(ctx))
             }
             "forget" -> {
                 val lang = arg ?: "en"
@@ -265,6 +365,8 @@ class SettingsIpcProvider : ContentProvider() {
                 out.putString("json", buildSnapshotJson(ctx))
             }
             "sync_check_login" -> {
+                // Only probe credentials; Rust validates check_gen before emitting SaveLogin so
+                // an in-flight check never saves stale credentials if the user edited the fields.
                 val rawServer = extras?.getString("server").orEmpty()
                 val user = extras?.getString("user").orEmpty()
                 val password = extras?.getString("password").orEmpty()
@@ -272,15 +374,11 @@ class SettingsIpcProvider : ContentProvider() {
                 if (url == null) {
                     out.putString("check", "unreachable")
                 } else {
-                    val res = runBlocking { Sync.check(SyncAccount(url, user, password, enabled = false)) }
-                    if (res == Sync.Check.Connected) {
-                        val saved = SyncAccountStore.load(ctx)
-                        val account = SyncAccount(url, user, password, enabled = saved?.enabled ?: true)
-                        Sync.setEnabled(ctx, account, account.enabled, res)
+                    val res = runBlocking(Dispatchers.IO) {
+                        Sync.check(SyncAccount(url, user, password, enabled = false))
                     }
                     out.putString("check", syncCheckCode(res))
                 }
-                out.putString("json", buildSnapshotJson(ctx))
             }
             "sync_save_login" -> {
                 val rawServer = extras?.getString("server").orEmpty()
@@ -290,14 +388,12 @@ class SettingsIpcProvider : ContentProvider() {
                 if (url != null) {
                     val saved = SyncAccountStore.load(ctx)
                     val account = SyncAccount(url, user, password, enabled = saved?.enabled ?: true)
-                    Sync.setEnabled(ctx, account, account.enabled)
+                    Sync.setEnabled(ctx, account, account.enabled, Sync.Check.Connected)
                 }
                 out.putString("json", buildSnapshotJson(ctx))
             }
             "sync_check_connection" -> {
-                val account = if (ctx.unlocked) SyncAccountStore.load(ctx) else null
-                val res = account?.let { runBlocking { Sync.check(it) } }
-                out.putString("check", syncCheckCode(res))
+                Sync.checkConnection(ctx)
                 out.putString("json", buildSnapshotJson(ctx))
             }
             "sync_delete_on_server" -> {
@@ -353,6 +449,7 @@ class SettingsIpcProvider : ContentProvider() {
             "import_run" -> {
                 val uriStr = extras?.getString("uri")
                 val name = extras?.getString("name") ?: "import"
+                val expectedKind = extras?.getString("expected_kind")
                 val ok = if (uriStr != null) {
                     runCatching {
                         val uri = Uri.parse(uriStr)
@@ -367,6 +464,9 @@ class SettingsIpcProvider : ContentProvider() {
                             buf.toByteArray()
                         }
                         val kind = Import.of(head) ?: throw IllegalArgumentException("Unknown import")
+                        if (!expectedKind.isNullOrEmpty() && importKindCode(kind) != expectedKind) {
+                            throw IllegalStateException("Import kind changed")
+                        }
                         fun open() = ctx.contentResolver.openInputStream(uri)!!
                         runBlocking {
                             when (kind) {
@@ -395,6 +495,14 @@ class SettingsIpcProvider : ContentProvider() {
                     false
                 }
                 out.putBoolean("ok", ok)
+            }
+            "updates_resumed" -> {
+                Updates.onSettingsResumed(ctx)
+                out.putString("json", buildSnapshotJson(ctx))
+            }
+            "updates_paused" -> {
+                Updates.onSettingsPaused()
+                out.putBoolean("ok", true)
             }
             "updates_refresh" -> {
                 Updates.refresh(ctx)
@@ -460,28 +568,31 @@ class SettingsIpcProvider : ContentProvider() {
         else -> 0
     }
 
-    private fun buildWordsSnapshotJson(ctx: Context): String {
+    private fun buildSingleLanguageWordsJson(ctx: Context, lang: String): String {
         val o = JSONObject()
-        o.put("en_words", JSONArray(englishWordsSorted(ctx).map { it.word }))
-        o.put(
-            "zh_words",
-            JSONArray(
-                ChineseData.myWords(ctx).map { w ->
-                    JSONObject().put("word", w.word).put("code", w.pinyin)
-                },
-            ),
-        )
-        o.put(
-            "ja_words",
-            JSONArray(
-                japaneseWordsSorted(ctx).map { w ->
-                    JSONObject()
-                        .put("reading", w.reading)
-                        .put("word", w.word)
-                        .put("pos", mozcPosToUiPos(w.pos))
-                },
-            ),
-        )
+        when (lang) {
+            "en" -> o.put("en_words", JSONArray(englishWordsSorted(ctx).map { it.word }))
+            "zh" -> o.put(
+                "zh_words",
+                JSONArray(
+                    ChineseData.myWords(ctx).map { w ->
+                        JSONObject().put("word", w.word).put("code", w.pinyin)
+                    },
+                ),
+            )
+            "ja" -> o.put(
+                "ja_words",
+                JSONArray(
+                    japaneseWordsSorted(ctx).map { w ->
+                        JSONObject()
+                            .put("reading", w.reading)
+                            .put("word", w.word)
+                            .put("pos", mozcPosToUiPos(w.pos))
+                            .put("raw_pos", w.pos)
+                    },
+                ),
+            )
+        }
         return o.toString()
     }
 
@@ -533,12 +644,6 @@ class SettingsIpcProvider : ContentProvider() {
                 .put("incognito", keyboardSp.getBoolean("incognito", false))
                 .put("clipboard_history", prefs[Prefs.CLIPBOARD_HISTORY.key] ?: Prefs.CLIPBOARD_HISTORY.default),
         )
-
-        // Personal words
-        val words = JSONObject(buildWordsSnapshotJson(ctx))
-        o.put("en_words", words.getJSONArray("en_words"))
-        o.put("zh_words", words.getJSONArray("zh_words"))
-        o.put("ja_words", words.getJSONArray("ja_words"))
 
         // Sync snapshot
         val syncStatus = Sync.status.value

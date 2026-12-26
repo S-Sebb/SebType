@@ -303,12 +303,12 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             }
         }
         val filter = android.content.IntentFilter(SettingsIpc.ACTION_SETTINGS_CHANGED)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            registerReceiver(receiver, filter)
-        }
+        androidx.core.content.ContextCompat.registerReceiver(
+            this,
+            receiver,
+            filter,
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         settingsChangedReceiver = receiver
     }
 
@@ -331,6 +331,13 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
                 keyboard.strength = Prefs[Prefs.VIBRATE_STRENGTH]
                 englishOptions()
                 if (inputShown) {
+                    val field = field()
+                    val learning = kind.learns && !incognito
+                    val (scope, namedScope) = activeScope()
+                    NativeCore.post {
+                        setField(field, learning)
+                        setScope(scope, namedScope)
+                    }
                     if (prefs.getBoolean("open_modes", false)) {
                         prefs.edit().putBoolean("open_modes", false).apply()
                         shown = Panel.MODES
