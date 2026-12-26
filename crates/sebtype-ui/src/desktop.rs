@@ -92,7 +92,7 @@ fn is_windows_remote_session() -> bool {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn has_windows_hardware_dxgi_adapter() -> bool {
-    use std::ffi::c_void;
+    use std::ffi::{c_char, c_void};
 
     #[repr(C)]
     struct Guid {
@@ -143,8 +143,8 @@ fn has_windows_hardware_dxgi_adapter() -> bool {
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn LoadLibraryA(name: *const u8) -> *mut c_void;
-        fn GetProcAddress(module: *mut c_void, proc_name: *const u8) -> *const c_void;
+        fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, proc_name: *const c_char) -> *const c_void;
         fn FreeLibrary(module: *mut c_void) -> i32;
     }
 
@@ -152,11 +152,11 @@ fn has_windows_hardware_dxgi_adapter() -> bool {
     // 12, `IDXGIAdapter1::GetDesc1` vtable slot 10, `IUnknown::Release` vtable slot 2). Every
     // returned COM pointer is released before returning.
     unsafe {
-        let module = LoadLibraryA(b"dxgi.dll\0".as_ptr());
+        let module = LoadLibraryA(c"dxgi.dll".as_ptr());
         if module.is_null() {
             return false;
         }
-        let proc = GetProcAddress(module, b"CreateDXGIFactory1\0".as_ptr());
+        let proc = GetProcAddress(module, c"CreateDXGIFactory1".as_ptr());
         if proc.is_null() {
             FreeLibrary(module);
             return false;
@@ -209,7 +209,7 @@ fn has_windows_hardware_dxgi_adapter() -> bool {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn apply_win32_dwm_attributes(hwnd: isize) {
-    use std::ffi::c_void;
+    use std::ffi::{c_char, c_void};
 
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWCP_DONOTROUND: u32 = 1;
@@ -225,18 +225,18 @@ fn apply_win32_dwm_attributes(hwnd: isize) {
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn LoadLibraryA(name: *const u8) -> *mut c_void;
-        fn GetProcAddress(module: *mut c_void, proc_name: *const u8) -> *const c_void;
+        fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, proc_name: *const c_char) -> *const c_void;
         fn FreeLibrary(module: *mut c_void) -> i32;
     }
 
     // SAFETY: Passes valid 4-byte stack values for documented Win11 DWM attributes to a live HWND.
     unsafe {
-        let module = LoadLibraryA(b"dwmapi.dll\0".as_ptr());
+        let module = LoadLibraryA(c"dwmapi.dll".as_ptr());
         if module.is_null() {
             return;
         }
-        let proc = GetProcAddress(module, b"DwmSetWindowAttribute\0".as_ptr());
+        let proc = GetProcAddress(module, c"DwmSetWindowAttribute".as_ptr());
         if !proc.is_null() {
             let set_attr: DwmSetWindowAttributeFn = std::mem::transmute(proc);
             let hwnd_ptr = hwnd as *mut c_void;
