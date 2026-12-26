@@ -1,9 +1,32 @@
-// SebType's keyboard app (#191): its own code on core/ through :native.
+// SebType's keyboard app (#191): its own code on core/ through :native, plus isolated Rune :settings UI (#923).
+import javax.inject.Inject
+import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.FileSystemOperations
+import org.gradle.api.provider.ListProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+import org.gradle.process.ExecOperations
+
 plugins {
     id 'com.android.application'
     id 'org.jetbrains.kotlin.android'
-    id 'org.jetbrains.kotlin.plugin.compose'
 }
+
+final def repoRoot = rootDir.parentFile
+final def abis = (findProperty('sebtypeAbis') ?: 'arm64-v8a').split(',') as List
+final def rustSettingsJniDir = layout.buildDirectory.dir('generated/rust-settings-jni')
+final def rustSettingsTargetDir = System.getenv('SEBTYPE_RUST_SETTINGS_TARGET_DIR')?.trim()
+    ? new File(System.getenv('SEBTYPE_RUST_SETTINGS_TARGET_DIR').trim())
+    : new File(rootDir, 'build/settings-rust')
 
 // English's dictionary (data/en-dict) and SebType's model (engines/sebtype-lm), both stored uncompressed
 // and mmapped straight from the APK with zero extraction (sebtype-rt).
@@ -35,7 +58,11 @@ tasks.register('copyJapanese', Sync) {
 final def licencesDir = layout.buildDirectory.dir('generated/sebtype-licences')
 tasks.register('copyLicences', Sync) {
     from('../../art/fonts') {
-        include 'OFL-Nunito.txt', 'OFL-PixelifySans.txt'
+        include 'OFL-Nunito.txt'
+        rename { 'Nunito-OFL.txt' }
+    }
+    from('../../crates/sebtype-ui/assets/fonts') {
+        include 'OFL-Rubik.txt', 'OFL-PixelifySans.txt', 'OFL-Jersey10.txt'
         rename { it.replace('OFL-', '').replace('.txt', '-OFL.txt') }
     }
     from('../../LICENSE-SebType') { rename { 'SebType-LICENSE.txt' } }
@@ -71,6 +98,134 @@ tasks.register('copyLicences', Sync) {
 }
 preBuild.dependsOn 'copyEnglish', 'copyChinese', 'copyJapanese', 'copyLicences'
 
+abstract class BuildRustSettingsTask extends DefaultTask {
+    @Inject
+    abstract ExecOperations getExecOps()
+
+    @Inject
+    abstract FileSystemOperations getFsOps()
+
+    @InputFiles
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract ConfigurableFileCollection getSourceFiles()
+
+    @Input
+    abstract ListProperty<String> getAbis()
+
+    @Input
+    abstract Property<String> getNdkVersion()
+
+    @Input
+    abstract Property<String> getRustToolchain()
+
+    @Internal
+    abstract Property<String> getJobs()
+
+    @Internal
+    abstract DirectoryProperty getRepoRootDir()
+
+    @Internal
+    abstract DirectoryProperty getSdkDir()
+
+    @Internal
+    abstract DirectoryProperty getRustTargetDir()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDir()
+
+    @TaskAction
+    void build() {
+        final Map<String, Map<String, String>> abiToRustTarget = [
+            'arm64-v8a': [target: 'aarch64-linux-android', envKey: 'AARCH64_LINUX_ANDROID', clang: 'aarch64-linux-android24-clang'],
+            'x86_64':    [target: 'x86_64-linux-android',  envKey: 'X86_64_LINUX_ANDROID',  clang: 'x86_64-linux-android24-clang'],
+        ]
+
+        final File outRoot = outputDir.get().asFile
+        fsOps.delete { delete(outRoot) }
+
+        final File repo = repoRootDir.get().asFile
+        final File sdk = sdkDir.get().asFile
+        final File targetBase = rustTargetDir.get().asFile
+        final File ndkBin = new File(sdk, "ndk/${ndkVersion.get()}/toolchains/llvm/prebuilt/linux-x86_64/bin")
+
+        final String rustRoot = rustToolchain.get()
+        if (!rustRoot) {
+            throw new GradleException(
+                'SEBTYPE_ANDROID_RUST is not set. Run tools/android-tools.sh --rust-only (or build via android/build.sh) to install the pinned Android Rust toolchain.'
+            )
+        }
+        final File rustRootDir = new File(rustRoot)
+        final File cargoFile = new File(rustRootDir, 'bin/cargo')
+        final File rustcFile = new File(rustRootDir, 'bin/rustc')
+        if (!cargoFile.isFile() || !rustcFile.isFile()) {
+            throw new GradleException(
+                "Pinned Android Rust toolchain missing in ${rustRootDir}. Run tools/android-tools.sh --rust-only (or android/build.sh) to install it."
+            )
+        }
+        final String cargoHome = System.getenv('CARGO_HOME') ?: new File(System.getProperty('user.home'), '.cargo').absolutePath
+
+        final List<String> rustFlagsList = [
+            "--remap-path-prefix=${repo.absolutePath}=.",
+            "--remap-path-prefix=${cargoHome}=cargo-home",
+            "--remap-path-prefix=${sdk.absolutePath}=android-sdk",
+            "--remap-path-prefix=${rustRootDir.absolutePath}=rust-toolchain",
+            '-C', 'link-arg=-Wl,--gc-sections',
+            '-C', 'link-arg=-Wl,--as-needed',
+            '-C', 'link-arg=-Wl,-z,max-page-size=16384',
+            '-C', 'link-arg=-Wl,--build-id=sha1',
+        ]
+        final String encodedRustFlags = rustFlagsList.join('\u001f')
+        final File llvmStrip = new File(ndkBin, 'llvm-strip')
+
+        for (String abi : abis.get()) {
+            final Map<String, String> spec = abiToRustTarget[abi]
+            if (spec == null) {
+                throw new GradleException("Unsupported Android ABI for sebtype-android-settings: ${abi}")
+            }
+            final File linker = new File(ndkBin, spec.clang)
+            if (!linker.isFile()) {
+                throw new GradleException("NDK linker not found: ${linker}")
+            }
+
+            final List<String> cmd = [
+                cargoFile.absolutePath, 'build', '--release', '--locked',
+                '--target', spec.target, '-p', 'sebtype-android-settings',
+            ]
+            if (jobs.isPresent() && !jobs.get().isEmpty()) {
+                cmd.addAll(['-j', jobs.get()])
+            }
+
+            execOps.exec {
+                workingDir repo
+                commandLine cmd
+                environment 'CARGO_TARGET_DIR', targetBase.absolutePath
+                environment "CARGO_TARGET_${spec.envKey}_LINKER", linker.absolutePath
+                environment "CC_${spec.target.replace('-', '_')}", linker.absolutePath
+                environment "AR_${spec.target.replace('-', '_')}", new File(ndkBin, 'llvm-ar').absolutePath
+                environment 'CARGO_ENCODED_RUSTFLAGS', encodedRustFlags
+                environment 'RUSTC', rustcFile.absolutePath
+            }
+
+            final File builtSo = new File(targetBase, "${spec.target}/release/libsebtype_settings.so")
+            if (!builtSo.isFile()) {
+                throw new GradleException("Cargo did not produce ${builtSo}")
+            }
+            final File abiDir = new File(outRoot, abi)
+            abiDir.mkdirs()
+            final File dstSo = new File(abiDir, 'libsebtype_settings.so')
+            fsOps.copy {
+                from builtSo
+                into abiDir
+            }
+            if (llvmStrip.isFile()) {
+                execOps.exec {
+                    commandLine llvmStrip.absolutePath, '--strip-unneeded', dstSo.absolutePath
+                }
+            }
+        }
+    }
+}
+
 android {
     namespace 'dev.sebb.sebtype'
     compileSdk 35
@@ -83,12 +238,11 @@ android {
         versionCode((System.getenv('VERSION_CODE') ?: '1') as int)
         versionName System.getenv('VERSION_NAME') ?: 'dev'
         ndk {
-            abiFilters(*(findProperty('sebtypeAbis') ?: 'arm64-v8a').split(','))
+            abiFilters(*abis)
         }
         resConfigs 'en', 'ja', 'zh-rCN'
     }
     buildFeatures {
-        compose true
         buildConfig true
     }
 
@@ -105,13 +259,14 @@ android {
         // Built unsigned; build.sh signs it with SebType's key.
         release {
             minifyEnabled true
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
 
     sourceSets {
         main {
             assets.srcDirs += [englishDir, chineseDir, japaneseDir, licencesDir]
+            jniLibs.srcDirs += [rustSettingsJniDir]
         }
     }
 
@@ -141,6 +296,38 @@ android {
     }
 }
 
+final def rustSettingsSources = files(
+    new File(repoRoot, 'Cargo.toml'),
+    new File(repoRoot, 'Cargo.lock'),
+    fileTree(new File(repoRoot, 'crates')) {
+        include 'sebtype-client/Cargo.toml', 'sebtype-client/src/**'
+        include 'sebtype-ui/Cargo.toml', 'sebtype-ui/build.rs', 'sebtype-ui/src/**', 'sebtype-ui/assets/**'
+        include 'sebtype-android-settings/Cargo.toml', 'sebtype-android-settings/src/**'
+    }
+)
+
+def buildRustSettings = tasks.register('buildRustSettings', BuildRustSettingsTask) {
+    sourceFiles.from(rustSettingsSources)
+    it.abis.set(abis)
+    it.ndkVersion.set(android.ndkVersion)
+    it.rustToolchain.set(providers.environmentVariable('SEBTYPE_ANDROID_RUST').orElse(''))
+    if (findProperty('sebtypeJobs')) {
+        it.jobs.set(findProperty('sebtypeJobs').toString())
+    }
+    it.repoRootDir.set(repoRoot)
+    it.sdkDir.set(android.sdkDirectory)
+    it.rustTargetDir.set(rustSettingsTargetDir)
+    it.outputDir.set(rustSettingsJniDir)
+}
+
+afterEvaluate {
+    tasks.matching {
+        it.name == 'mergeDebugJniLibFolders' || it.name == 'mergeReleaseJniLibFolders'
+    }.configureEach {
+        dependsOn buildRustSettings
+    }
+}
+
 tasks.withType(Test).configureEach {
     dependsOn ':native:buildHostRustJni'
 }
@@ -149,12 +336,6 @@ dependencies {
     implementation project(':native')
     implementation 'androidx.core:core-ktx:1.13.1'
     implementation 'androidx.customview:customview:1.1.0'
-    // The settings app (#254): Compose loads only when it opens, never in the keyboard's window.
-    implementation platform('androidx.compose:compose-bom:2025.06.00')
-    implementation 'androidx.compose.foundation:foundation'
-    implementation 'androidx.compose.material3:material3'
-    implementation 'androidx.compose.material:material-icons-core'
-    implementation 'androidx.activity:activity-compose:1.9.1'
     implementation 'androidx.datastore:datastore-preferences:1.1.7'
     testImplementation 'junit:junit:4.13.2'
     // The clipboard's file in the JVM tests: Android's org.json is only a stub there

@@ -7,11 +7,12 @@ use rune::{Align, Anim, El, ScrollSpec, SecretInput, col, el, row, spacer, text}
 use crate::art::icons;
 use crate::i18n::{Locale, Strs};
 use crate::model::{
-    InstallPhase, ReadyCheck, SetupStep, SyncCheck, UiEvent, UiState, can_submit_sync,
-    server_input_valid,
+    AndroidPrefValue, InstallPhase, ReadyCheck, SetupStep, SyncCheck, UiEvent, UiState,
+    can_submit_sync, server_input_valid,
 };
 use crate::screens::ViewCtx;
-use crate::theme::{ThemeColors, motion, typo};
+use crate::screens::configurator::mobile_tips_card;
+use crate::theme::{ThemeColors, metrics, motion, palette, typo};
 use crate::widgets::{
     ButtonOpts, cloth_surface, heading_text, kbd_cap, pixel_button, pixel_frame,
     pixel_switch_touch, progress_bar_flex, secret_field_submit, segmented_row, settings_row,
@@ -43,6 +44,10 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
     let plain = state.is_plain();
     let narrow = ctx.layout.is_narrow();
     let mobile = ctx.layout.is_mobile();
+
+    if mobile {
+        return mobile_setup_view(state, ctx, &t);
+    }
 
     let step_body = match state.setup.step {
         SetupStep::Welcome => welcome_step(state, &t, plain),
@@ -929,4 +934,663 @@ fn ready_step(state: &UiState, t: &Strs, plain: bool, mobile: bool) -> El {
                 .child(body),
         )
         .child(footer)
+}
+
+// --- Android Mobile 5-Step Setup Wizard (`Setup.kt` parity) ---
+
+fn android_setup_step_num(state: &UiState) -> u8 {
+    if !state.setup.android_enabled {
+        1
+    } else if !state.setup.android_chosen {
+        2
+    } else if !state.setup.android_common_passed {
+        3
+    } else if !state.setup.android_sync_passed {
+        4
+    } else {
+        5
+    }
+}
+
+fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
+    let bank = icons();
+    let step = android_setup_step_num(state);
+    let step_label = t.fmt2(
+        "Setup · step {} of {}",
+        "设置向导 · 第 {} 步，共 {} 步",
+        "セットアップ · ステップ {} / {}",
+        &step.to_string(),
+        "5",
+    );
+    let progress = f32::from(step) / 5.0;
+
+    let lead_text = match step {
+        1 => t.tr(
+            "Welcome to SebType. To get started, turn SebType on in Android's list of keyboards.",
+            "欢迎使用 SebType。首先请在 Android 键盘列表中启用 SebType。",
+            "SebType へようこそ。まずは Android のキーボード一覧で SebType をオンにしてください。",
+        ),
+        2 => t.tr(
+            "Now choose SebType as the keyboard you type with.",
+            "现在将 SebType 选为你的输入键盘。",
+            "次に、入力に使うキーボードとして SebType を選んでください。",
+        ),
+        3 => t.tr(
+            "Choose how SebType types. You can change all of this later in Settings.",
+            "选择 SebType 的输入方式。这些都可以稍后在设置里更改。",
+            "SebType の入力スタイルを選びましょう。あとから設定でいつでも変更できます。",
+        ),
+        4 => t.tr(
+            "Sync your learned words and custom phrases across devices with your own sync server. You can also set this up later in Settings.",
+            "通过你自己的同步服务器，在多台设备间同步学到的词和自定义词组。也可以稍后在设置里开启。",
+            "自分の同期サーバーを使って、学習した単語やユーザー辞書を端末間で同期できます。あとから設定で有効にすることもできます。",
+        ),
+        _ => t.tr(
+            "You're all set. A few things that are easy to miss:",
+            "已经准备好了！有几个容易错过的实用手势：",
+            "準備完了です！見落としやすい便利な操作をいくつか紹介します：",
+        ),
+    };
+
+    let mascot_size = if step <= 2 { 112.0 } else { 72.0 };
+    let mut scroll_col = col()
+        .w_full()
+        .gap(metrics::SETTINGS_SECTION_GAP)
+        .items_center()
+        .child(bank.mascot_view(mascot_size))
+        .child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .items_center()
+                .child(tag_pill(&step_label, palette::PINK, palette::ACCENT, false))
+                .child(progress_bar_flex(progress, 12.0, false))
+                .child(
+                    text(lead_text)
+                        .font(typo::body())
+                        .color(palette::INK)
+                        .align(Align::Center)
+                        .wrap(),
+                ),
+        );
+
+    if step == 3 {
+        // Globe order
+        let langs_on = state.langs_on_count();
+        let len = state.langs.len();
+        let mut langs_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
+            .key("mobile-setup-langs-card")
+            .w_full();
+        for (i, item) in state.langs.iter().enumerate() {
+            let name = Strs::lang_name(&item.id);
+            let can_toggle = !(item.on && langs_on <= 1);
+            let up_key = format!("setup-lang-up-{}", item.id);
+            let down_key = format!("setup-lang-down-{}", item.id);
+            let sw_key = format!("setup-lang-sw-{}", item.id);
+            let row_el = row()
+                .w_full()
+                .min_h(metrics::MOBILE_TOUCH_MIN)
+                .items_center()
+                .gap(8.0)
+                .child(pixel_button(
+                    ButtonOpts {
+                        key: &up_key,
+                        label: "",
+                        icon: Some(&bank.up),
+                        icon_scale: 2.0,
+                        compact: true,
+                        mobile: true,
+                        enabled: i > 0,
+                        locale: state.locale,
+                        ..ButtonOpts::secondary(&up_key, "", state.locale)
+                    },
+                    move |s| {
+                        if i > 0 && i < s.langs.len() {
+                            s.langs.swap(i, i - 1);
+                            s.emit(UiEvent::MoveLang { from: i, to: i - 1 });
+                        }
+                    },
+                ))
+                .child(pixel_button(
+                    ButtonOpts {
+                        key: &down_key,
+                        label: "",
+                        icon: Some(&bank.down),
+                        icon_scale: 2.0,
+                        compact: true,
+                        mobile: true,
+                        enabled: i + 1 < len,
+                        locale: state.locale,
+                        ..ButtonOpts::secondary(&down_key, "", state.locale)
+                    },
+                    move |s| {
+                        if i + 1 < s.langs.len() {
+                            s.langs.swap(i, i + 1);
+                            s.emit(UiEvent::MoveLang { from: i, to: i + 1 });
+                        }
+                    },
+                ))
+                .child(
+                    text(name)
+                        .font(typo::body())
+                        .color(palette::INK)
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(pixel_switch_touch(
+                    &sw_key,
+                    name,
+                    item.on,
+                    false,
+                    true,
+                    can_toggle,
+                    false,
+                    move |s| {
+                        if let Some(entry) = s.langs.get_mut(i) {
+                            let next = !entry.on;
+                            entry.on = next;
+                            s.emit(UiEvent::SetLang { index: i, on: next });
+                        }
+                    },
+                ));
+            langs_card = langs_card.child(row_el);
+        }
+
+        let ready = state.settings_ready;
+        let layouts_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
+            .key("mobile-setup-layouts-card")
+            .w_full()
+            .child(
+                col()
+                    .w_full()
+                    .gap(8.0)
+                    .child(
+                        text(t.tr("English layout", "英文布局", "英語レイアウト"))
+                            .font(typo::body())
+                            .color(palette::INK),
+                    )
+                    .child(segmented_row(
+                        "setup-en-layout",
+                        &[
+                            (t.tr("26-key", "26 键", "26 キー"), false),
+                            (t.tr("9-key", "9 键", "9 キー"), true),
+                        ],
+                        state.android.en_layout_9key,
+                        ready,
+                        true,
+                        state.locale,
+                        false,
+                        true,
+                        |s, is_9key| {
+                            if s.settings_ready && s.android.en_layout_9key != is_9key {
+                                s.android.en_layout_9key = is_9key;
+                                s.emit(UiEvent::SetAndroidPref {
+                                    key: "en_layout_9key",
+                                    value: AndroidPrefValue::Bool(is_9key),
+                                });
+                            }
+                        },
+                    )),
+            )
+            .child(
+                col()
+                    .w_full()
+                    .gap(8.0)
+                    .child(
+                        text(t.tr(
+                            "Pinyin keyboard layout",
+                            "拼音键盘布局",
+                            "ピンインキーボード配列",
+                        ))
+                        .font(typo::body())
+                        .color(palette::INK),
+                    )
+                    .child(segmented_row(
+                        "setup-zh-layout",
+                        &[
+                            (t.tr("26-key", "26 键", "26 キー"), false),
+                            (t.tr("9-key（九宫格）", "九宫格", "9 キー（九宮格）"), true),
+                        ],
+                        state.android.zh_layout_9key,
+                        ready,
+                        true,
+                        state.locale,
+                        false,
+                        true,
+                        |s, is_9key| {
+                            if s.settings_ready && s.android.zh_layout_9key != is_9key {
+                                s.android.zh_layout_9key = is_9key;
+                                s.emit(UiEvent::SetAndroidPref {
+                                    key: "zh_layout_9key",
+                                    value: AndroidPrefValue::Bool(is_9key),
+                                });
+                            }
+                        },
+                    )),
+            );
+
+        let common_switches = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
+            .key("mobile-setup-switches-card")
+            .w_full()
+            .child(
+                col()
+                    .w_full()
+                    .gap(8.0)
+                    .child(
+                        col()
+                            .gap(2.0)
+                            .child(
+                                text(t.tr("Default characters", "默认字形", "既定の字体"))
+                                    .font(typo::body())
+                                    .color(palette::INK),
+                            )
+                            .child(
+                                text(t.tr(
+                                    "Switch anytime from the keyboard toolbar",
+                                    "随时可从键盘工具栏切换",
+                                    "キーボードのツールバーからいつでも切り替え",
+                                ))
+                                .font(typo::status())
+                                .color(palette::MUTED)
+                                .wrap(),
+                            ),
+                    )
+                    .child(segmented_row(
+                        "setup-zh-script",
+                        &[("简体", false), ("繁體", true)],
+                        state.zh_traditional,
+                        ready,
+                        true,
+                        state.locale,
+                        false,
+                        true,
+                        |s, trad| {
+                            if s.settings_ready && s.zh_traditional != trad {
+                                s.zh_traditional = trad;
+                                s.emit(UiEvent::ZhChanged);
+                            }
+                        },
+                    )),
+            )
+            .child(settings_row(
+                t.tr("Quick switch", "快速切换", "クイック切替"),
+                Some(t.tr(
+                    "A globe tap switches between English and the last other language; hold it for the list",
+                    "点按地球键在英文和上次使用的其他语言间切换；长按显示列表",
+                    "地球儀キーをタップで英語と前回使った言語を切り替え、長押しで一覧を表示",
+                )),
+                ready,
+                false,
+                pixel_switch_touch(
+                    "setup-quick-sw",
+                    t.tr("Quick switch", "快速切换", "クイック切替"),
+                    state.android.quick_switch,
+                    false,
+                    true,
+                    ready,
+                    false,
+                    |s| {
+                        if s.settings_ready {
+                            s.android.quick_switch = !s.android.quick_switch;
+                            s.emit(UiEvent::SetAndroidPref {
+                                key: "quick_switch",
+                                value: AndroidPrefValue::Bool(s.android.quick_switch),
+                            });
+                        }
+                    },
+                ),
+            ))
+            .child(settings_row(
+                t.tr("Show number row", "显示数字行", "数字行を表示"),
+                Some(t.tr(
+                    "A row of numbers above the letters",
+                    "在字母上方显示一行数字",
+                    "文字キーの上に数字の行を表示",
+                )),
+                ready,
+                false,
+                pixel_switch_touch(
+                    "setup-numrow-sw",
+                    t.tr("Show number row", "显示数字行", "数字行を表示"),
+                    state.android.number_row,
+                    false,
+                    true,
+                    ready,
+                    false,
+                    |s| {
+                        if s.settings_ready {
+                            s.android.number_row = !s.android.number_row;
+                            s.emit(UiEvent::SetAndroidPref {
+                                key: "number_row",
+                                value: AndroidPrefValue::Bool(s.android.number_row),
+                            });
+                        }
+                    },
+                ),
+            ))
+            .child(settings_row(
+                t.tr("Vibrate on keypress", "按键振动", "キー押下時にバイブレーション"),
+                None,
+                ready,
+                false,
+                pixel_switch_touch(
+                    "setup-vibrate-sw",
+                    t.tr("Vibrate on keypress", "按键振动", "キー押下時にバイブレーション"),
+                    state.android.vibrate,
+                    false,
+                    true,
+                    ready,
+                    false,
+                    |s| {
+                        if s.settings_ready {
+                            s.android.vibrate = !s.android.vibrate;
+                            s.emit(UiEvent::SetAndroidPref {
+                                key: "vibrate",
+                                value: AndroidPrefValue::Bool(s.android.vibrate),
+                            });
+                        }
+                    },
+                ),
+            ))
+            .child(settings_row(
+                t.tr("Sound on keypress", "按键音", "キー押下時に音を鳴らす"),
+                None,
+                ready,
+                false,
+                pixel_switch_touch(
+                    "setup-sound-sw",
+                    t.tr("Sound on keypress", "按键音", "キー押下時に音を鳴らす"),
+                    state.android.sound,
+                    false,
+                    true,
+                    ready,
+                    false,
+                    |s| {
+                        if s.settings_ready {
+                            s.android.sound = !s.android.sound;
+                            s.emit(UiEvent::SetAndroidPref {
+                                key: "sound",
+                                value: AndroidPrefValue::Bool(s.android.sound),
+                            });
+                        }
+                    },
+                ),
+            ));
+
+        scroll_col = scroll_col
+            .child(langs_card)
+            .child(layouts_card)
+            .child(common_switches)
+            .child(el().h(12.0));
+    } else if step == 4 {
+        if !state.sync_user.is_empty() {
+            let summary = format!("{} · {}", state.sync_user, state.sync_server);
+            scroll_col = scroll_col.child(
+                pixel_frame(false, palette::SURFACE, 14.0, 6.0)
+                    .key("mobile-setup-sync-signed-in")
+                    .w_full()
+                    .child(
+                        text(t.tr("Sync account", "同步账号", "同期アカウント"))
+                            .font(typo::card_title())
+                            .color(palette::INK),
+                    )
+                    .child(text(summary).font(typo::status()).color(palette::MUTED)),
+            );
+        } else {
+            let busy = state.setup.sync_busy;
+            let server_txt = &state.setup.edit_sync_server.text;
+            let mut sync_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
+                .key("mobile-setup-sync-card")
+                .w_full()
+                .child(text_field(
+                    "setup-sync-server",
+                    t.tr("Server address", "服务器地址", "サーバーのアドレス"),
+                    "sync.example.com",
+                    !busy,
+                    false,
+                    &state.setup.edit_sync_server,
+                    |s| &mut s.setup.edit_sync_server,
+                ));
+            if !server_txt.is_empty() && !server_input_valid(server_txt) {
+                sync_card = sync_card.child(
+                    text(t.tr(
+                        "An https:// address",
+                        "需要 https:// 地址",
+                        "https:// のアドレスを入力してください",
+                    ))
+                    .font(typo::status_bold())
+                    .color(palette::ERROR),
+                );
+            }
+            sync_card = sync_card
+                .child(text_field(
+                    "setup-sync-user",
+                    t.tr("Username", "用户名", "ユーザー名"),
+                    "",
+                    !busy,
+                    false,
+                    &state.setup.edit_sync_user,
+                    |s| &mut s.setup.edit_sync_user,
+                ))
+                .child(secret_field_submit(
+                    "setup-sync-password",
+                    t.tr("Password", "密码", "パスワード"),
+                    "",
+                    !busy,
+                    false,
+                    &state.setup.edit_sync_password,
+                    |s| &mut s.setup.edit_sync_password,
+                    |s, _| submit_setup_sync(s),
+                ));
+            if state.setup.sync_check != SyncCheck::None {
+                let mut status_row = row().w_full().items_center().gap(8.0);
+                if state.setup.sync_check == SyncCheck::Connected || state.setup.sync_check.failed()
+                {
+                    status_row = status_row.child(status_mark(
+                        state.setup.sync_check == SyncCheck::Connected,
+                        false,
+                    ));
+                }
+                status_row = status_row.child(
+                    text(t.sync_check_text(state.setup.sync_check))
+                        .font(typo::status())
+                        .color(if state.setup.sync_check.failed() {
+                            palette::ERROR
+                        } else {
+                            palette::MUTED
+                        })
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap(),
+                );
+                sync_card = sync_card.child(status_row);
+            }
+            scroll_col = scroll_col.child(sync_card);
+        }
+    } else if step == 5 {
+        scroll_col = scroll_col.child(mobile_tips_card(state.android.quick_switch, t));
+    }
+
+    // Bottom pinned action buttons
+    let mut actions = col().w_full().gap(8.0).pt(8.0);
+    match step {
+        1 => {
+            actions = actions.child(pixel_button(
+                ButtonOpts {
+                    key: "mobile-setup-enable",
+                    label: t.tr("Turn on SebType", "启用 SebType", "SebType をオンにする"),
+                    primary: true,
+                    mobile: true,
+                    locale: state.locale,
+                    ..ButtonOpts::primary(
+                        "mobile-setup-enable",
+                        t.tr("Turn on SebType", "启用 SebType", "SebType をオンにする"),
+                        state.locale,
+                    )
+                },
+                |s| s.emit(UiEvent::SetupEnableKeyboard),
+            ));
+        }
+        2 => {
+            actions = actions.child(pixel_button(
+                ButtonOpts {
+                    key: "mobile-setup-choose",
+                    label: t.tr("Choose SebType", "选择 SebType", "SebType を選択"),
+                    primary: true,
+                    mobile: true,
+                    locale: state.locale,
+                    ..ButtonOpts::primary(
+                        "mobile-setup-choose",
+                        t.tr("Choose SebType", "选择 SebType", "SebType を選択"),
+                        state.locale,
+                    )
+                },
+                |s| s.emit(UiEvent::SetupChooseKeyboard),
+            ));
+        }
+        3 => {
+            actions = actions.child(pixel_button(
+                ButtonOpts {
+                    key: "mobile-setup-continue",
+                    label: t.tr("Continue", "继续", "次へ"),
+                    primary: true,
+                    mobile: true,
+                    locale: state.locale,
+                    ..ButtonOpts::primary(
+                        "mobile-setup-continue",
+                        t.tr("Continue", "继续", "次へ"),
+                        state.locale,
+                    )
+                },
+                |s| s.setup.android_common_passed = true,
+            ));
+        }
+        4 => {
+            if !state.sync_user.is_empty() {
+                actions = actions.child(pixel_button(
+                    ButtonOpts {
+                        key: "mobile-setup-sync-continue",
+                        label: t.tr("Continue", "继续", "次へ"),
+                        primary: true,
+                        mobile: true,
+                        locale: state.locale,
+                        ..ButtonOpts::primary(
+                            "mobile-setup-sync-continue",
+                            t.tr("Continue", "继续", "次へ"),
+                            state.locale,
+                        )
+                    },
+                    |s| s.setup.android_sync_passed = true,
+                ));
+            } else {
+                let busy = state.setup.sync_busy;
+                let can_submit = !busy
+                    && can_submit_sync(
+                        &state.setup.edit_sync_server.text,
+                        &state.setup.edit_sync_user.text,
+                        &state.setup.sync_password_string(),
+                    );
+                let submit_label = if state.setup.sync_check.failed() {
+                    t.tr(
+                        "Save anyway & continue",
+                        "仍然保存并继续",
+                        "このまま保存して続行",
+                    )
+                } else {
+                    t.tr("Sign in & continue", "登录并继续", "サインインして続行")
+                };
+                actions = actions
+                    .child(pixel_button(
+                        ButtonOpts {
+                            key: "setup-sync-submit",
+                            label: submit_label,
+                            primary: true,
+                            mobile: true,
+                            enabled: can_submit,
+                            locale: state.locale,
+                            ..ButtonOpts::primary("setup-sync-submit", submit_label, state.locale)
+                        },
+                        submit_setup_sync,
+                    ))
+                    .child(pixel_button(
+                        ButtonOpts {
+                            key: "setup-sync-skip",
+                            label: t.tr("Not now", "暂不设置", "あとで"),
+                            mobile: true,
+                            enabled: !busy,
+                            locale: state.locale,
+                            ..ButtonOpts::secondary(
+                                "setup-sync-skip",
+                                t.tr("Not now", "暂不设置", "あとで"),
+                                state.locale,
+                            )
+                        },
+                        |s| {
+                            s.setup.edit_sync_password = SecretInput::new("");
+                            s.setup.android_sync_passed = true;
+                            s.emit(UiEvent::SetupSkipSync);
+                        },
+                    ));
+            }
+        }
+        _ => {
+            actions = actions.child(pixel_button(
+                ButtonOpts {
+                    key: "mobile-setup-done",
+                    label: t.tr("Done", "完成", "完了"),
+                    primary: true,
+                    mobile: true,
+                    locale: state.locale,
+                    ..ButtonOpts::primary(
+                        "mobile-setup-done",
+                        t.tr("Done", "完成", "完了"),
+                        state.locale,
+                    )
+                },
+                |s| s.emit(UiEvent::SetupFinish),
+            ));
+        }
+    }
+
+    // Give the pinned bottom action footer a clean solid Picnic cream dock separated by a crisp
+    // pixel hairline so scrolling cards tuck smoothly behind the footer without a floating slice.
+    let footer_dock = col()
+        .w_full()
+        .fill(palette::SURFACE)
+        .child(el().w_full().h(2.0).fill(palette::OUTLINE))
+        .child(
+            col()
+                .w_full()
+                .pt(8.0)
+                .pb(ctx.bottom_pad(14.0))
+                .pl(ctx.left_pad(16.0))
+                .pr(ctx.right_pad(16.0))
+                .gap(6.0)
+                .child(actions),
+        );
+
+    let outer = col()
+        .key(format!("mobile-setup-step-{step}"))
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(
+                    col()
+                        .w_full()
+                        .pt(ctx.top_pad(16.0))
+                        .pb(16.0)
+                        .pl(ctx.left_pad(16.0))
+                        .pr(ctx.right_pad(16.0))
+                        .child(scroll_col),
+                ),
+        )
+        .child(footer_dock);
+
+    cloth_surface(false, outer)
 }

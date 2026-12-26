@@ -52,14 +52,14 @@ jobs:
         shell: bash
         run: |
           cargo fmt --all -- --check
-          cargo clippy --profile ci-test --locked --all-targets -p sebtype-client -p sebtype-ui -p sebtype-configurator -p sebtype-core -p sebtype-ime-core -p sebtype-lm -p sebtype-wubi -p sebtype-english -p sebtype-japanese -p sebtype-pinyin -p sebtype-jni -p sebtype-bench -p sebtype-data -p sebtype-linux-im -p sebtype-win-server -p sebtype-win-tip -p sebtype-tools -p sebtype-android-test -p sebtype-sync -- -D warnings
+          cargo clippy --profile ci-test --locked --all-targets -p sebtype-client -p sebtype-ui -p sebtype-configurator -p sebtype-core -p sebtype-ime-core -p sebtype-lm -p sebtype-wubi -p sebtype-english -p sebtype-japanese -p sebtype-pinyin -p sebtype-jni -p sebtype-bench -p sebtype-data -p sebtype-linux-im -p sebtype-win-server -p sebtype-win-tip -p sebtype-tools -p sebtype-android-settings -p sebtype-android-test -p sebtype-sync -- -D warnings
           cargo clippy --profile ci-test --locked --all-targets --no-default-features -p sebtype-tools -- -D warnings
       - name: Test crates (Linux)
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          RUSTFLAGS="-D warnings" cargo test --profile ci-test --locked -p sebtype-android-test -p sebtype-client -p sebtype-ui -p sebtype-configurator -p sebtype-core -p sebtype-ime-core -p sebtype-data -p sebtype-wubi -p sebtype-linux-im -p sebtype-jni -p sebtype-bench -p sebtype-tools
-          RUSTFLAGS="-D warnings" cargo check --release --locked -p sebtype-android-test -p sebtype-client -p sebtype-ui -p sebtype-configurator -p sebtype-core -p sebtype-ime-core -p sebtype-data -p sebtype-wubi -p sebtype-linux-im -p sebtype-jni -p sebtype-bench -p sebtype-tools
+          RUSTFLAGS="-D warnings" cargo test --profile ci-test --locked -p sebtype-android-settings -p sebtype-android-test -p sebtype-client -p sebtype-ui -p sebtype-configurator -p sebtype-core -p sebtype-ime-core -p sebtype-data -p sebtype-wubi -p sebtype-linux-im -p sebtype-jni -p sebtype-bench -p sebtype-tools
+          RUSTFLAGS="-D warnings" cargo check --release --locked -p sebtype-android-settings -p sebtype-android-test -p sebtype-client -p sebtype-ui -p sebtype-configurator -p sebtype-core -p sebtype-ime-core -p sebtype-data -p sebtype-wubi -p sebtype-linux-im -p sebtype-jni -p sebtype-bench -p sebtype-tools
       - name: Test crates (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

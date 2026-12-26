@@ -43,12 +43,13 @@ impl LayoutMode {
     }
 }
 
-/// Whether the window renders the Configurator or the Setup Wizard.
+/// Whether the window renders the Configurator, the Setup Wizard, or Android's Import sheet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AppMode {
     #[default]
     Configurator,
     Setup,
+    Import,
 }
 
 /// Top-level Configurator sidebar sections (matching the original 0..=5 page indices).
@@ -91,9 +92,13 @@ pub enum SubPage {
     #[default]
     None,
     FuzzyPinyin,
+    EnWords,
     ZhWords,
     JaWords,
     SyncLogin,
+    Tips,
+    Credits,
+    License(usize),
 }
 
 impl SubPage {
@@ -122,6 +127,12 @@ pub struct FuzzyItem {
     pub on: bool,
 }
 
+/// One personal English word entry (Android user dictionary).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnWordItem {
+    pub word: String,
+}
+
 /// One personal Chinese word entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ZhWordItem {
@@ -135,6 +146,84 @@ pub struct JaWordItem {
     pub reading: String,
     pub word: String,
     pub pos: usize,
+    /// Optional platform-native POS code (e.g. Android `MozcPos`) preserved verbatim when editing
+    /// a word without changing its part of speech.
+    pub raw_pos: Option<i32>,
+}
+
+/// One component entry from `assets/credits.tsv` (Android About › Licence and credits).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreditItem {
+    pub name: String,
+    pub license: String,
+    pub url: String,
+    pub files: Vec<String>,
+}
+
+/// Detected kind of file opened in Android's `ImportActivity`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportKind {
+    Backup,
+    RimeWordList,
+    RimeLearnedWords,
+    MozcDictionary,
+    EnglishWords,
+}
+
+/// State for Android's `ImportActivity` file-import flow rendered in Rune.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportState {
+    pub file_name: String,
+    pub loading: bool,
+    pub importing: bool,
+    pub kind: Option<ImportKind>,
+    pub language: String,
+}
+
+/// Android phone-only keyboard & privacy options (persisted via multi-process DataStore).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AndroidPrefs {
+    pub quick_switch: bool,
+    pub en_layout_9key: bool,
+    pub zh_layout_9key: bool,
+    pub autocorrect: bool,
+    pub capitalise: bool,
+    pub double_space_period: bool,
+    pub emoji_suggestions: bool,
+    pub number_row: bool,
+    pub show_hints: bool,
+    pub long_press_ms: i32,
+    pub key_popup: bool,
+    pub vibrate: bool,
+    pub vibrate_strength: i32,
+    pub sound: bool,
+    pub incognito: bool,
+    pub clipboard_history: bool,
+    pub export_clipboard: bool,
+}
+
+impl Default for AndroidPrefs {
+    fn default() -> Self {
+        Self {
+            quick_switch: true,
+            en_layout_9key: false,
+            zh_layout_9key: false,
+            autocorrect: true,
+            capitalise: true,
+            double_space_period: true,
+            emoji_suggestions: true,
+            number_row: false,
+            show_hints: true,
+            long_press_ms: 300,
+            key_popup: true,
+            vibrate: true,
+            vibrate_strength: 50,
+            sound: false,
+            incognito: false,
+            clipboard_history: false,
+            export_clipboard: false,
+        }
+    }
 }
 
 /// Toast message identifier emitted by background jobs.
@@ -329,6 +418,11 @@ pub struct SetupState {
     pub last_sync_inputs: (String, String, u64),
     /// Monotonic generation bumped on credential edits / submissions to drop stale check replies.
     pub sync_check_gen: u64,
+    // Android 5-step setup progression (`Setup.kt` parity: enable -> choose -> common -> sync -> tips)
+    pub android_enabled: bool,
+    pub android_chosen: bool,
+    pub android_common_passed: bool,
+    pub android_sync_passed: bool,
 }
 
 impl Default for SetupState {
@@ -363,6 +457,10 @@ impl Default for SetupState {
             edit_sync_password: SecretInput::new(""),
             last_sync_inputs: (String::new(), String::new(), 0),
             sync_check_gen: 0,
+            android_enabled: false,
+            android_chosen: false,
+            android_common_passed: false,
+            android_sync_passed: false,
         }
     }
 }
@@ -408,6 +506,14 @@ pub fn word_matches(query: &str, word: &str, code: &str) -> bool {
     word.to_lowercase().contains(&q)
         || code.to_lowercase().contains(&q)
         || (!pinyin.is_empty() && code.to_lowercase().contains(&pinyin))
+}
+
+/// Typed single-preference value emitted on Android so toggling one setting never overwrites
+/// unrelated preferences or incognito state (#923).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AndroidPrefValue {
+    Bool(bool),
+    Int(i32),
 }
 
 /// Events emitted by `sebtype-ui` for the platform host (`pc/configurator` or Android) to handle.
@@ -495,6 +601,28 @@ pub enum UiEvent {
     SetupFinish,
     SetupRecheck,
     SetupFix(usize),
+    // Android-specific settings, setup, words, credits, and import events
+    SetAndroidPref {
+        key: &'static str,
+        value: AndroidPrefValue,
+    },
+    LoadWords(String),
+    OpenKeyboardModes,
+    AddEnWord {
+        word: String,
+    },
+    EditEnWord {
+        index: usize,
+        word: String,
+    },
+    RemoveEnWord(usize),
+    ImportJaDictFile,
+    OpenUrl(String),
+    LoadLicense(usize),
+    SetupEnableKeyboard,
+    SetupChooseKeyboard,
+    ImportConfirm,
+    ImportCancel,
 }
 
 /// Complete UI state for `sebtype-ui` (supports both Configurator and Setup Wizard on Desktop & Mobile).
@@ -543,6 +671,21 @@ pub struct UiState {
     pub edit_ja_edit_reading: TextEdit,
     pub edit_ja_edit_word: TextEdit,
     pub ja_edit_pos: usize,
+    pub ja_edit_orig_pos: usize,
+
+    // Android English personal words, Try Typing field, and phone-only preferences
+    pub settings_ready: bool,
+    pub en_words: Vec<EnWordItem>,
+    pub en_editing: Option<usize>,
+    pub edit_en_add_word: TextEdit,
+    pub edit_en_query: TextEdit,
+    pub edit_en_edit_word: TextEdit,
+    pub edit_try_typing: TextEdit,
+    pub android_size_try_open: bool,
+    pub android: AndroidPrefs,
+    pub credits: Vec<CreditItem>,
+    pub license_texts: Vec<(String, String)>,
+    pub import: ImportState,
 
     // Candidate window & Theme & Privacy
     pub page_size: i32,
@@ -568,6 +711,8 @@ pub struct UiState {
     pub login_check_gen: u64,
 
     // Updates & infinite-scroll release changelog
+    pub updates_enabled: bool,
+    pub update_needs_permission: bool,
     pub update_auto: bool,
     pub update_status: UpdateStatus,
     pub update_version: String,
@@ -663,6 +808,19 @@ impl UiState {
             edit_ja_edit_reading: TextEdit::new(""),
             edit_ja_edit_word: TextEdit::new(""),
             ja_edit_pos: 0,
+            ja_edit_orig_pos: 0,
+            settings_ready: true,
+            en_words: Vec::new(),
+            en_editing: None,
+            edit_en_add_word: TextEdit::new(""),
+            edit_en_query: TextEdit::new(""),
+            edit_en_edit_word: TextEdit::new(""),
+            edit_try_typing: TextEdit::new(""),
+            android_size_try_open: false,
+            android: AndroidPrefs::default(),
+            credits: Vec::new(),
+            license_texts: Vec::new(),
+            import: ImportState::default(),
             page_size: 5,
             vertical: false,
             font_size: 14,
@@ -682,6 +840,8 @@ impl UiState {
             edit_login_password: SecretInput::new(""),
             last_login_inputs: (String::new(), String::new(), 0),
             login_check_gen: 0,
+            updates_enabled: true,
+            update_needs_permission: false,
             update_auto: true,
             update_status: UpdateStatus::None,
             update_version: String::new(),
@@ -752,11 +912,22 @@ impl UiState {
     pub fn open_sub(&mut self, sub: SubPage) {
         self.sub = sub;
         match sub {
+            SubPage::EnWords => {
+                self.en_editing = None;
+                self.edit_en_add_word = TextEdit::new("");
+                self.edit_en_query = TextEdit::new("");
+                if self.form_factor == FormFactor::Mobile {
+                    self.emit(UiEvent::LoadWords("en".into()));
+                }
+            }
             SubPage::ZhWords => {
                 self.zh_editing = None;
                 self.edit_zh_add_word = TextEdit::new("");
                 self.edit_zh_add_code = TextEdit::new("");
                 self.edit_zh_query = TextEdit::new("");
+                if self.form_factor == FormFactor::Mobile {
+                    self.emit(UiEvent::LoadWords("zh".into()));
+                }
             }
             SubPage::JaWords => {
                 self.ja_editing = None;
@@ -764,6 +935,9 @@ impl UiState {
                 self.edit_ja_add_word = TextEdit::new("");
                 self.edit_ja_query = TextEdit::new("");
                 self.ja_add_pos = 0;
+                if self.form_factor == FormFactor::Mobile {
+                    self.emit(UiEvent::LoadWords("ja".into()));
+                }
             }
             SubPage::SyncLogin => {
                 self.login_check_gen = self.login_check_gen.wrapping_add(1);
@@ -778,8 +952,77 @@ impl UiState {
                     self.edit_login_password.revision(),
                 );
             }
-            SubPage::FuzzyPinyin | SubPage::None => {}
+            SubPage::License(idx) => {
+                self.license_texts.clear();
+                self.emit(UiEvent::LoadLicense(idx));
+            }
+            SubPage::FuzzyPinyin | SubPage::Tips | SubPage::Credits | SubPage::None => {}
         }
+    }
+
+    /// Whether Back / Escape currently has an in-app navigation target to pop before exiting.
+    pub fn can_go_back(&self) -> bool {
+        self.can_go_back_in(self.form_factor == FormFactor::Mobile)
+    }
+
+    /// Viewport-aware [`Self::can_go_back`] so narrow Desktop windows (`520–619 px`) also pop
+    /// `narrow_page_open` back to the section list.
+    pub fn can_go_back_in(&self, narrow: bool) -> bool {
+        if self.confirm.is_some() {
+            return true;
+        }
+        if self.mode == AppMode::Import {
+            return !self.import.importing;
+        }
+        if self.mode == AppMode::Configurator {
+            if self.sub != SubPage::None {
+                return true;
+            }
+            if narrow && self.narrow_page_open {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Handles a Back press / Escape key. Returns `true` if consumed by closing a dialog,
+    /// popping a sub-page, cancelling an in-progress import preview, or returning to the
+    /// narrow/mobile home list; `false` if the host activity should finish or move to back.
+    pub fn handle_back(&mut self) -> bool {
+        self.handle_back_in(self.form_factor == FormFactor::Mobile)
+    }
+
+    /// Viewport-aware [`Self::handle_back`].
+    pub fn handle_back_in(&mut self, narrow: bool) -> bool {
+        if self.confirm.is_some() {
+            self.confirm = None;
+            return true;
+        }
+        if self.mode == AppMode::Import {
+            if !self.import.importing {
+                self.emit(UiEvent::ImportCancel);
+                return true;
+            }
+            return false;
+        }
+        if self.mode == AppMode::Configurator {
+            match self.sub {
+                SubPage::License(_) => {
+                    self.sub = SubPage::Credits;
+                    return true;
+                }
+                SubPage::None => {}
+                _ => {
+                    self.sub = SubPage::None;
+                    return true;
+                }
+            }
+            if narrow && self.narrow_page_open {
+                self.narrow_page_open = false;
+                return true;
+            }
+        }
+        false
     }
 
     /// Resets `login_check` or `setup.sync_check` (and bumps their check generations so in-flight
@@ -859,16 +1102,19 @@ impl UiState {
                 reading: "せぶ".into(),
                 word: "SebType".into(),
                 pos: 1,
+                raw_pos: None,
             },
             JaWordItem {
                 reading: "もふ".into(),
                 word: "モフモフ".into(),
                 pos: 0,
+                raw_pos: None,
             },
             JaWordItem {
                 reading: "ぴくにっく".into(),
                 word: "ピクニック".into(),
                 pos: 0,
+                raw_pos: None,
             },
         ];
         s.sync_on = true;
