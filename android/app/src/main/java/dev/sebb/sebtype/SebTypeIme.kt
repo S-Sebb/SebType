@@ -207,6 +207,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     private var englishOptionsSent: Any? = null
     @Volatile private var personalWordsDirty = true
     private var personalWordsObserver: ContentObserver? = null
+    private var settingsChangedReceiver: android.content.BroadcastReceiver? = null
     private var personalWordsCached: List<dev.sebb.sebtype.data.PersonalWord> = emptyList()
     /** The emoji English's word names, and its index in the bar (-1: none) */
     private var emojiShown = ""
@@ -296,9 +297,56 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         } catch (_: Exception) {
             // Fall back to querying UserDictionary on each open if observer registration is disallowed.
         }
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                onSettingsChangedFromSettingsProcess()
+            }
+        }
+        val filter = android.content.IntentFilter(SettingsIpc.ACTION_SETTINGS_CHANGED)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(receiver, filter)
+        }
+        settingsChangedReceiver = receiver
+    }
+
+    private fun onSettingsChangedFromSettingsProcess() {
+        personalWordsDirty = true
+        Prefs.refreshNow(this) {
+            val on = onLanguage(lang, Engines.languages())
+            if (on != lang) {
+                Engines.inUse(lang, false)
+                lang = on
+                texts.language = lang
+                prefs.edit().putInt("language", lang).commit()
+            }
+            if (views) {
+                keyboard.haptics = Prefs[Prefs.VIBRATE]
+                keyboard.sounds = Prefs[Prefs.SOUND]
+                keyboard.previews = Prefs[Prefs.KEY_POPUP]
+                keyboard.longPressMs = Prefs[Prefs.LONG_PRESS_MS].toLong()
+                keyboard.hints = Prefs[Prefs.SHOW_HINTS]
+                keyboard.strength = Prefs[Prefs.VIBRATE_STRENGTH]
+                englishOptions()
+                if (inputShown) {
+                    if (prefs.getBoolean("open_modes", false)) {
+                        prefs.edit().putBoolean("open_modes", false).apply()
+                        shown = Panel.MODES
+                    }
+                    applyMode()
+                    refresh()
+                }
+            }
+        }
     }
 
     override fun onDestroy() {
+        settingsChangedReceiver?.let {
+            runCatching { unregisterReceiver(it) }
+            settingsChangedReceiver = null
+        }
         cancelDeleteCjkSync()
         personalWordsObserver?.let {
             runCatching { contentResolver.unregisterContentObserver(it) }

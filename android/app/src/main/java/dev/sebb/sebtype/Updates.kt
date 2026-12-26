@@ -496,6 +496,49 @@ object Updates {
         }
     }
 
+    /** Broadcast emitted to `:settings` whenever update download/install state changes (#923). */
+    const val ACTION_UPDATE_STATE = "dev.sebb.sebtype.ACTION_UPDATE_STATE"
+    const val EXTRA_CONFIRM_INTENT = "confirm_intent"
+
+    /** Starts an update download & PackageInstaller commit from IPC (`:settings` process). */
+    fun startInstallFromIpc(context: Context) {
+        val app = context.applicationContext
+        if (available.value == null) return
+        val now = status.value
+        if (now is Status.Downloading || now == Status.Installing) return
+        val url = updateSource(app) ?: return
+        synchronized(installLock) {
+            if (installJob?.isActive == true) return
+            checkJob?.cancel()
+            val gen = ++fetchGeneration
+            status.value = Status.Downloading(0)
+            broadcastUpdateState(app)
+            installJob = scope.launch {
+                val observer = launch {
+                    status.collect { broadcastUpdateState(app) }
+                }
+                try {
+                    when (val refreshed = resolveForInstall({ get(url) }, BuildConfig.VERSION_NAME) {
+                        persistReleaseIfLatest(app, gen, it)
+                    }) {
+                        is InstallRefresh.Ready -> download(app, refreshed.release)
+                        InstallRefresh.UpToDate -> status.value = Status.UpToDate
+                        InstallRefresh.Failed -> status.value = Status.Failed(R.string.update_check_failed)
+                    }
+                } finally {
+                    broadcastUpdateState(app)
+                    observer.cancel()
+                }
+            }
+        }
+    }
+
+    private fun broadcastUpdateState(context: Context, confirmIntent: Intent? = null) {
+        val intent = Intent(ACTION_UPDATE_STATE).setPackage(context.packageName)
+        if (confirmIntent != null) intent.putExtra(EXTRA_CONFIRM_INTENT, confirmIntent)
+        runCatching { context.sendBroadcast(intent) }
+    }
+
     /** From the settings' onResume: continues after permission, launches queued confirmation, or reconciles a finished session. */
     fun resumed(activity: Activity) {
         synchronized(installLock) {
@@ -704,16 +747,25 @@ object Updates {
         val activity = synchronized(installLock) {
             foregroundActivity?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
         }
+        val host = activity?.let { activityHost(it) } ?: object : InstallHost {
+            override fun sessionState(sessionId: Int) = sessionState(app, sessionId)
+            override fun abandonSession(sessionId: Int) = abandonSession(app, sessionId)
+            override fun launchConfirmation(intent: Intent) {
+                NotificationManagerCompat.from(app).cancel(JOB)
+                broadcastUpdateState(app, confirmIntent = intent)
+            }
+        }
         onInstallerResult(
             sessionId = sessionId,
             resultStatus = resultStatus,
             confirmIntent = confirmIntent,
             message = message,
-            foregroundHost = activity?.let { activityHost(it) },
+            foregroundHost = host,
             sessionState = { sessionState(app, it) },
             abandon = { abandonSession(app, it) },
             onPromptQueued = { notifyReadyToInstall(app) },
         )
+        broadcastUpdateState(app)
     }
 
     private fun launchAndWatchConfirmation(

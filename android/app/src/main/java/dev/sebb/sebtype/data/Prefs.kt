@@ -2,6 +2,8 @@ package dev.sebb.sebtype.data
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.MultiProcessDataStoreFactory
+import androidx.datastore.core.Serializer
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.PreferencesSerializer
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -11,7 +13,6 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.SharedPreferencesMigration
-import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,6 +20,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import okio.buffer
+import okio.sink
+import okio.source
+import java.io.InputStream
+import java.io.OutputStream
 
 /**
  * The phone-only options (§3 of docs/plans/android-own-keyboard.md): DataStore's `settings` file, the one
@@ -73,24 +79,72 @@ object Prefs {
     private val OLD_SHARED = listOf(KEY_POPUP, VIBRATE, SOUND, LONG_PRESS_MS, AUTOCORRECT, CAPITALISE, DOUBLE_SPACE_PERIOD)
         .map { it.key.name }.toSet()
 
-    private val Context.store by preferencesDataStore(
-        name = "settings",
-        produceMigrations = { listOf(SharedPreferencesMigration(it, it.packageName + "_preferences", OLD_SHARED)) },
-    )
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var storeInstance: DataStore<Preferences>? = null
+
+    private object PreferencesStreamSerializer : Serializer<Preferences> {
+        override val defaultValue: Preferences get() = emptyPreferences()
+
+        override suspend fun readFrom(input: InputStream): Preferences =
+            PreferencesSerializer.readFrom(input.source().buffer())
+
+        override suspend fun writeTo(t: Preferences, output: OutputStream) {
+            val sink = output.sink().buffer()
+            PreferencesSerializer.writeTo(t, sink)
+            sink.flush()
+        }
+    }
+
+    /**
+     * Multi-process-safe DataStore (`MultiProcessDataStoreFactory`) so `dev.sebb.sebtype` (IME)
+     * and `dev.sebb.sebtype:settings` (Rune Settings UI) can safely read and write
+     * `datastore/settings.preferences_pb` concurrently without throwing or corrupting (#923).
+     */
+    private val Context.store: DataStore<Preferences>
+        get() = storeInstance ?: synchronized(this@Prefs) {
+            storeInstance ?: run {
+                val app = applicationContext
+                MultiProcessDataStoreFactory.create(
+                    serializer = PreferencesStreamSerializer,
+                    migrations = listOf(
+                        SharedPreferencesMigration(app, app.packageName + "_preferences", OLD_SHARED),
+                    ),
+                    scope = scope,
+                    produceFile = { file(app).also { it.parentFile?.mkdirs() } },
+                ).also { storeInstance = it }
+            }
+        }
 
     /** The options as last read, for the keyboard, which never waits for the file. */
     @Volatile var current: Preferences = emptyPreferences()
         private set
 
     /** Keeps [current] up to date for this process; the application calls it once. */
-    fun watch(context: Context) {
+    fun watch(context: Context, runMigration: Boolean = true) {
         val app = context.applicationContext
         scope.launch {
             current = app.store.data.first()
-            Migration.afterOptions(app)
+            if (runMigration) Migration.afterOptions(app)
             app.store.data.collect { current = it }
         }
+    }
+
+    /** Immediately refreshes [current] from the multi-process store (e.g. after a `:settings` broadcast). */
+    fun refreshNow(context: Context, onReady: (() -> Unit)? = null) {
+        val app = context.applicationContext
+        scope.launch {
+            current = app.store.data.first()
+            if (onReady != null) {
+                android.os.Handler(app.mainLooper).post(onReady)
+            }
+        }
+    }
+
+    suspend fun snapshot(context: Context): Preferences =
+        context.applicationContext.store.data.first().also { current = it }
+
+    suspend fun editAll(context: Context, block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
+        current = context.applicationContext.store.edit(block)
     }
 
     operator fun <T> get(option: Option<T>): T = current[option.key] ?: option.default

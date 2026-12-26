@@ -3,12 +3,13 @@
 
 pub mod chrome;
 pub mod configurator;
+pub mod import;
 pub mod setup;
 
-use rune::{Cx, El, Key, KeyEvent, MotionIntent, Tx, col, el, row, text};
+use rune::{BackGestureEvent, Cx, El, Key, KeyEvent, MotionIntent, Tx, col, el, row, text};
 
 use crate::i18n::{Locale, Strs};
-use crate::model::{AppMode, FormFactor, LayoutMode, Msg, SubPage, UiState};
+use crate::model::{AppMode, FormFactor, LayoutMode, Msg, UiState};
 use crate::theme::{ThemeColors, metrics, motion, palette, typo};
 use crate::widgets::{ButtonOpts, pixel_button, pixel_frame};
 
@@ -88,6 +89,7 @@ fn mobile_root_view(
     let body = match state.mode {
         AppMode::Configurator => configurator::view(state, &ctx),
         AppMode::Setup => setup::view(state, &ctx),
+        AppMode::Import => import::view(state, &ctx),
     };
 
     let mut root = el()
@@ -99,12 +101,21 @@ fn mobile_root_view(
         .on_key_preview(handle_global_key)
         .child(body);
 
+    if state.can_go_back() {
+        root = root.on_back_gesture(|s: &mut UiState, ev: BackGestureEvent, _| match ev {
+            BackGestureEvent::Committed => s.handle_back(),
+            BackGestureEvent::Started { .. }
+            | BackGestureEvent::Progressed { .. }
+            | BackGestureEvent::Cancelled => s.can_go_back(),
+        });
+    }
+
     if state.toast != Msg::None {
         root = root.child(toast_overlay(
             state.toast,
             &state.toast_arg,
             state.locale,
-            18.0,
+            ctx.bottom_pad(18.0),
         ));
     }
 
@@ -143,6 +154,7 @@ fn desktop_root_view(
     let main_area = match state.mode {
         AppMode::Configurator => configurator::view(state, &ctx),
         AppMode::Setup => setup::view(state, &ctx),
+        AppMode::Import => import::view(state, &ctx),
     };
 
     let mut body_stack = el()
@@ -197,14 +209,7 @@ fn desktop_root_view(
 
 fn handle_global_key(state: &mut UiState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
-        if state.confirm.is_some() {
-            state.confirm = None;
-            return true;
-        }
-        if state.mode == AppMode::Configurator && state.sub != SubPage::None {
-            state.sub = SubPage::None;
-            return true;
-        }
+        return state.handle_back();
     }
     false
 }

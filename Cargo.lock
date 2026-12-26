@@ -1567,6 +1567,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sebtype-android-settings"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "sebtype-client",
+ "sebtype-ui",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "sebtype-android-test"
 version = "0.1.0"
 dependencies = [

@@ -1615,7 +1615,19 @@ fn handle_event(
         | UiEvent::SetupSkipSync
         | UiEvent::SetupFinish
         | UiEvent::SetupRecheck
-        | UiEvent::SetupFix(_) => {}
+        | UiEvent::SetupFix(_)
+        | UiEvent::AndroidPrefChanged
+        | UiEvent::OpenKeyboardModes
+        | UiEvent::AddEnWord { .. }
+        | UiEvent::EditEnWord { .. }
+        | UiEvent::RemoveEnWord(_)
+        | UiEvent::ImportJaDictFile
+        | UiEvent::OpenUrl(_)
+        | UiEvent::LoadLicense(_)
+        | UiEvent::SetupEnableKeyboard
+        | UiEvent::SetupChooseKeyboard
+        | UiEvent::ImportConfirm
+        | UiEvent::ImportCancel => {}
     }
 }
 

@@ -18,11 +18,16 @@
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security"
         android:supportsRtl="false">
+        <!-- Isolated :settings process hosts Rune + libsebtype_settings.so so GPU/font caches never load into the IME process (#923) -->
         <activity
             android:name=".settings.SettingsActivity"
+            android:process=":settings"
             android:exported="true"
+            android:hardwareAccelerated="false"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|uiMode|fontScale|locale|layoutDirection"
             android:theme="@android:style/Theme.Material.Light.NoActionBar"
-            android:windowSoftInputMode="adjustResize">
+            android:windowSoftInputMode="adjustNothing">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -31,6 +36,7 @@
         <!-- A settings backup or the PCs' personal data, from Settings or another app (#11, #34) -->
         <activity
             android:name=".settings.ImportActivity"
+            android:process=":settings"
             android:exported="true"
             android:theme="@android:style/Theme.Material.Light.NoActionBar">
             <intent-filter>
@@ -44,6 +50,11 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+        <!-- Unexported main-process IPC bridge for :settings to coordinate engines, sync, backups, and updates (#923) -->
+        <provider
+            android:name=".SettingsIpcProvider"
+            android:authorities="${applicationId}.settings_ipc"
+            android:exported="false" />
         <!-- The FUTO-based app's service name, so an update from it keeps SebType chosen (#262) -->
         <service
             android:name="org.futo.inputmethod.latin.LatinIME"

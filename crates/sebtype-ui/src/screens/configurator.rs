@@ -16,10 +16,10 @@ use crate::model::{
 use crate::screens::ViewCtx;
 use crate::theme::{metrics, motion, palette, typo};
 use crate::widgets::{
-    ButtonOpts, candidate_sample, cloth_surface, heading_text, info_box, kbd_cap, nav_row,
-    picnic_scroll_pane, picnic_scroll_pane_tail, pixel_button, pixel_frame, pixel_switch_touch,
-    progress_bar_flex, screen_header, secret_field_submit, section_tag, segmented_row,
-    settings_row, status_mark, tag_pill, text_field, text_field_submit,
+    ButtonOpts, brand_title, candidate_sample, cloth_surface, heading_text, info_box, kbd_cap,
+    nav_row, picnic_scroll_pane, picnic_scroll_pane_tail, pixel_button, pixel_frame,
+    pixel_switch_touch, progress_bar_flex, screen_header, secret_field_submit, section_tag,
+    segmented_row, settings_row, status_mark, tag_pill, text_field, text_field_submit,
 };
 
 fn on_content_tail_gap(s: &mut UiState, far: bool) -> bool {
@@ -47,17 +47,31 @@ fn page_title(page: Page, t: &Strs) -> &'static str {
     }
 }
 
-fn active_heading(page: Page, sub: SubPage, t: &Strs) -> String {
-    match sub {
-        SubPage::None => page_title(page, t).to_string(),
+fn active_heading(state: &UiState, t: &Strs) -> String {
+    match state.sub {
+        SubPage::None => page_title(state.page, t).to_string(),
         SubPage::FuzzyPinyin => t
             .tr("Fuzzy pinyin", "模糊拼音", "あいまいピンイン")
             .to_string(),
+        SubPage::EnWords => format!("{} · English", t.tr("My words", "我的词语", "自分の単語")),
         SubPage::ZhWords => format!("{} · 中文", t.tr("My words", "我的词语", "自分の単語")),
         SubPage::JaWords => format!("{} · 日本語", t.tr("My words", "我的词语", "自分の単語")),
         SubPage::SyncLogin => t
             .tr("Server and login", "服务器和登录", "サーバーとログイン")
             .to_string(),
+        SubPage::Tips => t.tr("Tips", "使用提示", "ヒント").to_string(),
+        SubPage::Credits => t
+            .tr(
+                "Licence and credits",
+                "许可与致谢",
+                "ライセンスとクレジット",
+            )
+            .to_string(),
+        SubPage::License(idx) => state
+            .credits
+            .get(idx)
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| t.tr("Licence", "许可证", "ライセンス").to_string()),
     }
 }
 
@@ -65,7 +79,7 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
     let t = Strs::new(state.locale);
     let narrow = ctx.layout.is_narrow();
     let mobile = ctx.layout.is_mobile();
-    let heading_text_str = active_heading(state.page, state.sub, &t);
+    let heading_text_str = active_heading(state, &t);
 
     let header = if narrow {
         if state.narrow_page_open || state.sub != SubPage::None {
@@ -76,13 +90,31 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
                 mobile,
                 false,
                 |s| {
-                    if s.sub != SubPage::None {
-                        s.sub = SubPage::None;
-                    } else {
-                        s.narrow_page_open = false;
-                    }
+                    s.handle_back();
                 },
             )
+        } else if mobile {
+            let bank = icons();
+            row()
+                .key("mobile-configurator-header")
+                .w_full()
+                .pt(6.0)
+                .pb(2.0)
+                .items_center()
+                .gap(12.0)
+                .child(bank.mascot_view(52.0))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(brand_title("SebType", 32.0, false))
+                        .child(
+                            text("中文 · 日本語 · English")
+                                .font(typo::status())
+                                .color(palette::MUTED),
+                        ),
+                )
         } else {
             let bank = icons();
             row()
@@ -135,7 +167,11 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
             .child(right_head)
     };
 
-    let sidebar = build_sidebar(state, &t, narrow);
+    let sidebar = if mobile && narrow {
+        build_mobile_home(state, &t)
+    } else {
+        build_sidebar(state, &t, narrow)
+    };
     let content_w = if narrow {
         (ctx.width - 28.0 - 4.0).max(0.0)
     } else {
@@ -253,6 +289,261 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
     }
 
     surface
+}
+
+fn mobile_home_subtitle(state: &UiState, page: Page, t: &Strs) -> String {
+    match page {
+        Page::Languages => {
+            let active: Vec<&str> = state
+                .langs
+                .iter()
+                .filter(|l| l.on)
+                .map(|l| l.id.as_str())
+                .collect();
+            let both_zh = active.contains(&"zh") && active.contains(&"wb");
+            let order = active
+                .iter()
+                .map(|id| match *id {
+                    "en" => "EN",
+                    "zh" => {
+                        if both_zh {
+                            "拼"
+                        } else {
+                            "中"
+                        }
+                    }
+                    "wb" => {
+                        if both_zh {
+                            "五"
+                        } else {
+                            "中"
+                        }
+                    }
+                    "ja" => "日",
+                    other => other,
+                })
+                .collect::<Vec<_>>()
+                .join(" → ");
+            let auto = if state.android.autocorrect {
+                t.tr("autocorrect on", "自动纠错已开", "自動修正オン")
+            } else {
+                t.tr("autocorrect off", "自动纠错已关", "自動修正オフ")
+            };
+            format!("{order} · {auto}")
+        }
+        Page::Keyboard => t
+            .tr(
+                "Number row, sound and vibration",
+                "数字行、按键音和振动",
+                "数字行、音、バイブレーション",
+            )
+            .to_string(),
+        Page::Privacy => {
+            let learn = if state.learn {
+                t.tr("Learning on", "学习已开", "学習オン")
+            } else {
+                t.tr("Learning off", "学习已关", "学習オフ")
+            };
+            let clip = if state.android.clipboard_history {
+                t.tr(
+                    "clipboard history on",
+                    "剪贴板历史已开",
+                    "クリップボード履歴オン",
+                )
+            } else {
+                t.tr(
+                    "clipboard history off",
+                    "剪贴板历史已关",
+                    "クリップボード履歴オフ",
+                )
+            };
+            format!("{learn} · {clip}")
+        }
+        Page::Sync => t
+            .tr(
+                "Sync server, export and import",
+                "同步服务器、导出和导入",
+                "同期サーバー、エクスポートとインポート",
+            )
+            .to_string(),
+        Page::About => t
+            .tr(
+                "Version, tips, help, licences",
+                "版本、使用提示、帮助、许可",
+                "バージョン、ヒント、ヘルプ、ライセンス",
+            )
+            .to_string(),
+        Page::Theme => String::new(),
+    }
+}
+
+fn build_mobile_home(state: &UiState, t: &Strs) -> El {
+    let bank = icons();
+    let update_available = state.updates_enabled && state.update_status == UpdateStatus::Available;
+    let mobile_pages = [
+        Page::Languages,
+        Page::Keyboard,
+        Page::Privacy,
+        Page::Sync,
+        Page::About,
+    ];
+
+    let try_card = pixel_frame(false, palette::SURFACE, 12.0, 0.0)
+        .key("mobile-try-typing-card")
+        .w_full()
+        .child(text_field(
+            "mobile-try-typing",
+            "",
+            t.tr("Try typing here…", "在这里试着输入…", "ここで入力を試す…"),
+            true,
+            false,
+            &state.edit_try_typing,
+            |s| &mut s.edit_try_typing,
+        ));
+
+    let mut home = col()
+        .w_full()
+        .gap(metrics::SETTINGS_SECTION_GAP)
+        .child(try_card);
+
+    if update_available {
+        let ver_title = t.fmt1(
+            "SebType {} is available",
+            "SebType {} 可以更新了",
+            "SebType {} にアップデートできます",
+            &state.update_version,
+        );
+        let update_banner = pixel_frame(false, palette::PINK, 14.0, 0.0)
+            .key("mobile-update-banner")
+            .role("button")
+            .label(ver_title.clone())
+            .focusable(true)
+            .w_full()
+            .hit()
+            .cursor(Cursor::Pointer)
+            .press_offset(0.0, 1.5)
+            .press_motion(motion::PRESS_DOWN, motion::SNAP)
+            .on_press(|s: &mut UiState| s.navigate(Page::About))
+            .on_a11y_action(|s: &mut UiState, _k: &str, action: A11yAction, _| {
+                if action == A11yAction::Click {
+                    s.navigate(Page::About);
+                    true
+                } else {
+                    false
+                }
+            })
+            .child(
+                row()
+                    .w_full()
+                    .min_h(metrics::MOBILE_TOUCH_MIN)
+                    .items_center()
+                    .gap(12.0)
+                    .child(el().size(28.0, 28.0).center().child(bank.info.view(2.0)))
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(text(ver_title).font(typo::card_title()).color(palette::INK))
+                            .child(
+                                text(t.tr(
+                                    "Tap to download and install",
+                                    "点按下载并安装",
+                                    "タップしてダウンロード・インストール",
+                                ))
+                                .font(typo::status())
+                                .color(palette::MUTED),
+                            ),
+                    )
+                    .child(bank.chevron.view(2.0)),
+            );
+        home = home.child(update_banner);
+    }
+
+    let mut list_card = pixel_frame(false, palette::SURFACE, 12.0, metrics::SETTINGS_ROW_GAP)
+        .key("configurator-sidebar")
+        .w_full();
+
+    for page in mobile_pages {
+        let label_str = page_title(page, t);
+        let sub_str = mobile_home_subtitle(state, page, t);
+        let key = format!("nav-{page:?}").to_lowercase();
+        let icon = match page {
+            Page::Languages => bank.globe.view(2.0),
+            Page::Keyboard => bank.keyboard.view(2.0),
+            Page::Privacy => bank.lock.view(2.0),
+            Page::Sync => bank.sync.view(2.0),
+            Page::About => bank.info.view(2.0),
+            Page::Theme => bank.palette.view(2.0),
+        };
+
+        let mut row_el = row()
+            .w_full()
+            .min_h(56.0)
+            .px(8.0)
+            .py(6.0)
+            .items_center()
+            .gap(12.0)
+            .child(
+                el().size(36.0, 36.0)
+                    .radius(18.0)
+                    .fill(palette::PINK)
+                    .center()
+                    .child(icon),
+            )
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(text(label_str).font(typo::body()).color(palette::INK))
+                    .child(
+                        text(sub_str)
+                            .font(typo::status())
+                            .color(palette::MUTED)
+                            .wrap(),
+                    ),
+            );
+
+        if page == Page::About && update_available {
+            row_el = row_el.child(
+                el().key("nav-updates-dot")
+                    .size(8.0, 8.0)
+                    .fill(palette::KEY)
+                    .border(1.0, palette::OUTLINE),
+            );
+        }
+        row_el = row_el.child(bank.chevron.view(2.0));
+
+        let item = el()
+            .key(key)
+            .role("button")
+            .label(label_str.to_string())
+            .focusable(true)
+            .w_full()
+            .radius(10.0)
+            .hover_fill(palette::WASH)
+            .press_offset(0.0, 1.5)
+            .press_brightness(0.96)
+            .press_motion(motion::PRESS_DOWN, motion::SNAP)
+            .focus_ring(2.0, 2.0, palette::ACCENT)
+            .hit()
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut UiState| s.navigate(page))
+            .on_a11y_action(move |s: &mut UiState, _k: &str, action: A11yAction, _| {
+                if action == A11yAction::Click {
+                    s.navigate(page);
+                    true
+                } else {
+                    false
+                }
+            })
+            .child(row_el);
+
+        list_card = list_card.child(item);
+    }
+
+    home.child(list_card)
 }
 
 fn build_sidebar(state: &UiState, t: &Strs, narrow: bool) -> El {
@@ -397,6 +688,7 @@ fn build_active_content(state: &UiState, t: &Strs, ctx: &ViewCtx, content_w: f32
 
     match (state.page, state.sub) {
         (Page::Languages, SubPage::FuzzyPinyin) => pane.child(fuzzy_page(state, t, mobile)),
+        (Page::Languages, SubPage::EnWords) => pane.child(en_words_page(state, t, compact, mobile)),
         (Page::Languages, SubPage::ZhWords) => pane.child(zh_words_page(state, t, compact, mobile)),
         (Page::Languages, SubPage::JaWords) => pane.child(ja_words_page(state, t, compact, mobile)),
         (Page::Languages, _) => pane.child(languages_page(state, t, compact, mobile)),
@@ -405,6 +697,11 @@ fn build_active_content(state: &UiState, t: &Strs, ctx: &ViewCtx, content_w: f32
         (Page::Privacy, _) => pane.child(privacy_page(state, t, mobile)),
         (Page::Sync, SubPage::SyncLogin) => pane.child(sync_login_page(state, t, mobile)),
         (Page::Sync, _) => pane.child(sync_page(state, t, compact, mobile)),
+        (Page::About, SubPage::Tips) => pane.child(tips_page(state, t)),
+        (Page::About, SubPage::Credits) => pane.child(credits_page(state, t)),
+        (Page::About, SubPage::License(idx)) => {
+            pane.child(license_detail_page(state, idx, t, mobile))
+        }
         (Page::About, _) => pane.child(about_page(state, t, compact, mobile)),
     }
 }
@@ -609,9 +906,46 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
         )
     };
 
-    let zh_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
+    let mut zh_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
         .key("languages-zh-card")
-        .w_full()
+        .w_full();
+    if mobile {
+        let zh_layout_seg = segmented_row(
+            "zh-layout",
+            &[
+                (t.tr("26-key", "26 键", "26 キー"), false),
+                (t.tr("9-key (九宫格)", "九宫格", "9 キー (九宮格)"), true),
+            ],
+            state.android.zh_layout_9key,
+            true,
+            mobile,
+            state.locale,
+            false,
+            false,
+            |s, is_9key| {
+                if s.android.zh_layout_9key != is_9key {
+                    s.android.zh_layout_9key = is_9key;
+                    s.emit(UiEvent::AndroidPrefChanged);
+                }
+            },
+        );
+        zh_card = zh_card.child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    text(t.tr(
+                        "Pinyin keyboard layout",
+                        "拼音键盘布局",
+                        "ピンインキーボード配列",
+                    ))
+                    .font(typo::body())
+                    .color(palette::INK),
+                )
+                .child(zh_layout_seg),
+        );
+    }
+    zh_card = zh_card
         .child(script_row)
         .child(settings_row(
             t.tr("Full-width punctuation", "全角标点", "全角句読点"),
@@ -670,11 +1004,19 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
         .child(nav_row(
             "nav-zh-words",
             t.tr("My words", "我的词语", "自分の単語"),
-            t.tr(
-                "Your own words, first when you type their pinyin",
-                "你自己的词，输入其拼音时排在首位",
-                "自分で追加した単語。そのピンインで最初に出ます",
-            ),
+            if mobile {
+                t.tr(
+                    "Your own words, shared by Pinyin and Wubi",
+                    "你自己的词，拼音和五笔共用",
+                    "自分で追加した単語（ピンイン・五筆で共有）",
+                )
+            } else {
+                t.tr(
+                    "Your own words, first when you type their pinyin",
+                    "你自己的词，输入其拼音时排在首位",
+                    "自分で追加した単語。そのピンインで最初に出ます",
+                )
+            },
             state.zh_available,
             false,
             |s| s.open_sub(SubPage::ZhWords),
@@ -710,68 +1052,441 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
         .child(nav_row(
             "nav-ja-words",
             t.tr("My words", "我的词语", "自分の単語"),
-            t.tr(
-                "Your own words, first when you type their reading",
-                "你自己的词，输入其读音时排在首位",
-                "自分で追加した単語。その読みで最初に出ます",
-            ),
+            if mobile {
+                t.tr(
+                    "Your own words and imported dictionaries",
+                    "你自己的词和导入的词典",
+                    "自分で追加した単語とインポートした辞書",
+                )
+            } else {
+                t.tr(
+                    "Your own words, first when you type their reading",
+                    "你自己的词，输入其读音时排在首位",
+                    "自分で追加した単語。その読みで最初に出ます",
+                )
+            },
             state.ja_available,
             false,
             |s| s.open_sub(SubPage::JaWords),
         ));
 
     // English card
-    let en_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
-        .key("languages-en-card")
-        .w_full()
-        .child(
-            col()
-                .w_full()
-                .gap(2.0)
-                .child(
-                    text(if mobile || state.system == "Android" {
-                        t.tr("English keyboard", "英文键盘", "英語キーボード")
-                    } else {
-                        t.tr(
+    let en_card = if mobile {
+        let en_layout_seg = segmented_row(
+            "en-layout",
+            &[
+                (t.tr("26-key", "26 键", "26 キー"), false),
+                (t.tr("9-key (T9)", "9 键 (T9)", "9 キー (T9)"), true),
+            ],
+            state.android.en_layout_9key,
+            true,
+            mobile,
+            state.locale,
+            false,
+            false,
+            |s, is_9key| {
+                if s.android.en_layout_9key != is_9key {
+                    s.android.en_layout_9key = is_9key;
+                    s.emit(UiEvent::AndroidPrefChanged);
+                }
+            },
+        );
+        pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
+            .key("languages-en-card")
+            .w_full()
+            .child(
+                col()
+                    .w_full()
+                    .gap(8.0)
+                    .child(
+                        text(t.tr("Keyboard layout", "键盘布局", "キーボード配列"))
+                            .font(typo::body())
+                            .color(palette::INK),
+                    )
+                    .child(en_layout_seg),
+            )
+            .child(settings_row(
+                t.tr("Autocorrect", "自动纠错", "自動修正"),
+                None,
+                true,
+                false,
+                pixel_switch_touch(
+                    "en-autocorrect-switch",
+                    t.tr("Autocorrect", "自动纠错", "自動修正"),
+                    state.android.autocorrect,
+                    false,
+                    mobile,
+                    true,
+                    false,
+                    |s| {
+                        s.android.autocorrect = !s.android.autocorrect;
+                        s.emit(UiEvent::AndroidPrefChanged);
+                    },
+                ),
+            ))
+            .child(settings_row(
+                t.tr(
+                    "Capitalise sentences",
+                    "句首自动大写",
+                    "文頭を自動で大文字にする",
+                ),
+                None,
+                true,
+                false,
+                pixel_switch_touch(
+                    "en-capitalise-switch",
+                    t.tr(
+                        "Capitalise sentences",
+                        "句首自动大写",
+                        "文頭を自動で大文字にする",
+                    ),
+                    state.android.capitalise,
+                    false,
+                    mobile,
+                    true,
+                    false,
+                    |s| {
+                        s.android.capitalise = !s.android.capitalise;
+                        s.emit(UiEvent::AndroidPrefChanged);
+                    },
+                ),
+            ))
+            .child(settings_row(
+                t.tr(
+                    "Double space types a period",
+                    "连按两次空格输入句号",
+                    "スペース 2 回でピリオドを入力",
+                ),
+                None,
+                true,
+                false,
+                pixel_switch_touch(
+                    "en-double-space-switch",
+                    t.tr(
+                        "Double space types a period",
+                        "连按两次空格输入句号",
+                        "スペース 2 回でピリオドを入力",
+                    ),
+                    state.android.double_space_period,
+                    false,
+                    mobile,
+                    true,
+                    false,
+                    |s| {
+                        s.android.double_space_period = !s.android.double_space_period;
+                        s.emit(UiEvent::AndroidPrefChanged);
+                    },
+                ),
+            ))
+            .child(settings_row(
+                t.tr("Emoji suggestions", "表情建议", "絵文字候補"),
+                None,
+                true,
+                false,
+                pixel_switch_touch(
+                    "en-emoji-switch",
+                    t.tr("Emoji suggestions", "表情建议", "絵文字候補"),
+                    state.android.emoji_suggestions,
+                    false,
+                    mobile,
+                    true,
+                    false,
+                    |s| {
+                        s.android.emoji_suggestions = !s.android.emoji_suggestions;
+                        s.emit(UiEvent::AndroidPrefChanged);
+                    },
+                ),
+            ))
+            .child(nav_row(
+                "nav-en-words",
+                t.tr("My words", "我的词语", "自分の単語"),
+                t.tr("Personal dictionary", "个人词典", "ユーザー辞書"),
+                true,
+                false,
+                |s| s.open_sub(SubPage::EnWords),
+            ))
+    } else {
+        pixel_frame(false, palette::SURFACE, 14.0, 10.0)
+            .key("languages-en-card")
+            .w_full()
+            .child(
+                col()
+                    .w_full()
+                    .gap(2.0)
+                    .child(
+                        text(t.tr(
                             "The system's US keyboard",
                             "系统美式键盘",
                             "システムの US キーボード",
-                        )
-                    })
-                    .font(typo::body())
-                    .color(palette::INK),
-                )
-                .child(
-                    text(if mobile || state.system == "Android" {
-                        t.tr(
-                            "QWERTY English with SebType suggestions and emoji",
-                            "QWERTY 英文键盘，带 SebType 联想与表情",
-                            "SebType の予測候補と絵文字付きの QWERTY 英語キーボード",
-                        )
-                    } else {
-                        t.tr(
+                        ))
+                        .font(typo::body())
+                        .color(palette::INK),
+                    )
+                    .child(
+                        text(t.tr(
                             "English on the PC is the plain keyboard, without SebType's extras",
                             "电脑上的英文是普通键盘输入，没有 SebType 的额外功能",
                             "PC の英語は普通のキーボード入力で、SebType の追加機能はありません",
-                        )
-                    })
-                    .font(typo::status())
-                    .color(palette::MUTED)
-                    .wrap(),
-                ),
-        );
+                        ))
+                        .font(typo::status())
+                        .color(palette::MUTED)
+                        .wrap(),
+                    ),
+            )
+    };
 
-    col()
+    let mut page = col()
         .w_full()
         .gap(metrics::SETTINGS_SECTION_GAP)
         .child(info_box(tip, false))
-        .child(langs_card)
-        .child(section_tag("中文", false))
+        .child(langs_card);
+
+    if mobile {
+        let quick_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
+            .key("languages-quick-switch-card")
+            .w_full()
+            .child(settings_row(
+                t.tr("Quick switch", "快速切换", "クイック切替"),
+                Some(t.tr(
+                    "A globe tap switches between English and the last other language; hold it for the list",
+                    "点按地球键在英文和上次使用的其他语言间切换；长按显示列表",
+                    "地球儀キーをタップで英語と前回使った言語を切り替え、長押しで一覧を表示",
+                )),
+                true,
+                false,
+                pixel_switch_touch(
+                    "lang-quick-switch",
+                    t.tr("Quick switch", "快速切换", "クイック切替"),
+                    state.android.quick_switch,
+                    false,
+                    mobile,
+                    true,
+                    false,
+                    |s| {
+                        s.android.quick_switch = !s.android.quick_switch;
+                        s.emit(UiEvent::AndroidPrefChanged);
+                    },
+                ),
+            ));
+        page = page.child(quick_card);
+    }
+
+    page.child(section_tag("中文", false))
         .child(zh_card)
         .child(section_tag("日本語", false))
         .child(ja_card)
         .child(section_tag("English", false))
         .child(en_card)
+}
+
+// --- SubPage: My words · English (Android) ---
+
+fn submit_en_add(s: &mut UiState) {
+    let word = s.edit_en_add_word.text.trim().to_string();
+    if word.is_empty() {
+        return;
+    }
+    s.edit_en_add_word = TextEdit::new("");
+    s.emit(UiEvent::AddEnWord { word });
+}
+
+fn en_words_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
+    let can_add = !state.edit_en_add_word.text.trim().is_empty();
+    let word_input = text_field_submit(
+        "en-add-word",
+        "",
+        t.tr("Word", "词语", "単語"),
+        true,
+        false,
+        &state.edit_en_add_word,
+        |s| &mut s.edit_en_add_word,
+        |s, _| submit_en_add(s),
+    );
+    let add_btn = pixel_button(
+        ButtonOpts {
+            key: "en-add-btn",
+            label: t.tr("Add", "添加", "追加"),
+            primary: true,
+            compact: true,
+            mobile,
+            enabled: can_add,
+            locale: state.locale,
+            ..ButtonOpts::primary("en-add-btn", t.tr("Add", "添加", "追加"), state.locale)
+        },
+        submit_en_add,
+    );
+
+    let add_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
+        .key("en-words-add-card")
+        .w_full()
+        .child(if compact {
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(word_input)
+                .child(row().w_full().child(spacer()).child(add_btn))
+        } else {
+            row()
+                .w_full()
+                .items_center()
+                .gap(10.0)
+                .child(el().grow(1.0).min_w(0.0).child(word_input))
+                .child(add_btn)
+        });
+
+    let mut page = col()
+        .w_full()
+        .gap(metrics::SETTINGS_SECTION_GAP)
+        .child(info_box(
+            t.tr(
+                "Personal dictionary words for English.",
+                "英文个人词典中的词语。",
+                "英語のユーザー辞書に登録した単語です。",
+            ),
+            false,
+        ))
+        .child(add_card);
+
+    if state.en_words.is_empty() {
+        page = page.child(info_box(
+            t.tr("No words yet", "还没有词语", "まだ単語がありません"),
+            false,
+        ));
+    } else {
+        let mut list_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
+            .key("en-words-list-card")
+            .w_full()
+            .child(text_field(
+                "en-words-search",
+                "",
+                t.tr("Search words", "搜索词语", "単語を検索"),
+                true,
+                false,
+                &state.edit_en_query,
+                |s| &mut s.edit_en_query,
+            ));
+
+        let query = &state.edit_en_query.text;
+        for (i, w) in state.en_words.iter().enumerate() {
+            if !word_matches(query, &w.word, "") {
+                continue;
+            }
+            if state.en_editing == Some(i) {
+                let can_save = !state.edit_en_edit_word.text.trim().is_empty();
+                let save_cb = move |s: &mut UiState| {
+                    let word = s.edit_en_edit_word.text.trim().to_string();
+                    if !word.is_empty() {
+                        s.en_editing = None;
+                        s.emit(UiEvent::EditEnWord { index: i, word });
+                    }
+                };
+                let edit_w = text_field_submit(
+                    "en-edit-word",
+                    "",
+                    t.tr("Word", "词语", "単語"),
+                    true,
+                    false,
+                    &state.edit_en_edit_word,
+                    |s| &mut s.edit_en_edit_word,
+                    move |s, _| save_cb(s),
+                );
+                let btns = row()
+                    .items_center()
+                    .gap(8.0)
+                    .child(pixel_button(
+                        ButtonOpts {
+                            key: "en-edit-save",
+                            label: t.tr("Save", "保存", "保存"),
+                            primary: true,
+                            compact: true,
+                            mobile,
+                            enabled: can_save,
+                            locale: state.locale,
+                            ..ButtonOpts::primary(
+                                "en-edit-save",
+                                t.tr("Save", "保存", "保存"),
+                                state.locale,
+                            )
+                        },
+                        save_cb,
+                    ))
+                    .child(pixel_button(
+                        ButtonOpts {
+                            key: "en-edit-cancel",
+                            label: t.tr("Cancel", "取消", "キャンセル"),
+                            compact: true,
+                            mobile,
+                            locale: state.locale,
+                            ..ButtonOpts::secondary(
+                                "en-edit-cancel",
+                                t.tr("Cancel", "取消", "キャンセル"),
+                                state.locale,
+                            )
+                        },
+                        |s| s.en_editing = None,
+                    ));
+                list_card = list_card.child(
+                    col()
+                        .w_full()
+                        .gap(8.0)
+                        .child(edit_w)
+                        .child(row().w_full().child(spacer()).child(btns)),
+                );
+            } else {
+                let edit_key = format!("en-word-edit-{i}");
+                let del_key = format!("en-word-del-{i}");
+                let cur_word = w.word.clone();
+                list_card = list_card.child(settings_row(
+                    &w.word,
+                    None,
+                    true,
+                    false,
+                    row()
+                        .items_center()
+                        .gap(8.0)
+                        .child(pixel_button(
+                            ButtonOpts {
+                                key: &edit_key,
+                                label: t.tr("Edit", "编辑", "編集"),
+                                compact: true,
+                                mobile,
+                                locale: state.locale,
+                                ..ButtonOpts::secondary(
+                                    &edit_key,
+                                    t.tr("Edit", "编辑", "編集"),
+                                    state.locale,
+                                )
+                            },
+                            move |s| {
+                                s.edit_en_edit_word = TextEdit::new(cur_word.clone());
+                                s.en_editing = Some(i);
+                            },
+                        ))
+                        .child(pixel_button(
+                            ButtonOpts {
+                                key: &del_key,
+                                label: t.tr("Delete", "删除", "削除"),
+                                compact: true,
+                                mobile,
+                                locale: state.locale,
+                                ..ButtonOpts::secondary(
+                                    &del_key,
+                                    t.tr("Delete", "删除", "削除"),
+                                    state.locale,
+                                )
+                            },
+                            move |s| {
+                                s.en_editing = None;
+                                s.emit(UiEvent::RemoveEnWord(i));
+                            },
+                        )),
+                ));
+            }
+        }
+        page = page.child(list_card);
+    }
+
+    page
 }
 
 // --- SubPage: Fuzzy pinyin ---
@@ -1197,8 +1912,45 @@ fn ja_words_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
     let mut page = col()
         .w_full()
         .gap(metrics::SETTINGS_SECTION_GAP)
-        .child(info_box(&tip, false))
-        .child(add_card);
+        .child(info_box(&tip, false));
+
+    if mobile {
+        let import_card = pixel_frame(false, palette::SURFACE, 14.0, 8.0)
+            .key("ja-words-import-card")
+            .w_full()
+            .child(settings_row(
+                t.tr(
+                    "Import dictionary file",
+                    "导入词典文件",
+                    "辞書ファイルをインポート",
+                ),
+                Some(t.tr(
+                    "Mozc / Gboard / SebType tab-separated word lists",
+                    "支持 Mozc / Gboard / SebType 制表符词表",
+                    "Mozc / Gboard / SebType のタブ区切り辞書に対応",
+                )),
+                true,
+                false,
+                pixel_button(
+                    ButtonOpts {
+                        key: "ja-import-file-btn",
+                        label: t.tr("Import…", "导入…", "インポート…"),
+                        compact: true,
+                        mobile,
+                        locale: state.locale,
+                        ..ButtonOpts::secondary(
+                            "ja-import-file-btn",
+                            t.tr("Import…", "导入…", "インポート…"),
+                            state.locale,
+                        )
+                    },
+                    |s| s.emit(UiEvent::ImportJaDictFile),
+                ),
+            ));
+        page = page.child(import_card);
+    }
+
+    page = page.child(add_card);
 
     if !state.ja_words.is_empty() {
         let mut list_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
@@ -1418,6 +2170,9 @@ fn ja_words_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
 // --- Page 1: Keyboard ---
 
 fn keyboard_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
+    if mobile {
+        return mobile_keyboard_page(state, t);
+    }
     // Clip inside the card width so wide 9-candidate samples at large font sizes never overflow
     // the card border or slide into the scrollbar gutter on 620–760px windows.
     let sample_box = el()
@@ -1675,6 +2430,381 @@ fn keyboard_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
     page
 }
 
+fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
+    let bank = icons();
+    let ms = state.android.long_press_ms.clamp(100, 700);
+    let ms_label = format!("{ms} ms");
+    let ms_frac = ((ms - 100) as f32 / 600.0).clamp(0.0, 1.0);
+
+    let strength = state.android.vibrate_strength.clamp(10, 100);
+    let strength_label = format!("{strength}%");
+    let strength_frac = ((strength - 10) as f32 / 90.0).clamp(0.0, 1.0);
+
+    let mut keys_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
+        .key("keyboard-mobile-keys-card")
+        .w_full()
+        .child(settings_row(
+            t.tr("Show number row", "显示数字行", "数字行を表示"),
+            Some(t.tr(
+                "A row of numbers above the letters",
+                "在字母上方显示一行数字",
+                "文字キーの上に数字の行を表示",
+            )),
+            true,
+            false,
+            pixel_switch_touch(
+                "kb-number-row-switch",
+                t.tr("Show number row", "显示数字行", "数字行を表示"),
+                state.android.number_row,
+                false,
+                true,
+                true,
+                false,
+                |s| {
+                    s.android.number_row = !s.android.number_row;
+                    s.emit(UiEvent::AndroidPrefChanged);
+                },
+            ),
+        ))
+        .child(nav_row(
+            "kb-size-position",
+            t.tr("Size and position", "大小和位置", "サイズと位置"),
+            t.tr(
+                "Keyboard modes and the keyboard's height",
+                "键盘模式与键盘高度",
+                "キーボードモードとキーボードの高さ",
+            ),
+            true,
+            false,
+            |s| {
+                s.android_size_try_open = true;
+                s.emit(UiEvent::OpenKeyboardModes);
+            },
+        ));
+
+    if state.android_size_try_open {
+        keys_card = keys_card.child(text_field(
+            "kb-size-try-field",
+            "",
+            t.tr(
+                "Type here to try them",
+                "在这里输入以试用",
+                "ここで入力して試す",
+            ),
+            true,
+            false,
+            &state.edit_try_typing,
+            |s| &mut s.edit_try_typing,
+        ));
+    }
+
+    keys_card = keys_card
+        .child(settings_row(
+            t.tr("Show hints", "显示角标提示", "ヒントを表示"),
+            Some(t.tr(
+                "The digits and symbols in the keys' corners",
+                "按键角落里的数字和符号",
+                "キーの角に数字や記号を表示",
+            )),
+            true,
+            false,
+            pixel_switch_touch(
+                "kb-hints-switch",
+                t.tr("Show hints", "显示角标提示", "ヒントを表示"),
+                state.android.show_hints,
+                false,
+                true,
+                true,
+                false,
+                |s| {
+                    s.android.show_hints = !s.android.show_hints;
+                    s.emit(UiEvent::AndroidPrefChanged);
+                },
+            ),
+        ))
+        .child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    row()
+                        .w_full()
+                        .items_center()
+                        .gap(10.0)
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .gap(2.0)
+                                .child(
+                                    text(t.tr("Long press duration", "长按延迟", "長押し時間"))
+                                        .font(typo::body())
+                                        .color(palette::INK),
+                                )
+                                .child(
+                                    text(t.tr(
+                                        "How long a key needs to be pressed for a long-press",
+                                        "按住按键多久才算长按",
+                                        "長押しとして認識されるまでの時間",
+                                    ))
+                                    .font(typo::status())
+                                    .color(palette::MUTED)
+                                    .wrap(),
+                                ),
+                        )
+                        .child(tag_pill(&ms_label, palette::PINK, palette::ACCENT, false)),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .items_center()
+                        .gap(10.0)
+                        .child(pixel_button(
+                            ButtonOpts {
+                                key: "kb-long-press-dec",
+                                label: "−",
+                                compact: true,
+                                mobile: true,
+                                enabled: ms > 100,
+                                locale: state.locale,
+                                rubik_label: true,
+                                ..ButtonOpts::secondary("kb-long-press-dec", "−", state.locale)
+                            },
+                            |s| {
+                                if s.android.long_press_ms > 100 {
+                                    s.android.long_press_ms =
+                                        (s.android.long_press_ms - 25).max(100);
+                                    s.emit(UiEvent::AndroidPrefChanged);
+                                }
+                            },
+                        ))
+                        .child(
+                            el().grow(1.0)
+                                .min_w(0.0)
+                                .child(progress_bar_flex(ms_frac, 18.0, false)),
+                        )
+                        .child(pixel_button(
+                            ButtonOpts {
+                                key: "kb-long-press-inc",
+                                label: "+",
+                                compact: true,
+                                mobile: true,
+                                enabled: ms < 700,
+                                locale: state.locale,
+                                rubik_label: true,
+                                ..ButtonOpts::secondary("kb-long-press-inc", "+", state.locale)
+                            },
+                            |s| {
+                                if s.android.long_press_ms < 700 {
+                                    s.android.long_press_ms =
+                                        (s.android.long_press_ms + 25).min(700);
+                                    s.emit(UiEvent::AndroidPrefChanged);
+                                }
+                            },
+                        )),
+                ),
+        );
+
+    let feedback_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
+        .key("keyboard-mobile-feedback-card")
+        .w_full()
+        .child(settings_row(
+            t.tr(
+                "Popup on keypress",
+                "按键弹出提示",
+                "キー押下時にポップアップ",
+            ),
+            None,
+            true,
+            false,
+            pixel_switch_touch(
+                "kb-popup-switch",
+                t.tr(
+                    "Popup on keypress",
+                    "按键弹出提示",
+                    "キー押下時にポップアップ",
+                ),
+                state.android.key_popup,
+                false,
+                true,
+                true,
+                false,
+                |s| {
+                    s.android.key_popup = !s.android.key_popup;
+                    s.emit(UiEvent::AndroidPrefChanged);
+                },
+            ),
+        ))
+        .child(settings_row(
+            t.tr(
+                "Vibrate on keypress",
+                "按键振动",
+                "キー押下時にバイブレーション",
+            ),
+            None,
+            true,
+            false,
+            pixel_switch_touch(
+                "kb-vibrate-switch",
+                t.tr(
+                    "Vibrate on keypress",
+                    "按键振动",
+                    "キー押下時にバイブレーション",
+                ),
+                state.android.vibrate,
+                false,
+                true,
+                true,
+                false,
+                |s| {
+                    s.android.vibrate = !s.android.vibrate;
+                    s.emit(UiEvent::AndroidPrefChanged);
+                },
+            ),
+        ))
+        .child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    row()
+                        .w_full()
+                        .items_center()
+                        .gap(10.0)
+                        .child(
+                            text(t.tr("Vibration strength", "振动强度", "バイブレーションの強さ"))
+                                .font(typo::body())
+                                .color(if state.android.vibrate {
+                                    palette::INK
+                                } else {
+                                    palette::MUTED
+                                })
+                                .grow(1.0)
+                                .min_w(0.0),
+                        )
+                        .child(tag_pill(
+                            &strength_label,
+                            palette::PINK,
+                            palette::ACCENT,
+                            false,
+                        )),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .items_center()
+                        .gap(10.0)
+                        .child(pixel_button(
+                            ButtonOpts {
+                                key: "kb-vibrate-dec",
+                                label: "−",
+                                compact: true,
+                                mobile: true,
+                                enabled: state.android.vibrate && strength > 10,
+                                locale: state.locale,
+                                rubik_label: true,
+                                ..ButtonOpts::secondary("kb-vibrate-dec", "−", state.locale)
+                            },
+                            |s| {
+                                if s.android.vibrate_strength > 10 {
+                                    s.android.vibrate_strength =
+                                        (s.android.vibrate_strength - 5).max(10);
+                                    s.emit(UiEvent::AndroidPrefChanged);
+                                }
+                            },
+                        ))
+                        .child(el().grow(1.0).min_w(0.0).child(progress_bar_flex(
+                            strength_frac,
+                            18.0,
+                            false,
+                        )))
+                        .child(pixel_button(
+                            ButtonOpts {
+                                key: "kb-vibrate-inc",
+                                label: "+",
+                                compact: true,
+                                mobile: true,
+                                enabled: state.android.vibrate && strength < 100,
+                                locale: state.locale,
+                                rubik_label: true,
+                                ..ButtonOpts::secondary("kb-vibrate-inc", "+", state.locale)
+                            },
+                            |s| {
+                                if s.android.vibrate_strength < 100 {
+                                    s.android.vibrate_strength =
+                                        (s.android.vibrate_strength + 5).min(100);
+                                    s.emit(UiEvent::AndroidPrefChanged);
+                                }
+                            },
+                        )),
+                ),
+        )
+        .child(settings_row(
+            t.tr("Sound on keypress", "按键音", "キー押下時に音を鳴らす"),
+            None,
+            true,
+            false,
+            pixel_switch_touch(
+                "kb-sound-switch",
+                t.tr("Sound on keypress", "按键音", "キー押下時に音を鳴らす"),
+                state.android.sound,
+                false,
+                true,
+                true,
+                false,
+                |s| {
+                    s.android.sound = !s.android.sound;
+                    s.emit(UiEvent::AndroidPrefChanged);
+                },
+            ),
+        ));
+
+    let appearance_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
+        .key("keyboard-mobile-appearance-card")
+        .w_full()
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(12.0)
+                .child(bank.palette.view(2.0))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text(t.tr("Picnic theme", "野餐主题", "ピクニックテーマ"))
+                                .font(typo::body())
+                                .color(palette::INK),
+                        )
+                        .child(
+                            text(t.tr(
+                                "Warm picnic cloth & notched pixel keys in light and dark mode alike",
+                                "浅色和深色模式下都保持温暖的野餐布与像素按键风格",
+                                "ライト・ダークどちらでも温かなピクニック柄とピクセルキーで表示",
+                            ))
+                            .font(typo::status())
+                            .color(palette::MUTED)
+                            .wrap(),
+                        ),
+                )
+                .child(tag_pill("Picnic", palette::PINK, palette::ACCENT, false)),
+        );
+
+    col()
+        .w_full()
+        .gap(metrics::SETTINGS_SECTION_GAP)
+        .child(keys_card)
+        .child(section_tag(
+            t.tr("Feedback", "反馈", "フィードバック"),
+            false,
+        ))
+        .child(feedback_card)
+        .child(section_tag(t.tr("Appearance", "外观", "外観"), false))
+        .child(appearance_card)
+}
+
 // --- Page 2: Theme ---
 
 fn theme_choice_card(
@@ -1813,16 +2943,24 @@ fn theme_page(state: &UiState, t: &Strs, stack_cards: bool) -> El {
 // --- Page 3: Privacy ---
 
 fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
-    let learn_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
+    let mut learn_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
         .key("privacy-learn-card")
         .w_full()
         .child(settings_row(
             t.tr("Learn from my typing", "从我的输入中学习", "入力から学習"),
-            Some(t.tr(
-                "中文 and 日本語 remember the words you pick and put them first next time",
-                "中文和日本語记住你选过的词，下次排在前面",
-                "中文と日本語は選んだ単語を覚えて、次から先に出します",
-            )),
+            Some(if mobile {
+                t.tr(
+                    "English, 中文 and 日本語 remember the words you pick",
+                    "英文、中文和日本語记住你选过的词",
+                    "英語・中文・日本語で選んだ単語を記憶します",
+                )
+            } else {
+                t.tr(
+                    "中文 and 日本語 remember the words you pick and put them first next time",
+                    "中文和日本語记住你选过的词，下次排在前面",
+                    "中文と日本語は選んだ単語を覚えて、次から先に出します",
+                )
+            }),
             true,
             false,
             pixel_switch_touch(
@@ -1840,10 +2978,60 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
             ),
         ));
 
+    if mobile {
+        learn_card = learn_card.child(settings_row(
+            t.tr("Incognito", "无痕模式", "シークレットモード"),
+            Some(t.tr(
+                "Learns no words and keeps no clipboard history until you turn it off. Password fields and private tabs are always incognito.",
+                "关闭前不学习新词也不保留剪贴板历史。密码框和隐私标签页始终为无痕模式。",
+                "オフにするまで単語の学習もクリップボード履歴の保存もしません。パスワード欄とシークレットタブは常にシークレットです。",
+            )),
+            true,
+            false,
+            pixel_switch_touch(
+                "privacy-incognito-switch",
+                t.tr("Incognito", "无痕模式", "シークレットモード"),
+                state.android.incognito,
+                false,
+                true,
+                true,
+                false,
+                |s| {
+                    s.android.incognito = !s.android.incognito;
+                    s.emit(UiEvent::AndroidPrefChanged);
+                },
+            ),
+        ));
+    }
+
     let forget_label = t.tr("Forget…", "忘记…", "消去…");
-    let forget_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
+    let mut forget_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
         .key("privacy-forget-card")
-        .w_full()
+        .w_full();
+    if mobile {
+        forget_card = forget_card.child(settings_row(
+            "English",
+            Some(t.tr(
+                "Deletes the words English learned; your own words stay",
+                "删除英文学到的词；你自己的词保留",
+                "英語が学習した単語を削除します。自分で追加した単語は残ります",
+            )),
+            true,
+            false,
+            pixel_button(
+                ButtonOpts {
+                    key: "privacy-forget-en",
+                    label: forget_label,
+                    compact: true,
+                    mobile: true,
+                    locale: state.locale,
+                    ..ButtonOpts::secondary("privacy-forget-en", forget_label, state.locale)
+                },
+                |s| s.confirm = Some(ConfirmDialog::Forget("en".into())),
+            ),
+        ));
+    }
+    forget_card = forget_card
         .child(settings_row(
             "中文（拼音）",
             Some(t.tr(
@@ -1858,6 +3046,7 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
                     key: "privacy-forget-zh",
                     label: forget_label,
                     compact: true,
+                    mobile,
                     enabled: state.zh_available,
                     locale: state.locale,
                     ..ButtonOpts::secondary("privacy-forget-zh", forget_label, state.locale)
@@ -1879,6 +3068,7 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
                     key: "privacy-forget-wb",
                     label: forget_label,
                     compact: true,
+                    mobile,
                     enabled: state.zh_available,
                     locale: state.locale,
                     ..ButtonOpts::secondary("privacy-forget-wb", forget_label, state.locale)
@@ -1900,6 +3090,7 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
                     key: "privacy-forget-ja",
                     label: forget_label,
                     compact: true,
+                    mobile,
                     enabled: state.ja_available,
                     locale: state.locale,
                     ..ButtonOpts::secondary("privacy-forget-ja", forget_label, state.locale)
@@ -1911,7 +3102,48 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
     let mut page = col()
         .w_full()
         .gap(metrics::SETTINGS_SECTION_GAP)
-        .child(learn_card)
+        .child(learn_card);
+
+    if mobile {
+        let clip_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
+            .key("privacy-clipboard-card")
+            .w_full()
+            .child(settings_row(
+                t.tr(
+                    "Keep clipboard history",
+                    "保留剪贴板历史",
+                    "クリップボード履歴を残す",
+                ),
+                None,
+                true,
+                false,
+                pixel_switch_touch(
+                    "privacy-clipboard-switch",
+                    t.tr(
+                        "Keep clipboard history",
+                        "保留剪贴板历史",
+                        "クリップボード履歴を残す",
+                    ),
+                    state.android.clipboard_history,
+                    false,
+                    true,
+                    true,
+                    false,
+                    |s| {
+                        s.android.clipboard_history = !s.android.clipboard_history;
+                        s.emit(UiEvent::AndroidPrefChanged);
+                    },
+                ),
+            ));
+        page = page
+            .child(section_tag(
+                t.tr("Clipboard history", "剪贴板历史", "クリップボード履歴"),
+                false,
+            ))
+            .child(clip_card);
+    }
+
+    page = page
         .child(section_tag(
             t.tr("Forget learned words", "忘记学到的词", "学習した単語を消去"),
             false,
@@ -2101,9 +3333,39 @@ fn sync_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
         ));
     }
 
-    let backup_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
+    let mut backup_card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
         .key("sync-backup-card")
-        .w_full()
+        .w_full();
+    if mobile {
+        backup_card = backup_card.child(settings_row(
+            t.tr(
+                "Include clipboard history",
+                "包含剪贴板历史",
+                "クリップボード履歴を含める",
+            ),
+            None,
+            true,
+            false,
+            pixel_switch_touch(
+                "backup-clipboard-switch",
+                t.tr(
+                    "Include clipboard history",
+                    "包含剪贴板历史",
+                    "クリップボード履歴を含める",
+                ),
+                state.android.export_clipboard,
+                false,
+                true,
+                true,
+                false,
+                |s| {
+                    s.android.export_clipboard = !s.android.export_clipboard;
+                    s.emit(UiEvent::AndroidPrefChanged);
+                },
+            ),
+        ));
+    }
+    backup_card = backup_card
         .child(settings_row(
             t.tr("Export settings", "导出设置", "設定をエクスポート"),
             Some(t.tr(
@@ -2118,6 +3380,7 @@ fn sync_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                     key: "backup-export-btn",
                     label: t.tr("Export…", "导出…", "エクスポート…"),
                     compact: true,
+                    mobile,
                     locale: state.locale,
                     ..ButtonOpts::secondary(
                         "backup-export-btn",
@@ -2130,11 +3393,19 @@ fn sync_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
         ))
         .child(settings_row(
             t.tr("Import settings", "导入设置", "設定をインポート"),
-            Some(t.tr(
-                "Restore from an exported file",
-                "从导出的文件恢复",
-                "エクスポートしたファイルから復元",
-            )),
+            Some(if mobile {
+                t.tr(
+                    "Restore an exported backup, or bring in word lists, learned words and personal dictionaries",
+                    "恢复导出的备份，或导入词表、学到的词和个人词典",
+                    "バックアップを復元、または単語リスト・学習済み単語・ユーザー辞書をインポート",
+                )
+            } else {
+                t.tr(
+                    "Restore from an exported file",
+                    "从导出的文件恢复",
+                    "エクスポートしたファイルから復元",
+                )
+            }),
             true,
             false,
             pixel_button(
@@ -2142,6 +3413,7 @@ fn sync_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                     key: "backup-import-btn",
                     label: t.tr("Import…", "导入…", "インポート…"),
                     compact: true,
+                    mobile,
                     locale: state.locale,
                     ..ButtonOpts::secondary(
                         "backup-import-btn",
@@ -2378,7 +3650,11 @@ fn about_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                 .gap(3.0)
                 .child(
                     heading_text(
-                        t.tr("SebType Configurator", "SebType 设置", "SebType 設定"),
+                        if mobile {
+                            "SebType"
+                        } else {
+                            t.tr("SebType Configurator", "SebType 设置", "SebType 設定")
+                        },
                         state.locale,
                         20.0,
                         false,
@@ -2474,12 +3750,32 @@ fn about_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
             "前回の確認：{}",
             &state.update_checked,
         ),
-        UpdateStatus::Available => t.fmt1(
-            "You have {}. Installing it needs an administrator's approval",
-            "当前版本 {}。安装需要管理员授权",
-            "現在は {}。インストールには管理者の承認が必要",
-            &state.update_installed,
-        ),
+        UpdateStatus::Available => {
+            if mobile {
+                if state.update_needs_permission {
+                    t.tr(
+                        "Allow SebType to install apps, then come back",
+                        "请允许 SebType 安装应用，然后返回",
+                        "SebType にアプリのインストールを許可してから戻ってください",
+                    )
+                    .to_string()
+                } else {
+                    t.tr(
+                        "Tap to download and install",
+                        "点按下载并安装",
+                        "タップしてダウンロード・インストール",
+                    )
+                    .to_string()
+                }
+            } else {
+                t.fmt1(
+                    "You have {}. Installing it needs an administrator's approval",
+                    "当前版本 {}。安装需要管理员授权",
+                    "現在は {}。インストールには管理者の承認が必要",
+                    &state.update_installed,
+                )
+            }
+        }
         UpdateStatus::Downloading => state.update_progress_text.clone(),
         UpdateStatus::Installing => {
             if state.update_awaiting_uac {
@@ -2652,11 +3948,50 @@ fn about_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
     let mut page = col()
         .w_full()
         .gap(metrics::SETTINGS_SECTION_GAP)
-        .child(hero_card)
-        .child(section_tag(t.tr("Updates", "更新", "アップデート"), false))
-        .child(updates_card);
+        .child(hero_card);
 
-    if !feed_versions.is_empty() || state.releases_loading {
+    if mobile {
+        let info_links = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
+            .key("about-mobile-links-card")
+            .w_full()
+            .child(nav_row(
+                "about-open-tips",
+                t.tr("Tips", "使用提示", "ヒント"),
+                t.tr(
+                    "Gestures that are easy to miss",
+                    "容易错过的实用手势",
+                    "見落としやすいジェスチャー",
+                ),
+                true,
+                false,
+                |s| s.open_sub(SubPage::Tips),
+            ))
+            .child(nav_row(
+                "about-open-credits",
+                t.tr(
+                    "Licence and credits",
+                    "许可与致谢",
+                    "ライセンスとクレジット",
+                ),
+                t.tr(
+                    "Rune, jieba, wordfreq, SCOWL and others",
+                    "Rune、jieba、wordfreq、SCOWL 等",
+                    "Rune、jieba、wordfreq、SCOWL など",
+                ),
+                true,
+                false,
+                |s| s.open_sub(SubPage::Credits),
+            ));
+        page = page.child(info_links);
+    }
+
+    if state.updates_enabled {
+        page = page
+            .child(section_tag(t.tr("Updates", "更新", "アップデート"), false))
+            .child(updates_card);
+    }
+
+    if state.updates_enabled && (!feed_versions.is_empty() || state.releases_loading) {
         let mut notes_col = col().key("about-update-notes").w_full().gap(6.0).child(
             text(t.tr("What's new", "更新内容", "新機能・変更点"))
                 .font(typo::card_title())
@@ -2750,12 +4085,188 @@ fn about_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
     page
 }
 
+// --- SubPage: Tips (shared with Mobile Setup Step 5) ---
+
+pub(crate) fn mobile_tips_card(quick_switch: bool, t: &Strs) -> El {
+    let bank = icons();
+    let globe_text = if quick_switch {
+        t.tr(
+            "Tap the globe key to switch between English and your other language; hold it to pick a language or another keyboard.",
+            "点按地球键在英文和另一种语言之间切换；长按可选择语言或其他键盘。",
+            "地球儀キーをタップすると英語ともう 1 つの言語を切り替え、長押しで言語やほかのキーボードを選べます。",
+        )
+    } else {
+        t.tr(
+            "Tap the globe key for the next language; hold it to switch to another keyboard.",
+            "点按地球键切换下一种语言；长按可切换其他键盘。",
+            "地球儀キーをタップすると次の言語に切り替わり、長押しでほかのキーボードに切り替えられます。",
+        )
+    };
+    let space_text = t.tr(
+        "Slide the space bar to move the cursor.",
+        "在空格键上左右滑动可移动光标。",
+        "スペースキーを左右にスライドしてカーソルを移動できます。",
+    );
+    let delete_text = t.tr(
+        "Slide left from Backspace to delete whole words.",
+        "从退格键向左滑动可整词删除。",
+        "バックスペースから左へスライドすると単語単位で削除できます。",
+    );
+    let kana_text = t.tr(
+        "In 日本語, tap the あ chip for katakana.",
+        "在日本語中，点按 あ 按钮切换片假名。",
+        "日本語では「あ」チップをタップするとカタカナに切り替わります。",
+    );
+
+    let tip_row = |badge: El, desc: &str| {
+        row()
+            .w_full()
+            .min_h(48.0)
+            .items_center()
+            .gap(12.0)
+            .child(el().min_w(54.0).center().child(badge))
+            .child(
+                text(desc)
+                    .font(typo::body())
+                    .color(palette::INK)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap(),
+            )
+    };
+
+    let globe_badge = pixel_frame(false, palette::PINK, 6.0, 0.0)
+        .size(46.0, 40.0)
+        .center()
+        .child(bank.globe.view(2.0));
+    let space_badge = kbd_cap("← ␣ →", false);
+    let delete_badge = kbd_cap("⌫", false);
+    let kana_badge = tag_pill("あ｜ア", palette::PINK, palette::ACCENT, false);
+
+    pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
+        .key("mobile-tips-card")
+        .w_full()
+        .child(tip_row(globe_badge, globe_text))
+        .child(tip_row(space_badge, space_text))
+        .child(tip_row(delete_badge, delete_text))
+        .child(tip_row(kana_badge, kana_text))
+}
+
+fn tips_page(state: &UiState, t: &Strs) -> El {
+    col()
+        .w_full()
+        .gap(metrics::SETTINGS_SECTION_GAP)
+        .child(mobile_tips_card(state.android.quick_switch, t))
+}
+
+// --- SubPage: Licence and credits ---
+
+fn credits_page(state: &UiState, t: &Strs) -> El {
+    let mut card = pixel_frame(false, palette::SURFACE, 14.0, metrics::SETTINGS_ROW_GAP)
+        .key("about-credits-card")
+        .w_full();
+
+    for (i, c) in state.credits.iter().enumerate() {
+        let key = format!("credit-row-{i}");
+        let sub = format!("{} · {}", c.license, c.url.trim_start_matches("https://"));
+        let has_files = !c.files.is_empty();
+        let url = c.url.clone();
+        card = card.child(nav_row(&key, &c.name, &sub, true, false, move |s| {
+            if has_files {
+                s.open_sub(SubPage::License(i));
+            } else {
+                s.emit(UiEvent::OpenUrl(url.clone()));
+            }
+        }));
+    }
+
+    col()
+        .w_full()
+        .gap(metrics::SETTINGS_SECTION_GAP)
+        .child(info_box(
+            t.tr(
+                "SebType is built on these projects. Thank you to everyone who made them.",
+                "SebType 基于这些项目构建。感谢每一位贡献者。",
+                "SebType はこれらのプロジェクトをもとに作られています。制作者の皆さまに感謝します。",
+            ),
+            false,
+        ))
+        .child(section_tag(t.tr("Credits", "致谢", "クレジット"), false))
+        .child(card)
+}
+
+fn license_detail_page(state: &UiState, idx: usize, t: &Strs, mobile: bool) -> El {
+    let mut page = col().w_full().gap(metrics::SETTINGS_SECTION_GAP);
+    if let Some(c) = state.credits.get(idx) {
+        let url = c.url.clone();
+        let header_card = pixel_frame(false, palette::SURFACE, 14.0, 8.0)
+            .key("license-header-card")
+            .w_full()
+            .child(settings_row(
+                c.url.trim_start_matches("https://"),
+                Some(&c.license),
+                true,
+                false,
+                pixel_button(
+                    ButtonOpts {
+                        key: "license-open-url",
+                        label: t.tr("Open", "打开", "開く"),
+                        compact: true,
+                        mobile,
+                        locale: state.locale,
+                        ..ButtonOpts::secondary(
+                            "license-open-url",
+                            t.tr("Open", "打开", "開く"),
+                            state.locale,
+                        )
+                    },
+                    move |s| s.emit(UiEvent::OpenUrl(url.clone())),
+                ),
+            ));
+        page = page.child(header_card);
+    }
+
+    if state.license_texts.is_empty() {
+        page = page.child(info_box(
+            t.tr(
+                "Loading licence text…",
+                "正在加载许可证文本…",
+                "ライセンス本文を読み込んでいます…",
+            ),
+            false,
+        ));
+    } else {
+        for (name, body) in &state.license_texts {
+            page = page.child(section_tag(name, false)).child(
+                pixel_frame(false, palette::SURFACE, 14.0, 0.0)
+                    .w_full()
+                    .child(text(body).font(typo::status()).color(palette::INK).wrap()),
+            );
+        }
+    }
+
+    page
+}
+
 // --- Modal confirmation dialog ---
 
 fn confirm_modal(dialog: &ConfirmDialog, locale: Locale) -> El {
     let t = Strs::new(locale);
     let (title, body, confirm_label) = match dialog {
         ConfirmDialog::Forget(lang) => match lang.as_str() {
+            "en" => (
+                t.tr(
+                    "Forget the words English learned?",
+                    "忘记英文已学的词？",
+                    "英語が学習した単語を消去しますか？",
+                ),
+                t.tr(
+                    "The words English learned from your typing are deleted for good. Your own words stay.",
+                    "英文从你的输入中学到的词会被永久删除。你自己的词保留。",
+                    "英語が入力から学習した単語は削除され、元に戻せません。自分で追加した単語は残ります。",
+                ),
+                t.tr("Forget", "忘记", "消去"),
+            ),
             "zh" => (
                 t.tr(
                     "Forget the words 中文（拼音） learned?",
