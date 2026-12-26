@@ -2,7 +2,7 @@
 //! -> `Ready / Tips`) supporting both Picnic (`plain = false`) and System-style preview
 //! (`plain = true` when the user chooses System style on Common settings, #471).
 
-use rune::{Align, Anim, El, SecretInput, col, el, row, spacer, text};
+use rune::{Align, Anim, El, ScrollSpec, SecretInput, col, el, row, spacer, text};
 
 use crate::art::icons;
 use crate::i18n::{Locale, Strs};
@@ -13,9 +13,9 @@ use crate::model::{
 use crate::screens::ViewCtx;
 use crate::theme::{ThemeColors, motion, typo};
 use crate::widgets::{
-    ButtonOpts, card_divider, cloth_surface, heading_text, kbd_cap, picnic_scroll_pane,
-    pixel_button, pixel_frame, pixel_switch_touch, progress_bar_flex, secret_field_submit,
-    segmented_row, settings_row, status_mark, tag_pill, text_field,
+    ButtonOpts, card_divider, cloth_surface, heading_text, kbd_cap, pixel_button, pixel_frame,
+    pixel_switch_touch, progress_bar_flex, secret_field_submit, segmented_row, settings_row,
+    status_mark, tag_pill, text_field,
 };
 
 /// Step indicator pill displayed in the Setup Wizard's title bar (hidden on upgrades).
@@ -67,11 +67,12 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .pt(ctx.top_pad(16.0))
-        .pb(ctx.bottom_pad(16.0))
-        .pl(ctx.left_pad(18.0))
-        .pr(ctx.right_pad(18.0))
-        .child(animated);
+        .pt(ctx.top_pad(18.0))
+        .pb(ctx.bottom_pad(18.0))
+        .pl(ctx.left_pad(20.0))
+        .pr(ctx.right_pad(20.0))
+        .items_center()
+        .child(animated.max_w(600.0));
 
     cloth_surface(plain, outer)
 }
@@ -82,10 +83,32 @@ fn welcome_step(state: &UiState, t: &Strs, plain: bool) -> El {
     let bank = icons();
     let th = ThemeColors::for_plain(plain);
 
-    let card = pixel_frame(plain, th.surface, 22.0, 12.0)
+    let footer = row()
+        .w_full()
+        .pt(4.0)
+        .items_center()
+        .child(spacer())
+        .child(pixel_button(
+            ButtonOpts {
+                key: "setup-install-btn",
+                label: t.tr("Install", "安装", "インストール"),
+                primary: true,
+                locale: state.locale,
+                plain,
+                ..ButtonOpts::primary(
+                    "setup-install-btn",
+                    t.tr("Install", "安装", "インストール"),
+                    state.locale,
+                )
+            },
+            |s| s.emit(UiEvent::SetupStartInstall),
+        ));
+
+    pixel_frame(plain, th.surface, 22.0, 12.0)
         .key("setup-welcome-card")
         .w_full()
-        .grow(1.0)
+        .h_full()
+        .min_h(0.0)
         .items_center()
         .child(spacer())
         .child(bank.mascot_view(72.0))
@@ -138,29 +161,9 @@ fn welcome_step(state: &UiState, t: &Strs, plain: bool) -> El {
             .w_full()
             .wrap(),
         )
-        .child(spacer());
-
-    let footer = row()
-        .w_full()
-        .items_center()
         .child(spacer())
-        .child(pixel_button(
-            ButtonOpts {
-                key: "setup-install-btn",
-                label: t.tr("Install", "安装", "インストール"),
-                primary: true,
-                locale: state.locale,
-                plain,
-                ..ButtonOpts::primary(
-                    "setup-install-btn",
-                    t.tr("Install", "安装", "インストール"),
-                    state.locale,
-                )
-            },
-            |s| s.emit(UiEvent::SetupStartInstall),
-        ));
-
-    col().w_full().h_full().gap(14.0).child(card).child(footer)
+        .child(card_divider(plain))
+        .child(footer)
 }
 
 // --- Step 1: Installing ---
@@ -260,25 +263,31 @@ fn installing_step(state: &UiState, t: &Strs, plain: bool) -> El {
 
     card = card.child(spacer());
 
-    let mut root = col().w_full().h_full().gap(14.0).child(card);
     if phase == InstallPhase::Failed {
-        root = root.child(row().w_full().child(spacer()).child(pixel_button(
-            ButtonOpts {
-                key: "setup-retry-btn",
-                label: t.tr("Retry", "重试", "やり直す"),
-                primary: true,
-                locale: state.locale,
-                plain,
-                ..ButtonOpts::primary(
-                    "setup-retry-btn",
-                    t.tr("Retry", "重试", "やり直す"),
-                    state.locale,
-                )
-            },
-            |s| s.emit(UiEvent::SetupStartInstall),
-        )));
+        card = card.child(card_divider(plain)).child(
+            row()
+                .w_full()
+                .pt(4.0)
+                .items_center()
+                .child(spacer())
+                .child(pixel_button(
+                    ButtonOpts {
+                        key: "setup-retry-btn",
+                        label: t.tr("Retry", "重试", "やり直す"),
+                        primary: true,
+                        locale: state.locale,
+                        plain,
+                        ..ButtonOpts::primary(
+                            "setup-retry-btn",
+                            t.tr("Retry", "重试", "やり直す"),
+                            state.locale,
+                        )
+                    },
+                    |s| s.emit(UiEvent::SetupStartInstall),
+                )),
+        );
     }
-    root
+    card.h_full().min_h(0.0)
 }
 
 // --- Step 2: Common settings (#444, #471) ---
@@ -299,44 +308,41 @@ fn lang_switch_chip(
         .child(pixel_switch_touch(
             key, name, on, true, mobile, enabled, plain, on_toggle,
         ))
-        .child(text(name).font(typo::status_bold()).color(th.ink))
+        .child(text(name).font(typo::body()).color(th.ink))
 }
 
 fn common_step(state: &UiState, t: &Strs, plain: bool, narrow: bool, mobile: bool) -> El {
     let th = ThemeColors::for_plain(plain);
     let langs_on = state.setup.langs_on_count();
 
-    let mut card = pixel_frame(plain, th.surface, 16.0, 10.0)
-        .key("setup-common-card")
-        .w_full()
-        .child(
-            col()
-                .w_full()
-                .gap(4.0)
-                .child(
-                    heading_text(
-                        t.tr("Common settings", "常用设置", "よく使う設定"),
-                        state.locale,
-                        21.0,
-                        plain,
-                    )
-                    .color(th.key),
+    let mut body = col().w_full().gap(10.0).child(
+        col()
+            .w_full()
+            .gap(4.0)
+            .child(
+                heading_text(
+                    t.tr("Common settings", "常用设置", "よく使う設定"),
+                    state.locale,
+                    21.0,
+                    plain,
                 )
-                .child(
-                    text(t.tr(
-                        "You can change all of these later in SebType Configurator.",
-                        "这些都可以稍后在 SebType 设置里更改。",
-                        "どれもあとから SebType 設定で変更できます。",
-                    ))
-                    .font(typo::status())
-                    .color(th.muted)
-                    .wrap(),
-                ),
-        );
+                .color(th.key),
+            )
+            .child(
+                text(t.tr(
+                    "You can change all of these later in SebType Configurator.",
+                    "这些都可以稍后在 SebType 设置里更改。",
+                    "どれもあとから SebType 設定で変更できます。",
+                ))
+                .font(typo::status())
+                .color(th.muted)
+                .wrap(),
+            ),
+    );
 
     if state.setup.show_langs {
         let switches = col()
-            .gap(6.0)
+            .gap(8.0)
             .child(
                 row()
                     .items_center()
@@ -351,11 +357,11 @@ fn common_step(state: &UiState, t: &Strs, plain: bool, narrow: bool, mobile: boo
                             plain,
                             |s| s.setup.lang_en = !s.setup.lang_en,
                         )
-                        .min_w(156.0),
+                        .min_w(168.0),
                     )
                     .child(lang_switch_chip(
                         "setup-lang-zh",
-                        "中文 (拼音)",
+                        "中文（拼音）",
                         state.setup.lang_zh,
                         !state.setup.lang_zh || langs_on > 1,
                         mobile,
@@ -370,14 +376,14 @@ fn common_step(state: &UiState, t: &Strs, plain: bool, narrow: bool, mobile: boo
                     .child(
                         lang_switch_chip(
                             "setup-lang-wb",
-                            "中文 (五笔)",
+                            "中文（五笔）",
                             state.setup.lang_wb,
                             !state.setup.lang_wb || langs_on > 1,
                             mobile,
                             plain,
                             |s| s.setup.lang_wb = !s.setup.lang_wb,
                         )
-                        .min_w(156.0),
+                        .min_w(168.0),
                     )
                     .child(lang_switch_chip(
                         "setup-lang-ja",
@@ -389,7 +395,7 @@ fn common_step(state: &UiState, t: &Strs, plain: bool, narrow: bool, mobile: boo
                         |s| s.setup.lang_ja = !s.setup.lang_ja,
                     )),
             );
-        card = card
+        body = body
             .child(if narrow {
                 col()
                     .w_full()
@@ -412,7 +418,7 @@ fn common_step(state: &UiState, t: &Strs, plain: bool, narrow: bool, mobile: boo
             .child(card_divider(plain));
     }
 
-    card = card
+    body = body
         .child(settings_row(
             "中文",
             None,
@@ -495,7 +501,7 @@ fn common_step(state: &UiState, t: &Strs, plain: bool, narrow: bool, mobile: boo
         ));
 
     if !state.setup.common_error.is_empty() {
-        card = card.child(
+        body = body.child(
             text(&state.setup.common_error)
                 .font(typo::status_bold())
                 .color(th.danger)
@@ -503,21 +509,9 @@ fn common_step(state: &UiState, t: &Strs, plain: bool, narrow: bool, mobile: boo
         );
     }
 
-    let show_bar = !mobile && !plain;
-    let scroll = picnic_scroll_pane(
-        "setup-common-scroll",
-        show_bar,
-        col()
-            .w_full()
-            .pr(if show_bar { 18.0 } else { 4.0 })
-            .pb(4.0)
-            .child(card),
-    )
-    .grow(1.0)
-    .min_h(0.0);
-
     let footer = row()
         .w_full()
+        .pt(4.0)
         .items_center()
         .child(spacer())
         .child(pixel_button(
@@ -537,12 +531,22 @@ fn common_step(state: &UiState, t: &Strs, plain: bool, narrow: bool, mobile: boo
             |s| s.emit(UiEvent::SetupSaveCommon),
         ));
 
-    col()
+    pixel_frame(plain, th.surface, 20.0, 12.0)
+        .key("setup-common-card")
         .w_full()
         .h_full()
         .min_h(0.0)
-        .gap(12.0)
-        .child(scroll)
+        .child(
+            col()
+                .key("setup-common-scroll")
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(body),
+        )
+        .child(card_divider(plain))
         .child(footer)
 }
 
@@ -682,6 +686,7 @@ fn sync_step(state: &UiState, t: &Strs, plain: bool) -> El {
 
     let footer = row()
         .w_full()
+        .pt(4.0)
         .items_center()
         .child(pixel_button(
             ButtonOpts {
@@ -715,7 +720,11 @@ fn sync_step(state: &UiState, t: &Strs, plain: bool) -> El {
             submit_setup_sync,
         ));
 
-    col().w_full().h_full().gap(14.0).child(card).child(footer)
+    card.h_full()
+        .min_h(0.0)
+        .child(spacer())
+        .child(card_divider(plain))
+        .child(footer)
 }
 
 // --- Step 4: Ready / Tips (#445) ---
@@ -797,13 +806,13 @@ fn ready_step(state: &UiState, t: &Strs, plain: bool, mobile: bool) -> El {
         t.tr("Almost ready", "快好啦", "あと少しです")
     };
 
-    let mut status_card = pixel_frame(plain, th.surface, 16.0, 8.0)
-        .key("setup-ready-card")
+    let mut body = col()
         .w_full()
+        .gap(8.0)
         .child(heading_text(title, state.locale, 22.0, plain).color(th.key));
 
     if !state.setup.ready && !state.setup.ready_checks.is_empty() {
-        status_card = status_card.child(
+        body = body.child(
             text(t.tr(
                 "Still to do, so SebType types in every app:",
                 "还差这些，SebType 就能在所有应用里打字：",
@@ -816,7 +825,7 @@ fn ready_step(state: &UiState, t: &Strs, plain: bool, mobile: bool) -> El {
     }
 
     for (i, check) in state.setup.ready_checks.iter().enumerate() {
-        status_card = status_card.child(check_row(
+        body = body.child(check_row(
             i,
             check,
             state.setup.fixing == Some(i),
@@ -827,7 +836,7 @@ fn ready_step(state: &UiState, t: &Strs, plain: bool, mobile: bool) -> El {
     }
 
     if !state.setup.ready_error.is_empty() {
-        status_card = status_card.child(
+        body = body.child(
             text(&state.setup.ready_error)
                 .font(typo::status_bold())
                 .color(th.danger)
@@ -835,11 +844,9 @@ fn ready_step(state: &UiState, t: &Strs, plain: bool, mobile: bool) -> El {
         );
     }
 
-    let mut content = col().w_full().gap(12.0).child(status_card);
     if state.setup.ready {
-        let tips_card = pixel_frame(plain, th.surface, 14.0, 4.0)
-            .key("setup-tips-card")
-            .w_full()
+        body = body
+            .child(card_divider(plain))
             .child(tip_row(
                 "Win+Space",
                 t.tr(
@@ -868,11 +875,11 @@ fn ready_step(state: &UiState, t: &Strs, plain: bool, mobile: bool) -> El {
                 t.tr("Switch あ ↔ ア", "切换 あ ↔ ア", "あ ↔ ア を切り替え"),
                 plain,
             ));
-        content = content.child(tips_card);
     }
 
     let footer = row()
         .w_full()
+        .pt(4.0)
         .items_center()
         .gap(10.0)
         .child(
@@ -920,24 +927,21 @@ fn ready_step(state: &UiState, t: &Strs, plain: bool, mobile: bool) -> El {
             |s| s.emit(UiEvent::SetupFinish),
         ));
 
-    let show_bar = !mobile && !plain;
-    let scroll = picnic_scroll_pane(
-        "setup-ready-scroll",
-        show_bar,
-        col()
-            .w_full()
-            .pr(if show_bar { 18.0 } else { 4.0 })
-            .pb(4.0)
-            .child(content),
-    )
-    .grow(1.0)
-    .min_h(0.0);
-
-    col()
+    pixel_frame(plain, th.surface, 20.0, 12.0)
+        .key("setup-ready-card")
         .w_full()
         .h_full()
         .min_h(0.0)
-        .gap(12.0)
-        .child(scroll)
+        .child(
+            col()
+                .key("setup-ready-scroll")
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(body),
+        )
+        .child(card_divider(plain))
         .child(footer)
 }

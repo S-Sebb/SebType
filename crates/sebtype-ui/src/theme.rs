@@ -290,14 +290,9 @@ pub mod typo {
         }
     }
 
-    /// Standard body text (Rubik Medium 15pt).
+    /// Standard body text (Rubik Medium 15pt — harmonizes naturally with Regular CJK).
     pub const fn body() -> TextStyle {
         TextStyle::new(15.0, 500.0).family(FAMILY_RUBIK)
-    }
-
-    /// Primary row title (Bold 15pt so both Latin Rubik and CJK Noto Sans match visual weight).
-    pub const fn row_title() -> TextStyle {
-        TextStyle::new(15.0, 700.0).family(FAMILY_RUBIK)
     }
 
     /// Card header / emphasized body (Rubik Bold 16pt).

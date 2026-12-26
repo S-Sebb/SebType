@@ -137,14 +137,14 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
         "適用できませんでした：{}",
     ),
     (
-        "Forget the words 中文 (拼音) learned?",
-        "忘记中文 (拼音) 已学的词？",
-        "中文 (拼音) が学習した単語を消去しますか？",
+        "Forget the words 中文（拼音） learned?",
+        "忘记中文（拼音） 已学的词？",
+        "中文（拼音） が学習した単語を消去しますか？",
     ),
     (
-        "Forget the words 中文 (五笔) learned?",
-        "忘记中文 (五笔) 已学的词？",
-        "中文 (五笔) が学習した単語を消去しますか？",
+        "Forget the words 中文（五笔） learned?",
+        "忘记中文（五笔） 已学的词？",
+        "中文（五笔） が学習した単語を消去しますか？",
     ),
     (
         "Forget 日本語's typing history?",
@@ -152,14 +152,14 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
         "日本語の入力履歴を消去しますか？",
     ),
     (
-        "The words and order 中文 (拼音) learned are deleted for good. Your own words stay.",
-        "中文 (拼音) 学到的词和顺序会被删除，无法恢复。你自己的词保留。",
-        "中文 (拼音) が学習した単語と順番は削除され、元に戻せません。自分で追加した単語は残ります。",
+        "The words and order 中文（拼音） learned are deleted for good. Your own words stay.",
+        "中文（拼音） 学到的词和顺序会被删除，无法恢复。你自己的词保留。",
+        "中文（拼音） が学習した単語と順番は削除され、元に戻せません。自分で追加した単語は残ります。",
     ),
     (
-        "The words and order 中文 (五笔) learned are deleted for good. Your own words stay.",
-        "中文 (五笔) 学到的词和顺序会被删除，无法恢复。你自己的词保留。",
-        "中文 (五笔) が学習した単語と順番は削除され、元に戻せません。自分で追加した単語は残ります。",
+        "The words and order 中文（五笔） learned are deleted for good. Your own words stay.",
+        "中文（五笔） 学到的词和顺序会被删除，无法恢复。你自己的词保留。",
+        "中文（五笔） が学習した単語と順番は削除され、元に戻せません。自分で追加した単語は残ります。",
     ),
     (
         "The words and order 日本語 learned are deleted for good. Your own words stay.",
@@ -331,14 +331,14 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
     ),
     ("Forget learned words", "忘记学到的词", "学習した単語を消去"),
     (
-        "Deletes the words 中文 (拼音) learned; your own words stay",
-        "删除中文 (拼音) 学到的词；你自己的词保留",
-        "中文 (拼音) が学習した単語を削除します。自分で追加した単語は残ります",
+        "Deletes the words 中文（拼音） learned; your own words stay",
+        "删除中文（拼音） 学到的词；你自己的词保留",
+        "中文（拼音） が学習した単語を削除します。自分で追加した単語は残ります",
     ),
     (
-        "Deletes the words 中文 (五笔) learned; your own words stay",
-        "删除中文 (五笔) 学到的词；你自己的词保留",
-        "中文 (五笔) が学習した単語を削除します。自分で追加した単語は残ります",
+        "Deletes the words 中文（五笔） learned; your own words stay",
+        "删除中文（五笔） 学到的词；你自己的词保留",
+        "中文（五笔） が学習した単語を削除します。自分で追加した単語は残ります",
     ),
     ("Forget…", "忘记…", "消去…"),
     (
@@ -496,6 +496,13 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
     ("Update…", "更新…", "アップデート…"),
     ("Try again", "重试", "もう一度"),
     ("Check now", "立即检查", "今すぐ確認"),
+    ("What's new", "更新内容", "新機能・変更点"),
+    (
+        "Loading older releases…",
+        "正在加载更早的版本…",
+        "過去のリリースを読み込んでいます…",
+    ),
+    ("Load more", "加载更多", "もっと読み込む"),
     (
         "Check for updates automatically",
         "自动检查更新",
@@ -771,8 +778,8 @@ impl Strs {
 
     pub fn lang_name(id: &str) -> &'static str {
         match id {
-            "zh" => "中文 (拼音)",
-            "wb" => "中文 (五笔)",
+            "zh" => "中文（拼音）",
+            "wb" => "中文（五笔）",
             "ja" => "日本語",
             _ => "English",
         }

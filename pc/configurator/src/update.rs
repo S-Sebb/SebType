@@ -6,8 +6,9 @@ use sebtype_client::update::notify_once;
 #[cfg(not(windows))]
 pub use sebtype_client::update::parse;
 pub use sebtype_client::update::{
-    apply_check, format_download_progress, newer, now, parse_notes, parse_release, sha256,
-    sha256_file, should_auto_refresh, Asset, Available, NoteLine, Update, API, DOWNLOADS,
+    apply_check, format_download_progress, newer, now, parse_notes, parse_release,
+    parse_releases_page, sha256, sha256_file, should_auto_refresh, Asset, Available, NoteLine,
+    ReleaseEntry, Update, API, DOWNLOADS, RELEASES_API,
 };
 use std::{
     fs,
@@ -538,12 +539,38 @@ where
     Err("too many redirects".into())
 }
 
-fn latest_release() -> Result<Vec<u8>, String> {
-    let (api, _) = source();
-    let policy = redirect_policy_for(&api);
+pub const RELEASES_PER_PAGE: u32 = 10;
+
+fn releases_page_url(page: u32, per_page: u32) -> String {
+    #[cfg(any(test, feature = "update-test"))]
+    {
+        if let Some((u, _)) = std::env::var("SEBTYPE_RELEASES_URL")
+            .ok()
+            .and_then(|v| local(&v))
+        {
+            let sep = if u.contains('?') { '&' } else { '?' };
+            return format!("{u}{sep}per_page={per_page}&page={page}");
+        }
+        if let Some((u, origin)) = std::env::var("SEBTYPE_UPDATE_URL")
+            .ok()
+            .and_then(|v| local(&v))
+        {
+            let base = u
+                .strip_suffix("/latest")
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{origin}releases"));
+            let sep = if base.contains('?') { '&' } else { '?' };
+            return format!("{base}{sep}per_page={per_page}&page={page}");
+        }
+    }
+    format!("{RELEASES_API}?per_page={per_page}&page={page}")
+}
+
+fn fetch_github_json(url: &str) -> Result<Vec<u8>, String> {
+    let policy = redirect_policy_for(url);
     let mut body = Vec::new();
     fetch_with_redirects(
-        &api,
+        url,
         30,
         &["Accept: application/vnd.github+json"],
         policy,
@@ -566,6 +593,20 @@ fn latest_release() -> Result<Vec<u8>, String> {
         },
     )?;
     Ok(body)
+}
+
+fn latest_release() -> Result<Vec<u8>, String> {
+    let (api, _) = source();
+    fetch_github_json(&api)
+}
+
+/// Fetches one paginated page of published GitHub releases (`per_page = 10`, 1-indexed `page`),
+/// returning `(entries, has_more)` using the exact same proxy, TLS, and redirect checks as `check`.
+pub fn fetch_releases_page(page: u32) -> Result<(Vec<ReleaseEntry>, bool), String> {
+    let url = releases_page_url(page.max(1), RELEASES_PER_PAGE);
+    let json = fetch_github_json(&url)?;
+    let (entries, raw_count) = parse_releases_page(&json)?;
+    Ok((entries, raw_count >= RELEASES_PER_PAGE as usize))
 }
 
 /// The newer release and what this PC would install from it, or None when the installed one is current.

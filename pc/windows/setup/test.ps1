@@ -1057,7 +1057,7 @@ namespace SebTypeSetupTest {
     $r = Wait-Until 60 {
       $all = $uia::FromHandle($p.MainWindowHandle).FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
       $sw = @($all | Where-Object {
-        $_.Current.Name -in 'English', '中文 (拼音)', '中文 (五笔)', '日本語' -and (
+        $_.Current.Name -in 'English', '中文（拼音）', '中文（五笔）', '日本語' -and (
           $_.Current.ControlType.ProgrammaticName -eq 'ControlType.CheckBox' -or (
             $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and
             $_.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$null)
@@ -1083,7 +1083,7 @@ namespace SebTypeSetupTest {
     $win::Shot($p.MainWindowHandle, "$out\73-configurator-langs-$what.png")
     if ($l -notlike "en-US[[]$EnTip[]]*" -or $l -notlike "* ja[[]$JaTip[]]*" -or $l -like "*$ZhTip*" -or $l -like "*$WbTip*") { throw "input methods $l after English and 日本語 only" }
     $sorted = [string[]]($shown -split '; '); [Array]::Sort($sorted, [StringComparer]::Ordinal)
-    if (($sorted -join '; ') -ne "English=on; 中文 (五笔)=off; 中文 (拼音)=off; 日本語=on") { throw "the Configurator shows $shown for $l" }
+    if (($sorted -join '; ') -ne "English=on; 中文（五笔）=off; 中文（拼音）=off; 日本語=on") { throw "the Configurator shows $shown for $l" }
     "$l; the Configurator: $shown"
   }
   function Wizard-Shot($name) { $h = Wizard-Handle; Start-Sleep 1; $win::Shot($h, "$out\73-$name.png"); $h }

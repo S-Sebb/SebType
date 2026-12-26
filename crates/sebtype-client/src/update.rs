@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::{fs, io, path::Path};
 
 pub const API: &str = "https://api.github.com/repos/S-Sebb/SebType/releases/latest";
+pub const RELEASES_API: &str = "https://api.github.com/repos/S-Sebb/SebType/releases";
 pub const DOWNLOADS: &str = "https://github.com/S-Sebb/SebType/releases/download/";
 
 /// Minimum seconds between automatic background update refreshes when opening the About page (#765).
@@ -132,6 +133,62 @@ struct Release {
     body: Option<String>,
     #[serde(default)]
     assets: Vec<Asset>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+}
+
+/// One published release entry for the paginated "What's new" changelog feed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseEntry {
+    pub version: String,
+    pub notes: String,
+}
+
+/// Strips everything from a `<!-- not included -->` marker line onward (matching `android/release.sh`),
+/// trimming leading and trailing whitespace.
+pub fn strip_internal_notes(markdown: &str) -> &str {
+    let mut end = markdown.len();
+    let mut offset = 0usize;
+    for raw in markdown.split_inclusive('\n') {
+        if raw.trim_start().starts_with("<!-- not included -->") {
+            end = offset;
+            break;
+        }
+        offset += raw.len();
+    }
+    markdown[..end].trim()
+}
+
+/// Parses a paginated GitHub `/releases?per_page=N&page=P` JSON array into published SebType
+/// release entries (skipping drafts, pre-releases, and legacy non-`MAJOR.MINOR.PATCH` tags, and
+/// stripping anything from `<!-- not included -->` onward). Also returns the raw array length so
+/// callers know whether more pages may exist (`raw_count >= per_page`).
+pub fn parse_releases_page(json: &[u8]) -> Result<(Vec<ReleaseEntry>, usize), String> {
+    let raw: Vec<Release> =
+        serde_json::from_slice(json).map_err(|e| format!("GitHub's answer: {e}"))?;
+    let raw_count = raw.len();
+    let mut entries = Vec::new();
+    for r in raw {
+        if r.draft || r.prerelease {
+            continue;
+        }
+        let Some((maj, min, pat)) = parse(&r.tag_name) else {
+            continue;
+        };
+        let notes = r
+            .body
+            .as_deref()
+            .map(strip_internal_notes)
+            .unwrap_or("")
+            .to_string();
+        entries.push(ReleaseEntry {
+            version: format!("{maj}.{min}.{pat}"),
+            notes,
+        });
+    }
+    Ok((entries, raw_count))
 }
 
 /// A newer release found on GitHub, with the files this platform installs and its release notes.
@@ -159,11 +216,11 @@ pub enum NoteLine {
 }
 
 /// Parses GitHub release notes markdown into headings (`#`/`##`/`###`), bullets (`- `/` * `),
-/// and plain lines with inline `**bold**` and `` `code` `` spans. Untrusted HTML or other markdown
-/// stays plain text.
+/// and plain lines with inline `**bold**` and `` `code` `` spans. Strips anything from
+/// `<!-- not included -->` onward; untrusted HTML or other markdown stays plain text.
 pub fn parse_notes(markdown: &str) -> Vec<NoteLine> {
     let mut out = Vec::new();
-    for raw in markdown.lines() {
+    for raw in strip_internal_notes(markdown).lines() {
         let line = raw.trim();
         if line.is_empty() {
             continue;
@@ -354,7 +411,12 @@ pub fn parse_release_with(
         return Ok(None);
     };
     let assets = select_assets(&r.assets, &version);
-    let notes = r.body.as_deref().map(str::trim).unwrap_or("").to_string();
+    let notes = r
+        .body
+        .as_deref()
+        .map(strip_internal_notes)
+        .unwrap_or("")
+        .to_string();
     Ok((!assets.is_empty()).then_some(Available {
         version,
         assets,
@@ -825,5 +887,55 @@ mod tests {
         )
         .unwrap()
         .is_none());
+    }
+
+    #[test]
+    fn strip_internal_notes_and_parse_releases_page_filter_properly() {
+        assert_eq!(
+            strip_internal_notes(
+                "SebType 0.7.0\n\n### New\n- Item\n\n<!-- not included -->\n- Secret internal\n"
+            ),
+            "SebType 0.7.0\n\n### New\n- Item"
+        );
+        let page_json = serde_json::json!([
+            {
+                "tag_name": "v0.8.0",
+                "body": "### New\n- **Picnic UI.** Fresh look.\n<!-- not included -->\n- Internal CI change\n",
+                "draft": false,
+                "prerelease": false
+            },
+            {
+                "tag_name": "v0.8.0-rc1",
+                "body": "rc",
+                "draft": false,
+                "prerelease": true
+            },
+            {
+                "tag_name": "v0.7.5",
+                "body": "draft",
+                "draft": true,
+                "prerelease": false
+            },
+            {
+                "tag_name": "v0.1.30-sebtype.412",
+                "body": "legacy",
+                "draft": false,
+                "prerelease": false
+            },
+            {
+                "tag_name": "v0.7.0",
+                "body": "### Fixed\n- Faster startup.\n",
+                "draft": false,
+                "prerelease": false
+            }
+        ]);
+        let (entries, raw_count) =
+            parse_releases_page(&serde_json::to_vec(&page_json).unwrap()).unwrap();
+        assert_eq!(raw_count, 5);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].version, "0.8.0");
+        assert!(!entries[0].notes.contains("Internal CI change"));
+        assert!(entries[0].notes.contains("Fresh look."));
+        assert_eq!(entries[1].version, "0.7.0");
     }
 }

@@ -573,6 +573,54 @@ fn check_updates(handle: AppHandle<UiState>, update_status: Arc<Mutex<UpdateStat
     });
 }
 
+/// Guards paginated GitHub release history loads so scroll events never stack duplicate pages.
+static RELEASES_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+fn load_releases_page(handle: AppHandle<UiState>, page: u32) {
+    if RELEASES_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    handle.update(|st, _| {
+        st.releases_loading = true;
+        st.releases_error.clear();
+    });
+    std::thread::spawn(move || {
+        let res = update::fetch_releases_page(page);
+        RELEASES_IN_FLIGHT.store(false, Ordering::SeqCst);
+        match res {
+            Ok((entries, has_more)) => {
+                let ui_entries: Vec<sebtype_ui::model::ReleaseNoteEntry> = entries
+                    .into_iter()
+                    .map(|e| sebtype_ui::model::ReleaseNoteEntry {
+                        version: e.version,
+                        lines: update::to_ui_notes(&e.notes),
+                    })
+                    .collect();
+                handle.update(move |st, _| {
+                    st.releases_loading = false;
+                    st.releases_page = st.releases_page.max(page);
+                    st.releases_has_more = has_more;
+                    for entry in ui_entries {
+                        if !st
+                            .release_history
+                            .iter()
+                            .any(|e| e.version == entry.version)
+                        {
+                            st.release_history.push(entry);
+                        }
+                    }
+                });
+            }
+            Err(e) => {
+                handle.update(move |st, _| {
+                    st.releases_loading = false;
+                    st.releases_error = e;
+                });
+            }
+        }
+    });
+}
+
 /// Silent background refresh when opening About (#765).
 fn refresh_updates(handle: AppHandle<UiState>, update_status: Arc<Mutex<UpdateStatus>>) {
     {
@@ -922,6 +970,7 @@ fn run_configurator() {
         }
     } else if start_page == Page::About {
         refresh_updates(handle.clone(), update_status.clone());
+        load_releases_page(handle.clone(), 1);
     } else if start_page == Page::Sync && start_has_sync_user {
         let _ = ev_tx.send(vec![UiEvent::OpenedSyncPage]);
     }
@@ -1016,6 +1065,13 @@ fn handle_event(
         }
         UiEvent::OpenedAboutPage => {
             refresh_updates(handle.clone(), update_status.clone());
+            let (tx, rx) = mpsc::channel();
+            handle.update(move |st, _| {
+                let _ = tx.send(st.releases_page == 0);
+            });
+            if rx.recv().unwrap_or(false) {
+                load_releases_page(handle.clone(), 1);
+            }
         }
         UiEvent::SetLang { index, on } => {
             let list = {
@@ -1538,6 +1594,20 @@ fn handle_event(
         }
         UiEvent::InstallUpdate => {
             install_update(handle.clone(), update_status.clone());
+        }
+        UiEvent::LoadMoreReleases => {
+            let (tx, rx) = mpsc::channel();
+            handle.update(move |st, _| {
+                let next = if st.releases_has_more {
+                    Some(st.releases_page + 1)
+                } else {
+                    None
+                };
+                let _ = tx.send(next);
+            });
+            if let Ok(Some(next_page)) = rx.recv() {
+                load_releases_page(handle.clone(), next_page);
+            }
         }
         UiEvent::SetupStartInstall
         | UiEvent::SetupSaveCommon

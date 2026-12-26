@@ -234,6 +234,14 @@ pub enum NoteLine {
     Text(Vec<NoteSpan>),
 }
 
+/// One version block in the SebChat-style infinite-scroll release changelog ("What's new").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseNoteEntry {
+    /// Version string without leading `v` (e.g. `"0.8.0"`).
+    pub version: String,
+    pub lines: Vec<NoteLine>,
+}
+
 /// Active modal confirmation overlay in Configurator.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConfirmDialog {
@@ -474,6 +482,7 @@ pub enum UiEvent {
     UpdateAutoChanged,
     CheckUpdates,
     InstallUpdate,
+    LoadMoreReleases,
     // Setup Wizard
     SetupStartInstall,
     SetupSaveCommon,
@@ -558,7 +567,7 @@ pub struct UiState {
     pub last_login_inputs: (String, String, u64),
     pub login_check_gen: u64,
 
-    // Updates
+    // Updates & infinite-scroll release changelog
     pub update_auto: bool,
     pub update_status: UpdateStatus,
     pub update_version: String,
@@ -569,6 +578,11 @@ pub struct UiState {
     pub update_progress: f32,
     pub update_progress_text: String,
     pub update_awaiting_uac: bool,
+    pub release_history: Vec<ReleaseNoteEntry>,
+    pub releases_page: u32,
+    pub releases_loading: bool,
+    pub releases_has_more: bool,
+    pub releases_error: String,
 
     // Toast
     pub toast: Msg,
@@ -678,6 +692,11 @@ impl UiState {
             update_progress: 0.0,
             update_progress_text: String::new(),
             update_awaiting_uac: false,
+            release_history: Vec::new(),
+            releases_page: 0,
+            releases_loading: false,
+            releases_has_more: true,
+            releases_error: String::new(),
             toast: Msg::None,
             toast_arg: String::new(),
             setup: SetupState::default(),
@@ -865,30 +884,72 @@ impl UiState {
         s.update_notes = vec![
             NoteLine::Heading("New".into()),
             NoteLine::Bullet(vec![
-                NoteSpan { text: "Unified Picnic Rune UI. ".into(), bold: true },
                 NoteSpan {
-                    text: "Crisp pixel frames, faster startup, and lower memory use across Linux and Windows."
-                        .into(),
+                    text: "Unified Picnic Rune UI. ".into(),
+                    bold: true,
+                },
+                NoteSpan {
+                    text: "Crisp pixel frames and faster startup across Linux and Windows.".into(),
                     bold: false,
                 },
             ]),
             NoteLine::Bullet(vec![
-                NoteSpan { text: "Wubi 86 & Pinyin side by side. ".into(), bold: true },
                 NoteSpan {
-                    text: "Toggle 中文 (拼音) and 中文 (五笔) independently in Languages."
-                        .into(),
+                    text: "Wubi 86 & Pinyin side by side. ".into(),
+                    bold: true,
+                },
+                NoteSpan {
+                    text: "Toggle 中文（拼音）and 中文（五笔）independently.".into(),
                     bold: false,
                 },
             ]),
             NoteLine::Heading("Fixed".into()),
-            NoteLine::Bullet(vec![
-                NoteSpan {
-                    text: "Improved regional CJK glyph selection for 简体中文, 繁體中文, and 日本語."
-                        .into(),
-                    bold: false,
-                },
-            ]),
+            NoteLine::Bullet(vec![NoteSpan {
+                text: "Regional CJK glyph selection for 简体中文, 繁體中文, and 日本語.".into(),
+                bold: false,
+            }]),
         ];
+        s.release_history = vec![
+            ReleaseNoteEntry {
+                version: "0.8.0".into(),
+                lines: s.update_notes.clone(),
+            },
+            ReleaseNoteEntry {
+                version: "0.7.0".into(),
+                lines: vec![
+                    NoteLine::Heading("New".into()),
+                    NoteLine::Bullet(vec![
+                        NoteSpan {
+                            text: "Standalone native engines on Linux and Windows. ".into(),
+                            bold: true,
+                        },
+                        NoteSpan {
+                            text: "No Fcitx5, Rime, or Mozc background services required.".into(),
+                            bold: false,
+                        },
+                    ]),
+                    NoteLine::Heading("Fixed".into()),
+                    NoteLine::Bullet(vec![NoteSpan {
+                        text: "Preserved personal words and learned rankings during in-place upgrades."
+                            .into(),
+                        bold: false,
+                    }]),
+                ],
+            },
+            ReleaseNoteEntry {
+                version: "0.6.5".into(),
+                lines: vec![
+                    NoteLine::Heading("Fixed".into()),
+                    NoteLine::Bullet(vec![NoteSpan {
+                        text: "Smoothed candidate window placement across multi-monitor HiDPI setups."
+                            .into(),
+                        bold: false,
+                    }]),
+                ],
+            },
+        ];
+        s.releases_page = 1;
+        s.releases_has_more = true;
         s
     }
 }

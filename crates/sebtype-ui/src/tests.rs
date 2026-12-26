@@ -141,6 +141,12 @@ fn configurator_pages_subpages_and_confirm_modals() {
     assert!(rt.state.events.contains(&UiEvent::OpenedAboutPage));
     assert!(rt.presented("about-hero-card").is_some());
     assert!(rt.presented("about-update-notes").is_some());
+    assert!(rt.presented("about-changelog-card").is_some());
+    assert_eq!(crate::i18n::Strs::lang_name("zh"), "中文（拼音）");
+    assert_eq!(crate::i18n::Strs::lang_name("wb"), "中文（五笔）");
+    rt.accessibility_action("about-load-more-releases", A11yAction::Click, None);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.events.contains(&UiEvent::LoadMoreReleases));
 }
 
 #[test]

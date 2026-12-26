@@ -794,7 +794,7 @@ pub fn settings_row(
         .grow(1.0)
         .min_w(0.0)
         .gap(2.0)
-        .child(text(title).font(typo::row_title()).color(th.ink).wrap());
+        .child(text(title).font(typo::body()).color(th.ink).wrap());
     if let Some(sub) = subtitle
         && !sub.is_empty()
     {
@@ -828,7 +828,7 @@ pub fn nav_row(
         .grow(1.0)
         .min_w(0.0)
         .gap(2.0)
-        .child(text(title).font(typo::row_title()).color(th.ink).wrap());
+        .child(text(title).font(typo::body()).color(th.ink).wrap());
     if !subtitle.is_empty() {
         left = left.child(text(subtitle).font(typo::status()).color(th.muted).wrap());
     }
@@ -1249,15 +1249,38 @@ fn kept_picnic_bar(area_path: &str) -> Rc<PicnicScrollBarState> {
 /// Reusable vertical scrollable pane with SebChat `v0.10.2`'s chunky berry-pink Picnic scrollbar
 /// on Desktop (auto-hidden when content fits) and touch-friendly scrolling on Mobile.
 pub fn picnic_scroll_pane(key: &str, show_scrollbar: bool, content: El) -> El {
+    picnic_scroll_pane_tail(key, show_scrollbar, None, content)
+}
+
+/// Callback pair `(margin_px, on_tail_gap)` for [`picnic_scroll_pane_tail`].
+pub type ScrollTailObserver = (f32, fn(&mut UiState, bool) -> bool);
+
+/// Like [`picnic_scroll_pane`], also attaching an `on_scroll_tail_gap_if(margin, cb)` observer
+/// directly on the scroll viewport for zero-overhead infinite-scroll pagination.
+pub fn picnic_scroll_pane_tail(
+    key: &str,
+    show_scrollbar: bool,
+    tail_observer: Option<ScrollTailObserver>,
+    content: El,
+) -> El {
+    let attach_tail = |mut vp: El| {
+        if let Some((margin, cb)) = tail_observer {
+            vp = vp.on_scroll_tail_gap_if(margin, cb);
+        }
+        vp
+    };
+
     if !show_scrollbar {
-        return col()
-            .key(key)
-            .w_full()
-            .grow(1.0)
-            .shrink()
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(content);
+        return attach_tail(
+            col()
+                .key(key)
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(content),
+        );
     }
 
     let scroll_key = key.to_owned();
@@ -1266,19 +1289,21 @@ pub fn picnic_scroll_pane(key: &str, show_scrollbar: bool, content: El) -> El {
     let track_key = format!("{key}-scrollbar");
     let thumb_key = format!("{key}-scrollbar-thumb");
 
-    let viewport = col()
-        .key(key)
-        .w_full()
-        .grow(1.0)
-        .shrink()
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .child(content)
-        .bind_path(|viewport_path, patch| {
-            let area_path = viewport_path.rsplit_once('/').map_or("", |(p, _)| p);
-            let bar = kept_picnic_bar(area_path);
-            patch.on_scroll_offset(move |pos| bar.update_scroll(pos));
-        });
+    let viewport = attach_tail(
+        col()
+            .key(key)
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(content)
+            .bind_path(|viewport_path, patch| {
+                let area_path = viewport_path.rsplit_once('/').map_or("", |(p, _)| p);
+                let bar = kept_picnic_bar(area_path);
+                patch.on_scroll_offset(move |pos| bar.update_scroll(pos));
+            }),
+    );
 
     col()
         .key(area_key)

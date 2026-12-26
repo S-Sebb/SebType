@@ -17,10 +17,24 @@ use crate::screens::ViewCtx;
 use crate::theme::{metrics, motion, palette, typo};
 use crate::widgets::{
     ButtonOpts, candidate_sample, card_divider, cloth_surface, heading_text, info_box, kbd_cap,
-    nav_row, picnic_scroll_pane, pixel_button, pixel_frame, pixel_switch_touch, progress_bar_flex,
-    screen_header, secret_field_submit, section_tag, segmented_row, settings_row, status_mark,
-    text_field, text_field_submit,
+    nav_row, picnic_scroll_pane, picnic_scroll_pane_tail, pixel_button, pixel_frame,
+    pixel_switch_touch, progress_bar_flex, screen_header, secret_field_submit, section_tag,
+    segmented_row, settings_row, status_mark, tag_pill, text_field, text_field_submit,
 };
+
+fn on_content_tail_gap(s: &mut UiState, far: bool) -> bool {
+    if !far
+        && s.page == Page::About
+        && s.sub == SubPage::None
+        && s.releases_has_more
+        && !s.releases_loading
+    {
+        s.releases_loading = true;
+        s.emit(UiEvent::LoadMoreReleases);
+        return true;
+    }
+    false
+}
 
 fn page_title(page: Page, t: &Strs) -> &'static str {
     match page {
@@ -149,6 +163,7 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
                         .min_h(0.0)
                         .pr(4.0)
                         .scroll(ScrollSpec::default())
+                        .on_scroll_tail_gap_if(180.0, on_content_tail_gap)
                         .child(content),
                 )
         } else {
@@ -200,9 +215,10 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
                 .min_h(0.0),
             )
             .child(
-                picnic_scroll_pane(
+                picnic_scroll_pane_tail(
                     "configurator-content-scroll",
                     desktop_bar,
+                    Some((180.0, on_content_tail_gap)),
                     col()
                         .w_full()
                         .pr(if desktop_bar { 24.0 } else { 4.0 })
@@ -502,7 +518,7 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(2.0)
-                    .child(text(name).font(typo::row_title()).color(palette::INK))
+                    .child(text(name).font(typo::body()).color(palette::INK))
                     .child(
                         text(detail)
                             .font(typo::status())
@@ -575,7 +591,7 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
                     .gap(2.0)
                     .child(
                         text(t.tr("Default characters", "默认字形", "既定の字体"))
-                            .font(typo::row_title())
+                            .font(typo::body())
                             .color(palette::INK),
                     )
                     .child(
@@ -730,7 +746,7 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
                             "システムの US キーボード",
                         )
                     })
-                    .font(typo::row_title())
+                    .font(typo::body())
                     .color(palette::INK),
                 )
                 .child(
@@ -1521,7 +1537,7 @@ fn keyboard_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                         .gap(2.0)
                         .child(
                             text(t.tr("Candidates per page", "每页候选词", "1 ページの候補数"))
-                                .font(typo::row_title())
+                                .font(typo::body())
                                 .color(palette::INK),
                         )
                         .child(
@@ -1547,7 +1563,7 @@ fn keyboard_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                 .gap(8.0)
                 .child(
                     text(t.tr("Layout", "排列", "並び"))
-                        .font(typo::row_title())
+                        .font(typo::body())
                         .color(palette::INK),
                 )
                 .child(layout_seg)
@@ -1745,7 +1761,7 @@ fn theme_choice_card(
                         .font(if selected {
                             typo::card_title()
                         } else {
-                            typo::row_title()
+                            typo::body()
                         })
                         .color(palette::INK),
                 ),
@@ -1849,11 +1865,11 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
         .key("privacy-forget-card")
         .w_full()
         .child(settings_row(
-            "中文 (拼音)",
+            "中文（拼音）",
             Some(t.tr(
-                "Deletes the words 中文 (拼音) learned; your own words stay",
-                "删除中文 (拼音) 学到的词；你自己的词保留",
-                "中文 (拼音) が学習した単語を削除します。自分で追加した単語は残ります",
+                "Deletes the words 中文（拼音） learned; your own words stay",
+                "删除中文（拼音） 学到的词；你自己的词保留",
+                "中文（拼音） が学習した単語を削除します。自分で追加した単語は残ります",
             )),
             state.zh_available,
             false,
@@ -1871,11 +1887,11 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
         ))
         .child(card_divider(false))
         .child(settings_row(
-            "中文 (五笔)",
+            "中文（五笔）",
             Some(t.tr(
-                "Deletes the words 中文 (五笔) learned; your own words stay",
-                "删除中文 (五笔) 学到的词；你自己的词保留",
-                "中文 (五笔) が学習した単語を削除します。自分で追加した単語は残ります",
+                "Deletes the words 中文（五笔） learned; your own words stay",
+                "删除中文（五笔） 学到的词；你自己的词保留",
+                "中文（五笔） が学習した単語を削除します。自分で追加した単語は残ります",
             )),
             state.zh_available,
             false,
@@ -2057,7 +2073,7 @@ fn sync_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                         .gap(2.0)
                         .child(
                             text(t.tr("Connection", "连接", "接続"))
-                                .font(typo::row_title())
+                                .font(typo::body())
                                 .color(palette::INK),
                         )
                         .child(
@@ -2361,32 +2377,62 @@ fn about_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
         &state.system,
     );
 
-    let hero_card = pixel_frame(false, palette::SURFACE, 14.0, 0.0)
+    let help_btn = pixel_button(
+        ButtonOpts {
+            key: "about-open-help",
+            label: t.tr("Help and feedback", "帮助与反馈", "ヘルプとフィードバック"),
+            compact: true,
+            mobile,
+            locale: state.locale,
+            ..ButtonOpts::secondary(
+                "about-open-help",
+                t.tr("Help and feedback", "帮助与反馈", "ヘルプとフィードバック"),
+                state.locale,
+            )
+        },
+        |s| s.emit(UiEvent::OpenHelp),
+    );
+
+    let hero_info = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .items_center()
+        .gap(14.0)
+        .child(bank.mascot_view(56.0))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(
+                    heading_text(
+                        t.tr("SebType Configurator", "SebType 设置", "SebType 設定"),
+                        state.locale,
+                        20.0,
+                        false,
+                    )
+                    .color(palette::INK),
+                )
+                .child(text(ver_line).font(typo::status()).color(palette::MUTED)),
+        );
+
+    let hero_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
         .key("about-hero-card")
         .w_full()
-        .child(
+        .child(if compact {
+            col()
+                .w_full()
+                .gap(10.0)
+                .child(hero_info)
+                .child(row().w_full().child(help_btn))
+        } else {
             row()
                 .w_full()
                 .items_center()
-                .gap(14.0)
-                .child(bank.mascot_view(60.0))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(3.0)
-                        .child(
-                            heading_text(
-                                t.tr("SebType Configurator", "SebType 设置", "SebType 設定"),
-                                state.locale,
-                                20.0,
-                                false,
-                            )
-                            .color(palette::INK),
-                        )
-                        .child(text(ver_line).font(typo::status()).color(palette::MUTED)),
-                ),
-        );
+                .gap(12.0)
+                .child(hero_info)
+                .child(help_btn)
+        });
 
     let st = state.update_status;
     let busy = matches!(
@@ -2494,6 +2540,7 @@ fn about_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                 key: "about-check-updates",
                 label: t.tr("Check now", "立即检查", "今すぐ確認"),
                 compact: true,
+                mobile,
                 locale: state.locale,
                 ..ButtonOpts::secondary(
                     "about-check-updates",
@@ -2516,6 +2563,7 @@ fn about_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                 label: primary_label,
                 primary: st == UpdateStatus::Available,
                 compact: true,
+                mobile,
                 locale: state.locale,
                 ..ButtonOpts::secondary("about-primary-update", primary_label, state.locale)
             },
@@ -2535,7 +2583,7 @@ fn about_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                 .gap(2.0)
                 .child(
                     text(&update_title)
-                        .font(typo::row_title())
+                        .font(typo::body())
                         .color(palette::INK)
                         .wrap(),
                 )
@@ -2568,6 +2616,8 @@ fn about_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
         )
     };
 
+    // Keep Updates status/actions AND auto-check toggle cleanly together at the top, matching
+    // SebChat v0.10.2 so controls are never buried below the infinite-scroll release changelog.
     let mut updates_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
         .key("about-updates-card")
         .w_full()
@@ -2575,35 +2625,6 @@ fn about_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
 
     if st == UpdateStatus::Downloading {
         updates_card = updates_card.child(progress_bar_flex(state.update_progress, 18.0, false));
-    }
-
-    if !state.update_notes.is_empty() {
-        let mut notes_col = col().key("about-update-notes").w_full().gap(6.0);
-        for (i, line) in state.update_notes.iter().enumerate() {
-            match line {
-                NoteLine::Heading(h) => {
-                    let mut heading_el =
-                        text(h).font(typo::status_bold()).color(palette::INK).wrap();
-                    if i > 0 {
-                        heading_el = heading_el.pt(6.0);
-                    }
-                    notes_col = notes_col.child(heading_el);
-                }
-                NoteLine::Bullet(spans) => {
-                    notes_col = notes_col.child(
-                        row()
-                            .w_full()
-                            .gap(8.0)
-                            .child(el().size(4.0, 4.0).mt(7.0).fill(palette::KEY))
-                            .child(render_note_spans(spans).grow(1.0).shrink().min_w(0.0)),
-                    );
-                }
-                NoteLine::Text(spans) => {
-                    notes_col = notes_col.child(render_note_spans(spans));
-                }
-            }
-        }
-        updates_card = updates_card.child(card_divider(false)).child(notes_col);
     }
 
     updates_card = updates_card.child(card_divider(false)).child(settings_row(
@@ -2638,73 +2659,123 @@ fn about_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
         ),
     ));
 
-    let help_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
-        .key("about-help-card")
-        .w_full()
-        .child(nav_row(
-            "about-open-help",
-            t.tr("Help and feedback", "帮助与反馈", "ヘルプとフィードバック"),
-            t.tr(
-                "SebType's issues on GitHub",
-                "SebType 在 GitHub 上的问题页",
-                "GitHub の SebType の Issues ページ",
-            ),
-            true,
-            false,
-            |s| s.emit(UiEvent::OpenHelp),
-        ));
+    // Build SebChat-style multi-version infinite-scroll "What's new" changelog feed.
+    // Merge any cached `update_notes` for a pending newer version ahead of paginated history.
+    let mut feed_versions: Vec<(&str, &[NoteLine])> = Vec::new();
+    if !state.update_notes.is_empty()
+        && !state.update_version.is_empty()
+        && !state
+            .release_history
+            .iter()
+            .any(|e| e.version == state.update_version)
+    {
+        feed_versions.push((&state.update_version, &state.update_notes));
+    }
+    for entry in &state.release_history {
+        if !entry.lines.is_empty() {
+            feed_versions.push((&entry.version, &entry.lines));
+        }
+    }
 
-    let credits_card = pixel_frame(false, palette::SURFACE, 14.0, 10.0)
-        .key("about-credits-card")
-        .w_full()
-        .child(settings_row(
-            "SebType Pinyin · Wubi 86 (zh.dict · wb86.dict)",
-            Some("CC-BY-SA-4.0 · LGPL-3.0+"),
-            true,
-            false,
-            el().size(0.0, 0.0),
-        ))
-        .child(card_divider(false))
-        .child(settings_row(
-            "SebType Japanese (ja.dict)",
-            Some("CC-BY-SA-4.0 · BSD-3-Clause · Apache-2.0"),
-            true,
-            false,
-            el().size(0.0, 0.0),
-        ))
-        .child(card_divider(false))
-        .child(settings_row(
-            "Rubik · Pixelify Sans · Jersey 10",
-            Some("SIL Open Font License 1.1"),
-            true,
-            false,
-            el().size(0.0, 0.0),
-        ))
-        .child(card_divider(false))
-        .child(settings_row(
-            "Rune UI",
-            Some("MIT · Apache-2.0"),
-            true,
-            false,
-            el().size(0.0, 0.0),
-        ));
-
-    col()
+    let mut page = col()
         .w_full()
         .gap(metrics::SETTINGS_SECTION_GAP)
         .child(hero_card)
         .child(section_tag(t.tr("Updates", "更新", "アップデート"), false))
-        .child(updates_card)
-        .child(help_card)
-        .child(section_tag(
-            t.tr(
-                "Licence and credits",
-                "许可与致谢",
-                "ライセンスとクレジット",
-            ),
-            false,
-        ))
-        .child(credits_card)
+        .child(updates_card);
+
+    if !feed_versions.is_empty() || state.releases_loading {
+        let mut notes_col = col().key("about-update-notes").w_full().gap(6.0).child(
+            text(t.tr("What's new", "更新内容", "新機能・変更点"))
+                .font(typo::card_title())
+                .color(palette::INK),
+        );
+
+        for (ver_idx, (ver, lines)) in feed_versions.iter().enumerate() {
+            let ver_label = if ver.starts_with('v') {
+                (*ver).to_string()
+            } else {
+                format!("v{ver}")
+            };
+            let mut pill_row =
+                row()
+                    .w_full()
+                    .child(tag_pill(&ver_label, palette::PINK, palette::ACCENT, false));
+            if ver_idx > 0 {
+                pill_row = pill_row.pt(8.0);
+            }
+            notes_col = notes_col.child(pill_row);
+
+            for line in *lines {
+                match line {
+                    NoteLine::Heading(h) => {
+                        notes_col = notes_col.child(
+                            text(h)
+                                .font(typo::status_bold())
+                                .color(palette::INK)
+                                .wrap()
+                                .pt(4.0),
+                        );
+                    }
+                    NoteLine::Bullet(spans) => {
+                        notes_col = notes_col.child(
+                            row()
+                                .w_full()
+                                .gap(8.0)
+                                .child(el().size(4.0, 4.0).mt(6.0).fill(palette::KEY))
+                                .child(render_note_spans(spans).grow(1.0).shrink().min_w(0.0)),
+                        );
+                    }
+                    NoteLine::Text(spans) => {
+                        notes_col = notes_col.child(render_note_spans(spans));
+                    }
+                }
+            }
+        }
+
+        if state.releases_loading {
+            notes_col = notes_col.child(
+                text(t.tr(
+                    "Loading older releases…",
+                    "正在加载更早的版本…",
+                    "過去のリリースを読み込んでいます…",
+                ))
+                .font(typo::status())
+                .color(palette::MUTED)
+                .pt(8.0),
+            );
+        } else if state.releases_has_more {
+            let load_more_label = t.tr("Load more", "加载更多", "もっと読み込む");
+            notes_col = notes_col.child(row().w_full().pt(8.0).child(pixel_button(
+                ButtonOpts {
+                    key: "about-load-more-releases",
+                    label: load_more_label,
+                    compact: true,
+                    mobile,
+                    locale: state.locale,
+                    ..ButtonOpts::secondary(
+                        "about-load-more-releases",
+                        load_more_label,
+                        state.locale,
+                    )
+                },
+                |s| {
+                    if !s.releases_loading && s.releases_has_more {
+                        s.releases_loading = true;
+                        s.emit(UiEvent::LoadMoreReleases);
+                    }
+                },
+            )));
+        }
+
+        let changelog_card = pixel_frame(false, palette::SURFACE, 16.0, 10.0)
+            .key("about-changelog-card")
+            .w_full()
+            .child(notes_col);
+        page = page.child(changelog_card);
+    }
+
+    page
 }
 
 // --- Modal confirmation dialog ---
@@ -2715,27 +2786,27 @@ fn confirm_modal(dialog: &ConfirmDialog, locale: Locale) -> El {
         ConfirmDialog::Forget(lang) => match lang.as_str() {
             "zh" => (
                 t.tr(
-                    "Forget the words 中文 (拼音) learned?",
-                    "忘记中文 (拼音) 已学的词？",
-                    "中文 (拼音) が学習した単語を消去しますか？",
+                    "Forget the words 中文（拼音） learned?",
+                    "忘记中文（拼音） 已学的词？",
+                    "中文（拼音） が学習した単語を消去しますか？",
                 ),
                 t.tr(
-                    "The words and order 中文 (拼音) learned are deleted for good. Your own words stay.",
-                    "中文 (拼音) 学到的词和顺序会被删除，无法恢复。你自己的词保留。",
-                    "中文 (拼音) が学習した単語と順番は削除され、元に戻せません。自分で追加した単語は残ります。",
+                    "The words and order 中文（拼音） learned are deleted for good. Your own words stay.",
+                    "中文（拼音） 学到的词和顺序会被删除，无法恢复。你自己的词保留。",
+                    "中文（拼音） が学習した単語と順番は削除され、元に戻せません。自分で追加した単語は残ります。",
                 ),
                 t.tr("Forget", "忘记", "消去"),
             ),
             "wb" => (
                 t.tr(
-                    "Forget the words 中文 (五笔) learned?",
-                    "忘记中文 (五笔) 已学的词？",
-                    "中文 (五笔) が学習した単語を消去しますか？",
+                    "Forget the words 中文（五笔） learned?",
+                    "忘记中文（五笔） 已学的词？",
+                    "中文（五笔） が学習した単語を消去しますか？",
                 ),
                 t.tr(
-                    "The words and order 中文 (五笔) learned are deleted for good. Your own words stay.",
-                    "中文 (五笔) 学到的词和顺序会被删除，无法恢复。你自己的词保留。",
-                    "中文 (五笔) が学習した単語と順番は削除され、元に戻せません。自分で追加した単語は残ります。",
+                    "The words and order 中文（五笔） learned are deleted for good. Your own words stay.",
+                    "中文（五笔） 学到的词和顺序会被删除，无法恢复。你自己的词保留。",
+                    "中文（五笔） が学習した単語と順番は削除され、元に戻せません。自分で追加した単語は残ります。",
                 ),
                 t.tr("Forget", "忘记", "消去"),
             ),
