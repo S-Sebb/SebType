@@ -256,10 +256,6 @@ impl<T: HttpTransport> Client<T> {
         Self { transport }
     }
 
-    pub fn transport(&self) -> &T {
-        &self.transport
-    }
-
     pub fn request(
         &self,
         method: &str,
@@ -1606,6 +1602,18 @@ mod tests {
             .unwrap()
             .starts_with(&format!("{shipped}{MARKER}\n")));
 
+        edit(&da, &[("pumoli", "噗莫里")]);
+        sync_pc(&da, &dev_a, &sync_a);
+        assert_eq!(sync_pc(&db, &dev_b, &sync_b), vec!["噗莫里"]);
+        assert_eq!(sync_pc(&da, &dev_a, &sync_a), vec!["噗莫里"]);
+
+        edit(&db, &[("pumoli", "噗莫里"), ("gulaxi", "咕拉西")]);
+        sync_pc(&db, &dev_b, &sync_b);
+        assert_eq!(sync_pc(&da, &dev_a, &sync_a), vec!["咕拉西", "噗莫里"]);
+        assert!(client
+            .request("GET", &format!("/v1/files/zh-a/{ZH_FILE}"), None)
+            .is_ok());
+
         // Pre-#272 migration + interrupted first sync cut off after one device.
         client.delete_all().unwrap();
         let df = make_rime_dir(&root, "zh-f");
@@ -1655,6 +1663,44 @@ mod tests {
             .collect();
         after.sort();
         assert_eq!(after, vec!["咕拉西", "噗莫里"]);
+
+        // Other rows (weights and comments) stay untouched; future clock skew & missing file handled.
+        let di = make_rime_dir(&root, "zh-i");
+        let rows = format!("# made up\n{MARKER}\n咕拉西\tgulaxi\t100\n# a made-up note\n");
+        fs::write(di.join(PHRASES), &rows).unwrap();
+        let own_i = di.join("own.txt");
+        own_file(&own_i, rime_words(&di).unwrap().as_deref(), Some(1)).unwrap();
+        rime_take_in(
+            &di,
+            &own_i,
+            "pumoli\t噗莫里\t名詞\t\t50\n".as_bytes(),
+            None,
+            Some(60),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(di.join(PHRASES)).unwrap(),
+            format!("{rows}噗莫里\tpumoli\n")
+        );
+
+        let de = make_rime_dir(&root, "zh-e");
+        let own_e = de.join("own.txt");
+        assert!(rime_words(&de).unwrap().is_none());
+        let ahead = "pumoli\t噗莫里\t名詞\t\t5000\n".as_bytes();
+        assert_eq!(
+            rime_take_in(&de, &own_e, ahead, None, Some(100)).unwrap(),
+            1
+        );
+        let gone: HashSet<Key> = [("pumoli".into(), "噗莫里".into())].into_iter().collect();
+        save_rime_words(&de, &[], &gone).unwrap();
+        let own_entries = own_file(&own_e, rime_words(&de).unwrap().as_deref(), Some(200)).unwrap();
+        let k = ("pumoli".to_string(), "噗莫里".to_string());
+        assert_eq!(own_entries[&k].time, 5001);
+        assert!(own_entries[&k].deleted);
+        assert_eq!(
+            rime_take_in(&de, &own_e, ahead, None, Some(300)).unwrap(),
+            0
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

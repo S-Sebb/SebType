@@ -133,7 +133,7 @@ fi
 # Checkout mode: build sebtype-configurator if missing or stale before running account setup.
 stale=0
 if ((checkout)); then
-  if [[ ! -x $built ]] || [[ -n $(find "$src_app" "$here/../../Cargo.toml" "$here/../../Cargo.lock" \
+  if [[ ! -x $built ]] || [[ -n $(find "$src_app" "$here/../../crates/sebtype-client" "$here/../../Cargo.toml" "$here/../../Cargo.lock" \
     -path "$src_app/target" -prune -o -type f -newer "$built" -print -quit) ]]; then
     stale=1
   fi

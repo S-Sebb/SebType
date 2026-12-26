@@ -63,15 +63,61 @@ pub fn parse(tag: &str) -> Option<Version> {
     n.next().is_none().then_some(v)
 }
 
-/// The release's version when it is newer than the installed one.
+/// The release's version when it is newer than the installed one (PC semantics).
 pub fn newer(installed: &str, tag: &str) -> Option<String> {
     let v = parse(tag)?;
     (parse(installed).is_none_or(|i| v > i)).then(|| format!("{}.{}.{}", v.0, v.1, v.2))
 }
 
+/// Parses an exact plain `MAJOR.MINOR.PATCH` version with no leading zeros on non-zero parts
+/// (matching Android `Updates.kt`'s `PLAIN` regex: `(0|[1-9]\d{0,8})`).
+pub fn parse_plain_strict(version: &str) -> Option<Version> {
+    let mut parts = version.split('.').map(|p| {
+        let valid = !p.is_empty()
+            && p.len() <= 9
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && (p.len() == 1 || !p.starts_with('0'));
+        valid.then(|| p.parse().ok()).flatten()
+    });
+    let v = (parts.next()??, parts.next()??, parts.next()??);
+    parts.next().is_none().then_some(v)
+}
+
+/// Parses the leading `MAJOR.MINOR.PATCH` prefix of an installed version name (e.g.
+/// `"0.1.30-sebtype.412"` -> `Some((0, 1, 30))`, `"dev"` -> `None`), matching Android
+/// `Updates.kt`'s `LEADING` regex: `^(\d{1,9})\.(\d{1,9})\.(\d{1,9})`.
+pub fn parse_leading(version_name: &str) -> Option<Version> {
+    let mut rest = version_name;
+    let mut nums = [0u64; 3];
+    for (idx, slot) in nums.iter_mut().enumerate() {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 || digits > 9 {
+            return None;
+        }
+        *slot = rest[..digits].parse().ok()?;
+        rest = &rest[digits..];
+        if idx < 2 {
+            rest = rest.strip_prefix('.')?;
+        }
+    }
+    Some((nums[0], nums[1], nums[2]))
+}
+
+/// Android update comparison matching `Updates.kt`:
+/// - `tag` must be `v<MAJOR>.<MINOR>.<PATCH>` with no pre-release/build suffix and no leading zeros.
+/// - `installed` counts by its leading `x.y.z` (so `0.1.30-sebtype.412` reads as `0.1.30`).
+/// - Non-numeric builds like `"dev"` are offered nothing (`None`).
+pub fn newer_android(installed: &str, tag: &str) -> Option<String> {
+    let raw = tag.strip_prefix('v')?;
+    let offered = parse_plain_strict(raw)?;
+    let current = parse_leading(installed)?;
+    (offered > current).then(|| format!("{}.{}.{}", offered.0, offered.1, offered.2))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Asset {
     pub name: String,
+    #[serde(default)]
     pub size: u64,
     pub browser_download_url: String,
     /// GitHub's checksum of the file, `"sha256:<hex>"`.
@@ -296,14 +342,15 @@ pub fn wanted_android_apk(assets: &[Asset], version: &str) -> Vec<Asset> {
         .collect()
 }
 
-/// Parses a GitHub release JSON response using a caller-supplied asset selector.
+/// Parses a GitHub release JSON response using caller-supplied version and asset predicates.
 pub fn parse_release_with(
     json: &[u8],
     installed: &str,
+    is_newer: impl FnOnce(&str, &str) -> Option<String>,
     select_assets: impl FnOnce(&[Asset], &str) -> Vec<Asset>,
 ) -> Result<Option<Available>, String> {
     let r: Release = serde_json::from_slice(json).map_err(|e| format!("GitHub's answer: {e}"))?;
-    let Some(version) = newer(installed, &r.tag_name) else {
+    let Some(version) = is_newer(installed, &r.tag_name) else {
         return Ok(None);
     };
     let assets = select_assets(&r.assets, &version);
@@ -322,9 +369,14 @@ pub fn parse_release(
     windows: bool,
     arch: &str,
 ) -> Result<Option<Available>, String> {
-    parse_release_with(json, installed, |assets, version| {
+    parse_release_with(json, installed, newer, |assets, version| {
         wanted(assets, version, windows, arch)
     })
+}
+
+/// Parses a GitHub release JSON response for Android (using [`newer_android`] and [`wanted_android_apk`]).
+pub fn parse_android_release(json: &[u8], installed: &str) -> Result<Option<Available>, String> {
+    parse_release_with(json, installed, newer_android, wanted_android_apk)
 }
 
 /// Formats live download progress as `(fraction 0.0..=1.0, "42% · 32.1 / 76.4 MB")` (#766).
@@ -706,5 +758,72 @@ mod tests {
         assert!((frac - 0.5).abs() < 1e-6);
         assert_eq!(text, "50% · 32.0 / 64.0 MB");
         assert_eq!(format_download_progress(0, 0), (0.0, String::new()));
+    }
+
+    #[test]
+    fn android_version_comparison_and_release_parsing_match_updates_kt() {
+        assert_eq!(newer_android("0.1.9", "v0.1.10").as_deref(), Some("0.1.10"));
+        assert_eq!(newer_android("0.99.99", "v1.0.0").as_deref(), Some("1.0.0"));
+        assert_eq!(newer_android("0.1.10", "v0.1.9"), None);
+        // Pre-0.1.0 build reads as 0.1.30; debug "dev" build is offered nothing.
+        assert_eq!(
+            newer_android("0.1.30-sebtype.412", "v0.2.0").as_deref(),
+            Some("0.2.0")
+        );
+        assert_eq!(newer_android("0.1.30-sebtype.412", "v0.1.0"), None);
+        assert_eq!(newer_android("dev", "v9.9.9"), None);
+        // Rejects pre-releases, build metadata, leading zeros, missing `v` prefix, and bad shapes.
+        for bad in [
+            "v0.1.30-sebtype.412",
+            "v1.0.0-rc.1",
+            "v1.0.0+5",
+            "v01.2.3",
+            "v1.2",
+            "v1.2.3.4",
+            "0.2.0",
+            "latest",
+        ] {
+            assert_eq!(newer_android("0.1.0", bad), None, "{bad}");
+        }
+
+        let release_json = serde_json::json!({
+            "tag_name": "v0.2.0",
+            "body": "\n  ### New\n- Android APK\n",
+            "assets": [
+                {
+                    "name": "SebType-setup-0.2.0.exe",
+                    "browser_download_url": format!("{DOWNLOADS}v0.2.0/SebType-setup-0.2.0.exe")
+                },
+                {
+                    "name": "SebType-0.2.0-arm64-v8a.apk",
+                    "browser_download_url": format!("{DOWNLOADS}v0.2.0/SebType-0.2.0-arm64-v8a.apk")
+                }
+            ]
+        });
+        let raw = serde_json::to_vec(&release_json).unwrap();
+        let avail = parse_android_release(&raw, "0.1.30-sebtype.412")
+            .unwrap()
+            .unwrap();
+        assert_eq!(avail.version, "0.2.0");
+        assert_eq!(avail.assets.len(), 1);
+        assert_eq!(avail.assets[0].name, "SebType-0.2.0-arm64-v8a.apk");
+        assert_eq!(avail.notes, "### New\n- Android APK");
+
+        assert!(parse_android_release(&raw, "dev").unwrap().is_none());
+        assert!(parse_android_release(&raw, "0.2.0").unwrap().is_none());
+
+        let old_release = serde_json::json!({
+            "tag_name": "v0.1.0",
+            "assets": [{
+                "name": "SebType-0.1.0-arm64-v8a.apk",
+                "browser_download_url": format!("{DOWNLOADS}v0.1.0/SebType-0.1.0-arm64-v8a.apk")
+            }]
+        });
+        assert!(parse_android_release(
+            &serde_json::to_vec(&old_release).unwrap(),
+            "0.1.30-sebtype.412"
+        )
+        .unwrap()
+        .is_none());
     }
 }

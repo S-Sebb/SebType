@@ -200,7 +200,7 @@ sync's outcome.
 While sync is on, `sebtype-configurator --sync` runs every half hour, as on the phone: a systemd user
 timer (`sebtype-sync.timer`, also two minutes after login) on Linux, a Task Scheduler task
 ("SebType sync", while you're logged on) on Windows. Each run executes natively inside the Configurator
-(`pc/configurator/src/sync_client.rs`), honoring OS system proxies and explicit proxy environment
+(`crates/sebtype-client/src/sync_client.rs` via `pc/configurator/src/sync_client.rs`), honoring OS system proxies and explicit proxy environment
 variables: `pull`, saving SebType's native Chinese and Japanese stores (`dev.sebb.SebType.Control1.Save`
 on Linux, `sebtype-server.exe /sync` on Windows), and `push` with the backward-compatible Japanese
 sync-bridge dictionary and learned snapshots included. When Japanese words came in or went, or another

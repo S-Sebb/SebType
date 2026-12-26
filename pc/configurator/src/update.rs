@@ -453,6 +453,8 @@ where
             String::from_utf8_lossy(&buf).trim().to_string()
         });
 
+        // Wait until curl flushes the final response header block to `-D` (happens before body
+        // streaming begins) or exits.
         let mut exited_early: Option<std::process::ExitStatus> = None;
         let head = loop {
             if let Ok(h) = read_header_file(header_file.path()) {
@@ -722,6 +724,11 @@ pub fn check_and_save() -> Result<Option<String>, String> {
 /// Waits for `update-user.ps1` to finish pre-UAC steps and report `"approved"`, `"cancelled"`, or
 /// `"error: ..."` on stdout while draining stderr so errors are never discarded and Configurator
 /// never wedges on `Installing…` (#768).
+///
+/// `pre_uac_timeout` bounds only the phase before `update-user.ps1` prints `"elevating"` (stopping
+/// the server and `setup.ps1 -User -Save`). Once `"elevating"` arrives, UAC is on screen and we
+/// wait for its outcome without killing the helper mid-elevation so an approved installer can never
+/// race with retry/cleanup.
 #[cfg(any(windows, test))]
 pub fn await_approval(
     child: &mut std::process::Child,
@@ -814,11 +821,13 @@ pub fn await_approval(
 
     let collect_stderr = || -> String {
         if has_stderr {
+            // Bounded wait so a grandchild inheriting the stderr handle can never hang error recovery.
             let _ = stderr_done_rx.recv_timeout(Duration::from_millis(250));
         }
         stderr_buf.lock().map(|g| g.clone()).unwrap_or_default()
     };
 
+    // Phase 1: pre-UAC steps are bounded by `pre_uac_timeout`.
     let first = match rx.recv_timeout(pre_uac_timeout) {
         Ok(msg) => msg,
         Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -835,6 +844,7 @@ pub fn await_approval(
         Err(mpsc::RecvTimeoutError::Disconnected) => Ok(None),
     };
 
+    // Phase 2: once `"elevating"` arrives, notify UI and wait for the UAC decision without killing the helper.
     let outcome = match first {
         Ok(Some(ref l)) if l == "elevating" => {
             on_elevating();
@@ -847,7 +857,11 @@ pub fn await_approval(
     };
 
     match outcome {
-        Ok(Some(ref l)) if l == "approved" => Ok(()),
+        Ok(Some(ref l)) if l == "approved" => {
+            // Do not wait for child exit or stderr EOF: update-user.ps1 keeps running Setup
+            // after this window closes so Setup can replace sebtype-configurator.exe.
+            Ok(())
+        }
         Ok(Some(ref l)) if l == "cancelled" => {
             let _ = reap(child, false);
             Err(io::Error::other(

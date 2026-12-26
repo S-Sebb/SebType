@@ -494,6 +494,9 @@ mod tests {
         .unwrap();
     }
 
+    /// Setup deletes learned words only when this says nothing is left unsynced (#271): a due sync that
+    /// doesn't go through is an error, and a sync that was never on is not. A private profile, a server
+    /// nobody listens on, and no keyring to read: never the account's own login.
     #[test]
     fn a_due_sync_that_fails_is_an_error() {
         let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
