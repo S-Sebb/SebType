@@ -30,14 +30,14 @@ use windows as platform;
 
 use sebtype_ui::i18n::{Locale, Strs};
 use sebtype_ui::model::{
-    FormFactor, FuzzyItem, JaWordItem, LangItem, Msg, Page, SubPage, SyncCheck, SyncStatus,
+    FormFactor, FuzzyItem, JaWordItem, LangId, LangItem, Msg, Page, SubPage, SyncCheck, SyncStatus,
     UiEvent, UiState, UpdateStatus, ZhWordItem,
 };
 use sebtype_ui::rune::{AppHandle, FileDialogOptions, TextEdit};
 use std::{
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc, Arc, Mutex, OnceLock,
+        mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock,
     },
     time::{Duration, Instant},
 };
@@ -898,6 +898,21 @@ fn main() {
     run_configurator();
 }
 
+fn lock_mirror(mirror: &Mutex<ControllerMirror>) -> MutexGuard<'_, ControllerMirror> {
+    mirror.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+struct Controller {
+    handle: AppHandle<UiState>,
+    mirror: Arc<Mutex<ControllerMirror>>,
+    jobs: mpsc::Sender<Job>,
+    lang_seq: Arc<AtomicU64>,
+    checked_at: Arc<Mutex<Option<Instant>>>,
+    sync_checking: Arc<AtomicBool>,
+    update_status: Arc<Mutex<UpdateStatus>>,
+    loc: Locale,
+}
+
 fn run_configurator() {
     let loc = locale();
     let mirror = Arc::new(Mutex::new(ControllerMirror::from_platform()));
@@ -905,7 +920,7 @@ fn run_configurator() {
     initial.opaque_chrome = sebtype_ui::desktop::prefer_opaque_chrome();
     initial.version = env!("SEBTYPE_VERSION").into();
     initial.system = platform::SYSTEM.into();
-    mirror.lock().unwrap().apply_to_ui(&mut initial);
+    lock_mirror(&mirror).apply_to_ui(&mut initial);
 
     let initial_sync = sync::load();
     apply_sync_to_ui(&mut initial, &initial_sync, false);
@@ -977,660 +992,667 @@ fn run_configurator() {
         let _ = ev_tx.send(vec![UiEvent::OpenedSyncPage]);
     }
 
-    // Periodic 10s sync status refresh while the window is open.
-    let stop_refresh = Arc::new(AtomicBool::new(false));
+    // Watch sync.json every 10s while the window is open, waking the UI thread ONLY when sync
+    // state on disk actually changed (zero idle UI wakeups) and exiting promptly on close.
+    let stop_refresh = Arc::new((Mutex::new(false), Condvar::new()));
     {
         let stop = stop_refresh.clone();
         let h = handle.clone();
+        let mut last_sync = initial_sync;
         std::thread::spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_secs(10));
-                if stop.load(Ordering::Relaxed) {
+            let (lock, cvar) = &*stop;
+            let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while !*stopped {
+                let (guard, _) = cvar
+                    .wait_timeout(stopped, Duration::from_secs(10))
+                    .unwrap_or_else(|e| e.into_inner());
+                stopped = guard;
+                if *stopped {
                     break;
                 }
+                drop(stopped);
                 let s = sync::load();
-                h.update(move |st, _| {
-                    if st.sync_status != SyncStatus::Syncing {
-                        apply_sync_to_ui(st, &s, false);
-                    }
-                });
+                if s != last_sync {
+                    last_sync = s.clone();
+                    h.update(move |st, _| {
+                        if st.sync_status != SyncStatus::Syncing {
+                            apply_sync_to_ui(st, &s, false);
+                        }
+                    });
+                }
+                stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
             }
         });
     }
 
     // Main controller event thread handling every UiEvent emitted by sebtype-ui.
     {
-        let h = handle.clone();
-        let m = mirror.clone();
-        let update_status = update_status.clone();
-        let lang_seq = Arc::new(AtomicU64::new(0));
-        let checked_at = Arc::new(Mutex::new(None::<Instant>));
-        let sync_checking = Arc::new(AtomicBool::new(false));
+        let ctrl = Controller {
+            handle: handle.clone(),
+            mirror: mirror.clone(),
+            jobs,
+            lang_seq: Arc::new(AtomicU64::new(0)),
+            checked_at: Arc::new(Mutex::new(None::<Instant>)),
+            sync_checking: Arc::new(AtomicBool::new(false)),
+            update_status: update_status.clone(),
+            loc,
+        };
 
         std::thread::spawn(move || {
             while let Ok(events) = ev_rx.recv() {
                 for ev in events {
-                    handle_event(
-                        ev,
-                        &h,
-                        &m,
-                        &jobs,
-                        &lang_seq,
-                        &checked_at,
-                        &sync_checking,
-                        &update_status,
-                        loc,
-                    );
+                    ctrl.handle_event(ev);
                 }
             }
         });
     }
 
     app.run();
-    stop_refresh.store(true, Ordering::Relaxed);
+    {
+        let (lock, cvar) = &*stop_refresh;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cvar.notify_all();
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn handle_event(
-    ev: UiEvent,
-    handle: &AppHandle<UiState>,
-    mirror: &Arc<Mutex<ControllerMirror>>,
-    jobs: &mpsc::Sender<Job>,
-    lang_seq: &Arc<AtomicU64>,
-    checked_at: &Arc<Mutex<Option<Instant>>>,
-    sync_checking: &Arc<AtomicBool>,
-    update_status: &Arc<Mutex<UpdateStatus>>,
-    loc: Locale,
-) {
-    let run = |job: Job| {
-        let _ = jobs.send(job);
-    };
-    match ev {
-        UiEvent::CloseWindow => {}
-        UiEvent::OpenedSyncPage | UiEvent::CheckConnection => {
-            let recent = checked_at
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(5));
-            if recent || sync_checking.swap(true, Ordering::SeqCst) {
-                return;
+impl Controller {
+    fn handle_event(&self, ev: UiEvent) {
+        let handle = &self.handle;
+        let mirror = &self.mirror;
+        let jobs = &self.jobs;
+        let lang_seq = &self.lang_seq;
+        let checked_at = &self.checked_at;
+        let sync_checking = &self.sync_checking;
+        let update_status = &self.update_status;
+        let loc = self.loc;
+        let run = |job: Job| {
+            let _ = jobs.send(job);
+        };
+        match ev {
+            UiEvent::CloseWindow => {}
+            UiEvent::OpenedSyncPage | UiEvent::CheckConnection => {
+                let recent = checked_at
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(5));
+                if recent || sync_checking.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                handle.update(|st, _| st.sync_check = SyncCheck::Checking);
+                let h = handle.clone();
+                let checking = sync_checking.clone();
+                std::thread::spawn(move || {
+                    let check = sync::check_saved();
+                    checking.store(false, Ordering::SeqCst);
+                    let sc = sync_check(check);
+                    h.update(move |st, _| st.sync_check = sc);
+                });
             }
-            handle.update(|st, _| st.sync_check = SyncCheck::Checking);
-            let h = handle.clone();
-            let checking = sync_checking.clone();
-            std::thread::spawn(move || {
-                let check = sync::check_saved();
-                checking.store(false, Ordering::SeqCst);
-                let sc = sync_check(check);
-                h.update(move |st, _| st.sync_check = sc);
-            });
-        }
-        UiEvent::OpenedAboutPage => {
-            refresh_updates(handle.clone(), update_status.clone());
-            let (tx, rx) = mpsc::channel();
-            handle.update(move |st, _| {
-                let _ = tx.send(st.releases_page == 0);
-            });
-            if rx.recv().unwrap_or(false) {
-                load_releases_page(handle.clone(), 1);
+            UiEvent::OpenedAboutPage => {
+                refresh_updates(handle.clone(), update_status.clone());
+                let (tx, rx) = mpsc::channel();
+                handle.update(move |st, _| {
+                    let _ = tx.send(st.releases_page == 0);
+                });
+                if rx.recv().unwrap_or(false) {
+                    load_releases_page(handle.clone(), 1);
+                }
             }
-        }
-        UiEvent::SetLang { index, on } => {
-            let list = {
-                let mut m = mirror.lock().unwrap();
-                if let Some(row) = m.langs.get_mut(index) {
-                    row.1 = on;
-                }
-                m.langs.clone()
-            };
-            let seq = lang_seq.fetch_add(1, Ordering::SeqCst) + 1;
-            let (h, m, lang_seq) = (handle.clone(), mirror.clone(), lang_seq.clone());
-            run(Box::new(move || {
-                let actual = platform::set_langs(&list).map_err(err)?;
-                if actual != list && lang_seq.load(Ordering::SeqCst) == seq {
-                    set_langs_in_ui(&h, &m, actual);
-                }
-                Ok(say(Msg::Applied))
-            }));
-        }
-        UiEvent::MoveLang { from, to } => {
-            let list = {
-                let mut m = mirror.lock().unwrap();
-                if from < m.langs.len() && to < m.langs.len() {
-                    let row = m.langs.remove(from);
-                    m.langs.insert(to, row);
-                }
-                m.langs.clone()
-            };
-            let seq = lang_seq.fetch_add(1, Ordering::SeqCst) + 1;
-            let (h, m, lang_seq) = (handle.clone(), mirror.clone(), lang_seq.clone());
-            run(Box::new(move || {
-                let actual = platform::set_langs(&list).map_err(err)?;
-                if actual != list && lang_seq.load(Ordering::SeqCst) == seq {
-                    set_langs_in_ui(&h, &m, actual);
-                }
-                Ok(say(Msg::Applied))
-            }));
-        }
-        UiEvent::ZhChanged => {
-            let h = handle.clone();
-            let m = mirror.clone();
-            let (tx, rx) = mpsc::channel();
-            h.update(move |st, _| {
-                let _ = tx.send((
-                    st.zh_traditional,
-                    st.zh_full_punct,
-                    st.zh_emoji,
-                    st.page_size,
-                    st.fuzzy.iter().map(|f| f.on).collect::<Vec<_>>(),
-                ));
-            });
-            if let Ok((trad, punct, emoji, page_size, fuzzy)) = rx.recv() {
-                let c = {
-                    let mut guard = m.lock().unwrap();
-                    guard.chinese = rime::Chinese {
-                        traditional: trad,
-                        full_width_punctuation: punct,
-                        emoji,
-                        fuzzy,
-                        page_size,
+            UiEvent::SetLang { index, on } => {
+                let list = {
+                    let mut m = lock_mirror(mirror);
+                    if let Some(row) = m.langs.get_mut(index) {
+                        row.1 = on;
+                    }
+                    m.langs.clone()
+                };
+                let seq = lang_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                let (h, m, lang_seq) = (handle.clone(), mirror.clone(), lang_seq.clone());
+                run(Box::new(move || {
+                    let actual = platform::set_langs(&list).map_err(err)?;
+                    if actual != list && lang_seq.load(Ordering::SeqCst) == seq {
+                        set_langs_in_ui(&h, &m, actual);
+                    }
+                    Ok(say(Msg::Applied))
+                }));
+            }
+            UiEvent::MoveLang { from, to } => {
+                let list = {
+                    let mut m = lock_mirror(mirror);
+                    if from < m.langs.len() && to < m.langs.len() {
+                        let row = m.langs.remove(from);
+                        m.langs.insert(to, row);
+                    }
+                    m.langs.clone()
+                };
+                let seq = lang_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                let (h, m, lang_seq) = (handle.clone(), mirror.clone(), lang_seq.clone());
+                run(Box::new(move || {
+                    let actual = platform::set_langs(&list).map_err(err)?;
+                    if actual != list && lang_seq.load(Ordering::SeqCst) == seq {
+                        set_langs_in_ui(&h, &m, actual);
+                    }
+                    Ok(say(Msg::Applied))
+                }));
+            }
+            UiEvent::ZhChanged => {
+                let h = handle.clone();
+                let m = mirror.clone();
+                let (tx, rx) = mpsc::channel();
+                h.update(move |st, _| {
+                    let _ = tx.send((
+                        st.zh_traditional,
+                        st.zh_full_punct,
+                        st.zh_emoji,
+                        st.page_size,
+                        st.fuzzy.iter().map(|f| f.on).collect::<Vec<_>>(),
+                    ));
+                });
+                if let Ok((trad, punct, emoji, page_size, fuzzy)) = rx.recv() {
+                    let c = {
+                        let mut guard = lock_mirror(&m);
+                        guard.chinese = rime::Chinese {
+                            traditional: trad,
+                            full_width_punctuation: punct,
+                            emoji,
+                            fuzzy,
+                            page_size,
+                        };
+                        guard.chinese.clone()
                     };
-                    guard.chinese.clone()
+                    run(Box::new(move || apply_chinese(c)));
+                }
+            }
+            UiEvent::FuzzyChanged { index, on } => {
+                let c = {
+                    let mut m = lock_mirror(mirror);
+                    if let Some(slot) = m.chinese.fuzzy.get_mut(index) {
+                        *slot = on;
+                    }
+                    m.chinese.clone()
                 };
                 run(Box::new(move || apply_chinese(c)));
             }
-        }
-        UiEvent::FuzzyChanged { index, on } => {
-            let c = {
-                let mut m = mirror.lock().unwrap();
-                if let Some(slot) = m.chinese.fuzzy.get_mut(index) {
-                    *slot = on;
+            UiEvent::AddZhWord { word, code } => {
+                let pinyin = rime::normalize_pinyin(&code);
+                if !rime::valid_word(&word, &pinyin) {
+                    toast(handle, say(Msg::PinyinLettersOnly));
+                    return;
                 }
-                m.chinese.clone()
-            };
-            run(Box::new(move || apply_chinese(c)));
-        }
-        UiEvent::AddZhWord { word, code } => {
-            let pinyin = rime::normalize_pinyin(&code);
-            if !rime::valid_word(&word, &pinyin) {
-                toast(handle, say(Msg::PinyinLettersOnly));
-                return;
-            }
-            let w = rime::Word {
-                word: word.trim().into(),
-                pinyin,
-                ..Default::default()
-            };
-            let mut all = mirror.lock().unwrap().zh_shown.clone();
-            all.push(w.clone());
-            show_zh_in_ui(handle, mirror, all);
-            handle.update(|st, _| {
-                st.edit_zh_add_word = TextEdit::new("");
-                st.edit_zh_add_code = TextEdit::new("");
-            });
-            let (h, m) = (handle.clone(), mirror.clone());
-            run(Box::new(move || {
-                let all = sync::words_locked(|| platform::add_zh_word(w))
-                    .and_then(|r| r)
-                    .map_err(err)?;
-                show_zh_in_ui(&h, &m, all);
-                platform::redeploy_rime().map_err(err)?;
-                Ok(say(Msg::SavedZh))
-            }));
-        }
-        UiEvent::EditZhWord { index, word, code } => {
-            let pinyin = rime::normalize_pinyin(&code);
-            if !rime::valid_word(&word, &pinyin) {
-                toast(handle, say(Msg::PinyinLettersOnly));
-                return;
-            }
-            let new = rime::Word {
-                word: word.trim().into(),
-                pinyin,
-                ..Default::default()
-            };
-            let shown = mirror.lock().unwrap().zh_shown.clone();
-            if index >= shown.len() {
-                return;
-            }
-            let old = shown[index].clone();
-            let (h, m) = (handle.clone(), mirror.clone());
-            run(Box::new(move || {
-                let draft = new.clone();
-                let outcome = sync::words_locked(|| platform::edit_zh_word(&shown, index, new))
-                    .and_then(|r| r)
-                    .map_err(err)?;
-                let (list, row, refused) = match outcome {
-                    Ok(list) => (list, None, None),
-                    Err(now) => match now.iter().position(|w| *w == old) {
-                        Some(k) => (now, Some(k), Some(Msg::WordsChanged)),
-                        None => (now, None, Some(Msg::WordGone)),
-                    },
+                let w = rime::Word {
+                    word: word.trim().into(),
+                    pinyin,
+                    ..Default::default()
                 };
-                show_zh_in_ui(&h, &m, list);
-                h.update(move |st, _| {
-                    st.zh_editing = row;
-                    if refused == Some(Msg::WordGone) {
-                        st.edit_zh_add_word = TextEdit::new(draft.word);
-                        st.edit_zh_add_code = TextEdit::new(draft.pinyin);
-                    }
+                let mut all = lock_mirror(mirror).zh_shown.clone();
+                all.push(w.clone());
+                show_zh_in_ui(handle, mirror, all);
+                handle.update(|st, _| {
+                    st.edit_zh_add_word = TextEdit::new("");
+                    st.edit_zh_add_code = TextEdit::new("");
                 });
-                if let Some(msg) = refused {
-                    return Err(say(msg));
+                let (h, m) = (handle.clone(), mirror.clone());
+                run(Box::new(move || {
+                    let all = sync::words_locked(|| platform::add_zh_word(w))
+                        .and_then(|r| r)
+                        .map_err(err)?;
+                    show_zh_in_ui(&h, &m, all);
+                    platform::redeploy_rime().map_err(err)?;
+                    Ok(say(Msg::SavedZh))
+                }));
+            }
+            UiEvent::EditZhWord { index, word, code } => {
+                let pinyin = rime::normalize_pinyin(&code);
+                if !rime::valid_word(&word, &pinyin) {
+                    toast(handle, say(Msg::PinyinLettersOnly));
+                    return;
                 }
-                platform::redeploy_rime().map_err(err)?;
-                Ok(say(Msg::SavedZh))
-            }));
-        }
-        UiEvent::RemoveZhWord(index) => {
-            let shown = mirror.lock().unwrap().zh_shown.clone();
-            if index >= shown.len() {
-                return;
-            }
-            let mut all = shown.clone();
-            rime::take_out(&mut all, index);
-            show_zh_in_ui(handle, mirror, all);
-            let (h, m) = (handle.clone(), mirror.clone());
-            run(Box::new(move || {
-                let saved = sync::words_locked(|| platform::remove_zh_word(&shown, index))
-                    .and_then(|r| r)
-                    .map_err(err)?;
-                saved_or_reload(&h, &m, saved)?;
-                platform::redeploy_rime().map_err(err)?;
-                Ok(say(Msg::DeletedZh))
-            }));
-        }
-        UiEvent::JaChanged => {
-            let h = handle.clone();
-            let m = mirror.clone();
-            let (tx, rx) = mpsc::channel();
-            h.update(move |st, _| {
-                let _ = tx.send(st.ja_half_space);
-            });
-            if let Ok(half_width_space) = rx.recv() {
-                let j = mozc::Japanese { half_width_space };
-                m.lock().unwrap().japanese = j.clone();
-                run(Box::new(move || apply_japanese(j)));
-            }
-        }
-        UiEvent::AddJaWord { reading, word, pos } => {
-            if !mozc::valid_word(&reading, &word) {
-                toast(handle, say(Msg::ReadingHiraganaOnly));
-                return;
-            }
-            let w = mozc::Word {
-                reading,
-                word: word.trim().into(),
-                pos,
-                ..Default::default()
-            };
-            let mut all = mirror.lock().unwrap().ja_shown.clone();
-            all.push(w.clone());
-            show_ja_in_ui(handle, mirror, all);
-            handle.update(|st, _| {
-                st.edit_ja_add_reading = TextEdit::new("");
-                st.edit_ja_add_word = TextEdit::new("");
-            });
-            let (h, m) = (handle.clone(), mirror.clone());
-            run(Box::new(move || {
-                let all = sync::words_locked(|| platform::add_ja_word(w))
-                    .and_then(|r| r)
-                    .map_err(err)?;
-                show_ja_in_ui(&h, &m, all);
-                platform::restart_mozc();
-                Ok(say(Msg::SavedJa))
-            }));
-        }
-        UiEvent::EditJaWord {
-            index,
-            reading,
-            word,
-            pos,
-        } => {
-            if !mozc::valid_word(&reading, &word) {
-                toast(handle, say(Msg::ReadingHiraganaOnly));
-                return;
-            }
-            let new = mozc::Word {
-                reading,
-                word: word.trim().into(),
-                pos,
-                ..Default::default()
-            };
-            let shown = mirror.lock().unwrap().ja_shown.clone();
-            if index >= shown.len() {
-                return;
-            }
-            let old = shown[index].clone();
-            let (h, m) = (handle.clone(), mirror.clone());
-            run(Box::new(move || {
-                let draft = new.clone();
-                let outcome = sync::words_locked(|| platform::edit_ja_word(&shown, index, new))
-                    .and_then(|r| r)
-                    .map_err(err)?;
-                let (list, row, refused) = match outcome {
-                    Ok(list) => (list, None, None),
-                    Err(now) => match now.iter().position(|w| *w == old) {
-                        Some(k) => (now, Some(k), Some(Msg::WordsChanged)),
-                        None => (now, None, Some(Msg::WordGone)),
-                    },
+                let new = rime::Word {
+                    word: word.trim().into(),
+                    pinyin,
+                    ..Default::default()
                 };
-                show_ja_in_ui(&h, &m, list);
-                h.update(move |st, _| {
-                    st.ja_editing = row;
-                    if refused == Some(Msg::WordGone) {
-                        st.edit_ja_add_reading = TextEdit::new(draft.reading);
-                        st.edit_ja_add_word = TextEdit::new(draft.word);
-                        st.ja_add_pos = draft.pos;
+                let shown = lock_mirror(mirror).zh_shown.clone();
+                let Some(old) = shown.get(index).cloned() else {
+                    return;
+                };
+                let (h, m) = (handle.clone(), mirror.clone());
+                run(Box::new(move || {
+                    let draft = new.clone();
+                    let outcome = sync::words_locked(|| platform::edit_zh_word(&shown, index, new))
+                        .and_then(|r| r)
+                        .map_err(err)?;
+                    let (list, row, refused) = match outcome {
+                        Ok(list) => (list, None, None),
+                        Err(now) => match now.iter().position(|w| *w == old) {
+                            Some(k) => (now, Some(k), Some(Msg::WordsChanged)),
+                            None => (now, None, Some(Msg::WordGone)),
+                        },
+                    };
+                    show_zh_in_ui(&h, &m, list);
+                    h.update(move |st, _| {
+                        st.zh_editing = row;
+                        if refused == Some(Msg::WordGone) {
+                            st.edit_zh_add_word = TextEdit::new(draft.word);
+                            st.edit_zh_add_code = TextEdit::new(draft.pinyin);
+                        }
+                    });
+                    if let Some(msg) = refused {
+                        return Err(say(msg));
                     }
-                });
-                if let Some(msg) = refused {
-                    return Err(say(msg));
-                }
-                platform::restart_mozc();
-                Ok(say(Msg::SavedJa))
-            }));
-        }
-        UiEvent::RemoveJaWord(index) => {
-            let shown = mirror.lock().unwrap().ja_shown.clone();
-            if index >= shown.len() {
-                return;
+                    platform::redeploy_rime().map_err(err)?;
+                    Ok(say(Msg::SavedZh))
+                }));
             }
-            let mut all = shown.clone();
-            all.remove(index);
-            show_ja_in_ui(handle, mirror, all);
-            let (h, m) = (handle.clone(), mirror.clone());
-            run(Box::new(move || {
-                let saved = sync::words_locked(|| platform::remove_ja_word(&shown, index))
-                    .and_then(|r| r)
-                    .map_err(err)?;
-                saved_or_reload(&h, &m, saved)?;
-                platform::restart_mozc();
-                Ok(say(Msg::Deleted))
-            }));
-        }
-        UiEvent::CandidatesChanged => {
-            let (tx, rx) = mpsc::channel();
-            handle.update(move |st, _| {
-                let _ = tx.send((
-                    st.page_size,
-                    Candidates {
+            UiEvent::RemoveZhWord(index) => {
+                let shown = lock_mirror(mirror).zh_shown.clone();
+                if index >= shown.len() {
+                    return;
+                }
+                let mut all = shown.clone();
+                rime::take_out(&mut all, index);
+                show_zh_in_ui(handle, mirror, all);
+                let (h, m) = (handle.clone(), mirror.clone());
+                run(Box::new(move || {
+                    let saved = sync::words_locked(|| platform::remove_zh_word(&shown, index))
+                        .and_then(|r| r)
+                        .map_err(err)?;
+                    saved_or_reload(&h, &m, saved)?;
+                    platform::redeploy_rime().map_err(err)?;
+                    Ok(say(Msg::DeletedZh))
+                }));
+            }
+            UiEvent::JaChanged => {
+                let h = handle.clone();
+                let m = mirror.clone();
+                let (tx, rx) = mpsc::channel();
+                h.update(move |st, _| {
+                    let _ = tx.send(st.ja_half_space);
+                });
+                if let Ok(half_width_space) = rx.recv() {
+                    let j = mozc::Japanese { half_width_space };
+                    lock_mirror(&m).japanese = j.clone();
+                    run(Box::new(move || apply_japanese(j)));
+                }
+            }
+            UiEvent::AddJaWord { reading, word, pos } => {
+                if !mozc::valid_word(&reading, &word) {
+                    toast(handle, say(Msg::ReadingHiraganaOnly));
+                    return;
+                }
+                let w = mozc::Word {
+                    reading,
+                    word: word.trim().into(),
+                    pos,
+                    ..Default::default()
+                };
+                let mut all = lock_mirror(mirror).ja_shown.clone();
+                all.push(w.clone());
+                show_ja_in_ui(handle, mirror, all);
+                handle.update(|st, _| {
+                    st.edit_ja_add_reading = TextEdit::new("");
+                    st.edit_ja_add_word = TextEdit::new("");
+                });
+                let (h, m) = (handle.clone(), mirror.clone());
+                run(Box::new(move || {
+                    let all = sync::words_locked(|| platform::add_ja_word(w))
+                        .and_then(|r| r)
+                        .map_err(err)?;
+                    show_ja_in_ui(&h, &m, all);
+                    platform::restart_mozc();
+                    Ok(say(Msg::SavedJa))
+                }));
+            }
+            UiEvent::EditJaWord {
+                index,
+                reading,
+                word,
+                pos,
+            } => {
+                if !mozc::valid_word(&reading, &word) {
+                    toast(handle, say(Msg::ReadingHiraganaOnly));
+                    return;
+                }
+                let new = mozc::Word {
+                    reading,
+                    word: word.trim().into(),
+                    pos,
+                    ..Default::default()
+                };
+                let shown = lock_mirror(mirror).ja_shown.clone();
+                let Some(old) = shown.get(index).cloned() else {
+                    return;
+                };
+                let (h, m) = (handle.clone(), mirror.clone());
+                run(Box::new(move || {
+                    let draft = new.clone();
+                    let outcome = sync::words_locked(|| platform::edit_ja_word(&shown, index, new))
+                        .and_then(|r| r)
+                        .map_err(err)?;
+                    let (list, row, refused) = match outcome {
+                        Ok(list) => (list, None, None),
+                        Err(now) => match now.iter().position(|w| *w == old) {
+                            Some(k) => (now, Some(k), Some(Msg::WordsChanged)),
+                            None => (now, None, Some(Msg::WordGone)),
+                        },
+                    };
+                    show_ja_in_ui(&h, &m, list);
+                    h.update(move |st, _| {
+                        st.ja_editing = row;
+                        if refused == Some(Msg::WordGone) {
+                            st.edit_ja_add_reading = TextEdit::new(draft.reading);
+                            st.edit_ja_add_word = TextEdit::new(draft.word);
+                            st.ja_add_pos = draft.pos;
+                        }
+                    });
+                    if let Some(msg) = refused {
+                        return Err(say(msg));
+                    }
+                    platform::restart_mozc();
+                    Ok(say(Msg::SavedJa))
+                }));
+            }
+            UiEvent::RemoveJaWord(index) => {
+                let shown = lock_mirror(mirror).ja_shown.clone();
+                if index >= shown.len() {
+                    return;
+                }
+                let mut all = shown.clone();
+                all.remove(index);
+                show_ja_in_ui(handle, mirror, all);
+                let (h, m) = (handle.clone(), mirror.clone());
+                run(Box::new(move || {
+                    let saved = sync::words_locked(|| platform::remove_ja_word(&shown, index))
+                        .and_then(|r| r)
+                        .map_err(err)?;
+                    saved_or_reload(&h, &m, saved)?;
+                    platform::restart_mozc();
+                    Ok(say(Msg::Deleted))
+                }));
+            }
+            UiEvent::CandidatesChanged => {
+                let (tx, rx) = mpsc::channel();
+                handle.update(move |st, _| {
+                    let _ = tx.send((
+                        st.page_size,
+                        Candidates {
+                            vertical: st.vertical,
+                            font_size: st.font_size,
+                            picnic: st.picnic,
+                            pinyin_row: st.pinyin_row,
+                        },
+                    ));
+                });
+                if let Ok((page_size, k)) = rx.recv() {
+                    let c = {
+                        let mut m = lock_mirror(mirror);
+                        m.chinese.page_size = page_size;
+                        m.candidates = k.clone();
+                        m.chinese.clone()
+                    };
+                    run(Box::new(move || {
+                        save_candidates(&c, &k)
+                            .map(|_| say(Msg::Applied))
+                            .map_err(err)
+                    }));
+                }
+            }
+            UiEvent::ThemeChanged => {
+                let (tx, rx) = mpsc::channel();
+                handle.update(move |st, _| {
+                    let _ = tx.send(Candidates {
                         vertical: st.vertical,
                         font_size: st.font_size,
                         picnic: st.picnic,
                         pinyin_row: st.pinyin_row,
-                    },
-                ));
-            });
-            if let Ok((page_size, k)) = rx.recv() {
-                let c = {
-                    let mut m = mirror.lock().unwrap();
-                    m.chinese.page_size = page_size;
-                    m.candidates = k.clone();
-                    m.chinese.clone()
-                };
-                run(Box::new(move || {
-                    save_candidates(&c, &k)
-                        .map(|_| say(Msg::Applied))
-                        .map_err(err)
-                }));
-            }
-        }
-        UiEvent::ThemeChanged => {
-            let (tx, rx) = mpsc::channel();
-            handle.update(move |st, _| {
-                let _ = tx.send(Candidates {
-                    vertical: st.vertical,
-                    font_size: st.font_size,
-                    picnic: st.picnic,
-                    pinyin_row: st.pinyin_row,
+                    });
                 });
-            });
-            if let Ok(k) = rx.recv() {
-                mirror.lock().unwrap().candidates = k.clone();
-                run(Box::new(move || {
-                    platform::set_candidates(&k)
-                        .map(|_| say(Msg::ThemeNextTime))
-                        .map_err(err)
-                }));
-            }
-        }
-        UiEvent::LearnChanged => {
-            let (tx, rx) = mpsc::channel();
-            handle.update(move |st, _| {
-                let _ = tx.send(st.learn);
-            });
-            if let Ok(on) = rx.recv() {
-                mirror.lock().unwrap().learn = on;
-                run(Box::new(move || {
-                    apply_learning(on).map_err(err)?;
-                    Ok(say(Msg::Applied))
-                }));
-            }
-        }
-        UiEvent::Forget(lang) => {
-            run(Box::new(move || {
-                let n = match lang.as_str() {
-                    "zh" => platform::forget_rime(),
-                    "wb" => platform::forget_wubi(),
-                    _ => platform::forget_mozc(),
+                if let Ok(k) = rx.recv() {
+                    lock_mirror(mirror).candidates = k.clone();
+                    run(Box::new(move || {
+                        platform::set_candidates(&k)
+                            .map(|_| say(Msg::ThemeNextTime))
+                            .map_err(err)
+                    }));
                 }
-                .map_err(err)?;
-                Ok(say(if n == 0 {
-                    Msg::NothingLearned
-                } else {
-                    Msg::Forgotten
-                }))
-            }));
-        }
-        UiEvent::ExportSettings => {
-            let m = mirror.lock().unwrap().clone();
-            let b = Backup {
-                sebtype_configurator: 1,
-                languages: m.langs,
-                chinese: m.chinese,
-                japanese: m.japanese,
-                candidates: m.candidates,
-                chinese_words: m.zh_shown,
-                japanese_words: platform::ja_words(),
-                learning: Some(m.learn),
-            };
-            let file = Strs::new(loc).backup_file();
-            let jobs = jobs.clone();
-            let h_err = handle.clone();
-            handle.update(move |_st, tx| {
-                let mut opts = FileDialogOptions::new().filter("JSON", &["json"]);
-                opts.file_name = Some(file);
-                tx.save_file(opts, move |_st: &mut UiState, res, _| match res {
-                    Ok(Some(path)) => {
-                        let _ = jobs.send(Box::new(move || export_to_path(b, path)));
-                    }
-                    Ok(None) => {}
-                    Err(e) => toast(&h_err, err(e)),
+            }
+            UiEvent::LearnChanged => {
+                let (tx, rx) = mpsc::channel();
+                handle.update(move |st, _| {
+                    let _ = tx.send(st.learn);
                 });
-            });
-        }
-        UiEvent::ImportSettings => {
-            let (h, m, lang_seq, jobs) = (
-                handle.clone(),
-                mirror.clone(),
-                lang_seq.clone(),
-                jobs.clone(),
-            );
-            let h_err = handle.clone();
-            handle.update(move |_st, tx| {
-                let opts = FileDialogOptions::new().filter("JSON", &["json"]);
-                tx.open_file(opts, move |_st: &mut UiState, res, _| match res {
-                    Ok(Some(path)) => {
-                        let _ = jobs.send(Box::new(move || {
-                            let b = import_from_path(path)?;
-                            lang_seq.fetch_add(1, Ordering::SeqCst);
-                            let fresh = ControllerMirror::from_platform();
-                            let langs = b.languages;
-                            {
-                                let mut guard = m.lock().unwrap();
-                                let prev_langs = guard.langs.clone();
-                                *guard = fresh.clone();
-                                guard.langs = if langs.is_empty() {
-                                    prev_langs
-                                } else {
-                                    langs.clone()
-                                };
-                            }
-                            h.update(move |st, _| {
-                                fresh.apply_to_ui(st);
-                                if !langs.is_empty() {
-                                    st.langs = langs
-                                        .into_iter()
-                                        .map(|(id, on)| LangItem { id, on })
-                                        .collect();
-                                    st.langs_ready = true;
-                                }
-                            });
-                            Ok(say(Msg::Imported))
-                        }));
+                if let Ok(on) = rx.recv() {
+                    lock_mirror(mirror).learn = on;
+                    run(Box::new(move || {
+                        apply_learning(on).map_err(err)?;
+                        Ok(say(Msg::Applied))
+                    }));
+                }
+            }
+            UiEvent::Forget(lang) => {
+                run(Box::new(move || {
+                    let n = match lang {
+                        LangId::Zh => platform::forget_rime(),
+                        LangId::Wb => platform::forget_wubi(),
+                        LangId::Ja | LangId::En => platform::forget_mozc(),
                     }
-                    Ok(None) => {}
-                    Err(e) => toast(&h_err, err(e)),
-                });
-            });
-        }
-        UiEvent::SyncToggled(on) => {
-            sync_job(handle.clone(), move || {
-                sync::set_enabled(on).map_err(|e| e.to_string())
-            });
-        }
-        UiEvent::SaveLogin {
-            server,
-            user,
-            password,
-        } => {
-            let Some(server) = sync::normalize_server(&server) else {
-                handle.update(|st, _| st.login_invalid = true);
-                return;
-            };
-            handle.update(|st, _| {
-                st.login_check_gen = st.login_check_gen.wrapping_add(1);
-            });
-            *checked_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
-            let user = user.trim().to_string();
-            sync_job(handle.clone(), move || {
-                sync::save_login(server, user, &password)
-            });
-        }
-        UiEvent::CheckLogin {
-            server,
-            user,
-            password,
-        } => {
-            let Some(server) = sync::normalize_server(&server) else {
-                handle.update(|st, _| st.login_invalid = true);
-                return;
-            };
-            let user = user.trim().to_string();
-            let (gen_tx, gen_rx) = mpsc::channel();
-            handle.update(move |st, _| {
-                st.login_check_gen = st.login_check_gen.wrapping_add(1);
-                st.login_check = SyncCheck::Checking;
-                let _ = gen_tx.send(st.login_check_gen);
-            });
-            let Ok(check_gen) = gen_rx.recv() else {
-                return;
-            };
-            let (h, checked_at) = (handle.clone(), checked_at.clone());
-            std::thread::spawn(move || {
-                let check = sync::check(&server, &user, &password);
-                let sc = sync_check(Some(check));
-                let h_job = h.clone();
-                h.update(move |st, _| {
-                    if st.login_check_gen != check_gen
-                        || st.login_check != SyncCheck::Checking
-                        || st.page != Page::Sync
-                        || st.sub != SubPage::SyncLogin
-                    {
-                        return;
-                    }
-                    st.login_check = sc;
-                    if check == sync::Check::Connected {
-                        *checked_at.lock().unwrap_or_else(|e| e.into_inner()) =
-                            Some(Instant::now());
-                        st.sync_check = SyncCheck::Connected;
-                        st.login_check = SyncCheck::None;
-                        st.edit_login_password = sebtype_ui::rune::SecretInput::new("");
-                        st.last_login_inputs.2 = st.edit_login_password.revision();
-                        st.sub = SubPage::None;
-                        sync_job(h_job, move || sync::save_login(server, user, &password));
-                    }
-                });
-            });
-        }
-        UiEvent::DeleteOnServer => {
-            let h = handle.clone();
-            std::thread::spawn(move || {
-                let deleted = sync::delete_on_server();
-                show_sync(&h, sync::load(), false);
-                toast(
-                    &h,
-                    say(if deleted {
-                        Msg::SyncDeleted
+                    .map_err(err)?;
+                    Ok(say(if n == 0 {
+                        Msg::NothingLearned
                     } else {
-                        Msg::SyncDeleteFailed
-                    }),
+                        Msg::Forgotten
+                    }))
+                }));
+            }
+            UiEvent::ExportSettings => {
+                let m = lock_mirror(mirror).clone();
+                let b = Backup {
+                    sebtype_configurator: 1,
+                    languages: m.langs,
+                    chinese: m.chinese,
+                    japanese: m.japanese,
+                    candidates: m.candidates,
+                    chinese_words: m.zh_shown,
+                    japanese_words: platform::ja_words(),
+                    learning: Some(m.learn),
+                };
+                let file = Strs::new(loc).backup_file();
+                let jobs = jobs.clone();
+                let h_err = handle.clone();
+                handle.update(move |_st, tx| {
+                    let mut opts = FileDialogOptions::new().filter("JSON", &["json"]);
+                    opts.file_name = Some(file);
+                    tx.save_file(opts, move |_st: &mut UiState, res, _| match res {
+                        Ok(Some(path)) => {
+                            let _ = jobs.send(Box::new(move || export_to_path(b, path)));
+                        }
+                        Ok(None) => {}
+                        Err(e) => toast(&h_err, err(e)),
+                    });
+                });
+            }
+            UiEvent::ImportSettings => {
+                let (h, m, lang_seq, jobs) = (
+                    handle.clone(),
+                    mirror.clone(),
+                    lang_seq.clone(),
+                    jobs.clone(),
                 );
-            });
-        }
-        UiEvent::OpenHelp => platform::open_url("https://github.com/S-Sebb/SebType/issues"),
-        UiEvent::UpdateAutoChanged => {
-            let (tx, rx) = mpsc::channel();
-            handle.update(move |st, _| {
-                let _ = tx.send(st.update_auto);
-            });
-            if let Ok(auto) = rx.recv() {
-                if let Err(e) = save_update_auto(auto) {
-                    toast(handle, err(e));
+                let h_err = handle.clone();
+                handle.update(move |_st, tx| {
+                    let opts = FileDialogOptions::new().filter("JSON", &["json"]);
+                    tx.open_file(opts, move |_st: &mut UiState, res, _| match res {
+                        Ok(Some(path)) => {
+                            let _ = jobs.send(Box::new(move || {
+                                let b = import_from_path(path)?;
+                                lang_seq.fetch_add(1, Ordering::SeqCst);
+                                let fresh = ControllerMirror::from_platform();
+                                let langs = b.languages;
+                                {
+                                    let mut guard = lock_mirror(&m);
+                                    let prev_langs = guard.langs.clone();
+                                    *guard = fresh.clone();
+                                    guard.langs = if langs.is_empty() {
+                                        prev_langs
+                                    } else {
+                                        langs.clone()
+                                    };
+                                }
+                                h.update(move |st, _| {
+                                    fresh.apply_to_ui(st);
+                                    if !langs.is_empty() {
+                                        st.langs = langs
+                                            .into_iter()
+                                            .map(|(id, on)| LangItem { id, on })
+                                            .collect();
+                                        st.langs_ready = true;
+                                    }
+                                });
+                                Ok(say(Msg::Imported))
+                            }));
+                        }
+                        Ok(None) => {}
+                        Err(e) => toast(&h_err, err(e)),
+                    });
+                });
+            }
+            UiEvent::SyncToggled(on) => {
+                sync_job(handle.clone(), move || {
+                    sync::set_enabled(on).map_err(|e| e.to_string())
+                });
+            }
+            UiEvent::SaveLogin {
+                server,
+                user,
+                password,
+            } => {
+                let Some(server) = sync::normalize_server(&server) else {
+                    handle.update(|st, _| st.login_invalid = true);
+                    return;
+                };
+                handle.update(|st, _| {
+                    st.login_check_gen = st.login_check_gen.wrapping_add(1);
+                });
+                *checked_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                let user = user.trim().to_string();
+                sync_job(handle.clone(), move || {
+                    sync::save_login(server, user, &password)
+                });
+            }
+            UiEvent::CheckLogin {
+                server,
+                user,
+                password,
+            } => {
+                let Some(server) = sync::normalize_server(&server) else {
+                    handle.update(|st, _| st.login_invalid = true);
+                    return;
+                };
+                let user = user.trim().to_string();
+                let (gen_tx, gen_rx) = mpsc::channel();
+                handle.update(move |st, _| {
+                    st.login_check_gen = st.login_check_gen.wrapping_add(1);
+                    st.login_check = SyncCheck::Checking;
+                    let _ = gen_tx.send(st.login_check_gen);
+                });
+                let Ok(check_gen) = gen_rx.recv() else {
+                    return;
+                };
+                let (h, checked_at) = (handle.clone(), checked_at.clone());
+                std::thread::spawn(move || {
+                    let check = sync::check(&server, &user, &password);
+                    let sc = sync_check(Some(check));
+                    let h_job = h.clone();
+                    h.update(move |st, _| {
+                        if st.login_check_gen != check_gen
+                            || st.login_check != SyncCheck::Checking
+                            || st.page != Page::Sync
+                            || st.sub != SubPage::SyncLogin
+                        {
+                            return;
+                        }
+                        st.login_check = sc;
+                        if check == sync::Check::Connected {
+                            *checked_at.lock().unwrap_or_else(|e| e.into_inner()) =
+                                Some(Instant::now());
+                            st.sync_check = SyncCheck::Connected;
+                            st.login_check = SyncCheck::None;
+                            st.edit_login_password = sebtype_ui::rune::SecretInput::new("");
+                            st.last_login_inputs.2 = st.edit_login_password.revision();
+                            st.sub = SubPage::None;
+                            sync_job(h_job, move || sync::save_login(server, user, &password));
+                        }
+                    });
+                });
+            }
+            UiEvent::DeleteOnServer => {
+                let h = handle.clone();
+                std::thread::spawn(move || {
+                    let deleted = sync::delete_on_server();
+                    show_sync(&h, sync::load(), false);
+                    toast(
+                        &h,
+                        say(if deleted {
+                            Msg::SyncDeleted
+                        } else {
+                            Msg::SyncDeleteFailed
+                        }),
+                    );
+                });
+            }
+            UiEvent::OpenHelp => platform::open_url("https://github.com/S-Sebb/SebType/issues"),
+            UiEvent::UpdateAutoChanged => {
+                let (tx, rx) = mpsc::channel();
+                handle.update(move |st, _| {
+                    let _ = tx.send(st.update_auto);
+                });
+                if let Ok(auto) = rx.recv() {
+                    if let Err(e) = save_update_auto(auto) {
+                        toast(handle, err(e));
+                    }
                 }
             }
-        }
-        UiEvent::CheckUpdates => {
-            check_updates(handle.clone(), update_status.clone());
-        }
-        UiEvent::InstallUpdate => {
-            install_update(handle.clone(), update_status.clone());
-        }
-        UiEvent::LoadMoreReleases => {
-            let (tx, rx) = mpsc::channel();
-            handle.update(move |st, _| {
-                let next = if st.releases_has_more {
-                    Some(st.releases_page + 1)
-                } else {
-                    None
-                };
-                let _ = tx.send(next);
-            });
-            if let Ok(Some(next_page)) = rx.recv() {
-                load_releases_page(handle.clone(), next_page);
+            UiEvent::CheckUpdates => {
+                check_updates(handle.clone(), update_status.clone());
             }
+            UiEvent::InstallUpdate => {
+                install_update(handle.clone(), update_status.clone());
+            }
+            UiEvent::LoadMoreReleases => {
+                let (tx, rx) = mpsc::channel();
+                handle.update(move |st, _| {
+                    let next = if st.releases_has_more {
+                        Some(st.releases_page + 1)
+                    } else {
+                        None
+                    };
+                    let _ = tx.send(next);
+                });
+                if let Ok(Some(next_page)) = rx.recv() {
+                    load_releases_page(handle.clone(), next_page);
+                }
+            }
+            UiEvent::SetupStartInstall
+            | UiEvent::SetupSaveCommon
+            | UiEvent::SetupSaveSync { .. }
+            | UiEvent::SetupSkipSync
+            | UiEvent::SetupFinish
+            | UiEvent::SetupRecheck
+            | UiEvent::SetupFix(_)
+            | UiEvent::SetAndroidPref { .. }
+            | UiEvent::LoadWords(_)
+            | UiEvent::OpenKeyboardModes
+            | UiEvent::AddEnWord { .. }
+            | UiEvent::EditEnWord { .. }
+            | UiEvent::RemoveEnWord(_)
+            | UiEvent::ImportJaDictFile
+            | UiEvent::OpenUrl(_)
+            | UiEvent::LoadLicense(_)
+            | UiEvent::SetupEnableKeyboard
+            | UiEvent::SetupChooseKeyboard
+            | UiEvent::ImportConfirm
+            | UiEvent::ImportCancel => {}
         }
-        UiEvent::SetupStartInstall
-        | UiEvent::SetupSaveCommon
-        | UiEvent::SetupSaveSync { .. }
-        | UiEvent::SetupSkipSync
-        | UiEvent::SetupFinish
-        | UiEvent::SetupRecheck
-        | UiEvent::SetupFix(_)
-        | UiEvent::SetAndroidPref { .. }
-        | UiEvent::LoadWords(_)
-        | UiEvent::OpenKeyboardModes
-        | UiEvent::AddEnWord { .. }
-        | UiEvent::EditEnWord { .. }
-        | UiEvent::RemoveEnWord(_)
-        | UiEvent::ImportJaDictFile
-        | UiEvent::OpenUrl(_)
-        | UiEvent::LoadLicense(_)
-        | UiEvent::SetupEnableKeyboard
-        | UiEvent::SetupChooseKeyboard
-        | UiEvent::ImportConfirm
-        | UiEvent::ImportCancel => {}
     }
 }
 

@@ -13,6 +13,8 @@
 //! Zero UI, desktop-keyring, or OS-subprocess dependencies so both PC (`pc/configurator`) and
 //! Android (`sebtype-jni`) share one pure-Rust implementation.
 
+#![forbid(unsafe_code)]
+
 pub mod backup;
 pub mod conf;
 pub mod import;
@@ -78,7 +80,10 @@ pub fn put_in_place<T>(
     same: impl Fn(&T, &T) -> bool,
     mut remove: impl FnMut(&mut Vec<T>, usize),
 ) {
-    all[i] = new;
+    let Some(slot) = all.get_mut(i) else {
+        return;
+    };
+    *slot = new;
     while let Some(j) = (0..all.len()).find(|&j| j != i && same(&all[j], &all[i])) {
         remove(all, j);
         i -= usize::from(j < i);

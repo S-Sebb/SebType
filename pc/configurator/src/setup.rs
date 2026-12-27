@@ -8,11 +8,12 @@
 use crate::{platform, rime, sync, Candidates};
 use sebtype_ui::i18n::Locale;
 use sebtype_ui::model::{
-    FormFactor, InstallPhase as UiInstallPhase, ReadyCheck, SetupStep, SyncCheck, UiEvent, UiState,
+    FormFactor, InstallPhase as UiInstallPhase, ReadyCheck, ReadyCheckKind, SetupStep, SyncCheck,
+    UiEvent, UiState,
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    mpsc, Arc, Mutex, OnceLock,
+    mpsc, Arc, Condvar, Mutex, OnceLock,
 };
 
 struct SetupTurnHook {
@@ -168,7 +169,9 @@ fn record() -> std::path::PathBuf {
 
 fn mark(state: &str) {
     let r = record();
-    let _ = std::fs::create_dir_all(r.parent().unwrap());
+    if let Some(dir) = r.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
     let _ = std::fs::write(r, state);
 }
 
@@ -320,13 +323,36 @@ fn ready_rows(checks: &[(Need, bool)]) -> Vec<ReadyCheck> {
         .iter()
         .map(|(need, ok)| {
             let (kind, file, line, text) = match need {
-                Need::InputMethod => (0, String::new(), 0, String::new()),
-                Need::LogIn => (1, String::new(), 0, String::new()),
-                Need::ImModule { file, line, text } => {
-                    (2, home_short(file), *line as i32, text.clone())
-                }
-                Need::Languages => (3, String::new(), 0, String::new()),
-                Need::ConflictAutostart => (4, String::new(), 0, String::new()),
+                Need::InputMethod => (
+                    ReadyCheckKind::LinuxImRunning,
+                    String::new(),
+                    0,
+                    String::new(),
+                ),
+                Need::LogIn => (
+                    ReadyCheckKind::SessionEnvLogin,
+                    String::new(),
+                    0,
+                    String::new(),
+                ),
+                Need::ImModule { file, line, text } => (
+                    ReadyCheckKind::ConflictingImModule,
+                    home_short(file),
+                    *line as i32,
+                    text.clone(),
+                ),
+                Need::Languages => (
+                    ReadyCheckKind::WindowsTipMissing,
+                    String::new(),
+                    0,
+                    String::new(),
+                ),
+                Need::ConflictAutostart => (
+                    ReadyCheckKind::LeftoverFcitx5Autostart,
+                    String::new(),
+                    0,
+                    String::new(),
+                ),
             };
             let own = matches!(need, Need::ImModule { file, .. }
                 if std::fs::OpenOptions::new().append(true).open(file).is_ok());
@@ -368,7 +394,9 @@ impl WizardLauncher {
         let desktop = data.join(format!("applications/{}.desktop", Self::APP_ID));
         let made = WizardLauncher(vec![desktop.clone(), icon.clone()]);
         for p in &made.0 {
-            std::fs::create_dir_all(p.parent().unwrap())?;
+            if let Some(dir) = p.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
         }
         std::fs::write(&icon, sebtype_ui::art::MASCOT_PNG)?;
         std::fs::write(
@@ -509,17 +537,24 @@ pub fn run(start: Start, loc: Locale) {
     let handle = app.handle();
 
     let checks = Arc::new(Mutex::new(Vec::<(Need, bool)>::new()));
+    let last_rows = Arc::new(Mutex::new(None::<Vec<ReadyCheck>>));
     let checking = Arc::new(AtomicBool::new(false));
 
     let trigger_recheck = {
         let handle = handle.clone();
         let checks = checks.clone();
+        let last_rows = last_rows.clone();
         let checking = checking.clone();
         move || {
             if checking.swap(true, Ordering::SeqCst) {
                 return;
             }
-            let (h, checks, checking) = (handle.clone(), checks.clone(), checking.clone());
+            let (h, checks, last_rows, checking) = (
+                handle.clone(),
+                checks.clone(),
+                last_rows.clone(),
+                checking.clone(),
+            );
             std::thread::spawn(move || {
                 let rows = {
                     let mut c = checks.lock().unwrap_or_else(|e| e.into_inner());
@@ -527,40 +562,60 @@ pub fn run(start: Start, loc: Locale) {
                     ready_rows(&c)
                 };
                 checking.store(false, Ordering::SeqCst);
-                let ready = rows.iter().all(|r| r.ok);
-                h.update(move |st, _| {
-                    st.setup.ready = ready;
-                    st.setup.ready_checks = rows;
-                });
+                let changed = {
+                    let mut prev = last_rows.lock().unwrap_or_else(|e| e.into_inner());
+                    if prev.as_ref() == Some(&rows) {
+                        false
+                    } else {
+                        *prev = Some(rows.clone());
+                        true
+                    }
+                };
+                if changed {
+                    let ready = rows.iter().all(|r| r.ok);
+                    h.update(move |st, _| {
+                        st.setup.ready = ready;
+                        st.setup.ready_checks = rows;
+                    });
+                }
             });
         }
     };
 
-    if cli_step.is_some() || *cur_step.lock().unwrap() == SetupStep::Ready {
+    if cli_step.is_some() || *cur_step.lock().unwrap_or_else(|e| e.into_inner()) == SetupStep::Ready
+    {
         trigger_recheck();
     }
     if auto_start_install {
         let _ = ev_tx.send(vec![UiEvent::SetupStartInstall]);
     }
 
-    // Periodic 2-second ready recheck while Step::Ready is shown and no fix is running.
-    let stop_ticker = Arc::new(AtomicBool::new(false));
+    // Periodic 2-second ready recheck while Step::Ready is shown and no fix is running;
+    // uses Condvar for prompt exit and only wakes the UI when check results actually change.
+    let stop_ticker = Arc::new((Mutex::new(false), Condvar::new()));
     {
         let stop = stop_ticker.clone();
         let cur_step = cur_step.clone();
         let fixing_active = fixing_active.clone();
         let ev_tx = ev_tx.clone();
         std::thread::spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
-                std::thread::sleep(std::time::Duration::from_secs(2));
-                if stop.load(Ordering::Relaxed) {
+            let (lock, cvar) = &*stop;
+            let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while !*stopped {
+                let (guard, _) = cvar
+                    .wait_timeout(stopped, std::time::Duration::from_secs(2))
+                    .unwrap_or_else(|e| e.into_inner());
+                stopped = guard;
+                if *stopped {
                     break;
                 }
+                drop(stopped);
                 if *cur_step.lock().unwrap_or_else(|e| e.into_inner()) == SetupStep::Ready
                     && !fixing_active.load(Ordering::Relaxed)
                 {
                     let _ = ev_tx.send(vec![UiEvent::SetupRecheck]);
                 }
+                stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
             }
         });
     }
@@ -861,7 +916,11 @@ pub fn run(start: Start, loc: Locale) {
     }
 
     let run_res = app.try_run();
-    stop_ticker.store(true, Ordering::Relaxed);
+    {
+        let (lock, cvar) = &*stop_ticker;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cvar.notify_all();
+    }
     #[cfg(target_os = "linux")]
     drop(_launcher);
     if let Err(e) = run_res {
@@ -1039,7 +1098,12 @@ mod tests {
         let rows = ready_rows(&now);
         assert_eq!(
             rows.iter().map(|r| (r.kind, r.ok)).collect::<Vec<_>>(),
-            [(0, true), (2, true), (2, false), (1, false)]
+            [
+                (ReadyCheckKind::LinuxImRunning, true),
+                (ReadyCheckKind::ConflictingImModule, true),
+                (ReadyCheckKind::ConflictingImModule, false),
+                (ReadyCheckKind::SessionEnvLogin, false),
+            ]
         );
         assert!(
             !rows[1].own,

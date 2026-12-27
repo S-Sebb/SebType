@@ -54,10 +54,8 @@ pub(crate) fn set_base_vm_handles(env: *mut JniEnv, handles: BaseVmHandles) {
 }
 
 #[inline]
-pub(crate) fn base_vm_handles() -> &'static BaseVmHandles {
-    BASE_VM
-        .get()
-        .expect("JNI_OnLoad must run before native calls")
+pub(crate) fn try_base_vm_handles() -> Option<&'static BaseVmHandles> {
+    BASE_VM.get()
 }
 
 pub(crate) fn set_core_callbacks(env: *mut JniEnv, callbacks: CoreCallbacks) {

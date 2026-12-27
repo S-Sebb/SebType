@@ -331,10 +331,88 @@ pub struct ReleaseNoteEntry {
     pub lines: Vec<NoteLine>,
 }
 
+/// Canonical SebType language / engine identifier (`"en"`, `"zh"`, `"wb"`, `"ja"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LangId {
+    En,
+    Zh,
+    Wb,
+    Ja,
+}
+
+impl LangId {
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::En => "en",
+            Self::Zh => "zh",
+            Self::Wb => "wb",
+            Self::Ja => "ja",
+        }
+    }
+
+    pub fn from_id(s: &str) -> Option<Self> {
+        match s {
+            "en" => Some(Self::En),
+            "zh" => Some(Self::Zh),
+            "wb" => Some(Self::Wb),
+            "ja" => Some(Self::Ja),
+            _ => None,
+        }
+    }
+}
+
+/// Exhaustive key enum for single-key Android preference writes (preserves exact Kotlin wire names).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AndroidPrefKey {
+    QuickSwitch,
+    EnLayout9key,
+    ZhLayout9key,
+    Autocorrect,
+    Capitalise,
+    DoubleSpacePeriod,
+    EmojiSuggestions,
+    NumberRow,
+    ShowHints,
+    LongPressMs,
+    KeyPopup,
+    Vibrate,
+    VibrateStrength,
+    Sound,
+    Incognito,
+    ClipboardHistory,
+    ExportClipboard,
+}
+
+impl AndroidPrefKey {
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::QuickSwitch => "quick_switch",
+            Self::EnLayout9key => "en_layout_9key",
+            Self::ZhLayout9key => "zh_layout_9key",
+            Self::Autocorrect => "autocorrect",
+            Self::Capitalise => "capitalise",
+            Self::DoubleSpacePeriod => "double_space_period",
+            Self::EmojiSuggestions => "emoji_suggestions",
+            Self::NumberRow => "number_row",
+            Self::ShowHints => "show_hints",
+            Self::LongPressMs => "long_press_ms",
+            Self::KeyPopup => "key_popup",
+            Self::Vibrate => "vibrate",
+            Self::VibrateStrength => "vibrate_strength",
+            Self::Sound => "sound",
+            Self::Incognito => "incognito",
+            Self::ClipboardHistory => "clipboard_history",
+            Self::ExportClipboard => "export_clipboard",
+        }
+    }
+}
+
 /// Active modal confirmation overlay in Configurator.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfirmDialog {
-    Forget(String), // "zh", "wb", or "ja"
+    Forget(LangId),
     DeleteOnServer,
 }
 
@@ -370,12 +448,20 @@ pub enum InstallPhase {
     Failed = 2,
 }
 
+/// Kind of post-install readiness check row (#445).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadyCheckKind {
+    LinuxImRunning,
+    SessionEnvLogin,
+    ConflictingImModule,
+    WindowsTipMissing,
+    LeftoverFcitx5Autostart,
+}
+
 /// One post-install readiness check row (#445).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadyCheck {
-    /// 0: Linux IM running, 1: session env login, 2: conflicting IM module in file,
-    /// 3: Windows TIP missing, 4: leftover fcitx5-autostart.
-    pub kind: i32,
+    pub kind: ReadyCheckKind,
     pub ok: bool,
     pub own: bool,
     pub file: String,
@@ -496,16 +582,67 @@ pub fn can_submit_sync(server: &str, user: &str, password: &str) -> bool {
         && normalize_sync_server(server).is_some()
 }
 
-/// Word filter matching `main.rs::on_word_matches` (word, code/reading, or stripped ASCII pinyin).
-pub fn word_matches(query: &str, word: &str, code: &str) -> bool {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return true;
+/// Precomputed word-list search filter (allocates at most once per frame instead of per word).
+#[derive(Clone, Debug)]
+pub struct WordFilter {
+    query_lower: String,
+    pinyin_only: String,
+}
+
+impl WordFilter {
+    pub fn new(query: &str) -> Self {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Self {
+                query_lower: String::new(),
+                pinyin_only: String::new(),
+            };
+        }
+        let query_lower = trimmed.to_lowercase();
+        let pinyin_only: String = query_lower
+            .chars()
+            .filter(|c| c.is_ascii_alphabetic())
+            .collect();
+        Self {
+            query_lower,
+            pinyin_only,
+        }
     }
-    let pinyin: String = q.chars().filter(|c| c.is_ascii_alphabetic()).collect();
-    word.to_lowercase().contains(&q)
-        || code.to_lowercase().contains(&q)
-        || (!pinyin.is_empty() && code.to_lowercase().contains(&pinyin))
+
+    #[inline]
+    pub fn matches(&self, word: &str, code: &str) -> bool {
+        if self.query_lower.is_empty() {
+            return true;
+        }
+        if contains_lowercase(word, &self.query_lower) {
+            return true;
+        }
+        if code.is_empty() {
+            return false;
+        }
+        if code.bytes().all(|b| !b.is_ascii_uppercase()) && code.is_ascii() {
+            code.contains(&self.query_lower)
+                || (!self.pinyin_only.is_empty() && code.contains(&self.pinyin_only))
+        } else {
+            let code_lower = code.to_lowercase();
+            code_lower.contains(&self.query_lower)
+                || (!self.pinyin_only.is_empty() && code_lower.contains(&self.pinyin_only))
+        }
+    }
+}
+
+#[inline]
+fn contains_lowercase(haystack: &str, needle_lower: &str) -> bool {
+    if haystack.is_ascii() && haystack.bytes().all(|b| !b.is_ascii_uppercase()) {
+        haystack.contains(needle_lower)
+    } else {
+        haystack.to_lowercase().contains(needle_lower)
+    }
+}
+
+/// Word filter matching word, code/reading, or stripped ASCII pinyin.
+pub fn word_matches(query: &str, word: &str, code: &str) -> bool {
+    WordFilter::new(query).matches(word, code)
 }
 
 /// Typed single-preference value emitted on Android so toggling one setting never overwrites
@@ -566,7 +703,7 @@ pub enum UiEvent {
     ThemeChanged,
     // Privacy
     LearnChanged,
-    Forget(String),
+    Forget(LangId),
     // Sync & Backup
     SyncToggled(bool),
     SaveLogin {
@@ -603,10 +740,10 @@ pub enum UiEvent {
     SetupFix(usize),
     // Android-specific settings, setup, words, credits, and import events
     SetAndroidPref {
-        key: &'static str,
+        key: AndroidPrefKey,
         value: AndroidPrefValue,
     },
-    LoadWords(String),
+    LoadWords(LangId),
     OpenKeyboardModes,
     AddEnWord {
         word: String,
@@ -917,7 +1054,7 @@ impl UiState {
                 self.edit_en_add_word = TextEdit::new("");
                 self.edit_en_query = TextEdit::new("");
                 if self.form_factor == FormFactor::Mobile {
-                    self.emit(UiEvent::LoadWords("en".into()));
+                    self.emit(UiEvent::LoadWords(LangId::En));
                 }
             }
             SubPage::ZhWords => {
@@ -926,7 +1063,7 @@ impl UiState {
                 self.edit_zh_add_code = TextEdit::new("");
                 self.edit_zh_query = TextEdit::new("");
                 if self.form_factor == FormFactor::Mobile {
-                    self.emit(UiEvent::LoadWords("zh".into()));
+                    self.emit(UiEvent::LoadWords(LangId::Zh));
                 }
             }
             SubPage::JaWords => {
@@ -936,7 +1073,7 @@ impl UiState {
                 self.edit_ja_query = TextEdit::new("");
                 self.ja_add_pos = 0;
                 if self.form_factor == FormFactor::Mobile {
-                    self.emit(UiEvent::LoadWords("ja".into()));
+                    self.emit(UiEvent::LoadWords(LangId::Ja));
                 }
             }
             SubPage::SyncLogin => {
@@ -1028,24 +1165,40 @@ impl UiState {
     /// Resets `login_check` or `setup.sync_check` (and bumps their check generations so in-flight
     /// checks are discarded) whenever the user edits any credential field.
     pub fn track_credential_edits(&mut self) {
-        let login_sig = (
-            self.edit_login_server.text.clone(),
-            self.edit_login_user.text.clone(),
-            self.edit_login_password.revision(),
-        );
-        if login_sig != self.last_login_inputs {
-            self.last_login_inputs = login_sig;
+        let login_rev = self.edit_login_password.revision();
+        if self.edit_login_server.text != self.last_login_inputs.0
+            || self.edit_login_user.text != self.last_login_inputs.1
+            || login_rev != self.last_login_inputs.2
+        {
+            self.last_login_inputs.0.clear();
+            self.last_login_inputs
+                .0
+                .push_str(&self.edit_login_server.text);
+            self.last_login_inputs.1.clear();
+            self.last_login_inputs
+                .1
+                .push_str(&self.edit_login_user.text);
+            self.last_login_inputs.2 = login_rev;
             self.login_check_gen = self.login_check_gen.wrapping_add(1);
             self.login_check = SyncCheck::None;
             self.login_invalid = false;
         }
-        let setup_sig = (
-            self.setup.edit_sync_server.text.clone(),
-            self.setup.edit_sync_user.text.clone(),
-            self.setup.edit_sync_password.revision(),
-        );
-        if setup_sig != self.setup.last_sync_inputs {
-            self.setup.last_sync_inputs = setup_sig;
+        let setup_rev = self.setup.edit_sync_password.revision();
+        if self.setup.edit_sync_server.text != self.setup.last_sync_inputs.0
+            || self.setup.edit_sync_user.text != self.setup.last_sync_inputs.1
+            || setup_rev != self.setup.last_sync_inputs.2
+        {
+            self.setup.last_sync_inputs.0.clear();
+            self.setup
+                .last_sync_inputs
+                .0
+                .push_str(&self.setup.edit_sync_server.text);
+            self.setup.last_sync_inputs.1.clear();
+            self.setup
+                .last_sync_inputs
+                .1
+                .push_str(&self.setup.edit_sync_user.text);
+            self.setup.last_sync_inputs.2 = setup_rev;
             self.setup.sync_check_gen = self.setup.sync_check_gen.wrapping_add(1);
             self.setup.sync_check = SyncCheck::None;
         }

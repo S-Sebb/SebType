@@ -327,43 +327,48 @@ pub fn parse_inline(text: &str) -> Vec<NoteSpan> {
     let mut i = 0;
     let mut plain_start = 0;
     while i < text.len() {
+        enum NextDelim {
+            Code(usize),
+            Bold(usize),
+        }
         let next_bold = text[i..].find("**").map(|p| i + p);
         let next_code = text[i..].find('`').map(|p| i + p);
-        let pick_code = match (next_bold, next_code) {
+        let next = match (next_bold, next_code) {
             (None, None) => break,
-            (Some(b), Some(c)) => c < b,
-            (None, Some(_)) => true,
-            (Some(_), None) => false,
+            (Some(b), Some(c)) if c < b => NextDelim::Code(c),
+            (Some(b), _) => NextDelim::Bold(b),
+            (None, Some(c)) => NextDelim::Code(c),
         };
-        if pick_code {
-            let c = next_code.unwrap();
-            let Some(close_rel) = text[c + 1..].find('`') else {
-                i = c + 1;
-                continue;
-            };
-            let close = c + 1 + close_rel;
-            if close == c + 1 {
+        match next {
+            NextDelim::Code(c) => {
+                let Some(close_rel) = text[c + 1..].find('`') else {
+                    i = c + 1;
+                    continue;
+                };
+                let close = c + 1 + close_rel;
+                if close == c + 1 {
+                    i = close + 1;
+                    continue;
+                }
+                push_span(&mut spans, &text[plain_start..c], false, false);
+                push_span(&mut spans, &text[c + 1..close], false, true);
                 i = close + 1;
-                continue;
+                plain_start = i;
             }
-            push_span(&mut spans, &text[plain_start..c], false, false);
-            push_span(&mut spans, &text[c + 1..close], false, true);
-            i = close + 1;
-            plain_start = i;
-        } else {
-            let b = next_bold.unwrap();
-            let Some(close) = find_bold_close(text, b + 2) else {
-                i = b + 2;
-                continue;
-            };
-            if close == b + 2 {
+            NextDelim::Bold(b) => {
+                let Some(close) = find_bold_close(text, b + 2) else {
+                    i = b + 2;
+                    continue;
+                };
+                if close == b + 2 {
+                    i = close + 2;
+                    continue;
+                }
+                push_span(&mut spans, &text[plain_start..b], false, false);
+                parse_inline_code(&text[b + 2..close], true, &mut spans);
                 i = close + 2;
-                continue;
+                plain_start = i;
             }
-            push_span(&mut spans, &text[plain_start..b], false, false);
-            parse_inline_code(&text[b + 2..close], true, &mut spans);
-            i = close + 2;
-            plain_start = i;
         }
     }
     if plain_start < text.len() {

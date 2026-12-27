@@ -907,32 +907,42 @@ pub fn rime_words(rime_dir: &Path) -> io::Result<Option<Vec<WordTuple>>> {
 
 pub fn save_rime_words(rime_dir: &Path, words: &[Key], gone: &HashSet<Key>) -> io::Result<()> {
     let path = rime_dir.join(PHRASES);
-    let mut lines: Vec<String> = match fs::read_to_string(&path) {
-        Ok(t) => t.lines().map(str::to_string).collect(),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+    let existing = match fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e),
     };
-    if !lines.iter().any(|l| l == MARKER) {
-        lines.push(MARKER.to_string());
-    }
-    let at = lines.iter().position(|l| l == MARKER).unwrap() + 1;
-    let mut body: Vec<String> = lines[..at].to_vec();
-    for line in &lines[at..] {
+    let gone_refs: HashSet<(&str, &str)> =
+        gone.iter().map(|(p, w)| (p.as_str(), w.as_str())).collect();
+    let mut out = String::with_capacity(existing.len() + words.len() * 24 + MARKER.len() + 2);
+    let mut after_marker = false;
+    for line in existing.lines() {
+        if !after_marker {
+            out.push_str(line);
+            out.push('\n');
+            if line == MARKER {
+                after_marker = true;
+            }
+            continue;
+        }
         let mut parts = line.split('\t');
-        let key = match (parts.next(), parts.next()) {
-            (Some(w), Some(p)) => Some((p.to_string(), w.to_string())),
-            _ => None,
+        let keep = match (parts.next(), parts.next()) {
+            (Some(w), Some(p)) => !gone_refs.contains(&(p, w)),
+            _ => true,
         };
-        if key.as_ref().is_none_or(|k| !gone.contains(k)) {
-            body.push(line.clone());
+        if keep {
+            out.push_str(line);
+            out.push('\n');
         }
     }
-    for (pinyin, word) in words {
-        body.push(format!("{word}\t{pinyin}"));
+    if !after_marker {
+        out.push_str(MARKER);
+        out.push('\n');
     }
-    let mut out = String::new();
-    for line in body {
-        out.push_str(&line);
+    for (pinyin, word) in words {
+        out.push_str(word);
+        out.push('\t');
+        out.push_str(pinyin);
         out.push('\n');
     }
     write_file_atomic(&path, out.as_bytes())
@@ -1026,7 +1036,10 @@ pub fn pull<T: HttpTransport>(
             continue;
         }
         let path = if f.name == LEARNED_FILE {
-            let mozc_dir = mozc_db.unwrap().parent().unwrap_or_else(|| Path::new("."));
+            let Some(mozc_path) = mozc_db else {
+                continue;
+            };
+            let mozc_dir = mozc_path.parent().unwrap_or_else(|| Path::new("."));
             mozc_dir.join(LEARNED_DIR).join(format!("{}.txt", f.device))
         } else {
             sync_dir.join(&f.device).join(&f.name)
@@ -1046,11 +1059,16 @@ pub fn pull<T: HttpTransport>(
             continue;
         }
         if f.name == MOZC_FILE {
+            let Some(mozc_path) = mozc_db else {
+                continue;
+            };
             let own = sync_dir.join(device).join(MOZC_FILE);
-            counts.mozc_words += mozc_take_in(mozc_db.unwrap(), &own, &body, old.as_deref(), None)?;
+            counts.mozc_words += mozc_take_in(mozc_path, &own, &body, old.as_deref(), None)?;
         } else if f.name == ZH_FILE {
-            counts.rime_words +=
-                rime_take_in(rime_dir.unwrap(), &own_zh, &body, old.as_deref(), None)?;
+            let Some(rime_path) = rime_dir else {
+                continue;
+            };
+            counts.rime_words += rime_take_in(rime_path, &own_zh, &body, old.as_deref(), None)?;
         } else if f.name == LEARNED_FILE {
             counts.learned += 1;
         }

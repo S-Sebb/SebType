@@ -3,11 +3,76 @@
 use sebtype_client::update as client_update;
 use sebtype_ui::i18n::Locale;
 use sebtype_ui::model::{
-    AndroidPrefValue, AndroidPrefs, AppMode, CreditItem, EnWordItem, FuzzyItem, ImportKind,
-    JaWordItem, LangItem, Msg, NoteLine, NoteSpan, Page, ReleaseNoteEntry, SubPage, SyncCheck,
-    SyncStatus, UiEvent, UiState, UpdateStatus, ZhWordItem,
+    AndroidPrefKey, AndroidPrefValue, AndroidPrefs, AppMode, CreditItem, EnWordItem, FuzzyItem,
+    ImportKind, JaWordItem, LangId, LangItem, Msg, NoteLine, NoteSpan, Page, ReleaseNoteEntry,
+    SubPage, SyncCheck, SyncStatus, UiEvent, UiState, UpdateStatus, ZhWordItem,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
+
+fn serialize_android_pref_key<S: Serializer>(
+    key: &AndroidPrefKey,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(key.as_str())
+}
+
+fn serialize_lang_id<S: Serializer>(lang: &LangId, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(lang.as_str())
+}
+
+/// Which flow requested a live sync-login verification (`"login"` or `"setup"` on the wire).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncCheckTarget {
+    Login,
+    Setup,
+}
+
+impl SyncCheckTarget {
+    pub fn from_wire(s: &str) -> Self {
+        match s {
+            "setup" => Self::Setup,
+            _ => Self::Login,
+        }
+    }
+}
+
+/// Typed navigation target received from Kotlin `nativeOpenPage` / `InitConfigDto.open_page`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenPageTarget {
+    Setup,
+    Home,
+    Languages,
+    Fuzzy,
+    Words(LangId),
+    Keyboard,
+    Privacy,
+    Sync,
+    About,
+    Tips,
+    Credits,
+}
+
+impl OpenPageTarget {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "setup" => Some(Self::Setup),
+            "home" => Some(Self::Home),
+            "languages" => Some(Self::Languages),
+            "fuzzy" => Some(Self::Fuzzy),
+            "words/en" => Some(Self::Words(LangId::En)),
+            "words/zh" => Some(Self::Words(LangId::Zh)),
+            "words/ja" => Some(Self::Words(LangId::Ja)),
+            "keyboard" => Some(Self::Keyboard),
+            "privacy" => Some(Self::Privacy),
+            "sync" | "backup" => Some(Self::Sync),
+            "about" => Some(Self::About),
+            "tips" => Some(Self::Tips),
+            "credits" => Some(Self::Credits),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -207,14 +272,16 @@ pub enum HostAction {
         on: bool,
     },
     SetAndroidPref {
-        key: String,
+        #[serde(serialize_with = "serialize_android_pref_key")]
+        key: AndroidPrefKey,
         #[serde(skip_serializing_if = "Option::is_none")]
         bool_val: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         int_val: Option<i32>,
     },
     LoadWords {
-        language: String,
+        #[serde(serialize_with = "serialize_lang_id")]
+        language: LangId,
     },
     OpenKeyboardModes,
     AddEnWord {
@@ -264,7 +331,8 @@ pub enum HostAction {
     },
     ImportJaDictFile,
     Forget {
-        language: String,
+        #[serde(serialize_with = "serialize_lang_id")]
+        language: LangId,
     },
     SyncToggled {
         on: bool,
@@ -278,7 +346,7 @@ pub enum HostAction {
         server: String,
         user: String,
         password: String,
-        target: String,
+        target: SyncCheckTarget,
         check_gen: u64,
     },
     CheckConnection,
@@ -498,67 +566,63 @@ pub fn apply_init_config(state: &mut UiState, cfg: InitConfigDto) {
 }
 
 pub fn apply_open_page(state: &mut UiState, target: &str) {
-    match target {
-        "setup" => {
+    let Some(page) = OpenPageTarget::parse(target) else {
+        return;
+    };
+    match page {
+        OpenPageTarget::Setup => {
             state.mode = AppMode::Setup;
             state.sub = SubPage::None;
         }
-        "home" => {
+        OpenPageTarget::Home => {
             state.mode = AppMode::Configurator;
             state.narrow_page_open = false;
             state.sub = SubPage::None;
         }
-        "languages" => {
+        OpenPageTarget::Languages => {
             state.mode = AppMode::Configurator;
             state.navigate(Page::Languages);
         }
-        "fuzzy" => {
+        OpenPageTarget::Fuzzy => {
             state.mode = AppMode::Configurator;
             state.navigate(Page::Languages);
             state.open_sub(SubPage::FuzzyPinyin);
         }
-        "words/en" => {
+        OpenPageTarget::Words(lang) => {
             state.mode = AppMode::Configurator;
             state.navigate(Page::Languages);
-            state.open_sub(SubPage::EnWords);
+            match lang {
+                LangId::En => state.open_sub(SubPage::EnWords),
+                LangId::Zh | LangId::Wb => state.open_sub(SubPage::ZhWords),
+                LangId::Ja => state.open_sub(SubPage::JaWords),
+            }
         }
-        "words/zh" => {
-            state.mode = AppMode::Configurator;
-            state.navigate(Page::Languages);
-            state.open_sub(SubPage::ZhWords);
-        }
-        "words/ja" => {
-            state.mode = AppMode::Configurator;
-            state.navigate(Page::Languages);
-            state.open_sub(SubPage::JaWords);
-        }
-        "keyboard" => {
+        OpenPageTarget::Keyboard => {
             state.mode = AppMode::Configurator;
             state.navigate(Page::Keyboard);
         }
-        "privacy" => {
+        OpenPageTarget::Privacy => {
             state.mode = AppMode::Configurator;
             state.navigate(Page::Privacy);
         }
-        "sync" | "backup" => {
+        OpenPageTarget::Sync => {
             state.mode = AppMode::Configurator;
             state.navigate(Page::Sync);
         }
-        "about" => {
+        OpenPageTarget::About => {
             state.mode = AppMode::Configurator;
             state.navigate(Page::About);
         }
-        "tips" => {
+        OpenPageTarget::Tips => {
             state.mode = AppMode::Configurator;
             state.navigate(Page::About);
             state.open_sub(SubPage::Tips);
         }
-        "credits" => {
+        OpenPageTarget::Credits => {
             state.mode = AppMode::Configurator;
             state.navigate(Page::About);
             state.open_sub(SubPage::Credits);
         }
-        _ => {}
     }
 }
 
@@ -730,7 +794,7 @@ pub fn map_ui_event(state: &mut UiState, ev: UiEvent) -> Option<HostAction> {
                 AndroidPrefValue::Int(i) => (None, Some(i)),
             };
             Some(HostAction::SetAndroidPref {
-                key: key.to_owned(),
+                key,
                 bool_val,
                 int_val,
             })
@@ -853,7 +917,7 @@ pub fn map_ui_event(state: &mut UiState, ev: UiEvent) -> Option<HostAction> {
                 server,
                 user: user.trim().to_owned(),
                 password,
-                target: "login".into(),
+                target: SyncCheckTarget::Login,
                 check_gen,
             })
         }
@@ -913,7 +977,7 @@ pub fn map_ui_event(state: &mut UiState, ev: UiEvent) -> Option<HostAction> {
                     server,
                     user: user.trim().to_owned(),
                     password,
-                    target: "setup".into(),
+                    target: SyncCheckTarget::Setup,
                     check_gen,
                 })
             }
@@ -955,7 +1019,7 @@ mod tests {
         let act = map_ui_event(
             &mut st,
             UiEvent::SetAndroidPref {
-                key: "number_row",
+                key: AndroidPrefKey::NumberRow,
                 value: AndroidPrefValue::Bool(true),
             },
         )
@@ -963,10 +1027,38 @@ mod tests {
         assert_eq!(
             act,
             HostAction::SetAndroidPref {
-                key: "number_row".into(),
+                key: AndroidPrefKey::NumberRow,
                 bool_val: Some(true),
                 int_val: None,
             }
+        );
+        assert_eq!(
+            serde_json::to_string(&act).unwrap(),
+            r#"{"type":"set_android_pref","key":"number_row","bool_val":true}"#
+        );
+        let ninekey_json = serde_json::to_string(&HostAction::SetAndroidPref {
+            key: AndroidPrefKey::EnLayout9key,
+            bool_val: Some(true),
+            int_val: None,
+        })
+        .unwrap();
+        assert_eq!(
+            ninekey_json,
+            r#"{"type":"set_android_pref","key":"en_layout_9key","bool_val":true}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&HostAction::LoadWords {
+                language: LangId::Zh,
+            })
+            .unwrap(),
+            r#"{"type":"load_words","language":"zh"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&HostAction::Forget {
+                language: LangId::Wb,
+            })
+            .unwrap(),
+            r#"{"type":"forget","language":"wb"}"#
         );
 
         // Word edit sends original identity and preserves Japanese POS when unchanged.

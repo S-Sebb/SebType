@@ -195,9 +195,7 @@ fn is_non_sentence_period_before_dot(mut cur: RevCursor<'_>, at_start: bool) -> 
     for i in 0..len {
         word[i] = rev_ascii[len - 1 - i];
     }
-    // SAFETY: Every byte in `word[..len]` is ASCII lowercase.
-    let s = unsafe { std::str::from_utf8_unchecked(&word[..len]) };
-    is_non_sentence_abbrev(s)
+    std::str::from_utf8(&word[..len]).is_ok_and(is_non_sentence_abbrev)
 }
 
 fn is_only_caps_prefix_cursor(mut cur: RevCursor<'_>) -> bool {

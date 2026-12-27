@@ -308,12 +308,31 @@ fn read_block(file: &[u8], offset: usize, size: usize) -> io::Result<Vec<u8>> {
     }
 }
 
+#[inline]
+fn read_le_u32(buf: &[u8], offset: usize) -> Option<u32> {
+    let bytes: [u8; 4] = buf.get(offset..offset.checked_add(4)?)?.try_into().ok()?;
+    Some(u32::from_le_bytes(bytes))
+}
+
+#[inline]
+fn read_le_i32(buf: &[u8], offset: usize) -> Option<i32> {
+    let bytes: [u8; 4] = buf.get(offset..offset.checked_add(4)?)?.try_into().ok()?;
+    Some(i32::from_le_bytes(bytes))
+}
+
+#[inline]
+fn read_le_u64(buf: &[u8], offset: usize) -> Option<u64> {
+    let bytes: [u8; 8] = buf.get(offset..offset.checked_add(8)?)?.try_into().ok()?;
+    Some(u64::from_le_bytes(bytes))
+}
+
 /// Iterates all `(key, value)` entries in a decompressed LevelDB block.
 fn parse_block(block: &[u8]) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
     if block.len() < 4 {
         return Err(err("sstable: block too small"));
     }
-    let num_restarts = u32::from_le_bytes(block[block.len() - 4..].try_into().unwrap()) as usize;
+    let num_restarts = read_le_u32(block, block.len() - 4)
+        .ok_or_else(|| err("sstable: block too small"))? as usize;
     let restarts_bytes = num_restarts
         .checked_mul(4)
         .and_then(|n| n.checked_add(4))
@@ -388,7 +407,8 @@ fn read_sstable(
         return Err(err("sstable: file too small"));
     }
     let footer = &file[file.len() - FOOTER_SIZE..];
-    let magic = u64::from_le_bytes(footer[FOOTER_SIZE - 8..].try_into().unwrap());
+    let magic =
+        read_le_u64(footer, FOOTER_SIZE - 8).ok_or_else(|| err("sstable: file too small"))?;
     if magic != TABLE_MAGIC {
         return Err(err("sstable: bad magic"));
     }
@@ -406,7 +426,9 @@ fn read_sstable(
             if ikey.len() < 8 {
                 continue;
             }
-            let trailer = u64::from_le_bytes(ikey[ikey.len() - 8..].try_into().unwrap());
+            let Some(trailer) = read_le_u64(&ikey, ikey.len() - 8) else {
+                continue;
+            };
             let kind = trailer & 0xff;
             let seq = trailer >> 8;
             let user_key = ikey[..ikey.len() - 8].to_vec();
@@ -426,8 +448,9 @@ fn read_wal(path: &Path, out: &mut BTreeMap<Vec<u8>, (u64, Option<Vec<u8>>)>) ->
         if rec.len() < 12 {
             continue;
         }
-        let mut seq = u64::from_le_bytes(rec[0..8].try_into().unwrap());
-        let count = u32::from_le_bytes(rec[8..12].try_into().unwrap());
+        let (Some(mut seq), Some(count)) = (read_le_u64(&rec, 0), read_le_u32(&rec, 8)) else {
+            continue;
+        };
         let mut pos = 12usize;
         for _ in 0..count {
             if pos >= rec.len() {
@@ -561,7 +584,8 @@ fn read_wal_records_strict(name: &str, data: &[u8]) -> io::Result<Vec<Vec<u8>>> 
         let is_last_block = block_end == data.len();
         let mut pos = block_start;
         while pos + WAL_HEADER_SIZE <= block_end {
-            let stored_crc = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
+            let stored_crc = read_le_u32(data, pos)
+                .ok_or_else(|| err(format!("Truncated WAL header in {name}")))?;
             let len = usize::from(u16::from_le_bytes([data[pos + 4], data[pos + 5]]));
             let kind = data[pos + 6];
             if kind == 0 && len == 0 && stored_crc == 0 {
@@ -767,11 +791,8 @@ fn read_block_strict(name: &str, file: &[u8], offset: usize, size: usize) -> io:
     if end > file.len() {
         return Err(err(format!("Truncated SSTable block trailer in {name}")));
     }
-    let stored_crc = u32::from_le_bytes(
-        file[offset + size + 1..offset + size + 5]
-            .try_into()
-            .unwrap(),
-    );
+    let stored_crc = read_le_u32(file, offset + size + 1)
+        .ok_or_else(|| err(format!("Truncated SSTable block trailer in {name}")))?;
     let expected_crc = mask_crc(crc32c(&file[offset..offset + size + 1]));
     if stored_crc != expected_crc {
         return Err(err(format!("SSTable CRC mismatch in {name}")));
@@ -796,7 +817,8 @@ fn read_sstable_strict(
         return Err(err(format!("Truncated SSTable {name}")));
     }
     let footer = &file[file.len() - FOOTER_SIZE..];
-    let magic = u64::from_le_bytes(footer[FOOTER_SIZE - 8..].try_into().unwrap());
+    let magic = read_le_u64(footer, FOOTER_SIZE - 8)
+        .ok_or_else(|| err(format!("Truncated SSTable {name}")))?;
     if magic != TABLE_MAGIC {
         return Err(err(format!("Invalid LevelDB magic in {name}")));
     }
@@ -813,7 +835,8 @@ fn read_sstable_strict(
             if ikey.len() < 8 {
                 return Err(err(format!("Truncated internal key in {name}")));
             }
-            let trailer = u64::from_le_bytes(ikey[ikey.len() - 8..].try_into().unwrap());
+            let trailer = read_le_u64(&ikey, ikey.len() - 8)
+                .ok_or_else(|| err(format!("Truncated internal key in {name}")))?;
             let kind = trailer & 0xff;
             let seq = trailer >> 8;
             let user_key = ikey[..ikey.len() - 8].to_vec();
@@ -840,8 +863,10 @@ fn read_wal_strict(
         if batch.len() < 12 {
             return Err(err(format!("Truncated WAL WriteBatch in {name}")));
         }
-        let mut seq = u64::from_le_bytes(batch[0..8].try_into().unwrap());
-        let count = i32::from_le_bytes(batch[8..12].try_into().unwrap());
+        let mut seq = read_le_u64(&batch, 0)
+            .ok_or_else(|| err(format!("Truncated WAL WriteBatch in {name}")))?;
+        let count = read_le_i32(&batch, 8)
+            .ok_or_else(|| err(format!("Truncated WAL WriteBatch in {name}")))?;
         if count < 0 {
             return Err(err(format!("Negative WriteBatch count in {name}")));
         }

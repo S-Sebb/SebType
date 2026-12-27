@@ -5,7 +5,7 @@ use std::ptr;
 
 use sebtype_core::{Core, Field, KeyRect, Keys, Lang, Layout, PersonalWord};
 
-use crate::env::{base_vm_handles, BaseVmHandles, LocalRef};
+use crate::env::{try_base_vm_handles, BaseVmHandles, LocalRef};
 use crate::jni_sys::{
     JValue, Jboolean, JbooleanArray, Jbyte, JbyteArray, Jclass, Jfloat, JfloatArray, Jint,
     JintArray, Jlong, JlongArray, JniEnv, Jobject, JobjectArray, Jsize, Jstring, JNI_FALSE,
@@ -259,15 +259,18 @@ where
 /// Allocates and fills a raw `String[]` using the cached `java/lang/String` global ref.
 ///
 /// # Safety
-/// `env` must be a valid `JNIEnv*` and `JNI_OnLoad` must have initialized `BaseVmHandles`.
+/// `env` must be a valid `JNIEnv*` for the current thread.
 pub(crate) unsafe fn to_jstring_array(env: *mut JniEnv, list: &[String]) -> JobjectArray {
-    // SAFETY: `base_vm_handles().string_class` is a live global ref to `java/lang/String`.
+    let Some(handles) = try_base_vm_handles() else {
+        return ptr::null_mut();
+    };
+    // SAFETY: `handles.string_class` is a live global ref to `java/lang/String`.
     unsafe {
         to_jstring_array_with_class(
             env,
             list.len(),
             list.iter().map(String::as_str),
-            base_vm_handles().string_class,
+            handles.string_class,
         )
     }
 }
@@ -564,10 +567,99 @@ pub(crate) unsafe fn build_state_with_handles(
 /// Builds a `NativeState` object using the process-global cached [`BaseVmHandles`].
 ///
 /// # Safety
-/// `env` must be a valid `JNIEnv*` and `JNI_OnLoad` must have initialized `BaseVmHandles`.
+/// `env` must be a valid `JNIEnv*` for the current thread.
 pub(crate) unsafe fn build_state(env: *mut JniEnv, core: &mut Core, taken: bool) -> Jobject {
-    // SAFETY: `base_vm_handles()` holds valid process-global class refs and constructor IDs.
-    unsafe { build_state_with_handles(env, core, taken, base_vm_handles()) }
+    let Some(handles) = try_base_vm_handles() else {
+        return ptr::null_mut();
+    };
+    // SAFETY: `handles` holds valid process-global class refs and constructor IDs.
+    unsafe { build_state_with_handles(env, core, taken, handles) }
+}
+
+/// Reads a Java `int[]` into a stack buffer of size `N` (falling back to heap only if `len > N`)
+/// and passes the borrowed slice to `f`, avoiding heap allocations on IME touch/layout hot paths.
+///
+/// # Safety
+/// `env` must be a valid `JNIEnv*` and `arr` must be null or a valid `jintArray`.
+pub(crate) unsafe fn with_jint_array<const N: usize, R>(
+    env: *mut JniEnv,
+    arr: JintArray,
+    f: impl FnOnce(&[i32]) -> R,
+) -> Option<R> {
+    if arr.is_null() {
+        return Some(f(&[]));
+    }
+    // SAFETY: `env` and non-null `arr` are valid JNI references per caller contract; `buf` is
+    // sized to the exact `GetArrayLength` result before `GetIntArrayRegion`.
+    unsafe {
+        let fns = &*(*env).functions;
+        let len = (fns.get_array_length)(env, arr);
+        if jni_has_exception(env) {
+            return None;
+        }
+        let n = len.max(0) as usize;
+        if n == 0 {
+            return Some(f(&[]));
+        }
+        if n <= N {
+            let mut stack = [0 as Jint; N];
+            (fns.get_int_array_region)(env, arr, 0, n as Jsize, stack.as_mut_ptr());
+            if jni_has_exception(env) {
+                return None;
+            }
+            Some(f(&stack[..n]))
+        } else {
+            let mut heap = vec![0 as Jint; n];
+            (fns.get_int_array_region)(env, arr, 0, n as Jsize, heap.as_mut_ptr());
+            if jni_has_exception(env) {
+                return None;
+            }
+            Some(f(&heap))
+        }
+    }
+}
+
+/// Reads a Java `float[]` into a stack buffer of size `N` (falling back to heap only if `len > N`)
+/// and passes the borrowed slice to `f`, avoiding heap allocations on IME touch/layout hot paths.
+///
+/// # Safety
+/// `env` must be a valid `JNIEnv*` and `arr` must be null or a valid `jfloatArray`.
+pub(crate) unsafe fn with_jfloat_array<const N: usize, R>(
+    env: *mut JniEnv,
+    arr: JfloatArray,
+    f: impl FnOnce(&[f32]) -> R,
+) -> Option<R> {
+    if arr.is_null() {
+        return Some(f(&[]));
+    }
+    // SAFETY: `env` and non-null `arr` are valid JNI references per caller contract; `buf` is
+    // sized to the exact `GetArrayLength` result before `GetFloatArrayRegion`.
+    unsafe {
+        let fns = &*(*env).functions;
+        let len = (fns.get_array_length)(env, arr);
+        if jni_has_exception(env) {
+            return None;
+        }
+        let n = len.max(0) as usize;
+        if n == 0 {
+            return Some(f(&[]));
+        }
+        if n <= N {
+            let mut stack = [0.0 as Jfloat; N];
+            (fns.get_float_array_region)(env, arr, 0, n as Jsize, stack.as_mut_ptr());
+            if jni_has_exception(env) {
+                return None;
+            }
+            Some(f(&stack[..n]))
+        } else {
+            let mut heap = vec![0.0 as Jfloat; n];
+            (fns.get_float_array_region)(env, arr, 0, n as Jsize, heap.as_mut_ptr());
+            if jni_has_exception(env) {
+                return None;
+            }
+            Some(f(&heap))
+        }
+    }
 }
 
 /// Reads a Java `byte[]` into a `Vec<u8>`. Returns `None` if a Java exception became pending.
@@ -578,6 +670,7 @@ pub(crate) unsafe fn from_jbyte_array(env: *mut JniEnv, arr: JbyteArray) -> Opti
     if arr.is_null() {
         return Some(Vec::new());
     }
+    // SAFETY: `env` and non-null `arr` are valid JNI handles; `out` is sized to exact array len.
     unsafe {
         let fns = &*(*env).functions;
         let len = (fns.get_array_length)(env, arr);
@@ -601,6 +694,7 @@ pub(crate) unsafe fn from_jbyte_array(env: *mut JniEnv, arr: JbyteArray) -> Opti
 /// # Safety
 /// `env` must be a valid `JNIEnv*` with no pending exception.
 pub(crate) unsafe fn to_jbyte_array(env: *mut JniEnv, data: &[u8]) -> JbyteArray {
+    // SAFETY: `env` is a valid `JNIEnv*` and `LocalRef` releases `raw` on any early error exit.
     unsafe {
         let fns = &*(*env).functions;
         let raw = (fns.new_byte_array)(env, data.len() as Jsize);
@@ -637,6 +731,7 @@ pub(crate) unsafe fn from_jboolean_array(
     if arr.is_null() {
         return Some(Vec::new());
     }
+    // SAFETY: `env` and non-null `arr` are valid JNI handles; `raw` is sized to exact array len.
     unsafe {
         let fns = &*(*env).functions;
         let len = (fns.get_array_length)(env, arr);
@@ -655,37 +750,12 @@ pub(crate) unsafe fn from_jboolean_array(
     }
 }
 
-/// Reads a Java `int[]` into a `Vec<i32>`. Returns `None` if a Java exception became pending.
-///
-/// # Safety
-/// `env` must be a valid `JNIEnv*` and `arr` must be null or a valid `jintArray`.
-pub(crate) unsafe fn from_jint_array(env: *mut JniEnv, arr: JintArray) -> Option<Vec<i32>> {
-    if arr.is_null() {
-        return Some(Vec::new());
-    }
-    unsafe {
-        let fns = &*(*env).functions;
-        let len = (fns.get_array_length)(env, arr);
-        if jni_has_exception(env) {
-            return None;
-        }
-        let n = len.max(0) as usize;
-        let mut out = vec![0 as Jint; n];
-        if n > 0 {
-            (fns.get_int_array_region)(env, arr, 0, n as Jsize, out.as_mut_ptr());
-            if jni_has_exception(env) {
-                return None;
-            }
-        }
-        Some(out)
-    }
-}
-
 /// Allocates a Java `int[]` from a Rust `i32` slice. Returns null on OOM / pending exception.
 ///
 /// # Safety
 /// `env` must be a valid `JNIEnv*` with no pending exception.
 pub(crate) unsafe fn to_jint_array(env: *mut JniEnv, data: &[i32]) -> JintArray {
+    // SAFETY: `env` is a valid `JNIEnv*` and `LocalRef` releases `raw` on any early error exit.
     unsafe {
         let fns = &*(*env).functions;
         let raw = (fns.new_int_array)(env, data.len() as Jsize);
@@ -710,6 +780,7 @@ pub(crate) unsafe fn to_jint_array(env: *mut JniEnv, data: &[i32]) -> JintArray 
 /// # Safety
 /// `env` must be a valid `JNIEnv*` with no pending exception.
 pub(crate) unsafe fn to_jlong_array(env: *mut JniEnv, data: &[i64]) -> JlongArray {
+    // SAFETY: `env` is a valid `JNIEnv*` and `LocalRef` releases `raw` on any early error exit.
     unsafe {
         let fns = &*(*env).functions;
         let raw = (fns.new_long_array)(env, data.len() as Jsize);
@@ -735,37 +806,12 @@ pub(crate) unsafe fn to_jlong_array(env: *mut JniEnv, data: &[i64]) -> JlongArra
     }
 }
 
-/// Reads a Java `float[]` into a `Vec<f32>`. Returns `None` if a Java exception became pending.
-///
-/// # Safety
-/// `env` must be a valid `JNIEnv*` and `arr` must be null or a valid `jfloatArray`.
-pub(crate) unsafe fn from_jfloat_array(env: *mut JniEnv, arr: JfloatArray) -> Option<Vec<f32>> {
-    if arr.is_null() {
-        return Some(Vec::new());
-    }
-    unsafe {
-        let fns = &*(*env).functions;
-        let len = (fns.get_array_length)(env, arr);
-        if jni_has_exception(env) {
-            return None;
-        }
-        let n = len.max(0) as usize;
-        let mut out = vec![0.0 as Jfloat; n];
-        if n > 0 {
-            (fns.get_float_array_region)(env, arr, 0, n as Jsize, out.as_mut_ptr());
-            if jni_has_exception(env) {
-                return None;
-            }
-        }
-        Some(out)
-    }
-}
-
 /// Allocates a Java `float[]` from a Rust `f32` slice. Returns null on OOM / pending exception.
 ///
 /// # Safety
 /// `env` must be a valid `JNIEnv*` with no pending exception.
 pub(crate) unsafe fn to_jfloat_array(env: *mut JniEnv, data: &[f32]) -> JfloatArray {
+    // SAFETY: `env` is a valid `JNIEnv*` and `LocalRef` releases `raw` on any early error exit.
     unsafe {
         let fns = &*(*env).functions;
         let raw = (fns.new_float_array)(env, data.len() as Jsize);

@@ -278,7 +278,10 @@ impl WaitingQueue {
         if matches!(front, QueueEntry::Key(_)) && !ready {
             return self.finish_drain();
         }
-        match self.queue.pop_front().expect("checked non-empty") {
+        let Some(entry) = self.queue.pop_front() else {
+            return self.finish_drain();
+        };
+        match entry {
             QueueEntry::Switch(id) => {
                 self.switching = true;
                 DrainStep::StartSwitch {

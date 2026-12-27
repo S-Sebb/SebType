@@ -92,19 +92,20 @@ pub fn get_varint(b: &[u8], number: u32) -> Result<Option<u64>, String> {
 /// `b` with field `number` set to `value` (or removed for None), in field-number order.
 pub fn set_varint(b: &[u8], number: u32, value: Option<u64>) -> Result<Vec<u8>, String> {
     let mut out = vec![];
-    let mut placed = value.is_none();
+    let mut pending = value;
     for f in fields(b)? {
         if f.number == number {
             continue;
         }
-        if !placed && f.number > number {
-            out.extend(varint_field(number, value.unwrap()));
-            placed = true;
+        if f.number > number {
+            if let Some(v) = pending.take() {
+                out.extend(varint_field(number, v));
+            }
         }
         out.extend_from_slice(f.whole);
     }
-    if !placed {
-        out.extend(varint_field(number, value.unwrap()));
+    if let Some(v) = pending.take() {
+        out.extend(varint_field(number, v));
     }
     Ok(out)
 }

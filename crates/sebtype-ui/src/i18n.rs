@@ -1,7 +1,7 @@
-//! Complete `en`, `zh-Hans`, `zh-Hant`, and `ja` localization table ported from
-//! `pc/configurator/lang/{zh,ja}/LC_MESSAGES/sebtype-configurator.po` and `pc/configurator/ui/*.slint`.
+//! Unified `en`, `zh-Hans`, `zh-Hant`, and `ja` localization catalog shared across Linux,
+//! Windows, and Android, keeping wording aligned with `pc/configurator/lang/{zh,ja}/LC_MESSAGES/sebtype-configurator.po`.
 
-use crate::model::{Msg, ReadyCheck, SyncCheck};
+use crate::model::{Msg, ReadyCheck, ReadyCheckKind, SyncCheck};
 
 /// Active UI locale driving both translated strings and `rune::text::set_language(...)`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -962,7 +962,7 @@ impl Strs {
 
     pub fn ready_check_text(&self, check: &ReadyCheck) -> String {
         match check.kind {
-            0 => {
+            ReadyCheckKind::LinuxImRunning => {
                 if check.ok {
                     self.tr(
                         "SebType's input method is on in every app",
@@ -979,7 +979,7 @@ impl Strs {
                     .into()
                 }
             }
-            1 => {
+            ReadyCheckKind::SessionEnvLogin => {
                 if check.ok {
                     self.tr(
                         "Apps start with SebType's settings",
@@ -996,7 +996,7 @@ impl Strs {
                     .into()
                 }
             }
-            2 => {
+            ReadyCheckKind::ConflictingImModule => {
                 if check.ok {
                     self.fmt1(
                         "Turned off: {}",
@@ -1015,7 +1015,7 @@ impl Strs {
                         .replace("{2}", &check.line.to_string())
                 }
             }
-            4 => {
+            ReadyCheckKind::LeftoverFcitx5Autostart => {
                 if check.ok {
                     self.tr(
                         "Conflicting Fcitx5 autostart removed",
@@ -1032,7 +1032,7 @@ impl Strs {
                     .into()
                 }
             }
-            _ => {
+            ReadyCheckKind::WindowsTipMissing => {
                 if check.ok {
                     self.tr(
                         "SebType is in Windows' input methods",
@@ -1057,17 +1057,17 @@ impl Strs {
             return "…";
         }
         match check.kind {
-            0 => self.tr("Turn on", "开启", "オンにする"),
-            1 => self.tr("Log out", "注销", "ログアウト"),
-            2 => {
+            ReadyCheckKind::LinuxImRunning => self.tr("Turn on", "开启", "オンにする"),
+            ReadyCheckKind::SessionEnvLogin => self.tr("Log out", "注销", "ログアウト"),
+            ReadyCheckKind::ConflictingImModule => {
                 if check.own {
                     self.tr("Turn off", "停用", "オフにする")
                 } else {
                     self.tr("Open file", "打开文件", "ファイルを開く")
                 }
             }
-            4 => self.tr("Remove", "移除", "削除"),
-            _ => self.tr("Add", "添加", "追加"),
+            ReadyCheckKind::LeftoverFcitx5Autostart => self.tr("Remove", "移除", "削除"),
+            ReadyCheckKind::WindowsTipMissing => self.tr("Add", "添加", "追加"),
         }
     }
 }

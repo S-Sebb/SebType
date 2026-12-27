@@ -29,9 +29,9 @@ use crate::jni_sys::{
     JlongArray, JniEnv, JniNativeMethod, JobjectArray, Jstring, JNI_FALSE, JNI_OK, JNI_TRUE,
 };
 use crate::marshal::{
-    from_jboolean_array, from_jbyte_array, from_jfloat_array, from_jint_array, from_jstring,
-    jni_has_exception, to_jbyte_array, to_jfloat_array, to_jint_array, to_jlong_array, to_jstring,
-    to_jstring_array, with_jstring_utf16,
+    from_jboolean_array, from_jbyte_array, from_jstring, jni_has_exception, to_jbyte_array,
+    to_jfloat_array, to_jint_array, to_jlong_array, to_jstring, to_jstring_array,
+    with_jfloat_array, with_jint_array, with_jstring_utf16,
 };
 
 #[derive(Default)]
@@ -155,30 +155,35 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_layoutGeometry(
     split: Jboolean,
     px: Jfloat,
 ) -> JfloatArray {
-    let Some(rh) = (unsafe { from_jfloat_array(env, row_heights) }) else {
+    // SAFETY: `env` and array arguments are valid JNI handles per JNI calling conventions.
+    let Some(packed) = (unsafe {
+        with_jfloat_array::<16, _>(env, row_heights, |rh| {
+            with_jint_array::<16, _>(env, row_key_counts, |rkc| {
+                with_jint_array::<64, _>(env, key_codes, |kc| {
+                    with_jfloat_array::<64, _>(env, key_widths, |kw| {
+                        compute_layout_geometry(
+                            rh,
+                            rkc,
+                            kc,
+                            kw,
+                            width,
+                            row_height,
+                            density,
+                            height_scale,
+                            split != JNI_FALSE,
+                            px,
+                        )
+                    })
+                })
+            })
+        })
+        .flatten()
+        .flatten()
+        .flatten()
+    }) else {
         return ptr::null_mut();
     };
-    let Some(rkc) = (unsafe { from_jint_array(env, row_key_counts) }) else {
-        return ptr::null_mut();
-    };
-    let Some(kc) = (unsafe { from_jint_array(env, key_codes) }) else {
-        return ptr::null_mut();
-    };
-    let Some(kw) = (unsafe { from_jfloat_array(env, key_widths) }) else {
-        return ptr::null_mut();
-    };
-    let packed = compute_layout_geometry(
-        &rh,
-        &rkc,
-        &kc,
-        &kw,
-        width,
-        row_height,
-        density,
-        height_scale,
-        split != JNI_FALSE,
-        px,
-    );
+    // SAFETY: `env` is a valid `JNIEnv*` with no pending exception.
     unsafe { to_jfloat_array(env, &packed) }
 }
 
@@ -206,10 +211,8 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_rowsHeight(
     _cls: Jclass,
     row_heights: JfloatArray,
 ) -> Jfloat {
-    let Some(rh) = (unsafe { from_jfloat_array(env, row_heights) }) else {
-        return 0.0;
-    };
-    rows_height(&rh)
+    // SAFETY: `env` and `row_heights` are valid JNI handles.
+    unsafe { with_jfloat_array::<16, _>(env, row_heights, rows_height) }.unwrap_or(0.0)
 }
 
 /// JNI entrypoint for `dev.sebb.sebtype.core.NativeIme`.
@@ -224,10 +227,11 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_keysHeight(
     row_height: Jfloat,
     density: Jfloat,
 ) -> Jfloat {
-    let Some(rh) = (unsafe { from_jfloat_array(env, row_heights) }) else {
-        return 0.0;
-    };
-    keys_height(&rh, row_height, density)
+    // SAFETY: `env` and `row_heights` are valid JNI handles.
+    unsafe {
+        with_jfloat_array::<16, _>(env, row_heights, |rh| keys_height(rh, row_height, density))
+    }
+    .unwrap_or(0.0)
 }
 
 /// JNI entrypoint for `dev.sebb.sebtype.core.NativeIme`.
@@ -242,10 +246,13 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_pageRowHeight(
     fill_rows: Jfloat,
     row_height: Jfloat,
 ) -> Jfloat {
-    let Some(rh) = (unsafe { from_jfloat_array(env, row_heights) }) else {
-        return row_height;
-    };
-    page_row_height(&rh, fill_rows, row_height)
+    // SAFETY: `env` and `row_heights` are valid JNI handles.
+    unsafe {
+        with_jfloat_array::<16, _>(env, row_heights, |rh| {
+            page_row_height(rh, fill_rows, row_height)
+        })
+    }
+    .unwrap_or(row_height)
 }
 
 /// JNI entrypoint for `dev.sebb.sebtype.core.NativeIme`.
@@ -312,10 +319,10 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_keyAt(
     y: Jfloat,
     height: Jfloat,
 ) -> Jint {
-    let Some(b) = (unsafe { from_jfloat_array(env, boxes) }) else {
-        return -1;
-    };
-    key_at_packed(&b, x, y, height).map_or(-1, |i| i as Jint)
+    // SAFETY: `env` and `boxes` are valid JNI handles; stack buffer avoids heap allocation per touch.
+    unsafe { with_jfloat_array::<256, _>(env, boxes, |b| key_at_packed(b, x, y, height)) }
+        .flatten()
+        .map_or(-1, |i| i as Jint)
 }
 
 /// JNI entrypoint for `dev.sebb.sebtype.core.NativeIme`.
@@ -370,13 +377,17 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_slidTo(
     if from < 0 {
         return -1;
     }
-    let Some(c) = (unsafe { from_jint_array(env, codes) }) else {
-        return -1;
-    };
-    let Some(b) = (unsafe { from_jfloat_array(env, boxes) }) else {
-        return -1;
-    };
-    slid_to_packed(&c, &b, from as usize, x, y, height, hysteresis).map_or(-1, |i| i as Jint)
+    // SAFETY: `env`, `codes`, and `boxes` are valid JNI handles; stack buffers avoid heap allocation per drag event.
+    unsafe {
+        with_jint_array::<64, _>(env, codes, |c| {
+            with_jfloat_array::<256, _>(env, boxes, |b| {
+                slid_to_packed(c, b, from as usize, x, y, height, hysteresis)
+            })
+        })
+    }
+    .flatten()
+    .flatten()
+    .map_or(-1, |i| i as Jint)
 }
 
 /// JNI entrypoint for `dev.sebb.sebtype.core.NativeIme`.
@@ -440,16 +451,19 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_listRow(
     y: Jfloat,
     slop: Jfloat,
 ) -> Jint {
-    let Some(r) = (unsafe { from_jfloat_array(env, rows) }) else {
-        return -1;
-    };
-    list_row_packed(
-        &r,
-        RectBox::new(g_left, g_top, g_right, g_bottom),
-        x,
-        y,
-        slop,
-    )
+    // SAFETY: `env` and `rows` are valid JNI handles; stack buffer avoids heap allocation on drag.
+    unsafe {
+        with_jfloat_array::<64, _>(env, rows, |r| {
+            list_row_packed(
+                r,
+                RectBox::new(g_left, g_top, g_right, g_bottom),
+                x,
+                y,
+                slop,
+            )
+        })
+    }
+    .unwrap_or(-1)
 }
 
 /// JNI entrypoint for `dev.sebb.sebtype.core.NativeIme`.
@@ -463,10 +477,10 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_globePick(
     shown: JintArray,
     index: Jint,
 ) -> Jint {
-    let Some(s) = (unsafe { from_jint_array(env, shown) }) else {
-        return i32::MIN;
-    };
-    globe_pick(&s, index).unwrap_or(i32::MIN)
+    // SAFETY: `env` and `shown` are valid JNI handles.
+    unsafe { with_jint_array::<16, _>(env, shown, |s| globe_pick(s, index)) }
+        .flatten()
+        .unwrap_or(i32::MIN)
 }
 
 /// JNI entrypoint for `dev.sebb.sebtype.core.NativeIme`.
@@ -964,10 +978,13 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_globeTarget(
     quick: Jboolean,
     last: Jint,
 ) -> Jint {
-    let Some(ord) = (unsafe { from_jint_array(env, order) }) else {
-        return lang;
-    };
-    globe_target(&ord, lang, quick != JNI_FALSE, last)
+    // SAFETY: `env` and `order` are valid JNI handles.
+    unsafe {
+        with_jint_array::<16, _>(env, order, |ord| {
+            globe_target(ord, lang, quick != JNI_FALSE, last)
+        })
+    }
+    .unwrap_or(lang)
 }
 
 /// JNI entrypoint for `dev.sebb.sebtype.core.NativeIme`.
@@ -996,10 +1013,8 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeIme_onLanguage(
     lang: Jint,
     order: JintArray,
 ) -> Jint {
-    let Some(ord) = (unsafe { from_jint_array(env, order) }) else {
-        return lang;
-    };
-    on_language(lang, &ord)
+    // SAFETY: `env` and `order` are valid JNI handles.
+    unsafe { with_jint_array::<16, _>(env, order, |ord| on_language(lang, ord)) }.unwrap_or(lang)
 }
 
 /// JNI entrypoint for `dev.sebb.sebtype.core.NativeIme`.

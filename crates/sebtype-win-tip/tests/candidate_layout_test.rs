@@ -532,9 +532,15 @@ fn popup_reuse_page_word_and_palettes() {
         assert_eq!(system_palette(&dark_too).back, c.window);
     }
     let picnic = picnic_palette();
+    assert_eq!(picnic.text, 0x4a2f22);
     assert_eq!(picnic.back, 0xfff7e8);
-    assert_eq!(picnic.cand_hilite_back, 0xc2506a);
+    assert_eq!(picnic.border, 0x5b331c);
+    assert_eq!(picnic.hilite_text, 0x4a2f22);
+    assert_eq!(picnic.hilite_back, 0xfde0e6);
+    assert_eq!(picnic.cand_text, 0x4a2f22);
     assert_eq!(picnic.comment, 0x73533f);
+    assert_eq!(picnic.cand_hilite_text, 0xffffff);
+    assert_eq!(picnic.cand_hilite_back, 0xc2506a);
 }
 
 #[test]

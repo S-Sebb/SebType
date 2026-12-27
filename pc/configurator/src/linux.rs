@@ -761,8 +761,13 @@ pub fn installed_version() -> String {
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
     let built = crate::update::BUILT.to_string();
-    match rpm.as_deref().and_then(crate::update::parse) {
-        Some(v) if crate::update::parse(&built).is_none_or(|b| v > b) => rpm.unwrap(),
+    match rpm {
+        Some(rpm_ver)
+            if crate::update::parse(&rpm_ver)
+                .is_some_and(|v| crate::update::parse(&built).is_none_or(|b| v > b)) =>
+        {
+            rpm_ver
+        }
         _ => built,
     }
 }

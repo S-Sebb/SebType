@@ -223,7 +223,7 @@ pub fn save_words(dir: &Path, words: &[Word]) -> io::Result<bool> {
     let id = id.unwrap_or_else(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_nanos() as u64
     });
     let mut dict = proto::varint_field(1, id);
