@@ -589,8 +589,8 @@ pub(crate) unsafe fn with_jint_array<const N: usize, R>(
     if arr.is_null() {
         return Some(f(&[]));
     }
-    // SAFETY: `env` and non-null `arr` are valid JNI references per caller contract; `buf` is
-    // sized to the exact `GetArrayLength` result before `GetIntArrayRegion`.
+    // SAFETY: `env` and non-null `arr` are valid JNI references per caller contract; `stack` (for
+    // `n <= N`) or `heap` (for `n > N`) is sized to at least `n` elements before `GetIntArrayRegion`.
     unsafe {
         let fns = &*(*env).functions;
         let len = (fns.get_array_length)(env, arr);
@@ -632,8 +632,8 @@ pub(crate) unsafe fn with_jfloat_array<const N: usize, R>(
     if arr.is_null() {
         return Some(f(&[]));
     }
-    // SAFETY: `env` and non-null `arr` are valid JNI references per caller contract; `buf` is
-    // sized to the exact `GetArrayLength` result before `GetFloatArrayRegion`.
+    // SAFETY: `env` and non-null `arr` are valid JNI references per caller contract; `stack` (for
+    // `n <= N`) or `heap` (for `n > N`) is sized to at least `n` elements before `GetFloatArrayRegion`.
     unsafe {
         let fns = &*(*env).functions;
         let len = (fns.get_array_length)(env, arr);

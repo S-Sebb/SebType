@@ -519,6 +519,8 @@ pub fn run(start: Start, loc: Locale) {
     // desktop entry and icon file.
     sebtype_ui::rune::orderly_exit();
 
+    let initial_ready_snapshot = (initial.setup.ready, initial.setup.ready_checks.clone());
+
     let app = sebtype_ui::build_app(initial, (660.0, 650.0), WizardLauncher::APP_ID)
         .args(std::iter::empty::<String>())
         .on_ready(|_| {
@@ -537,42 +539,49 @@ pub fn run(start: Start, loc: Locale) {
     let handle = app.handle();
 
     let checks = Arc::new(Mutex::new(Vec::<(Need, bool)>::new()));
-    let last_rows = Arc::new(Mutex::new(None::<Vec<ReadyCheck>>));
+    let last_ready = Arc::new(Mutex::new(initial_ready_snapshot));
     let checking = Arc::new(AtomicBool::new(false));
+
+    struct ResetFlagOnDrop(Arc<AtomicBool>);
+    impl Drop for ResetFlagOnDrop {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
 
     let trigger_recheck = {
         let handle = handle.clone();
         let checks = checks.clone();
-        let last_rows = last_rows.clone();
+        let last_ready = last_ready.clone();
         let checking = checking.clone();
         move || {
-            if checking.swap(true, Ordering::SeqCst) {
+            if checking.swap(true, Ordering::AcqRel) {
                 return;
             }
-            let (h, checks, last_rows, checking) = (
+            let (h, checks, last_ready, checking) = (
                 handle.clone(),
                 checks.clone(),
-                last_rows.clone(),
+                last_ready.clone(),
                 checking.clone(),
             );
             std::thread::spawn(move || {
+                let _reset = ResetFlagOnDrop(checking);
                 let rows = {
                     let mut c = checks.lock().unwrap_or_else(|e| e.into_inner());
                     *c = keep_done(&c, platform::ready_checks());
                     ready_rows(&c)
                 };
-                checking.store(false, Ordering::SeqCst);
+                let ready = rows.iter().all(|r| r.ok);
                 let changed = {
-                    let mut prev = last_rows.lock().unwrap_or_else(|e| e.into_inner());
-                    if prev.as_ref() == Some(&rows) {
+                    let mut prev = last_ready.lock().unwrap_or_else(|e| e.into_inner());
+                    if prev.0 == ready && prev.1 == rows {
                         false
                     } else {
-                        *prev = Some(rows.clone());
+                        *prev = (ready, rows.clone());
                         true
                     }
                 };
                 if changed {
-                    let ready = rows.iter().all(|r| r.ok);
                     h.update(move |st, _| {
                         st.setup.ready = ready;
                         st.setup.ready_checks = rows;

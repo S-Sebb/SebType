@@ -1597,3 +1597,57 @@ fn native_client_registration_and_http_transport_have_zero_leaks() {
     };
     assert!(!parsed_page.is_null());
 }
+
+#[test]
+fn with_jint_and_jfloat_array_handle_stack_and_heap_paths() {
+    use crate::marshal::{with_jfloat_array, with_jint_array};
+
+    reset_mock();
+    let vtable = make_mock_vtable();
+    let mut env = JniEnv { functions: &vtable };
+
+    // Null arrays yield empty slices without error.
+    assert_eq!(
+        unsafe { with_jint_array::<4, _>(&mut env, ptr::null_mut(), |s| s.to_vec()) },
+        Some(Vec::new())
+    );
+    assert_eq!(
+        unsafe { with_jfloat_array::<4, _>(&mut env, ptr::null_mut(), |s| s.to_vec()) },
+        Some(Vec::new())
+    );
+
+    // Stack-buffered path (n <= N) and heap-fallback path (n > N).
+    let small_i = MOCK.with(|m| {
+        m.borrow_mut()
+            .alloc_local(MockObj::IntArray(vec![10, 20, 30]))
+    });
+    let large_i = MOCK.with(|m| {
+        m.borrow_mut()
+            .alloc_local(MockObj::IntArray(vec![1, 2, 3, 4, 5, 6]))
+    });
+    assert_eq!(
+        unsafe { with_jint_array::<4, _>(&mut env, small_i, |s| s.to_vec()) },
+        Some(vec![10, 20, 30])
+    );
+    assert_eq!(
+        unsafe { with_jint_array::<4, _>(&mut env, large_i, |s| s.to_vec()) },
+        Some(vec![1, 2, 3, 4, 5, 6])
+    );
+
+    let small_f = MOCK.with(|m| {
+        m.borrow_mut()
+            .alloc_local(MockObj::FloatArray(vec![1.5, 2.5]))
+    });
+    let large_f = MOCK.with(|m| {
+        m.borrow_mut()
+            .alloc_local(MockObj::FloatArray(vec![1.0, 2.0, 3.0, 4.0, 5.0]))
+    });
+    assert_eq!(
+        unsafe { with_jfloat_array::<4, _>(&mut env, small_f, |s| s.to_vec()) },
+        Some(vec![1.5, 2.5])
+    );
+    assert_eq!(
+        unsafe { with_jfloat_array::<4, _>(&mut env, large_f, |s| s.to_vec()) },
+        Some(vec![1.0, 2.0, 3.0, 4.0, 5.0])
+    );
+}

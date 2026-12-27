@@ -447,8 +447,8 @@ fn sync_job(
         let enabled = s.enabled;
         show_sync(&handle, s, enabled);
         if enabled {
-            let s = sync::run(false).unwrap_or_else(|s| s);
-            show_sync(&handle, s, false);
+            let _ = sync::run(false);
+            show_sync(&handle, sync::load(), false);
         }
     });
 }
@@ -803,13 +803,12 @@ fn main() {
         std::process::exit(sync::network_changed().map_or(1, |_| 0));
     }
     if let Some(i) = std::env::args().position(|a| a == "--forget") {
-        let forgot = match std::env::args().nth(i + 1).as_deref() {
-            Some("zh") => platform::forget_rime(),
-            Some("wb") => platform::forget_wubi(),
-            Some("ja") => platform::forget_mozc(),
-            other => Err(std::io::Error::other(format!(
-                "zh, wb or ja, not {other:?}"
-            ))),
+        let arg = std::env::args().nth(i + 1);
+        let forgot = match arg.as_deref().and_then(LangId::from_id) {
+            Some(LangId::Zh) => platform::forget_rime(),
+            Some(LangId::Wb) => platform::forget_wubi(),
+            Some(LangId::Ja) => platform::forget_mozc(),
+            _ => Err(std::io::Error::other(format!("zh, wb or ja, not {arg:?}"))),
         };
         std::process::exit(forgot.map_or_else(
             |e| {
@@ -994,11 +993,13 @@ fn run_configurator() {
 
     // Watch sync.json every 10s while the window is open, waking the UI thread ONLY when sync
     // state on disk actually changed (zero idle UI wakeups) and exiting promptly on close.
+    // `last_sync` only advances once the UI closure actually applies the snapshot (not when
+    // skipped mid-sync), so a skipped update is retried on the next poll.
     let stop_refresh = Arc::new((Mutex::new(false), Condvar::new()));
     {
         let stop = stop_refresh.clone();
         let h = handle.clone();
-        let mut last_sync = initial_sync;
+        let last_sync = Arc::new(Mutex::new(initial_sync));
         std::thread::spawn(move || {
             let (lock, cvar) = &*stop;
             let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -1012,11 +1013,13 @@ fn run_configurator() {
                 }
                 drop(stopped);
                 let s = sync::load();
-                if s != last_sync {
-                    last_sync = s.clone();
+                let changed = *last_sync.lock().unwrap_or_else(|e| e.into_inner()) != s;
+                if changed {
+                    let last = last_sync.clone();
                     h.update(move |st, _| {
                         if st.sync_status != SyncStatus::Syncing {
                             apply_sync_to_ui(st, &s, false);
+                            *last.lock().unwrap_or_else(|e| e.into_inner()) = s;
                         }
                     });
                 }
