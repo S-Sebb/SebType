@@ -15,8 +15,9 @@ use std::sync::{
 
 #[cfg(target_os = "android")]
 use protocol::{
-    HostAction, InitConfigDto, SettingsSnapshotDto, apply_init_config, apply_open_page,
-    apply_releases_page, apply_snapshot, map_ui_event, parse_msg, parse_sync_check,
+    HostAction, InitConfigDto, SettingsSnapshotDto, SyncCheckTarget, apply_init_config,
+    apply_open_page, apply_releases_page, apply_snapshot, map_ui_event, parse_msg,
+    parse_sync_check,
 };
 #[cfg(target_os = "android")]
 use rune::AppHandle;
@@ -101,14 +102,14 @@ fn drain_events_and_dispatch(state: &mut UiState) {
 
 #[cfg(target_os = "android")]
 mod android_bridge {
-    use std::ffi::{CString, c_void};
+    use std::ffi::c_void;
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicPtr, Ordering};
 
     use super::*;
     use crate::jni_raw::{
-        JNI_ERR, JNI_OK, JNI_TRUE, JNI_VERSION_1_6, JValue, JavaVm, Jboolean, Jclass, Jint, JniEnv,
-        Jstring, clear_if_exception, new_jstring, read_jstring,
+        JNI_ERR, JNI_TRUE, JValue, JavaVm, Jboolean, Jclass, Jint, JniEnv, JniThreadGuard, Jstring,
+        clear_if_exception, new_jstring_ref, read_jstring,
     };
 
     static JAVA_VM: AtomicPtr<JavaVm> = AtomicPtr::new(std::ptr::null_mut());
@@ -121,47 +122,41 @@ mod android_bridge {
         if vm.is_null() || cls.is_null() {
             return;
         }
-        unsafe {
-            let invoke = &*(*vm).functions;
-            let mut env_void: *mut c_void = std::ptr::null_mut();
-            let get_rc = (invoke.get_env)(vm, &mut env_void, JNI_VERSION_1_6);
-            let mut attached = false;
-            let env: *mut JniEnv = if get_rc == JNI_OK && !env_void.is_null() {
-                env_void.cast()
-            } else {
-                let mut attached_env: *mut JniEnv = std::ptr::null_mut();
-                if (invoke.attach_current_thread)(vm, &mut attached_env, std::ptr::null_mut())
-                    != JNI_OK
-                    || attached_env.is_null()
-                {
-                    return;
-                }
-                attached = true;
-                attached_env
-            };
+        // SAFETY: `vm` is the process-global `JavaVM*` cached in `JNI_OnLoad`; `JniThreadGuard`
+        // detaches the thread automatically on drop if it attached it.
+        let Some(guard) = (unsafe { JniThreadGuard::attach(vm) }) else {
+            return;
+        };
+        let env = guard.env();
 
-            let mid = *ON_RUST_ACTION_MID.get_or_init(|| {
-                let name = CString::new("onRustAction").unwrap();
-                let sig = CString::new("(Ljava/lang/String;)V").unwrap();
-                let fns = &*(*env).functions;
-                let id = (fns.get_static_method_id)(env, cls, name.as_ptr(), sig.as_ptr());
-                clear_if_exception(env);
-                id as usize
-            });
-            if mid != 0 {
-                let jstr = new_jstring(env, json);
-                if !jstr.is_null() {
-                    let fns = &*(*env).functions;
-                    let args = [JValue::obj(jstr)];
-                    (fns.call_static_void_method_a)(env, cls, mid as *mut c_void, args.as_ptr());
-                    if clear_if_exception(env) {
-                        eprintln!("sebtype-android-settings: Java exception in onRustAction");
-                    }
-                    (fns.delete_local_ref)(env, jstr);
-                }
-            }
-            if attached {
-                let _ = (invoke.detach_current_thread)(vm);
+        // SAFETY: `env` is attached for the current thread and `cls` is a live global ref to
+        // `SettingsBridge`. `c"..."` literals are static NUL-terminated C strings.
+        let mid = *ON_RUST_ACTION_MID.get_or_init(|| unsafe {
+            let fns = &*(*env).functions;
+            let id = (fns.get_static_method_id)(
+                env,
+                cls,
+                c"onRustAction".as_ptr(),
+                c"(Ljava/lang/String;)V".as_ptr(),
+            );
+            clear_if_exception(env);
+            id as usize
+        });
+        if mid == 0 {
+            return;
+        }
+        // SAFETY: `env` is valid; `LocalRefGuard` deletes `jstr` automatically on drop.
+        let Some(jstr) = (unsafe { new_jstring_ref(env, json) }) else {
+            return;
+        };
+        // SAFETY: `mid` is the resolved `SettingsBridge.onRustAction(String)` static method ID
+        // and `args` holds one valid `jstring` argument.
+        unsafe {
+            let fns = &*(*env).functions;
+            let args = [JValue::obj(jstr.as_raw())];
+            (fns.call_static_void_method_a)(env, cls, mid as *mut c_void, args.as_ptr());
+            if clear_if_exception(env) {
+                eprintln!("sebtype-android-settings: Java exception in onRustAction");
             }
         }
     }
@@ -213,6 +208,9 @@ mod android_bridge {
     }
 
     /// Registers `SettingsBridge` class and initial UI config before `RuneView` starts.
+    ///
+    /// # Safety
+    /// Standard JNI entrypoint called by ART with a valid `env`, class handle, and string handle.
     #[unsafe(no_mangle)]
     pub unsafe extern "system" fn Java_dev_sebb_sebtype_settings_SettingsBridge_nativeInit(
         env: *mut JniEnv,
@@ -220,16 +218,20 @@ mod android_bridge {
         config_json: Jstring,
     ) -> Jboolean {
         if !env.is_null() && !bridge_class.is_null() {
-            let fns = unsafe { &*(*env).functions };
-            let global = unsafe { (fns.new_global_ref)(env, bridge_class) };
-            unsafe { clear_if_exception(env) };
-            if !global.is_null() {
-                let prev = BRIDGE_CLASS.swap(global, Ordering::AcqRel);
-                if !prev.is_null() {
-                    unsafe { (fns.delete_global_ref)(env, prev) };
+            // SAFETY: `env` and `bridge_class` are valid JNI handles for this native call.
+            unsafe {
+                let fns = &*(*env).functions;
+                let global = (fns.new_global_ref)(env, bridge_class);
+                clear_if_exception(env);
+                if !global.is_null() {
+                    let prev = BRIDGE_CLASS.swap(global, Ordering::AcqRel);
+                    if !prev.is_null() {
+                        (fns.delete_global_ref)(env, prev);
+                    }
                 }
             }
         }
+        // SAFETY: `env` and `config_json` are provided by ART per JNI calling conventions.
         let Some(raw) = (unsafe { read_jstring(env, config_json) }) else {
             return JNI_TRUE;
         };
@@ -427,53 +429,57 @@ mod android_bridge {
     ) {
         let target_s = unsafe { read_jstring(env, target) }.unwrap_or_default();
         let code_s = unsafe { read_jstring(env, check_code) }.unwrap_or_default();
+        let check_target = SyncCheckTarget::from_wire(&target_s);
         let check = parse_sync_check(&code_s);
         let expected_gen = check_gen as u64;
         if let Some(handle) = current_handle() {
             handle.update(move |st, _| {
                 st.track_credential_edits();
-                if target_s == "setup" {
-                    if st.setup.sync_check_gen != expected_gen {
-                        return;
-                    }
-                    st.setup.sync_busy = false;
-                    st.setup.sync_check = check;
-                    if check == SyncCheck::Connected {
-                        let server = st.setup.edit_sync_server.text.clone();
-                        let user = st.setup.edit_sync_user.text.trim().to_owned();
-                        let password = st.setup.sync_password_string();
-                        st.setup.sync_check = SyncCheck::None;
-                        st.setup.edit_sync_password = sebtype_ui::rune::SecretInput::new("");
-                        st.setup.android_sync_passed = true;
-                        let action = HostAction::SaveLogin {
-                            server,
-                            user,
-                            password,
-                        };
-                        if let Ok(json) = serde_json::to_string(&action) {
-                            dispatch_action_to_kotlin(&json);
+                match check_target {
+                    SyncCheckTarget::Setup => {
+                        if st.setup.sync_check_gen != expected_gen {
+                            return;
+                        }
+                        st.setup.sync_busy = false;
+                        st.setup.sync_check = check;
+                        if check == SyncCheck::Connected {
+                            let server = st.setup.edit_sync_server.text.clone();
+                            let user = st.setup.edit_sync_user.text.trim().to_owned();
+                            let password = st.setup.sync_password_string();
+                            st.setup.sync_check = SyncCheck::None;
+                            st.setup.edit_sync_password = sebtype_ui::rune::SecretInput::new("");
+                            st.setup.android_sync_passed = true;
+                            let action = HostAction::SaveLogin {
+                                server,
+                                user,
+                                password,
+                            };
+                            if let Ok(json) = serde_json::to_string(&action) {
+                                dispatch_action_to_kotlin(&json);
+                            }
                         }
                     }
-                } else {
-                    if st.login_check_gen != expected_gen {
-                        return;
-                    }
-                    st.login_check = check;
-                    if check == SyncCheck::Connected {
-                        let server = st.edit_login_server.text.clone();
-                        let user = st.edit_login_user.text.trim().to_owned();
-                        let password = st.edit_login_password.expose_secret(|p| p.to_owned());
-                        st.sync_check = SyncCheck::Connected;
-                        st.login_check = SyncCheck::None;
-                        st.edit_login_password = sebtype_ui::rune::SecretInput::new("");
-                        st.sub = SubPage::None;
-                        let action = HostAction::SaveLogin {
-                            server,
-                            user,
-                            password,
-                        };
-                        if let Ok(json) = serde_json::to_string(&action) {
-                            dispatch_action_to_kotlin(&json);
+                    SyncCheckTarget::Login => {
+                        if st.login_check_gen != expected_gen {
+                            return;
+                        }
+                        st.login_check = check;
+                        if check == SyncCheck::Connected {
+                            let server = st.edit_login_server.text.clone();
+                            let user = st.edit_login_user.text.trim().to_owned();
+                            let password = st.edit_login_password.expose_secret(|p| p.to_owned());
+                            st.sync_check = SyncCheck::Connected;
+                            st.login_check = SyncCheck::None;
+                            st.edit_login_password = sebtype_ui::rune::SecretInput::new("");
+                            st.sub = SubPage::None;
+                            let action = HostAction::SaveLogin {
+                                server,
+                                user,
+                                password,
+                            };
+                            if let Ok(json) = serde_json::to_string(&action) {
+                                dispatch_action_to_kotlin(&json);
+                            }
                         }
                     }
                 }

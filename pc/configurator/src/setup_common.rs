@@ -561,17 +561,13 @@ pub fn rewrite_wechat_exec(body: &str) -> String {
     }
 
     if seen_qt && !seen_portal {
-        let pos = new_assigns
-            .iter()
-            .position(|a| a == "QT_IM_MODULE=ibus")
-            .unwrap();
-        new_assigns.insert(pos + 1, "IBUS_USE_PORTAL=1".into());
+        if let Some(pos) = new_assigns.iter().position(|a| a == "QT_IM_MODULE=ibus") {
+            new_assigns.insert(pos + 1, "IBUS_USE_PORTAL=1".into());
+        }
     } else if seen_portal && !seen_qt {
-        let pos = new_assigns
-            .iter()
-            .position(|a| a == "IBUS_USE_PORTAL=1")
-            .unwrap();
-        new_assigns.insert(pos, "QT_IM_MODULE=ibus".into());
+        if let Some(pos) = new_assigns.iter().position(|a| a == "IBUS_USE_PORTAL=1") {
+            new_assigns.insert(pos, "QT_IM_MODULE=ibus".into());
+        }
     } else if !seen_qt && !seen_portal {
         new_assigns.insert(0, "IBUS_USE_PORTAL=1".into());
         new_assigns.insert(0, "QT_IM_MODULE=ibus".into());
@@ -940,7 +936,7 @@ pub fn restore_fcitx5_profile_text(
                 let at = names
                     .iter()
                     .position(|n| n.as_deref() == Some("sebtype"))
-                    .unwrap();
+                    .unwrap_or(0);
                 let mut filtered: Vec<Vec<String>> = items
                     .into_iter()
                     .zip(names.iter())

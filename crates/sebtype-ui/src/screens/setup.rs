@@ -7,8 +7,8 @@ use rune::{Align, Anim, El, ScrollSpec, SecretInput, col, el, row, spacer, text}
 use crate::art::icons;
 use crate::i18n::{Locale, Strs};
 use crate::model::{
-    AndroidPrefValue, InstallPhase, ReadyCheck, SetupStep, SyncCheck, UiEvent, UiState,
-    can_submit_sync, server_input_valid,
+    AndroidPrefKey, AndroidPrefValue, InstallPhase, ReadyCheck, SetupStep, SyncCheck, UiEvent,
+    UiState, can_submit_sync, server_input_valid,
 };
 use crate::screens::ViewCtx;
 use crate::screens::configurator::mobile_tips_card;
@@ -1125,7 +1125,7 @@ fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
                             if s.settings_ready && s.android.en_layout_9key != is_9key {
                                 s.android.en_layout_9key = is_9key;
                                 s.emit(UiEvent::SetAndroidPref {
-                                    key: "en_layout_9key",
+                                    key: AndroidPrefKey::EnLayout9key,
                                     value: AndroidPrefValue::Bool(is_9key),
                                 });
                             }
@@ -1161,7 +1161,7 @@ fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
                             if s.settings_ready && s.android.zh_layout_9key != is_9key {
                                 s.android.zh_layout_9key = is_9key;
                                 s.emit(UiEvent::SetAndroidPref {
-                                    key: "zh_layout_9key",
+                                    key: AndroidPrefKey::ZhLayout9key,
                                     value: AndroidPrefValue::Bool(is_9key),
                                 });
                             }
@@ -1233,7 +1233,7 @@ fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
                         if s.settings_ready {
                             s.android.quick_switch = !s.android.quick_switch;
                             s.emit(UiEvent::SetAndroidPref {
-                                key: "quick_switch",
+                                key: AndroidPrefKey::QuickSwitch,
                                 value: AndroidPrefValue::Bool(s.android.quick_switch),
                             });
                         }
@@ -1261,7 +1261,7 @@ fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
                         if s.settings_ready {
                             s.android.number_row = !s.android.number_row;
                             s.emit(UiEvent::SetAndroidPref {
-                                key: "number_row",
+                                key: AndroidPrefKey::NumberRow,
                                 value: AndroidPrefValue::Bool(s.android.number_row),
                             });
                         }
@@ -1285,7 +1285,7 @@ fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
                         if s.settings_ready {
                             s.android.vibrate = !s.android.vibrate;
                             s.emit(UiEvent::SetAndroidPref {
-                                key: "vibrate",
+                                key: AndroidPrefKey::Vibrate,
                                 value: AndroidPrefValue::Bool(s.android.vibrate),
                             });
                         }
@@ -1309,7 +1309,7 @@ fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
                         if s.settings_ready {
                             s.android.sound = !s.android.sound;
                             s.emit(UiEvent::SetAndroidPref {
-                                key: "sound",
+                                key: AndroidPrefKey::Sound,
                                 value: AndroidPrefValue::Bool(s.android.sound),
                             });
                         }

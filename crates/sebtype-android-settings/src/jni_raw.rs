@@ -92,6 +92,155 @@ pub struct JniEnv {
     pub functions: *const JniNativeInterface,
 }
 
+/// RAII guard for a JNI local reference that calls `DeleteLocalRef` on drop.
+pub struct LocalRefGuard {
+    env: *mut JniEnv,
+    raw: Jobject,
+}
+
+impl LocalRefGuard {
+    /// Wraps an owned JNI local reference, returning `None` if `env` or `raw` is null.
+    ///
+    /// # Safety
+    /// `env` must be a valid `JNIEnv*` for the current thread, and if non-null, `raw` must be a
+    /// valid local reference owned by the caller.
+    #[inline]
+    pub unsafe fn from_raw(env: *mut JniEnv, raw: Jobject) -> Option<Self> {
+        if env.is_null() || raw.is_null() {
+            None
+        } else {
+            Some(Self { env, raw })
+        }
+    }
+
+    #[inline]
+    pub fn as_raw(&self) -> Jobject {
+        self.raw
+    }
+}
+
+impl Drop for LocalRefGuard {
+    fn drop(&mut self) {
+        // SAFETY: `self.env` and `self.raw` were validated non-null on construction.
+        // `DeleteLocalRef` is safe to invoke even while a Java exception is pending.
+        unsafe {
+            let fns = &*(*self.env).functions;
+            (fns.delete_local_ref)(self.env, self.raw);
+        }
+    }
+}
+
+/// RAII guard for a pinned UTF-16 `GetStringChars` buffer that always calls `ReleaseStringChars`.
+struct JStringCharsGuard {
+    env: *mut JniEnv,
+    string: Jstring,
+    chars: *const Jchar,
+    len: usize,
+}
+
+impl JStringCharsGuard {
+    /// Acquires UTF-16 characters for a non-null `jstring` of length `len > 0`.
+    ///
+    /// # Safety
+    /// `env` must be a valid `JNIEnv*`, `string` a valid non-null `jstring`, and `len` its
+    /// `GetStringLength` result.
+    unsafe fn acquire(env: *mut JniEnv, string: Jstring, len: usize) -> Option<Self> {
+        // SAFETY: Caller guarantees valid `env` and non-null `string`.
+        let chars = unsafe {
+            let fns = &*(*env).functions;
+            (fns.get_string_chars)(env, string, std::ptr::null_mut())
+        };
+        if chars.is_null() {
+            // SAFETY: `env` is valid for the current thread.
+            unsafe { clear_if_exception(env) };
+            return None;
+        }
+        Some(Self {
+            env,
+            string,
+            chars,
+            len,
+        })
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[u16] {
+        // SAFETY: `self.chars` points to `self.len` valid UTF-16 code units until `Drop`.
+        unsafe { std::slice::from_raw_parts(self.chars, self.len) }
+    }
+}
+
+impl Drop for JStringCharsGuard {
+    fn drop(&mut self) {
+        // SAFETY: `self.chars` was returned by `GetStringChars` for `(self.env, self.string)`.
+        unsafe {
+            let fns = &*(*self.env).functions;
+            (fns.release_string_chars)(self.env, self.string, self.chars);
+        }
+    }
+}
+
+/// RAII guard for attaching a Rust thread to the JVM and detaching it on drop if (and only if)
+/// this guard performed the attachment.
+pub struct JniThreadGuard {
+    vm: *mut JavaVm,
+    env: *mut JniEnv,
+    attached: bool,
+}
+
+impl JniThreadGuard {
+    /// Returns a `JNIEnv*` guard for the current thread, attaching to `vm` if not already attached.
+    ///
+    /// # Safety
+    /// `vm` must be a valid process-global `JavaVM*` cached from `JNI_OnLoad`.
+    pub unsafe fn attach(vm: *mut JavaVm) -> Option<Self> {
+        if vm.is_null() {
+            return None;
+        }
+        // SAFETY: `vm` is a valid `JavaVM*` with a valid `JniInvokeInterface` vtable.
+        unsafe {
+            let invoke = &*(*vm).functions;
+            let mut env_void: *mut c_void = std::ptr::null_mut();
+            let rc = (invoke.get_env)(vm, &mut env_void, JNI_VERSION_1_6);
+            if rc == JNI_OK && !env_void.is_null() {
+                return Some(Self {
+                    vm,
+                    env: env_void.cast(),
+                    attached: false,
+                });
+            }
+            let mut attached_env: *mut JniEnv = std::ptr::null_mut();
+            if (invoke.attach_current_thread)(vm, &mut attached_env, std::ptr::null_mut()) != JNI_OK
+                || attached_env.is_null()
+            {
+                return None;
+            }
+            Some(Self {
+                vm,
+                env: attached_env,
+                attached: true,
+            })
+        }
+    }
+
+    #[inline]
+    pub fn env(&self) -> *mut JniEnv {
+        self.env
+    }
+}
+
+impl Drop for JniThreadGuard {
+    fn drop(&mut self) {
+        if self.attached {
+            // SAFETY: `self.vm` is a valid `JavaVM*` and this guard attached the current thread.
+            unsafe {
+                let invoke = &*(*self.vm).functions;
+                let _ = (invoke.detach_current_thread)(self.vm);
+            }
+        }
+    }
+}
+
 /// Reads a Java `String` into a Rust `String` using UTF-16 `GetStringChars` (safe for all
 /// astral Unicode / emoji / CJK surrogate pairs).
 ///
@@ -102,38 +251,34 @@ pub unsafe fn read_jstring(env: *mut JniEnv, s: Jstring) -> Option<String> {
     if env.is_null() || s.is_null() {
         return None;
     }
+    // SAFETY: `env` and non-null `s` are valid per caller contract; `JStringCharsGuard` guarantees
+    // `ReleaseStringChars` runs before returning.
     unsafe {
         let fns = &*(*env).functions;
         let len = (fns.get_string_length)(env, s);
         if len <= 0 {
             return Some(String::new());
         }
-        let chars = (fns.get_string_chars)(env, s, std::ptr::null_mut());
-        if chars.is_null() {
-            clear_if_exception(env);
-            return None;
-        }
-        let slice = std::slice::from_raw_parts(chars, len as usize);
-        let out = String::from_utf16_lossy(slice);
-        (fns.release_string_chars)(env, s, chars);
-        Some(out)
+        let guard = JStringCharsGuard::acquire(env, s, len as usize)?;
+        Some(String::from_utf16_lossy(guard.as_slice()))
     }
 }
 
-/// Creates a new Java `String` from a Rust `&str` via UTF-16 `NewString`.
+/// Creates a new Java `String` wrapped in a [`LocalRefGuard`] from a Rust `&str` via UTF-16 `NewString`.
 ///
 /// # Safety
 /// `env` must be a valid JNI environment pointer for the current thread.
-pub unsafe fn new_jstring(env: *mut JniEnv, text: &str) -> Jstring {
+pub unsafe fn new_jstring_ref(env: *mut JniEnv, text: &str) -> Option<LocalRefGuard> {
     if env.is_null() {
-        return std::ptr::null_mut();
+        return None;
     }
     let utf16: Vec<u16> = text.encode_utf16().collect();
+    // SAFETY: `env` is valid and `utf16` provides a valid pointer and length for `NewString`.
     unsafe {
         let fns = &*(*env).functions;
         let js = (fns.new_string)(env, utf16.as_ptr(), utf16.len() as Jsize);
         clear_if_exception(env);
-        js
+        LocalRefGuard::from_raw(env, js)
     }
 }
 
@@ -145,6 +290,7 @@ pub unsafe fn clear_if_exception(env: *mut JniEnv) -> bool {
     if env.is_null() {
         return false;
     }
+    // SAFETY: `env` is a valid `JNIEnv*` for the current thread.
     unsafe {
         let fns = &*(*env).functions;
         if (fns.exception_check)(env) != 0 {

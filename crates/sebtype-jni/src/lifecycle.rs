@@ -17,8 +17,8 @@ use crate::english::{
     Java_dev_sebb_sebtype_core_NativeCore_setEnglishPaths,
 };
 use crate::env::{
-    base_vm_handles, core_callbacks_initialized, platform, set_base_vm_handles, set_core_callbacks,
-    BaseVmHandles, CoreCallbacks, GlobalRef, LocalRef,
+    core_callbacks_initialized, platform, set_base_vm_handles, set_core_callbacks,
+    try_base_vm_handles, BaseVmHandles, CoreCallbacks, GlobalRef, LocalRef,
 };
 use crate::japanese::{
     Java_dev_sebb_sebtype_core_NativeCore_japaneseState,
@@ -578,13 +578,16 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeCore_moreCandidates(
         }
         core.candidates(MAX_CANDIDATES)
     };
-    // SAFETY: `env` is a valid `JNIEnv*` from the JVM and `JNI_OnLoad` has run.
+    let Some(handles) = try_base_vm_handles() else {
+        return ptr::null_mut();
+    };
+    // SAFETY: `env` is a valid `JNIEnv*` from the JVM and `handles` was initialized by `JNI_OnLoad`.
     unsafe {
         to_jstring_array_with_class(
             env,
             all.len(),
             all.iter().map(|c| c.text.as_str()),
-            base_vm_handles().string_class,
+            handles.string_class,
         )
     }
 }

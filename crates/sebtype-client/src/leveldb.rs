@@ -57,21 +57,35 @@ pub fn snappy_decompress(src: &[u8]) -> io::Result<Vec<u8>> {
                     extra + 1
                 } else {
                     let nbytes = extra - 59; // 1..=4
-                    if pos + nbytes > src.len() {
-                        return Err(err("snappy: truncated literal length"));
-                    }
+                    let len_end = pos
+                        .checked_add(nbytes)
+                        .ok_or_else(|| err("snappy: truncated literal length"))?;
+                    let len_bytes = src
+                        .get(pos..len_end)
+                        .ok_or_else(|| err("snappy: truncated literal length"))?;
                     let mut n = 0usize;
-                    for i in 0..nbytes {
-                        n |= usize::from(src[pos + i]) << (8 * i);
+                    for (i, &b) in len_bytes.iter().enumerate() {
+                        n |= usize::from(b) << (8 * i);
                     }
-                    pos += nbytes;
-                    n + 1
+                    pos = len_end;
+                    n.checked_add(1)
+                        .ok_or_else(|| err("snappy: literal length overflow"))?
                 };
-                if pos + len > src.len() || out.len() + len > uncompressed_len {
+                let lit_end = pos
+                    .checked_add(len)
+                    .ok_or_else(|| err("snappy: literal out of bounds"))?;
+                let out_end = out
+                    .len()
+                    .checked_add(len)
+                    .ok_or_else(|| err("snappy: literal out of bounds"))?;
+                if out_end > uncompressed_len {
                     return Err(err("snappy: literal out of bounds"));
                 }
-                out.extend_from_slice(&src[pos..pos + len]);
-                pos += len;
+                let lit = src
+                    .get(pos..lit_end)
+                    .ok_or_else(|| err("snappy: literal out of bounds"))?;
+                out.extend_from_slice(lit);
+                pos = lit_end;
             }
             kind => {
                 // Copy with 1-, 2-, or 4-byte offset
@@ -308,12 +322,31 @@ fn read_block(file: &[u8], offset: usize, size: usize) -> io::Result<Vec<u8>> {
     }
 }
 
+#[inline]
+fn read_le_u32(buf: &[u8], offset: usize) -> Option<u32> {
+    let bytes: [u8; 4] = buf.get(offset..offset.checked_add(4)?)?.try_into().ok()?;
+    Some(u32::from_le_bytes(bytes))
+}
+
+#[inline]
+fn read_le_i32(buf: &[u8], offset: usize) -> Option<i32> {
+    let bytes: [u8; 4] = buf.get(offset..offset.checked_add(4)?)?.try_into().ok()?;
+    Some(i32::from_le_bytes(bytes))
+}
+
+#[inline]
+fn read_le_u64(buf: &[u8], offset: usize) -> Option<u64> {
+    let bytes: [u8; 8] = buf.get(offset..offset.checked_add(8)?)?.try_into().ok()?;
+    Some(u64::from_le_bytes(bytes))
+}
+
 /// Iterates all `(key, value)` entries in a decompressed LevelDB block.
 fn parse_block(block: &[u8]) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
     if block.len() < 4 {
         return Err(err("sstable: block too small"));
     }
-    let num_restarts = u32::from_le_bytes(block[block.len() - 4..].try_into().unwrap()) as usize;
+    let num_restarts = read_le_u32(block, block.len() - 4)
+        .ok_or_else(|| err("sstable: block too small"))? as usize;
     let restarts_bytes = num_restarts
         .checked_mul(4)
         .and_then(|n| n.checked_add(4))
@@ -335,16 +368,28 @@ fn parse_block(block: &[u8]) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
         let (val_len, n3) =
             decode_varint(&block[pos..limit]).ok_or_else(|| err("sstable: truncated val_len"))?;
         pos += n3;
-        let (shared, non_shared, val_len) =
-            (shared as usize, non_shared as usize, val_len as usize);
-        if shared > key.len() || pos + non_shared + val_len > limit {
+        let shared = usize::try_from(shared).map_err(|_| err("sstable: entry overflow"))?;
+        let non_shared = usize::try_from(non_shared).map_err(|_| err("sstable: entry overflow"))?;
+        let val_len = usize::try_from(val_len).map_err(|_| err("sstable: entry overflow"))?;
+        let key_end = pos
+            .checked_add(non_shared)
+            .ok_or_else(|| err("sstable: entry overflow"))?;
+        let val_end = key_end
+            .checked_add(val_len)
+            .ok_or_else(|| err("sstable: entry overflow"))?;
+        if shared > key.len() || val_end > limit {
             return Err(err("sstable: entry out of bounds"));
         }
+        let non_shared_bytes = block
+            .get(pos..key_end)
+            .ok_or_else(|| err("sstable: entry out of bounds"))?;
+        let val_bytes = block
+            .get(key_end..val_end)
+            .ok_or_else(|| err("sstable: entry out of bounds"))?;
         key.truncate(shared);
-        key.extend_from_slice(&block[pos..pos + non_shared]);
-        pos += non_shared;
-        let val = block[pos..pos + val_len].to_vec();
-        pos += val_len;
+        key.extend_from_slice(non_shared_bytes);
+        let val = val_bytes.to_vec();
+        pos = val_end;
         entries.push((key.clone(), val));
     }
     Ok(entries)
@@ -388,7 +433,8 @@ fn read_sstable(
         return Err(err("sstable: file too small"));
     }
     let footer = &file[file.len() - FOOTER_SIZE..];
-    let magic = u64::from_le_bytes(footer[FOOTER_SIZE - 8..].try_into().unwrap());
+    let magic =
+        read_le_u64(footer, FOOTER_SIZE - 8).ok_or_else(|| err("sstable: file too small"))?;
     if magic != TABLE_MAGIC {
         return Err(err("sstable: bad magic"));
     }
@@ -406,7 +452,9 @@ fn read_sstable(
             if ikey.len() < 8 {
                 continue;
             }
-            let trailer = u64::from_le_bytes(ikey[ikey.len() - 8..].try_into().unwrap());
+            let Some(trailer) = read_le_u64(&ikey, ikey.len() - 8) else {
+                continue;
+            };
             let kind = trailer & 0xff;
             let seq = trailer >> 8;
             let user_key = ikey[..ikey.len() - 8].to_vec();
@@ -426,8 +474,9 @@ fn read_wal(path: &Path, out: &mut BTreeMap<Vec<u8>, (u64, Option<Vec<u8>>)>) ->
         if rec.len() < 12 {
             continue;
         }
-        let mut seq = u64::from_le_bytes(rec[0..8].try_into().unwrap());
-        let count = u32::from_le_bytes(rec[8..12].try_into().unwrap());
+        let (Some(mut seq), Some(count)) = (read_le_u64(&rec, 0), read_le_u32(&rec, 8)) else {
+            continue;
+        };
         let mut pos = 12usize;
         for _ in 0..count {
             if pos >= rec.len() {
@@ -439,12 +488,17 @@ fn read_wal(path: &Path, out: &mut BTreeMap<Vec<u8>, (u64, Option<Vec<u8>>)>) ->
                 break;
             };
             pos += n1;
-            let klen = klen as usize;
-            if pos + klen > rec.len() {
+            let Ok(klen) = usize::try_from(klen) else {
                 break;
-            }
-            let key = rec[pos..pos + klen].to_vec();
-            pos += klen;
+            };
+            let Some(key_end) = pos.checked_add(klen) else {
+                break;
+            };
+            let Some(key_slice) = rec.get(pos..key_end) else {
+                break;
+            };
+            let key = key_slice.to_vec();
+            pos = key_end;
             match tag {
                 1 => {
                     // kTypeValue
@@ -452,12 +506,17 @@ fn read_wal(path: &Path, out: &mut BTreeMap<Vec<u8>, (u64, Option<Vec<u8>>)>) ->
                         break;
                     };
                     pos += n2;
-                    let vlen = vlen as usize;
-                    if pos + vlen > rec.len() {
+                    let Ok(vlen) = usize::try_from(vlen) else {
                         break;
-                    }
-                    let val = rec[pos..pos + vlen].to_vec();
-                    pos += vlen;
+                    };
+                    let Some(val_end) = pos.checked_add(vlen) else {
+                        break;
+                    };
+                    let Some(val_slice) = rec.get(pos..val_end) else {
+                        break;
+                    };
+                    let val = val_slice.to_vec();
+                    pos = val_end;
                     record_entry(out, key, seq, Some(val));
                 }
                 0 => {
@@ -561,7 +620,8 @@ fn read_wal_records_strict(name: &str, data: &[u8]) -> io::Result<Vec<Vec<u8>>> 
         let is_last_block = block_end == data.len();
         let mut pos = block_start;
         while pos + WAL_HEADER_SIZE <= block_end {
-            let stored_crc = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
+            let stored_crc = read_le_u32(data, pos)
+                .ok_or_else(|| err(format!("Truncated WAL header in {name}")))?;
             let len = usize::from(u16::from_le_bytes([data[pos + 4], data[pos + 5]]));
             let kind = data[pos + 6];
             if kind == 0 && len == 0 && stored_crc == 0 {
@@ -767,11 +827,8 @@ fn read_block_strict(name: &str, file: &[u8], offset: usize, size: usize) -> io:
     if end > file.len() {
         return Err(err(format!("Truncated SSTable block trailer in {name}")));
     }
-    let stored_crc = u32::from_le_bytes(
-        file[offset + size + 1..offset + size + 5]
-            .try_into()
-            .unwrap(),
-    );
+    let stored_crc = read_le_u32(file, offset + size + 1)
+        .ok_or_else(|| err(format!("Truncated SSTable block trailer in {name}")))?;
     let expected_crc = mask_crc(crc32c(&file[offset..offset + size + 1]));
     if stored_crc != expected_crc {
         return Err(err(format!("SSTable CRC mismatch in {name}")));
@@ -796,7 +853,8 @@ fn read_sstable_strict(
         return Err(err(format!("Truncated SSTable {name}")));
     }
     let footer = &file[file.len() - FOOTER_SIZE..];
-    let magic = u64::from_le_bytes(footer[FOOTER_SIZE - 8..].try_into().unwrap());
+    let magic = read_le_u64(footer, FOOTER_SIZE - 8)
+        .ok_or_else(|| err(format!("Truncated SSTable {name}")))?;
     if magic != TABLE_MAGIC {
         return Err(err(format!("Invalid LevelDB magic in {name}")));
     }
@@ -813,7 +871,8 @@ fn read_sstable_strict(
             if ikey.len() < 8 {
                 return Err(err(format!("Truncated internal key in {name}")));
             }
-            let trailer = u64::from_le_bytes(ikey[ikey.len() - 8..].try_into().unwrap());
+            let trailer = read_le_u64(&ikey, ikey.len() - 8)
+                .ok_or_else(|| err(format!("Truncated internal key in {name}")))?;
             let kind = trailer & 0xff;
             let seq = trailer >> 8;
             let user_key = ikey[..ikey.len() - 8].to_vec();
@@ -840,8 +899,10 @@ fn read_wal_strict(
         if batch.len() < 12 {
             return Err(err(format!("Truncated WAL WriteBatch in {name}")));
         }
-        let mut seq = u64::from_le_bytes(batch[0..8].try_into().unwrap());
-        let count = i32::from_le_bytes(batch[8..12].try_into().unwrap());
+        let mut seq = read_le_u64(&batch, 0)
+            .ok_or_else(|| err(format!("Truncated WAL WriteBatch in {name}")))?;
+        let count = read_le_i32(&batch, 8)
+            .ok_or_else(|| err(format!("Truncated WAL WriteBatch in {name}")))?;
         if count < 0 {
             return Err(err(format!("Negative WriteBatch count in {name}")));
         }
@@ -1122,6 +1183,41 @@ mod tests {
         fs::write(d.join("000001.ldb"), ldb).unwrap();
         let e = read_db_strict(&d).unwrap_err();
         assert!(e.to_string().contains("CRC"), "{e}");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn rejects_overflowing_varint_lengths_in_block_and_wal_without_panicking() {
+        // Malformed block: shared=0, non_shared=u64::MAX (10-byte varint), val_len=0, 0 restarts.
+        // Without checked arithmetic, `pos + non_shared + val_len` wraps in release mode and panics on slice.
+        let mut malformed_block = vec![0u8];
+        malformed_block.extend_from_slice(&[0xff; 9]);
+        malformed_block.push(0x01); // u64::MAX
+        malformed_block.push(0x00); // val_len = 0
+        malformed_block.extend_from_slice(&0u32.to_le_bytes()); // num_restarts = 0
+        assert!(parse_block(&malformed_block).is_err());
+
+        // Malformed WAL batch: seq=1, count=1, tag=1 (value), klen=u64::MAX.
+        let mut batch = Vec::new();
+        batch.extend_from_slice(&1u64.to_le_bytes());
+        batch.extend_from_slice(&1u32.to_le_bytes());
+        batch.push(1);
+        batch.extend_from_slice(&[0xff; 9]);
+        batch.push(0x01);
+        let mut wal = Vec::new();
+        wal.extend_from_slice(&0u32.to_le_bytes());
+        wal.extend_from_slice(&(batch.len() as u16).to_le_bytes());
+        wal.push(1);
+        wal.extend_from_slice(&batch);
+
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/test-tmp/leveldb-overflow-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("000001.log"), wal).unwrap();
+        assert!(read_db(&d).unwrap().is_empty());
         fs::remove_dir_all(&d).unwrap();
     }
 }

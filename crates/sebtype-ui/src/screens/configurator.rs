@@ -10,8 +10,8 @@ use rune::{
 use crate::art::icons;
 use crate::i18n::{Locale, Strs};
 use crate::model::{
-    AndroidPrefValue, ConfirmDialog, NoteLine, NoteSpan, Page, SubPage, SyncCheck, SyncStatus,
-    UiEvent, UiState, UpdateStatus, word_matches,
+    AndroidPrefKey, AndroidPrefValue, ConfirmDialog, LangId, NoteLine, NoteSpan, Page, SubPage,
+    SyncCheck, SyncStatus, UiEvent, UiState, UpdateStatus, WordFilter,
 };
 use crate::screens::ViewCtx;
 use crate::theme::{metrics, motion, palette, typo};
@@ -933,7 +933,7 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
                 if s.settings_ready && s.android.zh_layout_9key != is_9key {
                     s.android.zh_layout_9key = is_9key;
                     s.emit(UiEvent::SetAndroidPref {
-                        key: "zh_layout_9key",
+                        key: AndroidPrefKey::ZhLayout9key,
                         value: AndroidPrefValue::Bool(is_9key),
                     });
                 }
@@ -1099,7 +1099,7 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
                 if s.settings_ready && s.android.en_layout_9key != is_9key {
                     s.android.en_layout_9key = is_9key;
                     s.emit(UiEvent::SetAndroidPref {
-                        key: "en_layout_9key",
+                        key: AndroidPrefKey::EnLayout9key,
                         value: AndroidPrefValue::Bool(is_9key),
                     });
                 }
@@ -1136,7 +1136,7 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
                         if s.settings_ready {
                             s.android.autocorrect = !s.android.autocorrect;
                             s.emit(UiEvent::SetAndroidPref {
-                                key: "autocorrect",
+                                key: AndroidPrefKey::Autocorrect,
                                 value: AndroidPrefValue::Bool(s.android.autocorrect),
                             });
                         }
@@ -1168,7 +1168,7 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
                         if s.settings_ready {
                             s.android.capitalise = !s.android.capitalise;
                             s.emit(UiEvent::SetAndroidPref {
-                                key: "capitalise",
+                                key: AndroidPrefKey::Capitalise,
                                 value: AndroidPrefValue::Bool(s.android.capitalise),
                             });
                         }
@@ -1200,7 +1200,7 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
                         if s.settings_ready {
                             s.android.double_space_period = !s.android.double_space_period;
                             s.emit(UiEvent::SetAndroidPref {
-                                key: "double_space_period",
+                                key: AndroidPrefKey::DoubleSpacePeriod,
                                 value: AndroidPrefValue::Bool(s.android.double_space_period),
                             });
                         }
@@ -1224,7 +1224,7 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
                         if s.settings_ready {
                             s.android.emoji_suggestions = !s.android.emoji_suggestions;
                             s.emit(UiEvent::SetAndroidPref {
-                                key: "emoji_suggestions",
+                                key: AndroidPrefKey::EmojiSuggestions,
                                 value: AndroidPrefValue::Bool(s.android.emoji_suggestions),
                             });
                         }
@@ -1301,7 +1301,7 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
                         if s.settings_ready {
                             s.android.quick_switch = !s.android.quick_switch;
                             s.emit(UiEvent::SetAndroidPref {
-                                key: "quick_switch",
+                                key: AndroidPrefKey::QuickSwitch,
                                 value: AndroidPrefValue::Bool(s.android.quick_switch),
                             });
                         }
@@ -1406,9 +1406,9 @@ fn en_words_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                 |s| &mut s.edit_en_query,
             ));
 
-        let query = &state.edit_en_query.text;
+        let filter = WordFilter::new(&state.edit_en_query.text);
         for (i, w) in state.en_words.iter().enumerate() {
-            if !word_matches(query, &w.word, "") {
+            if !filter.matches(&w.word, "") {
                 continue;
             }
             if state.en_editing == Some(i) {
@@ -1475,7 +1475,6 @@ fn en_words_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
             } else {
                 let edit_key = format!("en-word-edit-{i}");
                 let del_key = format!("en-word-del-{i}");
-                let cur_word = w.word.clone();
                 list_card = list_card.child(settings_row(
                     &w.word,
                     None,
@@ -1498,8 +1497,10 @@ fn en_words_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                                 )
                             },
                             move |s| {
-                                s.edit_en_edit_word = TextEdit::new(cur_word.clone());
-                                s.en_editing = Some(i);
+                                if let Some(item) = s.en_words.get(i) {
+                                    s.edit_en_edit_word = TextEdit::new(item.word.clone());
+                                    s.en_editing = Some(i);
+                                }
                             },
                         ))
                         .child(pixel_button(
@@ -1680,9 +1681,9 @@ fn zh_words_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                 |s| &mut s.edit_zh_query,
             ));
 
-        let query = &state.edit_zh_query.text;
+        let filter = WordFilter::new(&state.edit_zh_query.text);
         for (i, w) in state.zh_words.iter().enumerate() {
-            if !word_matches(query, &w.word, &w.code) {
+            if !filter.matches(&w.word, &w.code) {
                 continue;
             }
             if state.zh_editing == Some(i) {
@@ -1772,8 +1773,6 @@ fn zh_words_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
             } else {
                 let edit_key = format!("zh-word-edit-{i}");
                 let del_key = format!("zh-word-del-{i}");
-                let cur_word = w.word.clone();
-                let cur_code = w.code.clone();
                 list_card = list_card.child(settings_row(
                     &w.word,
                     Some(&w.code),
@@ -1795,9 +1794,11 @@ fn zh_words_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                                 )
                             },
                             move |s| {
-                                s.edit_zh_edit_word = TextEdit::new(cur_word.clone());
-                                s.edit_zh_edit_code = TextEdit::new(cur_code.clone());
-                                s.zh_editing = Some(i);
+                                if let Some(item) = s.zh_words.get(i) {
+                                    s.edit_zh_edit_word = TextEdit::new(item.word.clone());
+                                    s.edit_zh_edit_code = TextEdit::new(item.code.clone());
+                                    s.zh_editing = Some(i);
+                                }
                             },
                         ))
                         .child(pixel_button(
@@ -2010,9 +2011,9 @@ fn ja_words_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                 |s| &mut s.edit_ja_query,
             ));
 
-        let query = &state.edit_ja_query.text;
+        let filter = WordFilter::new(&state.edit_ja_query.text);
         for (i, w) in state.ja_words.iter().enumerate() {
-            if !word_matches(query, &w.word, &w.reading) {
+            if !filter.matches(&w.word, &w.reading) {
                 continue;
             }
             if state.ja_editing == Some(i) {
@@ -2151,9 +2152,6 @@ fn ja_words_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                 let del_key = format!("ja-word-del-{i}");
                 let pos_name = pos_labels.get(w.pos).copied().unwrap_or(pos_labels[0]);
                 let detail = format!("{} · {pos_name}", w.reading);
-                let cur_reading = w.reading.clone();
-                let cur_word = w.word.clone();
-                let cur_pos = w.pos;
                 list_card = list_card.child(settings_row(
                     &w.word,
                     Some(&detail),
@@ -2175,11 +2173,13 @@ fn ja_words_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                                 )
                             },
                             move |s| {
-                                s.edit_ja_edit_reading = TextEdit::new(cur_reading.clone());
-                                s.edit_ja_edit_word = TextEdit::new(cur_word.clone());
-                                s.ja_edit_pos = cur_pos;
-                                s.ja_edit_orig_pos = cur_pos;
-                                s.ja_editing = Some(i);
+                                if let Some(item) = s.ja_words.get(i) {
+                                    s.edit_ja_edit_reading = TextEdit::new(item.reading.clone());
+                                    s.edit_ja_edit_word = TextEdit::new(item.word.clone());
+                                    s.ja_edit_pos = item.pos;
+                                    s.ja_edit_orig_pos = item.pos;
+                                    s.ja_editing = Some(i);
+                                }
                             },
                         ))
                         .child(pixel_button(
@@ -2506,7 +2506,7 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
                     if s.settings_ready {
                         s.android.number_row = !s.android.number_row;
                         s.emit(UiEvent::SetAndroidPref {
-                            key: "number_row",
+                            key: AndroidPrefKey::NumberRow,
                             value: AndroidPrefValue::Bool(s.android.number_row),
                         });
                     }
@@ -2567,7 +2567,7 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
                     if s.settings_ready {
                         s.android.show_hints = !s.android.show_hints;
                         s.emit(UiEvent::SetAndroidPref {
-                            key: "show_hints",
+                            key: AndroidPrefKey::ShowHints,
                             value: AndroidPrefValue::Bool(s.android.show_hints),
                         });
                     }
@@ -2633,7 +2633,7 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
                                     s.android.long_press_ms =
                                         (s.android.long_press_ms - 25).max(100);
                                     s.emit(UiEvent::SetAndroidPref {
-                                        key: "long_press_ms",
+                                        key: AndroidPrefKey::LongPressMs,
                                         value: AndroidPrefValue::Int(s.android.long_press_ms),
                                     });
                                 }
@@ -2666,7 +2666,7 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
                                     s.android.long_press_ms =
                                         (s.android.long_press_ms + 25).min(700);
                                     s.emit(UiEvent::SetAndroidPref {
-                                        key: "long_press_ms",
+                                        key: AndroidPrefKey::LongPressMs,
                                         value: AndroidPrefValue::Int(s.android.long_press_ms),
                                     });
                                 }
@@ -2703,7 +2703,7 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
                     if s.settings_ready {
                         s.android.key_popup = !s.android.key_popup;
                         s.emit(UiEvent::SetAndroidPref {
-                            key: "key_popup",
+                            key: AndroidPrefKey::KeyPopup,
                             value: AndroidPrefValue::Bool(s.android.key_popup),
                         });
                     }
@@ -2735,7 +2735,7 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
                     if s.settings_ready {
                         s.android.vibrate = !s.android.vibrate;
                         s.emit(UiEvent::SetAndroidPref {
-                            key: "vibrate",
+                            key: AndroidPrefKey::Vibrate,
                             value: AndroidPrefValue::Bool(s.android.vibrate),
                         });
                     }
@@ -2796,7 +2796,7 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
                                     s.android.vibrate_strength =
                                         (s.android.vibrate_strength - 5).max(10);
                                     s.emit(UiEvent::SetAndroidPref {
-                                        key: "vibrate_strength",
+                                        key: AndroidPrefKey::VibrateStrength,
                                         value: AndroidPrefValue::Int(s.android.vibrate_strength),
                                     });
                                 }
@@ -2829,7 +2829,7 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
                                     s.android.vibrate_strength =
                                         (s.android.vibrate_strength + 5).min(100);
                                     s.emit(UiEvent::SetAndroidPref {
-                                        key: "vibrate_strength",
+                                        key: AndroidPrefKey::VibrateStrength,
                                         value: AndroidPrefValue::Int(s.android.vibrate_strength),
                                     });
                                 }
@@ -2854,7 +2854,7 @@ fn mobile_keyboard_page(state: &UiState, t: &Strs) -> El {
                     if s.settings_ready {
                         s.android.sound = !s.android.sound;
                         s.emit(UiEvent::SetAndroidPref {
-                            key: "sound",
+                            key: AndroidPrefKey::Sound,
                             value: AndroidPrefValue::Bool(s.android.sound),
                         });
                     }
@@ -3103,7 +3103,7 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
                     if s.settings_ready {
                         s.android.incognito = !s.android.incognito;
                         s.emit(UiEvent::SetAndroidPref {
-                            key: "incognito",
+                            key: AndroidPrefKey::Incognito,
                             value: AndroidPrefValue::Bool(s.android.incognito),
                         });
                     }
@@ -3135,7 +3135,7 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
                     locale: state.locale,
                     ..ButtonOpts::secondary("privacy-forget-en", forget_label, state.locale)
                 },
-                |s| s.confirm = Some(ConfirmDialog::Forget("en".into())),
+                |s| s.confirm = Some(ConfirmDialog::Forget(LangId::En)),
             ),
         ));
     }
@@ -3159,7 +3159,7 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
                     locale: state.locale,
                     ..ButtonOpts::secondary("privacy-forget-zh", forget_label, state.locale)
                 },
-                |s| s.confirm = Some(ConfirmDialog::Forget("zh".into())),
+                |s| s.confirm = Some(ConfirmDialog::Forget(LangId::Zh)),
             ),
         ))
         .child(settings_row(
@@ -3181,7 +3181,7 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
                     locale: state.locale,
                     ..ButtonOpts::secondary("privacy-forget-wb", forget_label, state.locale)
                 },
-                |s| s.confirm = Some(ConfirmDialog::Forget("wb".into())),
+                |s| s.confirm = Some(ConfirmDialog::Forget(LangId::Wb)),
             ),
         ))
         .child(settings_row(
@@ -3203,7 +3203,7 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
                     locale: state.locale,
                     ..ButtonOpts::secondary("privacy-forget-ja", forget_label, state.locale)
                 },
-                |s| s.confirm = Some(ConfirmDialog::Forget("ja".into())),
+                |s| s.confirm = Some(ConfirmDialog::Forget(LangId::Ja)),
             ),
         ));
 
@@ -3242,7 +3242,7 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
                         if s.settings_ready {
                             s.android.clipboard_history = !s.android.clipboard_history;
                             s.emit(UiEvent::SetAndroidPref {
-                                key: "clipboard_history",
+                                key: AndroidPrefKey::ClipboardHistory,
                                 value: AndroidPrefValue::Bool(s.android.clipboard_history),
                             });
                         }
@@ -3502,7 +3502,7 @@ fn sync_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                     if s.settings_ready {
                         s.android.export_clipboard = !s.android.export_clipboard;
                         s.emit(UiEvent::SetAndroidPref {
-                            key: "export_clipboard",
+                            key: AndroidPrefKey::ExportClipboard,
                             value: AndroidPrefValue::Bool(s.android.export_clipboard),
                         });
                     }
@@ -4339,12 +4339,12 @@ fn credits_page(state: &UiState, t: &Strs) -> El {
         let key = format!("credit-row-{i}");
         let sub = format!("{} · {}", c.license, c.url.trim_start_matches("https://"));
         let has_files = !c.files.is_empty();
-        let url = c.url.clone();
         card = card.child(nav_row(&key, &c.name, &sub, true, false, move |s| {
             if has_files {
                 s.open_sub(SubPage::License(i));
-            } else {
-                s.emit(UiEvent::OpenUrl(url.clone()));
+            } else if let Some(credit) = s.credits.get(i) {
+                let url = credit.url.clone();
+                s.emit(UiEvent::OpenUrl(url));
             }
         }));
     }
@@ -4367,7 +4367,6 @@ fn credits_page(state: &UiState, t: &Strs) -> El {
 fn license_detail_page(state: &UiState, idx: usize, t: &Strs, mobile: bool) -> El {
     let mut page = col().w_full().gap(metrics::SETTINGS_SECTION_GAP);
     if let Some(c) = state.credits.get(idx) {
-        let url = c.url.clone();
         let header_card = pixel_frame(false, palette::SURFACE, 14.0, 8.0)
             .key("license-header-card")
             .w_full()
@@ -4389,7 +4388,12 @@ fn license_detail_page(state: &UiState, idx: usize, t: &Strs, mobile: bool) -> E
                             state.locale,
                         )
                     },
-                    move |s| s.emit(UiEvent::OpenUrl(url.clone())),
+                    move |s| {
+                        if let Some(credit) = s.credits.get(idx) {
+                            let url = credit.url.clone();
+                            s.emit(UiEvent::OpenUrl(url));
+                        }
+                    },
                 ),
             ));
         page = page.child(header_card);
@@ -4421,9 +4425,9 @@ fn license_detail_page(state: &UiState, idx: usize, t: &Strs, mobile: bool) -> E
 
 fn confirm_modal(dialog: &ConfirmDialog, locale: Locale) -> El {
     let t = Strs::new(locale);
-    let (title, body, confirm_label) = match dialog {
-        ConfirmDialog::Forget(lang) => match lang.as_str() {
-            "en" => (
+    let (title, body, confirm_label) = match *dialog {
+        ConfirmDialog::Forget(lang) => match lang {
+            LangId::En => (
                 t.tr(
                     "Forget the words English learned?",
                     "忘记英文已学的词？",
@@ -4436,7 +4440,7 @@ fn confirm_modal(dialog: &ConfirmDialog, locale: Locale) -> El {
                 ),
                 t.tr("Forget", "忘记", "消去"),
             ),
-            "zh" => (
+            LangId::Zh => (
                 t.tr(
                     "Forget the words 中文（拼音） learned?",
                     "忘记中文（拼音） 已学的词？",
@@ -4449,7 +4453,7 @@ fn confirm_modal(dialog: &ConfirmDialog, locale: Locale) -> El {
                 ),
                 t.tr("Forget", "忘记", "消去"),
             ),
-            "wb" => (
+            LangId::Wb => (
                 t.tr(
                     "Forget the words 中文（五笔） learned?",
                     "忘记中文（五笔） 已学的词？",
@@ -4462,7 +4466,7 @@ fn confirm_modal(dialog: &ConfirmDialog, locale: Locale) -> El {
                 ),
                 t.tr("Forget", "忘记", "消去"),
             ),
-            _ => (
+            LangId::Ja => (
                 t.tr(
                     "Forget 日本語's typing history?",
                     "忘记日本語的输入历史？",
@@ -4491,7 +4495,7 @@ fn confirm_modal(dialog: &ConfirmDialog, locale: Locale) -> El {
         ),
     };
 
-    let dialog_clone = dialog.clone();
+    let dialog_copy = *dialog;
     let card = pixel_frame(false, palette::SURFACE, 18.0, 12.0)
         .key("confirm-modal-card")
         .w(420.0)
@@ -4534,8 +4538,8 @@ fn confirm_modal(dialog: &ConfirmDialog, locale: Locale) -> El {
                     },
                     move |s| {
                         s.confirm = None;
-                        match &dialog_clone {
-                            ConfirmDialog::Forget(lang) => s.emit(UiEvent::Forget(lang.clone())),
+                        match dialog_copy {
+                            ConfirmDialog::Forget(lang) => s.emit(UiEvent::Forget(lang)),
                             ConfirmDialog::DeleteOnServer => s.emit(UiEvent::DeleteOnServer),
                         }
                     },

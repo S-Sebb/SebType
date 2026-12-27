@@ -20,10 +20,10 @@ fn continues(line: &str) -> bool {
 
 /// The value written after `key:`, without its comment.
 pub fn value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
-    text.lines().find(|l| entry_key(l) == Some(key)).map(|l| {
-        let v = l.split_once(':').unwrap().1;
-        v.split(" #").next().unwrap().trim().trim_matches('"')
-    })
+    text.lines()
+        .find(|l| entry_key(l) == Some(key))
+        .and_then(|l| l.split_once(':'))
+        .map(|(_, v)| v.split(" #").next().unwrap_or(v).trim().trim_matches('"'))
 }
 
 /// The lines under `key:`, trimmed.

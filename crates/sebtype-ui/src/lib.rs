@@ -19,7 +19,9 @@ mod tests;
 use rune::{App, AppSpec};
 
 use crate::i18n::Locale;
-use crate::model::{AppMode, FormFactor, Page, ReadyCheck, SetupStep, SubPage, UiState};
+use crate::model::{
+    AppMode, FormFactor, Page, ReadyCheck, ReadyCheckKind, SetupStep, SubPage, UiState,
+};
 use crate::screens::root_view;
 use crate::theme::{BUNDLED_FONTS, FONT_FAMILIES};
 
@@ -72,7 +74,7 @@ pub const PREVIEW_SCENES: &[PreviewScene] = &[
         s.setup.ready = false;
         s.setup.ready_checks = vec![
             ReadyCheck {
-                kind: 0,
+                kind: ReadyCheckKind::LinuxImRunning,
                 ok: true,
                 own: false,
                 file: String::new(),
@@ -80,7 +82,7 @@ pub const PREVIEW_SCENES: &[PreviewScene] = &[
                 text: String::new(),
             },
             ReadyCheck {
-                kind: 2,
+                kind: ReadyCheckKind::ConflictingImModule,
                 ok: false,
                 own: true,
                 file: "~/.profile".into(),
@@ -88,7 +90,7 @@ pub const PREVIEW_SCENES: &[PreviewScene] = &[
                 text: "export GTK_IM_MODULE=fcitx".into(),
             },
             ReadyCheck {
-                kind: 1,
+                kind: ReadyCheckKind::SessionEnvLogin,
                 ok: false,
                 own: false,
                 file: String::new(),

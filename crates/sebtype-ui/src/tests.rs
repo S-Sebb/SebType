@@ -7,7 +7,8 @@ use rune::{Clause, Env, Ime, Key, KeyEvent, Mods, Runtime, SecretInput, TextEdit
 use crate::build_app;
 use crate::i18n::{CATALOG, Locale, tr_by_en};
 use crate::model::{
-    ConfirmDialog, FormFactor, Page, ReadyCheck, SetupStep, SubPage, SyncCheck, UiEvent, UiState,
+    ConfirmDialog, FormFactor, LangId, Page, ReadyCheck, ReadyCheckKind, SetupStep, SubPage,
+    SyncCheck, UiEvent, UiState,
 };
 
 fn headless(state: UiState, size: (f32, f32), scale: f32) -> Runtime<UiState> {
@@ -114,7 +115,7 @@ fn configurator_pages_subpages_and_confirm_modals() {
     click(&mut rt, "nav-privacy");
     assert_eq!(rt.state.page, Page::Privacy);
     click(&mut rt, "privacy-forget-wb");
-    assert_eq!(rt.state.confirm, Some(ConfirmDialog::Forget("wb".into())));
+    assert_eq!(rt.state.confirm, Some(ConfirmDialog::Forget(LangId::Wb)));
     assert!(rt.presented("confirm-modal-card").is_some());
     // Escape closes confirmation modal
     rt.key(KeyEvent {
@@ -123,10 +124,10 @@ fn configurator_pages_subpages_and_confirm_modals() {
     });
     rt.frame(0.2);
     assert_eq!(rt.state.confirm, None);
-    // Confirming Forget emits Forget("zh")
+    // Confirming Forget emits Forget(LangId::Zh)
     click(&mut rt, "privacy-forget-zh");
     click(&mut rt, "confirm-modal-confirm");
-    assert!(rt.state.events.contains(&UiEvent::Forget("zh".into())));
+    assert!(rt.state.events.contains(&UiEvent::Forget(LangId::Zh)));
 
     click(&mut rt, "nav-sync");
     assert_eq!(rt.state.page, Page::Sync);
@@ -247,7 +248,7 @@ fn setup_wizard_plain_preview_sync_busy_and_ready_checks() {
         st.setup.step = SetupStep::Ready;
         st.setup.ready = false;
         st.setup.ready_checks = vec![ReadyCheck {
-            kind: 0,
+            kind: ReadyCheckKind::LinuxImRunning,
             ok: false,
             own: false,
             file: String::new(),

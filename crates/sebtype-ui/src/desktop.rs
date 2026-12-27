@@ -87,12 +87,99 @@ fn is_windows_remote_session() -> bool {
     unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
 }
 
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod win32_ffi {
+    use std::ffi::{CStr, c_char, c_void};
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, proc_name: *const c_char) -> *const c_void;
+        fn FreeLibrary(module: *mut c_void) -> i32;
+    }
+
+    /// RAII guard for a Win32 `HMODULE` returned by `LoadLibraryA`.
+    pub(super) struct LoadedLibrary(*mut c_void);
+
+    impl LoadedLibrary {
+        pub(super) fn load(name: &CStr) -> Option<Self> {
+            // SAFETY: `name` is a valid NUL-terminated C string.
+            let module = unsafe { LoadLibraryA(name.as_ptr()) };
+            if module.is_null() {
+                None
+            } else {
+                Some(Self(module))
+            }
+        }
+
+        pub(super) fn symbol(&self, name: &CStr) -> Option<*const c_void> {
+            // SAFETY: `self.0` is a live `HMODULE` owned by `self` and `name` is NUL-terminated.
+            let proc = unsafe { GetProcAddress(self.0, name.as_ptr()) };
+            if proc.is_null() { None } else { Some(proc) }
+        }
+    }
+
+    impl Drop for LoadedLibrary {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` was returned non-null by `LoadLibraryA` and is freed once here.
+            unsafe {
+                FreeLibrary(self.0);
+            }
+        }
+    }
+
+    type ReleaseFn = unsafe extern "system" fn(this: *mut c_void) -> u32;
+
+    /// Minimal RAII guard for an owning COM `IUnknown*` interface pointer (`Release` = vtable slot 2).
+    pub(super) struct ComObject(*mut c_void);
+
+    impl ComObject {
+        /// Takes ownership of a non-null COM interface pointer.
+        ///
+        /// # Safety
+        /// `ptr` must be a valid COM object pointer whose vtable implements `IUnknown`
+        /// (`Release` at slot 2) and whose refcount is owned by the caller.
+        pub(super) unsafe fn from_raw(ptr: *mut c_void) -> Option<Self> {
+            if ptr.is_null() { None } else { Some(Self(ptr)) }
+        }
+
+        #[inline]
+        pub(super) fn as_ptr(&self) -> *mut c_void {
+            self.0
+        }
+
+        /// Reads function pointer at `slot` from this COM object's vtable.
+        ///
+        /// # Safety
+        /// `slot` must be within the object's COM interface vtable.
+        pub(super) unsafe fn vtable_slot(&self, slot: usize) -> *const c_void {
+            // SAFETY: COM objects begin with a pointer to a static vtable array; caller ensures `slot` is in bounds.
+            unsafe {
+                let vtbl = *(self.0 as *const *const *const c_void);
+                *vtbl.add(slot)
+            }
+        }
+    }
+
+    impl Drop for ComObject {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is a live COM `IUnknown*` owned by `self`; slot 2 is `IUnknown::Release`.
+            unsafe {
+                let release: ReleaseFn = std::mem::transmute(self.vtable_slot(2));
+                release(self.0);
+            }
+        }
+    }
+}
+
 /// Returns `true` if DXGI reports at least one hardware (non-WARP, non-remote) display adapter.
 /// Loads `dxgi.dll` dynamically so GPU-less environments lacking DXGI stay on GDI `CpuPainter`.
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn has_windows_hardware_dxgi_adapter() -> bool {
-    use std::ffi::{c_char, c_void};
+    use std::ffi::c_void;
+    use win32_ffi::{ComObject, LoadedLibrary};
 
     #[repr(C)]
     struct Guid {
@@ -135,81 +222,66 @@ fn has_windows_hardware_dxgi_adapter() -> bool {
 
     type CreateDxgiFactory1Fn =
         unsafe extern "system" fn(riid: *const Guid, factory: *mut *mut c_void) -> i32;
-    type ReleaseFn = unsafe extern "system" fn(this: *mut c_void) -> u32;
     type EnumAdapters1Fn =
         unsafe extern "system" fn(this: *mut c_void, adapter: u32, out: *mut *mut c_void) -> i32;
     type GetDesc1Fn =
         unsafe extern "system" fn(this: *mut c_void, desc: *mut DxgiAdapterDesc1) -> i32;
 
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn LoadLibraryA(name: *const c_char) -> *mut c_void;
-        fn GetProcAddress(module: *mut c_void, proc_name: *const c_char) -> *const c_void;
-        fn FreeLibrary(module: *mut c_void) -> i32;
-    }
+    let Some(module) = LoadedLibrary::load(c"dxgi.dll") else {
+        return false;
+    };
+    let Some(proc) = module.symbol(c"CreateDXGIFactory1") else {
+        return false;
+    };
 
-    // SAFETY: Standard Win32 COM calls on `dxgi.dll` (`IDXGIFactory1::EnumAdapters1` vtable slot
-    // 12, `IDXGIAdapter1::GetDesc1` vtable slot 10, `IUnknown::Release` vtable slot 2). Every
-    // returned COM pointer is released before returning.
-    unsafe {
-        let module = LoadLibraryA(c"dxgi.dll".as_ptr());
-        if module.is_null() {
-            return false;
-        }
-        let proc = GetProcAddress(module, c"CreateDXGIFactory1".as_ptr());
-        if proc.is_null() {
-            FreeLibrary(module);
-            return false;
-        }
+    // SAFETY: `CreateDXGIFactory1` has the documented Win32 DXGI signature and returns an owning
+    // `IDXGIFactory1*` wrapped immediately in `ComObject` (released before `module` drops).
+    let Some(factory) = (unsafe {
         let create_factory: CreateDxgiFactory1Fn = std::mem::transmute(proc);
-        let mut factory: *mut c_void = std::ptr::null_mut();
-        if create_factory(&IID_IDXGI_FACTORY1, &mut factory) < 0 || factory.is_null() {
-            FreeLibrary(module);
+        let mut raw_factory: *mut c_void = std::ptr::null_mut();
+        if create_factory(&IID_IDXGI_FACTORY1, &mut raw_factory) < 0 {
             return false;
         }
+        ComObject::from_raw(raw_factory)
+    }) else {
+        return false;
+    };
 
-        let factory_vtbl = *(factory as *const *const *const c_void);
-        let enum_adapters1: EnumAdapters1Fn = std::mem::transmute(*factory_vtbl.add(12));
-        let factory_release: ReleaseFn = std::mem::transmute(*factory_vtbl.add(2));
-
-        let mut found_hw = false;
+    // SAFETY: `IDXGIFactory1::EnumAdapters1` is vtable slot 12 and `IDXGIAdapter1::GetDesc1` is
+    // vtable slot 10. Each returned `IDXGIAdapter1*` is wrapped in `ComObject` for RAII release.
+    unsafe {
+        let enum_adapters1: EnumAdapters1Fn = std::mem::transmute(factory.vtable_slot(12));
         let mut index = 0u32;
         loop {
-            let mut adapter: *mut c_void = std::ptr::null_mut();
-            if enum_adapters1(factory, index, &mut adapter) < 0 || adapter.is_null() {
+            let mut raw_adapter: *mut c_void = std::ptr::null_mut();
+            if enum_adapters1(factory.as_ptr(), index, &mut raw_adapter) < 0 {
                 break;
             }
-            let adapter_vtbl = *(adapter as *const *const *const c_void);
-            let get_desc1: GetDesc1Fn = std::mem::transmute(*adapter_vtbl.add(10));
-            let adapter_release: ReleaseFn = std::mem::transmute(*adapter_vtbl.add(2));
-
+            let Some(adapter) = ComObject::from_raw(raw_adapter) else {
+                break;
+            };
+            let get_desc1: GetDesc1Fn = std::mem::transmute(adapter.vtable_slot(10));
             let mut desc: DxgiAdapterDesc1 = std::mem::zeroed();
-            if get_desc1(adapter, &mut desc) >= 0 {
+            if get_desc1(adapter.as_ptr(), &mut desc) >= 0 {
                 let sw_or_remote =
                     (desc.flags & (DXGI_ADAPTER_FLAG_SOFTWARE | DXGI_ADAPTER_FLAG_REMOTE)) != 0;
                 // Microsoft Basic Render Driver uses vendor 0x1414, device 0x008C.
                 let basic_render = desc.vendor_id == 0x1414 && desc.device_id == 0x008C;
                 if !sw_or_remote && !basic_render {
-                    found_hw = true;
+                    return true;
                 }
-            }
-            adapter_release(adapter);
-            if found_hw {
-                break;
             }
             index = index.saturating_add(1);
         }
-
-        factory_release(factory);
-        FreeLibrary(module);
-        found_hw
     }
+    false
 }
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn apply_win32_dwm_attributes(hwnd: isize) {
-    use std::ffi::{c_char, c_void};
+    use std::ffi::c_void;
+    use win32_ffi::LoadedLibrary;
 
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWCP_DONOTROUND: u32 = 1;
@@ -223,39 +295,32 @@ fn apply_win32_dwm_attributes(hwnd: isize) {
         size: u32,
     ) -> i32;
 
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn LoadLibraryA(name: *const c_char) -> *mut c_void;
-        fn GetProcAddress(module: *mut c_void, proc_name: *const c_char) -> *const c_void;
-        fn FreeLibrary(module: *mut c_void) -> i32;
-    }
+    let Some(module) = LoadedLibrary::load(c"dwmapi.dll") else {
+        return;
+    };
+    let Some(proc) = module.symbol(c"DwmSetWindowAttribute") else {
+        return;
+    };
 
-    // SAFETY: Passes valid 4-byte stack values for documented Win11 DWM attributes to a live HWND.
+    // SAFETY: `DwmSetWindowAttribute` has the documented Win32 DWM signature and receives valid
+    // 4-byte stack attribute values for the live `hwnd`. `module` stays loaded for the call.
     unsafe {
-        let module = LoadLibraryA(c"dwmapi.dll".as_ptr());
-        if module.is_null() {
-            return;
-        }
-        let proc = GetProcAddress(module, c"DwmSetWindowAttribute".as_ptr());
-        if !proc.is_null() {
-            let set_attr: DwmSetWindowAttributeFn = std::mem::transmute(proc);
-            let hwnd_ptr = hwnd as *mut c_void;
-            let corner = DWMWCP_DONOTROUND;
-            let _ = set_attr(
-                hwnd_ptr,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                (&raw const corner).cast(),
-                std::mem::size_of::<u32>() as u32,
-            );
-            let border = DWMWA_COLOR_NONE;
-            let _ = set_attr(
-                hwnd_ptr,
-                DWMWA_BORDER_COLOR,
-                (&raw const border).cast(),
-                std::mem::size_of::<u32>() as u32,
-            );
-        }
-        FreeLibrary(module);
+        let set_attr: DwmSetWindowAttributeFn = std::mem::transmute(proc);
+        let hwnd_ptr = hwnd as *mut c_void;
+        let corner = DWMWCP_DONOTROUND;
+        let _ = set_attr(
+            hwnd_ptr,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const corner).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let border = DWMWA_COLOR_NONE;
+        let _ = set_attr(
+            hwnd_ptr,
+            DWMWA_BORDER_COLOR,
+            (&raw const border).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
     }
 }
 

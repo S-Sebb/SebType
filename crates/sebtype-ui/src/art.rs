@@ -49,23 +49,32 @@ const PLAIN_GOOD: u32 = 0x0F7B0F;
 const BERRY: u32 = 0xC2506A;
 const PLAIN_DANGER: u32 = 0xC42B1C;
 
-fn palette_color(key: u8) -> u32 {
+fn try_palette_color(key: u8) -> Option<u32> {
     match key {
-        b'o' => OUTLINE,
-        b'p' => 0xE8778F,
-        b'd' => 0xC2506A,
-        b'k' => 0x92384E,
-        b'w' => 0xFFF7E8,
-        b'W' => WHITE,
-        b'y' => 0xF0B443,
-        b'b' => 0xF4B6C2,
-        b'g' => 0x7CC47F,
-        b'G' => GREEN,
-        b's' => 0xCDB9A6,
-        b'S' => 0x9C8270,
-        b'r' => 0xA8322D,
-        _ => panic!("unknown art palette key {:?}", key as char),
+        b'o' => Some(OUTLINE),
+        b'p' => Some(0xE8778F),
+        b'd' => Some(0xC2506A),
+        b'k' => Some(0x92384E),
+        b'w' => Some(0xFFF7E8),
+        b'W' => Some(WHITE),
+        b'y' => Some(0xF0B443),
+        b'b' => Some(0xF4B6C2),
+        b'g' => Some(0x7CC47F),
+        b'G' => Some(GREEN),
+        b's' => Some(0xCDB9A6),
+        b'S' => Some(0x9C8270),
+        b'r' => Some(0xA8322D),
+        _ => None,
     }
+}
+
+fn palette_color(key: u8) -> u32 {
+    debug_assert!(
+        try_palette_color(key).is_some(),
+        "unknown art palette key {:?}",
+        key as char
+    );
+    try_palette_color(key).unwrap_or(OUTLINE)
 }
 
 // --- 12×12 uniform pixel-art sidebar icons (matching SebChat's cozy Picnic aesthetic) ---
@@ -597,4 +606,29 @@ static ART_BANK: OnceLock<ArtBank> = OnceLock::new();
 /// Returns the process-wide pre-rasterized pixel-art bank.
 pub fn icons() -> &'static ArtBank {
     ART_BANK.get_or_init(ArtBank::new)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_art_sprites_use_known_palette_keys() {
+        let colored = [
+            GLOBE, KEYBOARD, PALETTE, LOCK, SYNC, INFO, RADIO_ON, RADIO_OFF,
+        ];
+        for sprite in colored {
+            for row in sprite {
+                for &b in row.as_bytes() {
+                    if b != b'.' {
+                        assert!(
+                            try_palette_color(b).is_some(),
+                            "unknown art palette key {:?}",
+                            b as char
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

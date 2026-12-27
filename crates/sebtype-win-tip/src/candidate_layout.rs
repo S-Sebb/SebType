@@ -1028,18 +1028,20 @@ pub fn contrast(a: u32, b: u32) -> f64 {
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
-/// The Configurator's `sebtype_picnic` scheme; its faint arrow is its text at a quarter.
+/// The Picnic candidate window palette aligned with SebChat `v0.10.2` / `sebtype-ui/src/theme.rs`
+/// (`INK`, `SURFACE`, `OUTLINE`, `PINK`, `MUTED`, `WHITE`, `KEY`); its faint arrow is its text at
+/// a quarter opacity over the surface.
 pub fn picnic_palette() -> Palette {
     let mut p = Palette {
-        text: 0x4a2f22,
-        back: 0xfff7e8,
-        border: 0x5b331c,
-        hilite_text: 0x4a2f22,
-        hilite_back: 0xfde0e6,
-        cand_text: 0x4a2f22,
-        comment: 0x73533f,
-        cand_hilite_text: 0xffffff,
-        cand_hilite_back: 0xc2506a,
+        text: 0x4a2f22,             // theme::palette::INK
+        back: 0xfff7e8,             // theme::palette::SURFACE
+        border: 0x5b331c,           // theme::palette::OUTLINE
+        hilite_text: 0x4a2f22,      // theme::palette::INK
+        hilite_back: 0xfde0e6,      // theme::palette::PINK
+        cand_text: 0x4a2f22,        // theme::palette::INK
+        comment: 0x73533f,          // theme::palette::MUTED
+        cand_hilite_text: 0xffffff, // theme::palette::WHITE
+        cand_hilite_back: 0xc2506a, // theme::palette::KEY
         faint: 0,
     };
     p.faint = mix(p.text, p.back, 0.25);

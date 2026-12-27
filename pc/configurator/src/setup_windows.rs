@@ -163,8 +163,28 @@ mod win32 {
     struct RegKey(HKEY);
     impl Drop for RegKey {
         fn drop(&mut self) {
+            // SAFETY: `self.0` is an open Win32 registry key handle owned by `self`.
             unsafe {
                 RegCloseKey(self.0);
+            }
+        }
+    }
+
+    struct WinHandle(*mut c_void);
+    impl WinHandle {
+        fn from_raw(handle: *mut c_void) -> Option<Self> {
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                None
+            } else {
+                Some(Self(handle))
+            }
+        }
+    }
+    impl Drop for WinHandle {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is a valid, non-null Win32 kernel handle owned by `self`.
+            unsafe {
+                CloseHandle(self.0);
             }
         }
     }
@@ -172,18 +192,16 @@ mod win32 {
     fn open_key(root: HKEY, subkey: &str, sam: u32) -> Option<RegKey> {
         let w = to_wide(subkey);
         let mut h: HKEY = 0;
+        // SAFETY: `w` is a NUL-terminated UTF-16 subkey path and `h` is a valid out-pointer.
         let rc = unsafe { RegOpenKeyExW(root, w.as_ptr(), 0, sam, &mut h) };
         (rc == ERROR_SUCCESS).then_some(RegKey(h))
     }
 
-    pub fn reg_key_exists(root: HKEY, subkey: &str) -> bool {
-        open_key(root, subkey, KEY_READ).is_some()
-    }
-
-    pub fn reg_ensure_key(root: HKEY, subkey: &str) -> io::Result<()> {
+    fn create_key(root: HKEY, subkey: &str) -> io::Result<RegKey> {
         let w = to_wide(subkey);
         let mut h: HKEY = 0;
         let mut disp: u32 = 0;
+        // SAFETY: `w` is a NUL-terminated UTF-16 subkey path; `h` and `disp` are valid out-pointers.
         let rc = unsafe {
             RegCreateKeyExW(
                 root,
@@ -200,9 +218,15 @@ mod win32 {
         if rc != ERROR_SUCCESS {
             return Err(io::Error::from_raw_os_error(rc as i32));
         }
-        unsafe {
-            RegCloseKey(h);
-        }
+        Ok(RegKey(h))
+    }
+
+    pub fn reg_key_exists(root: HKEY, subkey: &str) -> bool {
+        open_key(root, subkey, KEY_READ).is_some()
+    }
+
+    pub fn reg_ensure_key(root: HKEY, subkey: &str) -> io::Result<()> {
+        let _key = create_key(root, subkey)?;
         Ok(())
     }
 
@@ -211,6 +235,8 @@ mod win32 {
         let wn = to_wide(name);
         let mut ty: u32 = 0;
         let mut len: u32 = 0;
+        // SAFETY: `key.0` is an open registry handle, `wn` is NUL-terminated UTF-16, and null
+        // data pointer queries the required byte length into `len`.
         let rc = unsafe {
             RegQueryValueExW(
                 key.0,
@@ -225,6 +251,7 @@ mod win32 {
             return None;
         }
         let mut buf = vec![0u8; len as usize];
+        // SAFETY: `buf` has exact length `len` queried above for `RegQueryValueExW`.
         let rc = unsafe {
             RegQueryValueExW(
                 key.0,
@@ -252,32 +279,15 @@ mod win32 {
     }
 
     pub fn reg_set_string(root: HKEY, subkey: &str, name: &str, value: &str) -> io::Result<()> {
-        let wsub = to_wide(subkey);
-        let mut h: HKEY = 0;
-        let mut disp: u32 = 0;
-        let rc = unsafe {
-            RegCreateKeyExW(
-                root,
-                wsub.as_ptr(),
-                0,
-                ptr::null(),
-                0,
-                KEY_WRITE,
-                ptr::null(),
-                &mut h,
-                &mut disp,
-            )
-        };
-        if rc != ERROR_SUCCESS {
-            return Err(io::Error::from_raw_os_error(rc as i32));
-        }
-        let _guard = RegKey(h);
+        let key = create_key(root, subkey)?;
         let wn = to_wide(name);
         let wv = to_wide(value);
         let bytes: Vec<u8> = wv.iter().flat_map(|w| w.to_le_bytes()).collect();
+        // SAFETY: `key.0` is open for `KEY_WRITE`, `wn` is NUL-terminated UTF-16, and `bytes`
+        // holds the NUL-terminated UTF-16LE string payload.
         let rc = unsafe {
             RegSetValueExW(
-                h,
+                key.0,
                 wn.as_ptr(),
                 0,
                 REG_SZ,
@@ -292,31 +302,14 @@ mod win32 {
     }
 
     pub fn reg_set_dword(root: HKEY, subkey: &str, name: &str, value: u32) -> io::Result<()> {
-        let wsub = to_wide(subkey);
-        let mut h: HKEY = 0;
-        let mut disp: u32 = 0;
-        let rc = unsafe {
-            RegCreateKeyExW(
-                root,
-                wsub.as_ptr(),
-                0,
-                ptr::null(),
-                0,
-                KEY_WRITE,
-                ptr::null(),
-                &mut h,
-                &mut disp,
-            )
-        };
-        if rc != ERROR_SUCCESS {
-            return Err(io::Error::from_raw_os_error(rc as i32));
-        }
-        let _guard = RegKey(h);
+        let key = create_key(root, subkey)?;
         let wn = to_wide(name);
         let bytes = value.to_le_bytes();
+        // SAFETY: `key.0` is open for `KEY_WRITE`, `wn` is NUL-terminated UTF-16, and `bytes`
+        // holds a 4-byte little-endian `REG_DWORD`.
         let rc = unsafe {
             RegSetValueExW(
-                h,
+                key.0,
                 wn.as_ptr(),
                 0,
                 REG_DWORD,
@@ -333,6 +326,7 @@ mod win32 {
     pub fn reg_delete_value(root: HKEY, subkey: &str, name: &str) {
         if let Some(key) = open_key(root, subkey, KEY_WRITE) {
             let wn = to_wide(name);
+            // SAFETY: `key.0` is open for `KEY_WRITE` and `wn` is NUL-terminated UTF-16.
             unsafe {
                 RegDeleteValueW(key.0, wn.as_ptr());
             }
@@ -341,6 +335,7 @@ mod win32 {
 
     pub fn reg_delete_tree(root: HKEY, subkey: &str) {
         let w = to_wide(subkey);
+        // SAFETY: `root` is a valid predefined HKEY and `w` is NUL-terminated UTF-16.
         unsafe {
             RegDeleteTreeW(root, w.as_ptr());
         }
@@ -349,6 +344,7 @@ mod win32 {
     pub fn reg_enum_subkeys(root: HKEY, subkey: &str) -> io::Result<Vec<String>> {
         let w = to_wide(subkey);
         let mut h: HKEY = 0;
+        // SAFETY: `w` is NUL-terminated UTF-16 and `h` is a valid out-pointer.
         let rc = unsafe { RegOpenKeyExW(root, w.as_ptr(), 0, KEY_READ, &mut h) };
         if rc == ERROR_FILE_NOT_FOUND {
             return Ok(Vec::new());
@@ -362,6 +358,7 @@ mod win32 {
         loop {
             let mut buf = [0u16; 512];
             let mut len = buf.len() as u32;
+            // SAFETY: `key.0` is open for `KEY_READ` and `buf` is writable for `len` UTF-16 units.
             let rc = unsafe {
                 RegEnumKeyExW(
                     key.0,
@@ -387,6 +384,7 @@ mod win32 {
     }
 
     pub fn update_toggle_keys() {
+        // SAFETY: `SPI_SETLANGTOGGLE` reloads the user's keyboard toggle hotkeys with no buffer.
         unsafe {
             SystemParametersInfoW(SPI_SETLANGTOGGLE, 0, ptr::null_mut(), 0);
         }
@@ -394,27 +392,32 @@ mod win32 {
 
     pub fn cred_delete_generic(target: &str) {
         let w = to_wide(target);
+        // SAFETY: `w` is NUL-terminated UTF-16 naming a generic Credential Manager entry.
         unsafe {
             CredDeleteW(w.as_ptr(), CRED_TYPE_GENERIC, 0);
         }
     }
 
     pub fn current_session_id() -> Option<u32> {
+        // SAFETY: `GetCurrentProcessId` is a pure read-only Win32 query.
         let pid = unsafe { GetCurrentProcessId() };
         process_session_id(pid)
     }
 
     pub fn process_session_id(pid: u32) -> Option<u32> {
         let mut sid = 0u32;
+        // SAFETY: `sid` is a valid out-pointer for `ProcessIdToSessionId`.
         let ok = unsafe { ProcessIdToSessionId(pid, &mut sid) };
         (ok != 0).then_some(sid)
     }
 
     pub fn list_processes() -> Vec<(u32, String)> {
-        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-        if snap.is_null() || snap == INVALID_HANDLE_VALUE {
+        // SAFETY: `CreateToolhelp32Snapshot` returns a snapshot handle wrapped immediately in `WinHandle`.
+        let Some(snap) =
+            WinHandle::from_raw(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })
+        else {
             return Vec::new();
-        }
+        };
         let mut out = Vec::new();
         let mut entry = ProcessEntry32W {
             dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
@@ -428,7 +431,8 @@ mod win32 {
             dw_flags: 0,
             sz_exe_file: [0; 260],
         };
-        if unsafe { Process32FirstW(snap, &mut entry) } != 0 {
+        // SAFETY: `snap.0` is a valid process snapshot handle and `entry.dw_size` is initialized.
+        if unsafe { Process32FirstW(snap.0, &mut entry) } != 0 {
             loop {
                 let end = entry
                     .sz_exe_file
@@ -437,48 +441,45 @@ mod win32 {
                     .unwrap_or(entry.sz_exe_file.len());
                 let name = String::from_utf16_lossy(&entry.sz_exe_file[..end]);
                 out.push((entry.th32_process_id, name));
-                if unsafe { Process32NextW(snap, &mut entry) } == 0 {
+                // SAFETY: Same live snapshot and `ProcessEntry32W` struct.
+                if unsafe { Process32NextW(snap.0, &mut entry) } == 0 {
                     break;
                 }
             }
-        }
-        unsafe {
-            CloseHandle(snap);
         }
         out
     }
 
     pub fn process_image_path(pid: u32) -> Option<String> {
-        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if handle.is_null() {
-            return None;
-        }
+        // SAFETY: `OpenProcess` returns a handle wrapped immediately in `WinHandle`.
+        let handle =
+            WinHandle::from_raw(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })?;
         let mut buf = [0u16; 1024];
         let mut size = buf.len() as u32;
-        let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size) };
-        unsafe {
-            CloseHandle(handle);
-        }
+        // SAFETY: `handle.0` is an open process handle and `buf` has capacity `size` UTF-16 units.
+        let ok = unsafe { QueryFullProcessImageNameW(handle.0, 0, buf.as_mut_ptr(), &mut size) };
         (ok != 0).then(|| String::from_utf16_lossy(&buf[..size as usize]))
     }
 
     pub fn wait_pid(pid: u32, timeout_ms: u32) {
-        let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
-        if !handle.is_null() {
+        // SAFETY: `OpenProcess` returns a handle wrapped immediately in `WinHandle`.
+        if let Some(handle) = WinHandle::from_raw(unsafe { OpenProcess(SYNCHRONIZE, 0, pid) }) {
+            // SAFETY: `handle.0` has `SYNCHRONIZE` access.
             unsafe {
-                WaitForSingleObject(handle, timeout_ms);
-                CloseHandle(handle);
+                WaitForSingleObject(handle.0, timeout_ms);
             }
         }
     }
 
     pub fn terminate_pid(pid: u32) {
-        let handle = unsafe { OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, 0, pid) };
-        if !handle.is_null() {
+        // SAFETY: `OpenProcess` returns a handle wrapped immediately in `WinHandle`.
+        if let Some(handle) =
+            WinHandle::from_raw(unsafe { OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, 0, pid) })
+        {
+            // SAFETY: `handle.0` has `PROCESS_TERMINATE | SYNCHRONIZE` access.
             unsafe {
-                TerminateProcess(handle, 1);
-                WaitForSingleObject(handle, 5000);
-                CloseHandle(handle);
+                TerminateProcess(handle.0, 1);
+                WaitForSingleObject(handle.0, 5000);
             }
         }
     }

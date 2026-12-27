@@ -33,13 +33,19 @@ pub fn fields(b: &[u8]) -> Result<Vec<Field<'_>>, String> {
         let (mut varint, mut bytes) = (None, &b[0..0]);
         match key & 7 {
             0 => varint = Some(read_varint(b, &mut i)?),
-            1 => i += 8,
-            2 => {
-                let n = read_varint(b, &mut i)? as usize;
-                bytes = b.get(i..i + n).ok_or("protobuf field runs past the end")?;
-                i += n;
+            1 => {
+                i = i.checked_add(8).ok_or("protobuf field runs past the end")?;
             }
-            5 => i += 4,
+            2 => {
+                let n = usize::try_from(read_varint(b, &mut i)?)
+                    .map_err(|_| "protobuf field runs past the end")?;
+                let end = i.checked_add(n).ok_or("protobuf field runs past the end")?;
+                bytes = b.get(i..end).ok_or("protobuf field runs past the end")?;
+                i = end;
+            }
+            5 => {
+                i = i.checked_add(4).ok_or("protobuf field runs past the end")?;
+            }
             w => return Err(format!("unexpected protobuf wire type {w}")),
         }
         if i > b.len() {
@@ -92,19 +98,20 @@ pub fn get_varint(b: &[u8], number: u32) -> Result<Option<u64>, String> {
 /// `b` with field `number` set to `value` (or removed for None), in field-number order.
 pub fn set_varint(b: &[u8], number: u32, value: Option<u64>) -> Result<Vec<u8>, String> {
     let mut out = vec![];
-    let mut placed = value.is_none();
+    let mut pending = value;
     for f in fields(b)? {
         if f.number == number {
             continue;
         }
-        if !placed && f.number > number {
-            out.extend(varint_field(number, value.unwrap()));
-            placed = true;
+        if f.number > number {
+            if let Some(v) = pending.take() {
+                out.extend(varint_field(number, v));
+            }
         }
         out.extend_from_slice(f.whole);
     }
-    if !placed {
-        out.extend(varint_field(number, value.unwrap()));
+    if let Some(v) = pending.take() {
+        out.extend(varint_field(number, v));
     }
     Ok(out)
 }
@@ -130,5 +137,14 @@ mod tests {
     #[test]
     fn rejects_a_truncated_file() {
         assert!(fields(&[0x12, 0x05, b'a']).is_err());
+    }
+
+    #[test]
+    fn rejects_overflowing_length_delimited_varint() {
+        // Field 2, wire type 2 (bytes), length = u64::MAX (10-byte varint)
+        let mut bad = vec![0x12];
+        bad.extend_from_slice(&[0xff; 9]);
+        bad.push(0x01);
+        assert!(fields(&bad).is_err());
     }
 }

@@ -1,4 +1,4 @@
-//! Pure-Rust Android IME logic extracted from Kotlin (#923 Phase 4A):
+//! Pure-Rust Android IME logic (#923 Phase 4A):
 //!
 //! - [`layout`]: SebType JSON keyboard layout parser, cell/keycap geometry, and touch hit-testing
 //! - [`field_kind`]: Android `InputType` / `EditorInfo` bitmask classification
@@ -8,6 +8,8 @@
 //! - [`text_rules`]: Auto-capitalisation (`should_capitalise`) and abbreviation/ellipsis detection
 //!
 //! Zero external crate dependencies so it compiles and tests fast on Linux, Windows, and Android.
+
+#![forbid(unsafe_code)]
 
 pub mod emoji;
 pub mod field_kind;
