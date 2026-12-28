@@ -400,19 +400,62 @@ fn forget(lang: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn read_optional_bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn restore_optional_bytes(path: &Path, prev: Option<&[u8]>) -> io::Result<()> {
+    match prev {
+        Some(bytes) => fs::write(path, bytes),
+        None => match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        },
+    }
+}
+
+fn forget_with_watermarks(
+    dir: &Path,
+    forgotten_file: &str,
+    all_snaps: &[PathBuf],
+    run_forget: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let forgotten_path = dir.join(forgotten_file);
+    let prev_forgotten = read_optional_bytes(&forgotten_path)?;
+    // Validate and record on-disk snapshot watermarks BEFORE calling destructive /forget:<lang>
+    // so an unreadable snapshot or write failure aborts safely and the store merges these
+    // watermarks on success (mirroring mozc::forget_with).
+    rime::record_snapshot_watermarks(dir, all_snaps)?;
+    if let Err(err) = run_forget() {
+        if let Err(restore_err) = restore_optional_bytes(&forgotten_path, prev_forgotten.as_deref())
+        {
+            return Err(io::Error::new(
+                err.kind(),
+                format!(
+                    "{err} (and failed to restore {}: {restore_err})",
+                    forgotten_path.display()
+                ),
+            ));
+        }
+        return Err(err);
+    }
+    Ok(())
+}
+
 pub fn forget_rime() -> io::Result<usize> {
     crate::sync::words_locked(|| {
         let dir = zh_dir();
         let bridge = rime::bridge_snapshots(&sync_bridge_dir())?;
         let snaps = rime::store_synced_snapshots(&dir)?;
         let n = rime::store_learned(&dir)?.len() + bridge.len();
-        // Validate and record on-disk snapshot watermarks under words_locked BEFORE calling
-        // destructive /forget:zh so an unreadable snapshot or write failure aborts safely and
-        // ZhStore::forget() merges these watermarks (mirroring mozc::forget_with).
         let mut all_snaps = snaps.clone();
         all_snaps.extend(bridge.iter().cloned());
-        rime::record_snapshot_watermarks(&dir, &all_snaps)?;
-        forget("zh")?;
+        forget_with_watermarks(&dir, rime::LEARNED_FORGOTTEN, &all_snaps, || forget("zh"))?;
         for p in &snaps {
             rime::remove_if_present(p)?;
         }
@@ -429,13 +472,11 @@ pub fn forget_wubi() -> io::Result<usize> {
         let bridge = rime::wubi_bridge_snapshots(&sync_bridge_dir())?;
         let snaps = rime::wubi_store_synced_snapshots(&dir)?;
         let n = rime::wubi_store_learned(&dir)?.len() + bridge.len();
-        // Validate and record on-disk snapshot watermarks under words_locked BEFORE calling
-        // destructive /forget:wb so an unreadable snapshot or write failure aborts safely and
-        // WubiStore::forget() merges these watermarks (mirroring mozc::forget_with).
         let mut all_snaps = snaps.clone();
         all_snaps.extend(bridge.iter().cloned());
-        rime::record_snapshot_watermarks(&dir, &all_snaps)?;
-        forget("wb")?;
+        forget_with_watermarks(&dir, rime::WUBI_LEARNED_FORGOTTEN, &all_snaps, || {
+            forget("wb")
+        })?;
         for p in &snaps {
             rime::remove_if_present(p)?;
         }
@@ -1169,5 +1210,65 @@ mod tests {
         ));
         assert!(script.contains("$x.InputMethodTips.Add('0409:00000409')"));
         assert!(script.contains("$x.InputMethodTips.Add('tip''with''quotes')"));
+    }
+
+    #[test]
+    fn forget_with_watermarks_rolls_back_on_error_and_fails_on_corrupt_snapshot() {
+        let d = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("target/test-tmp/forget-wm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let snap_dir = d.join("sync/phone");
+        fs::create_dir_all(&snap_dir).unwrap();
+        let snap = snap_dir.join("rime_ice.userdb.txt");
+        fs::write(
+            &snap,
+            "# Rime user dictionary\npu lu mo \t普噜莫\tc=2 d=1 t=1700000123\n",
+        )
+        .unwrap();
+        let forg = d.join(rime::LEARNED_FORGOTTEN);
+
+        // 1. Corrupt snapshot aborts before calling run_forget and leaves .forgotten absent.
+        let corrupt = snap_dir.join("corrupt.userdb.txt");
+        fs::write(&corrupt, [0xff, 0xfe]).unwrap();
+        let mut called = false;
+        let err = forget_with_watermarks(
+            &d,
+            rime::LEARNED_FORGOTTEN,
+            &[snap.clone(), corrupt.clone()],
+            || {
+                called = true;
+                Ok(())
+            },
+        );
+        assert!(err.is_err());
+        assert!(!called);
+        assert!(!forg.exists());
+        fs::remove_file(&corrupt).unwrap();
+
+        // 2. When .forgotten did not exist before and run_forget fails, remove the written file.
+        let err = forget_with_watermarks(&d, rime::LEARNED_FORGOTTEN, &[snap.clone()], || {
+            assert!(forg.is_file());
+            Err(io::Error::other("boom"))
+        });
+        assert!(err.is_err());
+        assert!(!forg.exists());
+
+        // 3. When .forgotten existed before and run_forget fails, restore the previous bytes.
+        let prev = b"1700000001\nother\t1700000002\n";
+        fs::write(&forg, prev).unwrap();
+        let err = forget_with_watermarks(&d, rime::LEARNED_FORGOTTEN, &[snap.clone()], || {
+            let mid = fs::read_to_string(&forg).unwrap();
+            assert!(mid.contains("phone\t1700000123"));
+            Err(io::Error::other("boom"))
+        });
+        assert!(err.is_err());
+        assert_eq!(fs::read(&forg).unwrap(), prev);
+
+        // 4. When run_forget succeeds, recorded watermarks stay on disk.
+        forget_with_watermarks(&d, rime::LEARNED_FORGOTTEN, &[snap], || Ok(())).unwrap();
+        let after = fs::read_to_string(&forg).unwrap();
+        assert!(after.contains("phone\t1700000123"));
+
+        let _ = fs::remove_dir_all(&d);
     }
 }
