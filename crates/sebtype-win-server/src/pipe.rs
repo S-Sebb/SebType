@@ -13,17 +13,16 @@ use crate::win32::*;
 /// Upper bound on a single named-pipe message payload (4 MiB) so a misbehaving peer cannot OOM the server.
 pub const MAX_PIPE_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 
-/// Desired access mask for named-pipe clients (`0x0012019B`), matching the AppContainer ACEs in
-/// `pipe_security_descriptor()`:
+/// Desired access mask for named-pipe clients (`0x0012019B`):
 /// - `FILE_GENERIC_READ` (`0x00120089` = `SYNCHRONIZE | READ_CONTROL | FILE_READ_DATA | FILE_READ_EA | FILE_READ_ATTRIBUTES`)
 /// - `FILE_WRITE_DATA` (`0x00000002`)
 /// - `FILE_WRITE_EA` (`0x00000010`)
 /// - `FILE_WRITE_ATTRIBUTES` (`0x00000100`, required by `SetNamedPipeHandleState`)
 ///
 /// Explicitly excludes `FILE_CREATE_PIPE_INSTANCE` / `FILE_APPEND_DATA` (`0x00000004`),
-/// `WRITE_DAC` (`0x00040000`), and `WRITE_OWNER` (`0x00080000`) so AppContainer clients cannot
-/// create additional pipe instances or modify the pipe ACL, and `CreateFileW` does not fail with
-/// `ERROR_ACCESS_DENIED` (unlike `GENERIC_WRITE`, which requests `0x04`).
+/// `WRITE_DAC` (`0x00040000`), and `WRITE_OWNER` (`0x00080000`) so new clients no longer request
+/// bit `0x04` (unlike `GENERIC_WRITE`), allowing the server DACL to tighten from `0x0012019F` to
+/// `0x0012019B` once pre-transition TIP DLLs have cycled out.
 const PIPE_CLIENT_ACCESS: DWORD = 0x0012_019B;
 
 /// Raw Windows `HANDLE` wrapper that is `Send` (Win32 pipe/kernel handles are process-wide).
@@ -143,10 +142,13 @@ fn pipe_security_descriptor() -> *mut std::ffi::c_void {
     static SD: OnceLock<PipeSecDesc> = OnceLock::new();
     SD.get_or_init(|| {
         // Owner and SYSTEM retain full access (`GA`); AppContainer (`AC`) and restricted
-        // AppContainer (`S-1-15-2-2`) receive `PIPE_CLIENT_ACCESS` (`0x0012019B`) without
-        // `FILE_CREATE_PIPE_INSTANCE` (`0x04`), `WRITE_DAC`, or `WRITE_OWNER`.
+        // AppContainer (`S-1-15-2-2`) receive `0x0012019F` (`PIPE_CLIENT_ACCESS | 0x04`), which
+        // removes `WRITE_DAC`, `WRITE_OWNER`, `DELETE`, and `GENERIC_ALL` while preserving bit
+        // `0x04` for a 1-release transition so already-running v0.7.0/v0.8.0 AppContainer TIP DLLs
+        // (which open the pipe with `GENERIC_READ | GENERIC_WRITE`) keep working across in-place
+        // upgrades without forcing open apps to close.
         let sddl = to_wide_str(
-            "D:(A;;GA;;;OW)(A;;GA;;;SY)(A;;0x0012019B;;;AC)(A;;0x0012019B;;;S-1-15-2-2)S:(ML;;NW;;;LW)",
+            "D:(A;;GA;;;OW)(A;;GA;;;SY)(A;;0x0012019F;;;AC)(A;;0x0012019F;;;S-1-15-2-2)S:(ML;;NW;;;LW)",
         );
         let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
         // SAFETY: `sddl` is a NUL-terminated UTF-16 SDDL string and `sd` is a valid out-pointer.
@@ -164,9 +166,7 @@ fn pipe_security_descriptor() -> *mut std::ffi::c_void {
 }
 
 /// Creates a message-mode duplex named-pipe server instance.
-/// When `first` is true, passes `FILE_FLAG_FIRST_PIPE_INSTANCE` so creation fails if another
-/// process has already created an instance of the pipe name.
-pub fn create_pipe_instance_opts(name_w: &[u16], with_security: bool, first: bool) -> PipeHandle {
+pub fn create_pipe_instance(name_w: &[u16], with_security: bool) -> PipeHandle {
     let sa = SecurityAttributes {
         n_length: std::mem::size_of::<SecurityAttributes>() as DWORD,
         lp_security_descriptor: if with_security {
@@ -181,16 +181,16 @@ pub fn create_pipe_instance_opts(name_w: &[u16], with_security: bool, first: boo
     } else {
         ptr::null()
     };
-    let open_mode = if first {
-        PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
-    } else {
-        PIPE_ACCESS_DUPLEX
-    };
+    // Intentionally omit `FILE_FLAG_FIRST_PIPE_INSTANCE`: open apps retain idle client pipe
+    // handles (`keeps = true`) and the server exits via `TerminateProcess` or crash, leaving the
+    // pipe name alive in `npfs` until those apps close or type. Requiring first-instance would
+    // fail server restarts/in-place upgrades with `ERROR_ACCESS_DENIED`; single-instance
+    // enforcement is handled by the `Local\SebType.Server` mutex.
     // SAFETY: `name_w` is NUL-terminated UTF-16 and `sa_ptr` is null or points to live `sa`.
     let h = unsafe {
         CreateNamedPipeW(
             name_w.as_ptr(),
-            open_mode,
+            PIPE_ACCESS_DUPLEX,
             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             PIPE_UNLIMITED_INSTANCES,
             65536,
@@ -200,11 +200,6 @@ pub fn create_pipe_instance_opts(name_w: &[u16], with_security: bool, first: boo
         )
     };
     PipeHandle(h)
-}
-
-/// Creates a message-mode duplex named-pipe server instance.
-pub fn create_pipe_instance(name_w: &[u16], with_security: bool) -> PipeHandle {
-    create_pipe_instance_opts(name_w, with_security, false)
 }
 
 /// Connects to the named pipe in message mode, retrying `ERROR_PIPE_BUSY` up to `connect_ms`.

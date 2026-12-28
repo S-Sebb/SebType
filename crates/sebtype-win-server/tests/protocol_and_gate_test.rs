@@ -454,7 +454,7 @@ fn decode_reply_rejects_counts_exceeding_caps() {
 mod win_pipe_tests {
     use super::*;
     use sebtype_win_server::pipe::{
-        call_named, client_gone, create_pipe_instance, create_pipe_instance_opts, pipe_name_string,
+        call_named, client_gone, connect_named, create_pipe_instance, pipe_name_string,
         serve_connection, Guarded,
     };
     use std::sync::atomic::{AtomicBool, AtomicI32};
@@ -492,35 +492,50 @@ mod win_pipe_tests {
     }
 
     #[test]
-    fn first_pipe_instance_flag_and_security_descriptor_roundtrip() {
+    fn server_restart_with_orphaned_client_handle_and_security_descriptor_roundtrip() {
         // SAFETY: `GetCurrentProcessId` is a lock-free Win32 query with no preconditions.
         let pid = unsafe { GetCurrentProcessId() };
-        let test_pipe = format!(r"\\.\pipe\SebType.Test.{pid}.first");
+        let test_pipe = format!(r"\\.\pipe\SebType.Test.{pid}.restart");
         let pipe_w = to_wide(&test_pipe);
 
-        let first = create_pipe_instance_opts(&pipe_w, true, true);
+        let initial = create_pipe_instance(&pipe_w, true);
         assert!(
-            first.is_valid(),
+            initial.is_valid(),
             "initial pipe with security descriptor created"
         );
 
-        let dup_first = create_pipe_instance_opts(&pipe_w, true, true);
-        assert!(
-            !dup_first.is_valid(),
-            "duplicate FILE_FLAG_FIRST_PIPE_INSTANCE must fail"
-        );
-
-        let second = create_pipe_instance_opts(&pipe_w, true, false);
-        assert!(second.is_valid(), "subsequent pipe instance created");
-
-        let srv = thread::spawn(move || {
-            // SAFETY: `first.0` is a valid named-pipe server handle owned by this thread.
+        let initial_srv = thread::spawn(move || {
+            // SAFETY: `initial.0` is a valid named-pipe server handle owned by this thread.
             let connected = unsafe {
-                ConnectNamedPipe(first.0, std::ptr::null_mut()) != 0
+                ConnectNamedPipe(initial.0, std::ptr::null_mut()) != 0
                     || GetLastError() == ERROR_PIPE_CONNECTED
             };
-            assert!(connected, "client connected to secured pipe");
-            serve_connection(first, |_q, out| {
+            assert!(connected, "initial client connected");
+            // Close the server side directly to simulate TerminateProcess/crash while an app
+            // still holds an open kept client pipe handle.
+            unsafe { CloseHandle(initial.0) };
+        });
+
+        let orphaned_client =
+            connect_named(&pipe_w, 1000).expect("PIPE_CLIENT_ACCESS connects to secured pipe");
+        initial_srv.join().unwrap();
+
+        // While `orphaned_client` stays open, a restarted server must still be able to create a
+        // new pipe instance on the same name (no `FILE_FLAG_FIRST_PIPE_INSTANCE`).
+        let restarted = create_pipe_instance(&pipe_w, true);
+        assert!(
+            restarted.is_valid(),
+            "restarted server can create pipe while orphaned client handle stays open"
+        );
+
+        let restarted_srv = thread::spawn(move || {
+            // SAFETY: `restarted.0` is a valid named-pipe server handle owned by this thread.
+            let connected = unsafe {
+                ConnectNamedPipe(restarted.0, std::ptr::null_mut()) != 0
+                    || GetLastError() == ERROR_PIPE_CONNECTED
+            };
+            assert!(connected, "client connected to restarted secured pipe");
+            serve_connection(restarted, |_q, out| {
                 let r = Reply {
                     taken: true,
                     ..Reply::default()
@@ -531,12 +546,12 @@ mod win_pipe_tests {
         });
 
         let reply = call_named(&pipe_w, &Request::new(Op::State), 1000, 1000)
-            .expect("PIPE_CLIENT_ACCESS connects to tightened SDDL pipe");
+            .expect("PIPE_CLIENT_ACCESS connects to restarted secured pipe");
         assert!(reply.taken);
-        srv.join().unwrap();
+        restarted_srv.join().unwrap();
 
-        // SAFETY: `second.0` was validated with `is_valid()` and is exclusively owned here.
-        unsafe { CloseHandle(second.0) };
+        // SAFETY: `orphaned_client.0` was returned by `connect_named` and is exclusively owned here.
+        unsafe { CloseHandle(orphaned_client.0) };
     }
 
     #[test]

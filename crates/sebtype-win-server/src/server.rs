@@ -1338,8 +1338,8 @@ fn run_server() -> i32 {
     spawn_message_window_and_event_hook();
 
     let name_w = pipe::pipe_name();
-    let next_instance = |first: bool| {
-        let p = pipe::create_pipe_instance_opts(&name_w, true, first);
+    let next_instance = || {
+        let p = pipe::create_pipe_instance(&name_w, true);
         if !p.is_valid() {
             // SAFETY: Reads thread-local Win32 last-error code after failed `CreateNamedPipeW`.
             note(&format!("no pipe, error {}", unsafe { GetLastError() }));
@@ -1347,13 +1347,13 @@ fn run_server() -> i32 {
         p
     };
 
-    let mut pipe = next_instance(true);
+    let mut pipe = next_instance();
     while pipe.is_valid() {
         // SAFETY: `pipe` was validated with `is_valid()`.
         let connected = unsafe {
             ConnectNamedPipe(pipe.0, ptr::null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED
         };
-        let next = next_instance(false);
+        let next = next_instance();
         if connected {
             let conn_gate = Arc::clone(&gate);
             thread::spawn(move || serve(conn_gate, pipe));

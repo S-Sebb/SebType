@@ -42,8 +42,7 @@ thread_local! {
 
 unsafe extern "system" fn readiness_timer_proc(_: HWND, _: UINT, _: usize, _: DWORD) {
     let svc = WATCHING.with(|w| w.get());
-    if !svc.is_null() {
-        let guard = ServiceRefGuard::acquire(svc);
+    if let Some(guard) = ServiceRefGuard::try_acquire(svc) {
         if guard.get().is_activated() {
             guard.get().poll_readiness();
         } else {
@@ -54,8 +53,7 @@ unsafe extern "system" fn readiness_timer_proc(_: HWND, _: UINT, _: usize, _: DW
 
 unsafe extern "system" fn refresh_timer_proc(_: HWND, _: UINT, _: usize, _: DWORD) {
     let svc = REFRESHING.with(|r| r.get());
-    if !svc.is_null() {
-        let guard = ServiceRefGuard::acquire(svc);
+    if let Some(guard) = ServiceRefGuard::try_acquire(svc) {
         if guard.get().is_activated() {
             guard.get().refresh();
         } else {

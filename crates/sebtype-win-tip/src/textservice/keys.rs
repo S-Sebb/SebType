@@ -74,8 +74,7 @@ unsafe extern "system" fn shift_mouse_proc(code: i32, w_param: WPARAM, l_param: 
 
 unsafe extern "system" fn draw_timer_proc(_: HWND, _: UINT, _: usize, _: DWORD) {
     let svc = DRAW_WAITING.with(|d| d.get());
-    if !svc.is_null() {
-        let guard = ServiceRefGuard::acquire(svc);
+    if let Some(guard) = ServiceRefGuard::try_acquire(svc) {
         if guard.get().is_activated() {
             guard.get().release_held();
         } else {
@@ -450,7 +449,8 @@ impl TextService {
         self.stop_draw_timer();
     }
 
-    unsafe fn stop_draw_timer(&self) {
+    /// Kills `draw_timer`, clears `DRAW_WAITING`, and takes `draw_context` without releasing it yet.
+    pub(super) unsafe fn detach_draw_timer(&self) -> *mut ITfContext {
         let id = self.draw_timer.replace(0);
         if id != 0 {
             KillTimer(ptr::null_mut(), id);
@@ -461,7 +461,11 @@ impl TextService {
                 d.set(ptr::null());
             }
         });
-        com_release(self.draw_context.replace(ptr::null_mut()));
+        self.draw_context.replace(ptr::null_mut())
+    }
+
+    unsafe fn stop_draw_timer(&self) {
+        com_release(self.detach_draw_timer());
     }
 
     unsafe fn held_key(w_param: WPARAM, l_param: LPARAM) -> Held {
@@ -585,7 +589,9 @@ impl TextService {
         {
             return DefWindowProcW(hwnd, msg, w_param, l_param);
         }
-        let guard = ServiceRefGuard::acquire(self_ptr);
+        let Some(guard) = ServiceRefGuard::try_acquire(self_ptr) else {
+            return 0;
+        };
         let this = guard.get();
         if !this.is_activated() {
             this.end_replay();
@@ -815,7 +821,23 @@ impl TextService {
                 let self_ptr = self as *const Self;
                 let prev = DRAW_WAITING.with(|d| d.get());
                 if !prev.is_null() && prev != self_ptr {
-                    (*prev).stop_draw_timer();
+                    if let Some(prev_guard) = ServiceRefGuard::try_acquire(prev) {
+                        if prev_guard.get().is_activated() {
+                            prev_guard.get().release_held();
+                        } else {
+                            prev_guard.get().stop_draw_timer();
+                        }
+                    } else {
+                        DRAW_WAITING.with(|d| {
+                            if d.get() == prev {
+                                d.set(ptr::null());
+                            }
+                        });
+                    }
+                    if !self.is_activated() {
+                        self.drop_held();
+                        return;
+                    }
                 }
                 DRAW_WAITING.with(|d| d.set(self_ptr));
                 IUnknown::add_ref(context as *mut c_void);
@@ -829,6 +851,11 @@ impl TextService {
                     self.draw_timer.set(id);
                 } else {
                     self.stop_draw_timer();
+                    // Could not arm fallback timer: flush held keys immediately so
+                    // already-eaten keys are never stranded in `draw_queue`.
+                    if self.send_held() && self.is_activated() {
+                        self.apply(context);
+                    }
                 }
             }
             *eaten = 1;
