@@ -4,6 +4,8 @@
 const CARET_GAP_PX: i32 = 4;
 const MONITOR_MARGIN_LOGICAL: f32 = 24.0;
 const MIN_MAX_WIDTH_LOGICAL: f32 = 240.0;
+/// `xcb_put_image_request_t` is 24 bytes (+4 bytes for BIG-REQUESTS, rounded up to 32).
+pub const XCB_PUT_IMAGE_HEADER_BYTES: usize = 32;
 
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 pub struct CaretRect {
@@ -117,6 +119,39 @@ pub fn monitor_logical_width_for_caret(
     }
     let logical_w = (phys_w as f32) / scale.max(0.5);
     (logical_w - MONITOR_MARGIN_LOGICAL).max(MIN_MAX_WIDTH_LOGICAL)
+}
+
+/// Splits a `phys_w x phys_h` 32-bpp image into `(y_offset, strip_height)` horizontal bands
+/// so every `xcb_put_image` request fits within `max_request_len_units * 4` bytes including
+/// request header overhead.
+pub fn put_image_row_bands(
+    phys_w: usize,
+    phys_h: usize,
+    max_request_len_units: u32,
+) -> Vec<(usize, usize)> {
+    if phys_w == 0 || phys_h == 0 || phys_w > u16::MAX as usize || max_request_len_units == 0 {
+        return Vec::new();
+    }
+    let Some(row_bytes) = phys_w.checked_mul(4) else {
+        return Vec::new();
+    };
+    let max_req_bytes = (max_request_len_units as usize).saturating_mul(4);
+    let max_payload = max_req_bytes
+        .saturating_sub(XCB_PUT_IMAGE_HEADER_BYTES)
+        .min(u32::MAX as usize);
+    let rows_per_band = (max_payload / row_bytes).min(u16::MAX as usize);
+    if rows_per_band == 0 {
+        return Vec::new();
+    }
+    let max_y = phys_h.min((i16::MAX as usize) + 1);
+    let mut bands = Vec::new();
+    let mut y = 0usize;
+    while y < max_y {
+        let h = (max_y - y).min(rows_per_band);
+        bands.push((y, h));
+        y += h;
+    }
+    bands
 }
 
 #[cfg(has_system_libs)]
@@ -727,52 +762,76 @@ pub mod live {
             }
             let phys_w = st.last_buffer.phys_width();
             let phys_h = st.last_buffer.phys_height();
+            if phys_w <= 0 || phys_h <= 0 || phys_w > u16::MAX as i32 {
+                return;
+            }
+            let phys_w_usize = phys_w as usize;
+            let phys_h_usize = phys_h as usize;
             let stride = st.last_buffer.stride() as usize;
-            let row_bytes = (phys_w as usize) * 4;
-            let total_bytes = row_bytes * (phys_h as usize);
+            let row_bytes = phys_w_usize * 4;
+            if stride < row_bytes {
+                return;
+            }
+            // SAFETY: `st.conn` is checked non-null above.
+            let max_req_units = unsafe { xcb::xcb_get_maximum_request_length(st.conn) };
+            let bands = put_image_row_bands(phys_w_usize, phys_h_usize, max_req_units);
+            if bands.is_empty() {
+                return;
+            }
             let src = st.last_buffer.argb32();
+            if src.len() < phys_h_usize * stride {
+                return;
+            }
             if stride == row_bytes {
-                // SAFETY: `src` is a validated `RenderedBuffer` slice of at least `total_bytes`.
-                unsafe {
-                    xcb::xcb_put_image(
-                        st.conn,
-                        xcb::XCB_IMAGE_FORMAT_Z_PIXMAP,
-                        st.window,
-                        st.gc,
-                        phys_w as u16,
-                        phys_h as u16,
-                        0,
-                        0,
-                        0,
-                        st.depth,
-                        total_bytes as u32,
-                        src.as_ptr(),
-                    );
+                for &(y, strip_h) in &bands {
+                    let strip_bytes = strip_h * row_bytes;
+                    // SAFETY: `src` is a validated `RenderedBuffer` slice of at least
+                    // `phys_h * stride` bytes and `y + strip_h <= phys_h`.
+                    unsafe {
+                        xcb::xcb_put_image(
+                            st.conn,
+                            xcb::XCB_IMAGE_FORMAT_Z_PIXMAP,
+                            st.window,
+                            st.gc,
+                            phys_w as u16,
+                            strip_h as u16,
+                            0,
+                            y as i16,
+                            0,
+                            st.depth,
+                            strip_bytes as u32,
+                            src.as_ptr().add(y * stride),
+                        );
+                    }
                 }
             } else {
-                let mut packed = vec![0u8; total_bytes];
-                for y in 0..(phys_h as usize) {
-                    let src_off = y * stride;
-                    let dst_off = y * row_bytes;
-                    packed[dst_off..dst_off + row_bytes]
-                        .copy_from_slice(&src[src_off..src_off + row_bytes]);
-                }
-                // SAFETY: `packed` holds `phys_w * phys_h * 4` contiguous pixel bytes.
-                unsafe {
-                    xcb::xcb_put_image(
-                        st.conn,
-                        xcb::XCB_IMAGE_FORMAT_Z_PIXMAP,
-                        st.window,
-                        st.gc,
-                        phys_w as u16,
-                        phys_h as u16,
-                        0,
-                        0,
-                        0,
-                        st.depth,
-                        packed.len() as u32,
-                        packed.as_ptr(),
-                    );
+                let max_strip_h = bands.iter().map(|&(_, h)| h).max().unwrap_or(0);
+                let mut packed = vec![0u8; max_strip_h * row_bytes];
+                for &(y, strip_h) in &bands {
+                    let strip_bytes = strip_h * row_bytes;
+                    for row in 0..strip_h {
+                        let src_off = (y + row) * stride;
+                        let dst_off = row * row_bytes;
+                        packed[dst_off..dst_off + row_bytes]
+                            .copy_from_slice(&src[src_off..src_off + row_bytes]);
+                    }
+                    // SAFETY: `packed` holds `strip_bytes` contiguous pixel bytes for this strip.
+                    unsafe {
+                        xcb::xcb_put_image(
+                            st.conn,
+                            xcb::XCB_IMAGE_FORMAT_Z_PIXMAP,
+                            st.window,
+                            st.gc,
+                            phys_w as u16,
+                            strip_h as u16,
+                            0,
+                            y as i16,
+                            0,
+                            st.depth,
+                            strip_bytes as u32,
+                            packed.as_ptr(),
+                        );
+                    }
                 }
             }
         }

@@ -50,6 +50,10 @@ impl WaylandIm {
             let this = &*(data as *const Self);
             let iface_str = CStr::from_ptr(iface).to_bytes();
 
+            static SEAT_LISTENER: wl::wl_seat_listener = wl::wl_seat_listener {
+                capabilities: WaylandIm::on_seat_capabilities,
+                name: WaylandIm::on_seat_name,
+            };
             static IM_LISTENER: zwp_input_method_v1_listener = zwp_input_method_v1_listener {
                 activate: WaylandIm::on_im_activate,
                 deactivate: WaylandIm::on_im_deactivate,
@@ -74,7 +78,7 @@ impl WaylandIm {
 
             let mut st = this.state.borrow_mut();
             match iface_str {
-                b"wl_compositor" => {
+                b"wl_compositor" if st.compositor.is_null() => {
                     st.compositor = wl::wl_registry_bind(
                         reg,
                         name,
@@ -82,34 +86,45 @@ impl WaylandIm {
                         version.min(6),
                     ) as *mut wl::wl_compositor;
                 }
-                b"wl_shm" => {
+                b"wl_shm" if st.shm.is_null() => {
                     st.shm = wl::wl_registry_bind(reg, name, &raw const wl::wl_shm_interface, 1)
                         as *mut wl::wl_shm;
                 }
-                b"wl_seat" => {
-                    st.seat = wl::wl_registry_bind(
+                b"wl_seat" if st.seat.is_null() => {
+                    let seat = wl::wl_registry_bind(
                         reg,
                         name,
                         &raw const wl::wl_seat_interface,
                         version.min(8),
                     ) as *mut wl::wl_seat;
+                    if !seat.is_null() {
+                        wl::wl_proxy_add_listener(
+                            seat as *mut wl::wl_proxy,
+                            (&SEAT_LISTENER as *const wl::wl_seat_listener) as *const *const c_void,
+                            data,
+                        );
+                        st.seat = seat;
+                        st.seat_has_pointer = false;
+                    }
                 }
-                b"zwp_input_method_v1" => {
+                b"zwp_input_method_v1" if st.input_method.is_null() => {
                     let im = wl::wl_registry_bind(
                         reg,
                         name,
                         &raw const wl::ZWP_INPUT_METHOD_V1_INTERFACE,
                         1,
                     ) as *mut zwp_input_method_v1;
-                    wl::wl_proxy_add_listener(
-                        im as *mut wl::wl_proxy,
-                        (&IM_LISTENER as *const zwp_input_method_v1_listener)
-                            as *const *const c_void,
-                        data,
-                    );
-                    st.input_method = im;
+                    if !im.is_null() {
+                        wl::wl_proxy_add_listener(
+                            im as *mut wl::wl_proxy,
+                            (&IM_LISTENER as *const zwp_input_method_v1_listener)
+                                as *const *const c_void,
+                            data,
+                        );
+                        st.input_method = im;
+                    }
                 }
-                b"zwp_input_panel_v1" => {
+                b"zwp_input_panel_v1" if st.input_panel.is_null() => {
                     st.input_panel = wl::wl_registry_bind(
                         reg,
                         name,
@@ -117,12 +132,12 @@ impl WaylandIm {
                         1,
                     ) as *mut zwp_input_panel_v1;
                 }
-                b"wp_viewporter" => {
+                b"wp_viewporter" if st.viewporter.is_null() => {
                     st.viewporter =
                         wl::wl_registry_bind(reg, name, &raw const wl::WP_VIEWPORTER_INTERFACE, 1)
                             as *mut wp_viewporter;
                 }
-                b"wp_fractional_scale_manager_v1" => {
+                b"wp_fractional_scale_manager_v1" if st.fractional_scale_mgr.is_null() => {
                     st.fractional_scale_mgr = wl::wl_registry_bind(
                         reg,
                         name,
@@ -138,37 +153,42 @@ impl WaylandIm {
                         &raw const wl::wl_output_interface,
                         version.min(4),
                     ) as *mut wl::wl_output;
-                    let mut out = Box::new(TrackedOutput {
-                        owner: this as *const Self,
-                        global_name: name,
-                        proxy,
-                        mode_width: 0,
-                        mode_height: 0,
-                        transform: wl::WL_OUTPUT_TRANSFORM_NORMAL,
-                        scale: 1,
-                    });
-                    let out_ptr = (&mut *out as *mut TrackedOutput) as *mut c_void;
-                    wl::wl_proxy_add_listener(
-                        proxy as *mut wl::wl_proxy,
-                        (&OUT_LISTENER as *const wl::wl_output_listener) as *const *const c_void,
-                        out_ptr,
-                    );
-                    st.outputs.push(out);
+                    if !proxy.is_null() {
+                        let mut out = Box::new(TrackedOutput {
+                            owner: this as *const Self,
+                            global_name: name,
+                            proxy,
+                            mode_width: 0,
+                            mode_height: 0,
+                            transform: wl::WL_OUTPUT_TRANSFORM_NORMAL,
+                            scale: 1,
+                        });
+                        let out_ptr = (&mut *out as *mut TrackedOutput) as *mut c_void;
+                        wl::wl_proxy_add_listener(
+                            proxy as *mut wl::wl_proxy,
+                            (&OUT_LISTENER as *const wl::wl_output_listener)
+                                as *const *const c_void,
+                            out_ptr,
+                        );
+                        st.outputs.push(out);
+                    }
                 }
-                b"org_kde_plasma_window_management" => {
+                b"org_kde_plasma_window_management" if st.primary_pwm.is_null() => {
                     let pwm = wl::wl_registry_bind(
                         reg,
                         name,
                         &raw const wl::ORG_KDE_PLASMA_WINDOW_MANAGEMENT_INTERFACE,
                         version.min(16),
                     ) as *mut org_kde_plasma_window_management;
-                    wl::wl_proxy_add_listener(
-                        pwm as *mut wl::wl_proxy,
-                        (&PWM_LISTENER as *const org_kde_plasma_window_management_listener)
-                            as *const *const c_void,
-                        data,
-                    );
-                    st.primary_pwm = pwm;
+                    if !pwm.is_null() {
+                        wl::wl_proxy_add_listener(
+                            pwm as *mut wl::wl_proxy,
+                            (&PWM_LISTENER as *const org_kde_plasma_window_management_listener)
+                                as *const *const c_void,
+                            data,
+                        );
+                        st.primary_pwm = pwm;
+                    }
                 }
                 _ => {}
             }
@@ -201,6 +221,29 @@ impl WaylandIm {
             }
         }
     }
+
+    unsafe extern "C" fn on_seat_capabilities(
+        data: *mut c_void,
+        seat: *mut wl::wl_seat,
+        caps: u32,
+    ) {
+        // SAFETY: `data` is the live `WaylandIm` pointer that owns `seat` and destroys it in `stop()`.
+        let this = unsafe { &*(data as *const Self) };
+        let has_pointer = (caps & wl::WL_SEAT_CAPABILITY_POINTER) != 0;
+        let popup = {
+            let mut st = this.state.borrow_mut();
+            if st.seat != seat {
+                return;
+            }
+            st.seat_has_pointer = has_pointer;
+            st.popup.clone()
+        };
+        if let Some(p) = popup {
+            p.set_seat_pointer_capable(seat, has_pointer);
+        }
+    }
+
+    unsafe extern "C" fn on_seat_name(_: *mut c_void, _: *mut wl::wl_seat, _: *const c_char) {}
 
     unsafe extern "C" fn on_output_geometry(
         data: *mut c_void,

@@ -56,6 +56,7 @@ pub(super) struct WaylandImState {
     pub(super) compositor: *mut wl::wl_compositor,
     pub(super) shm: *mut wl::wl_shm,
     pub(super) seat: *mut wl::wl_seat,
+    pub(super) seat_has_pointer: bool,
     pub(super) input_method: *mut zwp_input_method_v1,
     pub(super) input_panel: *mut zwp_input_panel_v1,
     pub(super) viewporter: *mut wp_viewporter,
@@ -118,6 +119,7 @@ impl WaylandIm {
                 compositor: ptr::null_mut(),
                 shm: ptr::null_mut(),
                 seat: ptr::null_mut(),
+                seat_has_pointer: false,
                 input_method: ptr::null_mut(),
                 input_panel: ptr::null_mut(),
                 viewporter: ptr::null_mut(),
@@ -349,6 +351,7 @@ impl WaylandIm {
                     wl::wl_proxy_destroy(st.seat as *mut wl::wl_proxy);
                     st.seat = ptr::null_mut();
                 }
+                st.seat_has_pointer = false;
                 if !st.shm.is_null() {
                     wl::wl_proxy_destroy(st.shm as *mut wl::wl_proxy);
                     st.shm = ptr::null_mut();
@@ -544,7 +547,7 @@ impl WaylandIm {
     }
 
     fn maybe_create_popup(&self) {
-        let popup = {
+        let (popup, seat, seat_has_pointer) = {
             let mut st = self.state.borrow_mut();
             if st.popup.is_some()
                 || st.display.is_null()
@@ -561,7 +564,6 @@ impl WaylandIm {
                 st.input_panel,
                 st.viewporter,
                 st.fractional_scale_mgr,
-                st.seat,
             );
             for o in &st.outputs {
                 let lw = wayland::output_logical_width(
@@ -575,8 +577,11 @@ impl WaylandIm {
                 }
             }
             st.popup = Some(Rc::clone(&p));
-            p
+            (p, st.seat, st.seat_has_pointer)
         };
+        if seat_has_pointer && !seat.is_null() {
+            popup.set_seat_pointer_capable(seat, true);
+        }
         if let Some(pc) = &self.popup_controller {
             pc.set_wayland_popup(Some(popup));
         }

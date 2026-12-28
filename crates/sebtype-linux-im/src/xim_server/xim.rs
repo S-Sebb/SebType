@@ -346,6 +346,26 @@ pub fn encode_text(utf8: &str, encoding: TextEncoding) -> String {
     }
 }
 
+pub fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+pub fn encode_text_bounded(utf8: &str, encoding: TextEncoding, max_bytes: usize) -> String {
+    let max_utf8 = match encoding {
+        TextEncoding::Utf8String => max_bytes,
+        // Reserve 6 bytes for CompoundText UTF-8 escape wrappers (`\x1b%G` and `\x1b%@`).
+        TextEncoding::CompoundText => max_bytes.saturating_sub(6),
+    };
+    encode_text(truncate_utf8_bytes(utf8, max_utf8), encoding)
+}
+
 pub fn parse_wm_class(raw: &str) -> String {
     if raw.is_empty() {
         return String::new();
