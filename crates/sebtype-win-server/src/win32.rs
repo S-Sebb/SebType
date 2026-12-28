@@ -70,6 +70,7 @@ pub const MOVEFILE_REPLACE_EXISTING: DWORD = 0x0000_0001;
 pub const MOVEFILE_WRITE_THROUGH: DWORD = 0x0000_0008;
 
 pub const TOKEN_QUERY: DWORD = 0x0008;
+pub const TOKEN_USER: DWORD = 1;
 pub const TOKEN_SESSION_ID: DWORD = 12;
 pub const TOKEN_ELEVATION: DWORD = 20;
 
@@ -175,6 +176,17 @@ pub struct ProcessEntry32W {
 #[derive(Default)]
 pub struct TokenElevation {
     pub token_is_elevated: DWORD,
+}
+
+#[repr(C)]
+pub struct SidAndAttributes {
+    pub sid: *mut c_void,
+    pub attributes: DWORD,
+}
+
+#[repr(C)]
+pub struct TokenUser {
+    pub user: SidAndAttributes,
 }
 
 #[repr(C)]
@@ -351,6 +363,7 @@ extern "system" {
         TokenInformationLength: DWORD,
         ReturnLength: *mut DWORD,
     ) -> BOOL;
+    pub fn ConvertSidToStringSidW(Sid: *mut c_void, StringSid: *mut *mut u16) -> BOOL;
 }
 
 #[link(name = "shell32")]
