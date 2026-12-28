@@ -2871,3 +2871,92 @@ fn engine_trim_send_bound_and_missing_model_graceful() {
     let taps = prox.build_taps(&[b'a' as u32], &[90], &[90]);
     assert_eq!(taps.len(), 1);
 }
+
+#[test]
+fn revert_autocorrect_preserves_prior_word_count_and_ngrams() {
+    let dir = TempDir::new("revert_preserves_history");
+    let now = sebtype_core::storage::now_unix_sec();
+    {
+        let mut store = EnHistoryStore::new();
+        assert!(store.open(dir.str_path()));
+        let mut ctx_a = NgramContext::default();
+        ctx_a.prev[0] = "hello".into();
+        ctx_a.count = 1;
+        let mut ctx_b = NgramContext::default();
+        ctx_b.prev[0] = "dear".into();
+        ctx_b.count = 1;
+        // Pre-learn "the" with count=3 in ctx_a ("hello") and count=1 in ctx_b ("dear").
+        for _ in 0..3 {
+            store.learn(&ctx_a, "the", true, now, false);
+        }
+        store.learn(&ctx_b, "the", true, now, false);
+        assert!(store.save());
+    }
+
+    // Type "hello teh " (autocorrects "teh" -> "the") and press Backspace to revert.
+    let mut eng = EnglishEngine::new(
+        EnglishPaths {
+            dictionary: en_dict_path(),
+            user_dir: dir.str_path().to_owned(),
+            ..EnglishPaths::default()
+        },
+        None,
+    );
+    eng.set_context("hello ", "", false);
+    for ch in "teh ".chars() {
+        eng.key(&Key::press(char_sym(ch), 0));
+        eng.settle();
+    }
+    assert_eq!(eng.take_commit(), "the ");
+    assert!(eng.key(&Key::press(keysym::BACK_SPACE, 0)));
+    eng.save();
+
+    // Reload saved history and verify prior counts/n-grams in BOTH contexts are intact
+    // (3 commits after "hello" + 1 commit after "dear" = unigram count 4).
+    let tsv = fs::read_to_string(dir.path().join("en_history.tsv")).expect("read en_history.tsv");
+    assert!(
+        tsv.lines().any(|l| l.starts_with("W\tthe\t4\t1\t")),
+        "expected prior count 4 for 'the', got:\n{tsv}"
+    );
+    assert!(
+        tsv.lines().any(|l| l.starts_with("B\thello\t\tthe\t3\t")),
+        "expected prior bigram count 3 for 'hello -> the', got:\n{tsv}"
+    );
+    assert!(
+        tsv.lines().any(|l| l.starts_with("B\tdear\t\tthe\t1\t")),
+        "expected unrelated bigram count 1 for 'dear -> the', got:\n{tsv}"
+    );
+
+    // Also verify learn_with_undo / rollback_learn restores superseded plain-case word & n-grams.
+    let mut sup_store = EnHistoryStore::new();
+    let sup_dir = TempDir::new("revert_supersede");
+    assert!(sup_store.open(sup_dir.str_path()));
+    let mut ctx_s = NgramContext::default();
+    ctx_s.prev[0] = "use".into();
+    ctx_s.count = 1;
+    for _ in 0..3 {
+        sup_store.learn(&ctx_s, "sebtype", true, now, false);
+    }
+    assert!(sup_store.has("sebtype"));
+    let undo = sup_store
+        .learn_with_undo(&ctx_s, "SebType", true, now + 5, true)
+        .expect("undo record");
+    assert!(!sup_store.has("sebtype"));
+    assert!(sup_store.has("SebType"));
+    sup_store.rollback_learn(undo);
+    assert!(sup_store.has("sebtype"));
+    assert!(!sup_store.has("SebType"));
+    assert!(sup_store.save());
+    let sup_tsv =
+        fs::read_to_string(sup_dir.path().join("en_history.tsv")).expect("read sup en_history.tsv");
+    assert!(
+        sup_tsv.lines().any(|l| l.starts_with("W\tsebtype\t3\t1\t")),
+        "expected restored count 3 for 'sebtype', got:\n{sup_tsv}"
+    );
+    assert!(
+        sup_tsv
+            .lines()
+            .any(|l| l.starts_with("B\tuse\t\tsebtype\t3\t")),
+        "expected restored bigram for 'use -> sebtype', got:\n{sup_tsv}"
+    );
+}

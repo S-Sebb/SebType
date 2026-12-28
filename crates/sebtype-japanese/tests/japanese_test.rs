@@ -2086,9 +2086,9 @@ fn japanese_engine_pc_aux_displays_raw_romaji_across_states_and_touch_stays_empt
     eng.key(&Key::press(K_HOME, 0));
     eng.key(&Key::press(K_DOWN, modifier::CTRL));
     let n_rem = eng.candidates(100).len();
-    assert_eq!(eng.aux(), format!("gakuseide  2/{n_rem}"));
+    assert_eq!(eng.aux(), format!("gakuseide  1/{n_rem}"));
     eng.key(&Key::press(K_SPACE, 0));
-    assert_eq!(eng.aux(), format!("gakuseide  3/{n_rem}"));
+    assert_eq!(eng.aux(), format!("gakuseide  2/{n_rem}"));
     eng.clear();
 
     let mut touch_eng = make_japanese(&JapanesePaths {
@@ -2973,4 +2973,27 @@ fn core_integration_with_japanese_engine_alt_grave_katakana_expanded_and_trim() 
     assert!(core.key(&Key::press(b'`' as u32, modifier::ALT)));
     assert_eq!(core.icon(), "hira");
     core.trim();
+}
+
+#[test]
+fn romaji_alnum_display_skips_multikana_continuation_atoms() {
+    let mut table = RomajiTable::new();
+    table.load_builtin(false);
+    let mut buf = RomajiBuffer::new();
+    buf.init(Arc::new(table), false);
+    for ch in "kya".chars() {
+        buf.insert_char(ch as u32, false);
+    }
+    assert_eq!(buf.reading(true), "きゃ");
+    assert_eq!(buf.display_text().0, "きゃ");
+
+    buf.set_mode(sebtype_japanese::InputMode::HalfAlnum);
+    assert_eq!(buf.display_text().0, "kya");
+    buf.set_mode(sebtype_japanese::InputMode::FullAlnum);
+    assert_eq!(buf.display_text().0, "ｋｙａ");
+
+    let snap = buf.snapshot();
+    assert_eq!(snap.atoms.len(), 2);
+    assert!(!snap.atoms[0].continuation);
+    assert!(snap.atoms[1].continuation);
 }

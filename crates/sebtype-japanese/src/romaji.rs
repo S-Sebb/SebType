@@ -23,6 +23,7 @@ pub struct RomajiAtom {
     pub raw: String,
     pub hira: String,
     pub latin: bool,
+    pub continuation: bool,
 }
 
 struct BuiltinRule {
@@ -1845,8 +1846,25 @@ impl RomajiBuffer {
     }
 
     fn insert_atom(&mut self, raw: String, hira: String, latin: bool) {
-        self.atoms
-            .insert(self.cursor, RomajiAtom { raw, hira, latin });
+        self.insert_atom_with_cont(raw, hira, latin, false);
+    }
+
+    fn insert_atom_with_cont(
+        &mut self,
+        raw: String,
+        hira: String,
+        latin: bool,
+        continuation: bool,
+    ) {
+        self.atoms.insert(
+            self.cursor,
+            RomajiAtom {
+                raw,
+                hira,
+                latin,
+                continuation,
+            },
+        );
         self.cursor += 1;
     }
 
@@ -1867,7 +1885,7 @@ impl RomajiBuffer {
             } else {
                 String::new()
             };
-            self.insert_atom(atom_raw, ch_utf8, latin);
+            self.insert_atom_with_cont(atom_raw, ch_utf8, latin, i > 0);
         }
     }
 
@@ -2145,10 +2163,16 @@ impl RomajiBuffer {
                 InputMode::FullKatakana => hiragana_to_katakana(&a.hira),
                 InputMode::HalfKatakana => to_half_width_katakana(&a.hira),
                 InputMode::FullAlnum => {
-                    to_full_width_ascii(if a.raw.is_empty() { &a.hira } else { &a.raw })
+                    if a.continuation {
+                        String::new()
+                    } else {
+                        to_full_width_ascii(if a.raw.is_empty() { &a.hira } else { &a.raw })
+                    }
                 }
                 InputMode::HalfAlnum => {
-                    if a.raw.is_empty() {
+                    if a.continuation {
+                        String::new()
+                    } else if a.raw.is_empty() {
                         to_half_width_ascii(&a.hira)
                     } else {
                         a.raw.clone()
