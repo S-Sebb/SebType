@@ -106,9 +106,17 @@ fn read_be_uint(data: &[u8], pos: usize, size: usize) -> Result<usize, String> {
 /// Decoded format-202 binary dictionary: `(header attributes in file order, word map)`.
 pub type DecodedDict = (Vec<(String, String)>, BTreeMap<String, WordEntry>);
 
+/// Generous upper bound on node-array visits during [`decode`] to guard against
+/// malformed exponential DAGs without rejecting valid shared-tail dictionaries.
+const MAX_DECODE_VISITS: usize = 50_000_000;
+
 /// Decodes a format-202 binary dictionary.
 /// Returns `(header attributes in file order, word map)`.
 pub fn decode(data: &[u8]) -> Result<DecodedDict, String> {
+    decode_with_limit(data, MAX_DECODE_VISITS)
+}
+
+fn decode_with_limit(data: &[u8], max_visits: usize) -> Result<DecodedDict, String> {
     if data.len() < 12 || data[..4] != MAGIC {
         return Err("not a binary dictionary".to_string());
     }
@@ -139,8 +147,13 @@ pub fn decode(data: &[u8]) -> Result<DecodedDict, String> {
     let body = &data[header_size..];
     let mut words: BTreeMap<String, WordEntry> = BTreeMap::new();
     let mut stack: Vec<(usize, String)> = vec![(0, String::new())];
+    let mut visited_count = 0usize;
 
     while let Some((mut p, prefix)) = stack.pop() {
+        visited_count += 1;
+        if visited_count > max_visits {
+            return Err("v202 decode exceeded visit limit".to_string());
+        }
         let b0 = *body
             .get(p)
             .ok_or_else(|| format!("v202: EOF reading node count at {p}"))?;
@@ -183,14 +196,24 @@ pub fn decode(data: &[u8]) -> Result<DecodedDict, String> {
             let off_size = (flags >> 6) as usize;
             if off_size != 0 {
                 let rel = read_be_uint(body, p, off_size)?;
-                stack.push((p + rel, word.clone()));
-                p += off_size;
+                if rel == 0 {
+                    return Err(format!("v202: non-positive child offset at {p}"));
+                }
+                let child = p
+                    .checked_add(rel)
+                    .ok_or_else(|| format!("v202: child offset overflow at {p}"))?;
+                stack.push((child, word.clone()));
+                p = p
+                    .checked_add(off_size)
+                    .ok_or_else(|| format!("v202: offset overflow at {p}"))?;
             }
 
             let mut shortcuts = Vec::new();
             if (flags & F_SHORTCUT) != 0 {
                 let sc_size = read_be_uint(body, p, 2)?;
-                let end = p + sc_size;
+                let end = p
+                    .checked_add(sc_size)
+                    .ok_or_else(|| format!("v202: shortcut size overflow at {p}"))?;
                 p += 2;
                 while p < end {
                     let sflags = *body
@@ -541,4 +564,39 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
         words.len()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header() -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&MAGIC);
+        buf.extend_from_slice(&VERSION.to_be_bytes());
+        buf.extend_from_slice(&[0u8; 2]);
+        buf.extend_from_slice(&12u32.to_be_bytes());
+        buf
+    }
+
+    #[test]
+    fn decode_rejects_zero_child_offset_allows_shared_dag_and_enforces_visit_limit() {
+        // (a) Node array at 0 with 1 node ('a'), 1-byte child offset = 0.
+        let mut zero_rel = header();
+        zero_rel.extend_from_slice(&[1, 0x40, b'a', 0x00]);
+        assert!(decode(&zero_rel).is_err());
+
+        // (b) Valid 8-level shared-tail diamond DAG (72 bytes, 511 visits, 256 words).
+        let mut diamond = header();
+        for _ in 0..8 {
+            diamond.extend_from_slice(&[2, 0x40, b'a', 4, 0x40, b'b', 1]);
+        }
+        diamond.extend_from_slice(&[1, F_TERMINAL, b'x', 100]);
+        let (_, words) = decode(&diamond).expect("valid shared-tail diamond must decode");
+        assert_eq!(words.len(), 256);
+
+        // (c) Explicit visit limit rejects the DAG with a clear resource-limit error.
+        let err = decode_with_limit(&diamond, 100).unwrap_err();
+        assert_eq!(err, "v202 decode exceeded visit limit");
+    }
 }

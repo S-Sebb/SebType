@@ -160,15 +160,25 @@ impl JniHttpTransport {
         // `NativeHttpTransport` local ref alive for the duration of the native call, and
         // `self.request_method` is a valid process-global `jmethodID`.
         unsafe {
+            let fns = &*(*self.env).functions;
+            let clear_if_pending = || {
+                if jni_has_exception(self.env) {
+                    (fns.exception_clear)(self.env);
+                }
+            };
             if jni_has_exception(self.env) {
+                (fns.exception_clear)(self.env);
                 return Err(TransportError::Network("pending JNI exception".into()));
             }
             let Some(jmethod) = to_jstring_ref(self.env, method) else {
+                clear_if_pending();
                 return Err(TransportError::Network(
                     "failed to allocate method string".into(),
                 ));
             };
             let Some(jpath) = to_jstring_ref(self.env, path) else {
+                drop(jmethod);
+                clear_if_pending();
                 return Err(TransportError::Network(
                     "failed to allocate path string".into(),
                 ));
@@ -177,9 +187,12 @@ impl JniHttpTransport {
                 Some(b) => match to_jbyte_array_ref(self.env, b) {
                     Some(arr) => Some(arr),
                     None => {
+                        drop(jpath);
+                        drop(jmethod);
+                        clear_if_pending();
                         return Err(TransportError::Network(
                             "failed to allocate request body".into(),
-                        ))
+                        ));
                     }
                 },
                 None => None,
@@ -190,7 +203,6 @@ impl JniHttpTransport {
                 JValue::obj(jbody.as_ref().map_or(ptr::null_mut(), LocalRef::as_raw)),
                 JValue::long(max_bytes),
             ];
-            let fns = &*(*self.env).functions;
             let raw_resp = (fns.call_object_method_a)(
                 self.env,
                 self.transport_obj,
@@ -204,16 +216,20 @@ impl JniHttpTransport {
                 if !raw_resp.is_null() {
                     (fns.delete_local_ref)(self.env, raw_resp);
                 }
+                (fns.exception_clear)(self.env);
                 return Err(TransportError::Network(
                     "HTTP transport callback threw exception".into(),
                 ));
             }
             let Some(resp_ref) = LocalRef::from_raw(self.env, raw_resp) else {
+                clear_if_pending();
                 return Err(TransportError::Network(
                     "HTTP transport returned null".into(),
                 ));
             };
             let Some(bytes) = from_jbyte_array(self.env, resp_ref.as_raw()) else {
+                drop(resp_ref);
+                clear_if_pending();
                 return Err(TransportError::Network(
                     "failed to read HTTP transport response".into(),
                 ));
@@ -328,15 +344,19 @@ fn unpack_named_blobs(data: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
     let mut pos = 4usize;
     let mut out = Vec::with_capacity(count.min(64));
     for _ in 0..count {
-        let name_len = u32::from_be_bytes(data.get(pos..pos + 4)?.try_into().ok()?) as usize;
-        pos += 4;
-        let name_bytes = data.get(pos..pos + name_len)?;
-        pos += name_len;
+        let name_len_end = pos.checked_add(4)?;
+        let name_len = u32::from_be_bytes(data.get(pos..name_len_end)?.try_into().ok()?) as usize;
+        pos = name_len_end;
+        let name_end = pos.checked_add(name_len)?;
+        let name_bytes = data.get(pos..name_end)?;
+        pos = name_end;
         let name = std::str::from_utf8(name_bytes).ok()?.to_string();
-        let body_len = u32::from_be_bytes(data.get(pos..pos + 4)?.try_into().ok()?) as usize;
-        pos += 4;
-        let body = data.get(pos..pos + body_len)?.to_vec();
-        pos += body_len;
+        let body_len_end = pos.checked_add(4)?;
+        let body_len = u32::from_be_bytes(data.get(pos..body_len_end)?.try_into().ok()?) as usize;
+        pos = body_len_end;
+        let body_end = pos.checked_add(body_len)?;
+        let body = data.get(pos..body_end)?.to_vec();
+        pos = body_end;
         out.push((name, body));
     }
     Some(out)

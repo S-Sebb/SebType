@@ -125,14 +125,12 @@ struct WubiLmShared {
 
 struct WubiLmHandle {
     shared: Arc<WubiLmShared>,
-    loader: Option<thread::JoinHandle<()>>,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl Drop for WubiLmHandle {
     fn drop(&mut self) {
-        if let Some(handle) = self.loader.take() {
-            let _ = handle.join();
-        }
+        self.cancelled.store(true, Ordering::Release);
     }
 }
 
@@ -148,22 +146,30 @@ fn make_wubi_with_lm(
             ready: AtomicBool::new(false),
             model: Mutex::new(None),
         });
+        let cancelled = Arc::new(AtomicBool::new(false));
         let bg = Arc::clone(&shared);
+        let bg_cancelled = Arc::clone(&cancelled);
         let threads = lm_threads.max(1);
         let loader = thread::Builder::new()
             .name("sebtype-wubi-lm".into())
             .spawn(move || {
-                match ZhLm::from_model(shared_model, threads, true) {
-                    Ok(model) => {
-                        if let Ok(mut slot) = bg.model.lock() {
-                            *slot = Some(model);
+                if !bg_cancelled.load(Ordering::Acquire) {
+                    match ZhLm::from_model(shared_model, threads, true) {
+                        Ok(model) => {
+                            if !bg_cancelled.load(Ordering::Acquire) {
+                                if let Ok(mut slot) = bg.model.lock() {
+                                    if !bg_cancelled.load(Ordering::Acquire) {
+                                        *slot = Some(model);
+                                    }
+                                }
+                            }
                         }
-                    }
-                    Err(e) => {
-                        let _ = writeln!(
-                            std::io::stderr(),
-                            "sebtype-jni: Wubi zh_lm load failed: {e}"
-                        );
+                        Err(e) => {
+                            let _ = writeln!(
+                                std::io::stderr(),
+                                "sebtype-jni: Wubi zh_lm load failed: {e}"
+                            );
+                        }
                     }
                 }
                 bg.ready.store(true, Ordering::Release);
@@ -172,7 +178,7 @@ fn make_wubi_with_lm(
         if loader.is_none() {
             shared.ready.store(true, Ordering::Release);
         }
-        let handle = WubiLmHandle { shared, loader };
+        let handle = WubiLmHandle { shared, cancelled };
         Box::new(move |context: &str, texts: &[String]| -> Vec<f32> {
             if context.is_empty() || texts.len() < 2 {
                 return Vec::new();

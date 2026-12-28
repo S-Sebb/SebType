@@ -65,39 +65,54 @@ pub fn decode_msgpack(data: &[u8], mut pos: usize) -> Result<(MsgPack, usize), S
                 0xDB => 4,
                 _ => unreachable!(),
             };
+            let end = pos
+                .checked_add(nbytes)
+                .ok_or_else(|| format!("msgpack: str len offset overflow at {pos}"))?;
             let slice = data
-                .get(pos..pos + nbytes)
+                .get(pos..end)
                 .ok_or_else(|| format!("msgpack: truncated str len at {pos}"))?;
-            pos += nbytes;
+            pos = end;
             let mut n = 0usize;
             for &x in slice {
                 n = (n << 8) | (x as usize);
             }
             n
         };
+        let end = pos
+            .checked_add(len)
+            .ok_or_else(|| format!("msgpack: str body offset overflow at {pos}"))?;
         let slice = data
-            .get(pos..pos + len)
+            .get(pos..end)
             .ok_or_else(|| format!("msgpack: truncated str body at {pos}"))?;
         let s = std::str::from_utf8(slice)
             .map_err(|e| format!("msgpack: invalid UTF-8 string: {e}"))?
             .to_string();
-        return Ok((MsgPack::Str(s), pos + len));
+        return Ok((MsgPack::Str(s), end));
     }
     if (0x90..=0x9F).contains(&b) || matches!(b, 0xDC | 0xDD) {
         let len = if b <= 0x9F {
             (b & 0x0F) as usize
         } else {
             let nbytes = if b == 0xDC { 2 } else { 4 };
+            let end = pos
+                .checked_add(nbytes)
+                .ok_or_else(|| format!("msgpack: array len offset overflow at {pos}"))?;
             let slice = data
-                .get(pos..pos + nbytes)
+                .get(pos..end)
                 .ok_or_else(|| format!("msgpack: truncated array len at {pos}"))?;
-            pos += nbytes;
+            pos = end;
             let mut n = 0usize;
             for &x in slice {
                 n = (n << 8) | (x as usize);
             }
             n
         };
+        let remaining = data.len().saturating_sub(pos);
+        if len > remaining {
+            return Err(format!(
+                "msgpack: array len {len} exceeds remaining {remaining} bytes"
+            ));
+        }
         let mut out = Vec::with_capacity(len);
         for _ in 0..len {
             let (v, np) = decode_msgpack(data, pos)?;
@@ -108,6 +123,12 @@ pub fn decode_msgpack(data: &[u8], mut pos: usize) -> Result<(MsgPack, usize), S
     }
     if (0x80..=0x8F).contains(&b) {
         let len = (b & 0x0F) as usize;
+        let remaining = data.len().saturating_sub(pos);
+        if len > remaining / 2 {
+            return Err(format!(
+                "msgpack: map len {len} exceeds remaining {remaining} bytes"
+            ));
+        }
         let mut out = Vec::with_capacity(len);
         for _ in 0..len {
             let (k, np) = decode_msgpack(data, pos)?;
@@ -918,4 +939,19 @@ pub fn run_bench_cli(args: &[String]) -> Result<(), String> {
     }
     let dicts: Vec<PathBuf> = args[2..].iter().map(PathBuf::from).collect();
     run_bench(Path::new(&args[0]), Path::new(&args[1]), &dicts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_msgpack_rejects_oversized_and_truncated_lengths() {
+        // array32 claiming u32::MAX elements with no payload
+        assert!(decode_msgpack(&[0xDD, 0xFF, 0xFF, 0xFF, 0xFF], 0).is_err());
+        // fixmap claiming 2 entries with only 2 bytes remaining
+        assert!(decode_msgpack(&[0x82, 0x01, 0x02], 0).is_err());
+        // str32 claiming u32::MAX bytes
+        assert!(decode_msgpack(&[0xDB, 0xFF, 0xFF, 0xFF, 0xFF], 0).is_err());
+    }
 }
