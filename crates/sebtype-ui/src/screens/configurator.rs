@@ -3648,7 +3648,7 @@ fn sync_login_page(state: &UiState, t: &Strs, mobile: bool) -> El {
             t.tr("Hide password", "隐藏密码", "パスワードを隠す"),
             true,
             false,
-            false,
+            mobile,
             &state.edit_login_password,
             |s| &mut s.edit_login_password,
             |s, _| submit_sync_login(s),

@@ -108,88 +108,80 @@ pub const PREVIEW_SCENES: &[PreviewScene] = &[
         s.narrow_page_open = false;
     }),
     ("desktop-sync-login-masked", |s| {
-        *s = UiState::demo(FormFactor::Desktop, Locale::En, Page::Sync);
-        s.open_sub(SubPage::SyncLogin);
-        s.edit_login_server = rune::TextEdit::new("https://sync.example.com");
-        s.edit_login_user = rune::TextEdit::new("alice");
-        s.edit_login_password = rune::SecretInput::new("hunter2-picnic");
-        s.track_credential_edits();
+        demo_sync_login(s, FormFactor::Desktop, false);
     }),
     ("desktop-sync-login-revealed", |s| {
-        *s = UiState::demo(FormFactor::Desktop, Locale::En, Page::Sync);
-        s.open_sub(SubPage::SyncLogin);
-        s.edit_login_server = rune::TextEdit::new("https://sync.example.com");
-        s.edit_login_user = rune::TextEdit::new("alice");
-        s.edit_login_password = rune::SecretInput::new("hunter2-picnic");
-        s.track_credential_edits();
-        s.toggle_login_password_visibility();
+        demo_sync_login(s, FormFactor::Desktop, true);
+    }),
+    ("mobile-sync-login-picnic-masked", |s| {
+        demo_sync_login(s, FormFactor::Mobile, false);
+    }),
+    ("mobile-sync-login-picnic-revealed", |s| {
+        demo_sync_login(s, FormFactor::Mobile, true);
     }),
     ("desktop-setup-sync-picnic-masked", |s| {
-        *s = UiState::new_setup(FormFactor::Desktop, Locale::En);
-        s.setup.step = SetupStep::Sync;
-        s.setup.picnic = true;
-        s.setup.edit_sync_server = rune::TextEdit::new("https://sync.example.com");
-        s.setup.edit_sync_user = rune::TextEdit::new("alice");
-        s.setup.edit_sync_password = rune::SecretInput::new("hunter2-picnic");
-        s.track_credential_edits();
+        demo_setup_sync(s, FormFactor::Desktop, true, false);
     }),
     ("desktop-setup-sync-picnic-revealed", |s| {
-        *s = UiState::new_setup(FormFactor::Desktop, Locale::En);
-        s.setup.step = SetupStep::Sync;
-        s.setup.picnic = true;
-        s.setup.edit_sync_server = rune::TextEdit::new("https://sync.example.com");
-        s.setup.edit_sync_user = rune::TextEdit::new("alice");
-        s.setup.edit_sync_password = rune::SecretInput::new("hunter2-picnic");
-        s.track_credential_edits();
-        s.toggle_setup_password_visibility();
+        demo_setup_sync(s, FormFactor::Desktop, true, true);
     }),
     ("desktop-setup-sync-plain-masked", |s| {
-        *s = UiState::new_setup(FormFactor::Desktop, Locale::En);
-        s.setup.step = SetupStep::Sync;
-        s.setup.picnic = false;
-        s.setup.edit_sync_server = rune::TextEdit::new("https://sync.example.com");
-        s.setup.edit_sync_user = rune::TextEdit::new("alice");
-        s.setup.edit_sync_password = rune::SecretInput::new("hunter2-plain");
-        s.track_credential_edits();
+        demo_setup_sync(s, FormFactor::Desktop, false, false);
     }),
     ("desktop-setup-sync-plain-revealed", |s| {
-        *s = UiState::new_setup(FormFactor::Desktop, Locale::En);
-        s.setup.step = SetupStep::Sync;
-        s.setup.picnic = false;
-        s.setup.edit_sync_server = rune::TextEdit::new("https://sync.example.com");
-        s.setup.edit_sync_user = rune::TextEdit::new("alice");
-        s.setup.edit_sync_password = rune::SecretInput::new("hunter2-plain");
-        s.track_credential_edits();
-        s.toggle_setup_password_visibility();
+        demo_setup_sync(s, FormFactor::Desktop, false, true);
     }),
     ("mobile-setup-sync-picnic-masked", |s| {
-        *s = UiState::new_setup(FormFactor::Mobile, Locale::En);
-        s.langs_ready = true;
-        s.setup.android_enabled = true;
-        s.setup.android_chosen = true;
-        s.setup.android_common_passed = true;
-        s.setup.step = SetupStep::Sync;
-        s.setup.picnic = true;
-        s.setup.edit_sync_server = rune::TextEdit::new("https://sync.example.com");
-        s.setup.edit_sync_user = rune::TextEdit::new("alice");
-        s.setup.edit_sync_password = rune::SecretInput::new("hunter2-mobile");
-        s.track_credential_edits();
+        demo_setup_sync(s, FormFactor::Mobile, true, false);
     }),
     ("mobile-setup-sync-picnic-revealed", |s| {
-        *s = UiState::new_setup(FormFactor::Mobile, Locale::En);
+        demo_setup_sync(s, FormFactor::Mobile, true, true);
+    }),
+];
+
+fn demo_sync_login(s: &mut UiState, form_factor: FormFactor, revealed: bool) {
+    *s = UiState::demo(form_factor, Locale::En, Page::Sync);
+    if form_factor == FormFactor::Mobile {
+        s.narrow_page_open = true;
+    }
+    s.open_sub(SubPage::SyncLogin);
+    s.edit_login_server = rune::TextEdit::new("https://sync.example.com");
+    s.edit_login_user = rune::TextEdit::new("alice");
+    s.edit_login_password = rune::SecretInput::new(if form_factor == FormFactor::Mobile {
+        "hunter2-mobile"
+    } else {
+        "hunter2-picnic"
+    });
+    s.track_credential_edits();
+    if revealed {
+        s.toggle_login_password_visibility();
+    }
+}
+
+fn demo_setup_sync(s: &mut UiState, form_factor: FormFactor, picnic: bool, revealed: bool) {
+    *s = UiState::new_setup(form_factor, Locale::En);
+    if form_factor == FormFactor::Mobile {
         s.langs_ready = true;
         s.setup.android_enabled = true;
         s.setup.android_chosen = true;
         s.setup.android_common_passed = true;
-        s.setup.step = SetupStep::Sync;
-        s.setup.picnic = true;
-        s.setup.edit_sync_server = rune::TextEdit::new("https://sync.example.com");
-        s.setup.edit_sync_user = rune::TextEdit::new("alice");
-        s.setup.edit_sync_password = rune::SecretInput::new("hunter2-mobile");
-        s.track_credential_edits();
+    }
+    s.setup.step = SetupStep::Sync;
+    s.setup.picnic = picnic;
+    s.setup.edit_sync_server = rune::TextEdit::new("https://sync.example.com");
+    s.setup.edit_sync_user = rune::TextEdit::new("alice");
+    s.setup.edit_sync_password = rune::SecretInput::new(if !picnic {
+        "hunter2-plain"
+    } else if form_factor == FormFactor::Mobile {
+        "hunter2-mobile"
+    } else {
+        "hunter2-picnic"
+    });
+    s.track_credential_edits();
+    if revealed {
         s.toggle_setup_password_visibility();
-    }),
-];
+    }
+}
 
 /// Builds a configured [`AppSpec<UiState>`] bundling SebType's Picnic TTF fonts (`Rubik`,
 /// `Pixelify Sans`, `Jersey 10`) with locale-aware CJK OS fallback and named preview scenes.

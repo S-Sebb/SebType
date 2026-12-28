@@ -439,17 +439,23 @@ fn password_visibility_toggle_preserves_checks_and_respects_disabled() {
     assert!(rt.presented("sync-login-password").is_some());
     assert!(rt.presented("sync-login-password-toggle").is_some());
 
-    // Hidden -> Revealed preserves login_check, login_check_gen, and login_invalid
+    // Focus password field, then click toggle: focus stays on password field (preserve_focus_on_press)
+    click(&mut rt, "sync-login-password");
+    assert!(rt.state.edit_login_password.is_focused());
+
+    // Hidden -> Revealed preserves login_check, login_check_gen, login_invalid, and focus
     click(&mut rt, "sync-login-password-toggle");
     assert!(rt.state.edit_login_password.is_revealed());
+    assert!(rt.state.edit_login_password.is_focused());
     rt.update(|st, _| st.track_credential_edits());
     assert_eq!(rt.state.login_check, SyncCheck::LoginFailed);
     assert_eq!(rt.state.login_check_gen, login_gen);
     assert!(rt.state.login_invalid);
 
-    // Revealed -> Hidden preserves login_check, login_check_gen, and login_invalid
+    // Revealed -> Hidden preserves login_check, login_check_gen, login_invalid, and focus
     click(&mut rt, "sync-login-password-toggle");
     assert!(!rt.state.edit_login_password.is_revealed());
+    assert!(rt.state.edit_login_password.is_focused());
     rt.update(|st, _| st.track_credential_edits());
     assert_eq!(rt.state.login_check, SyncCheck::LoginFailed);
     assert_eq!(rt.state.login_check_gen, login_gen);
@@ -470,8 +476,11 @@ fn password_visibility_toggle_preserves_checks_and_respects_disabled() {
     assert!(srt.presented("setup-sync-password").is_some());
     assert!(srt.presented("setup-sync-password-toggle").is_some());
 
+    click(&mut srt, "setup-sync-password");
+    assert!(srt.state.setup.edit_sync_password.is_focused());
     click(&mut srt, "setup-sync-password-toggle");
     assert!(srt.state.setup.edit_sync_password.is_revealed());
+    assert!(srt.state.setup.edit_sync_password.is_focused());
     srt.update(|st, _| st.track_credential_edits());
     assert_eq!(srt.state.setup.sync_check, SyncCheck::LoginFailed);
     assert_eq!(srt.state.setup.sync_check_gen, setup_gen);
@@ -482,7 +491,7 @@ fn password_visibility_toggle_preserves_checks_and_respects_disabled() {
     click(&mut srt, "setup-sync-password-toggle");
     assert!(srt.state.setup.edit_sync_password.is_revealed());
 
-    // Mobile Setup wizard -> Account sync password toggle target size >= 32px
+    // Mobile Setup wizard -> Account sync password toggle target size >= 44px
     let mut ms = UiState::new_setup(FormFactor::Mobile, Locale::En);
     ms.langs_ready = true;
     ms.setup.android_enabled = true;
@@ -495,7 +504,33 @@ fn password_visibility_toggle_preserves_checks_and_respects_disabled() {
     let (rect, _) = mrt
         .presented("setup-sync-password-toggle")
         .expect("mobile setup toggle");
-    assert!(rect[2] >= 32.0 - 0.5 && rect[3] >= 32.0 - 0.5);
+    assert!(
+        rect[2] >= crate::theme::metrics::MOBILE_TOUCH_MIN - 0.5
+            && rect[3] >= crate::theme::metrics::MOBILE_TOUCH_MIN - 0.5,
+        "mobile setup toggle too small: {}x{}",
+        rect[2],
+        rect[3]
+    );
     click(&mut mrt, "setup-sync-password-toggle");
     assert!(mrt.state.setup.edit_sync_password.is_revealed());
+
+    // Mobile Configurator -> Sync login password toggle target size >= 44px
+    let mut ml = UiState::demo(FormFactor::Mobile, Locale::En, Page::Sync);
+    ml.narrow_page_open = true;
+    ml.open_sub(SubPage::SyncLogin);
+    ml.edit_login_password = SecretInput::new("mob-login-secret");
+    let mut mlrt = headless(ml, (412.0, 860.0), 2.0);
+    assert!(!mlrt.state.edit_login_password.is_revealed());
+    let (rect, _) = mlrt
+        .presented("sync-login-password-toggle")
+        .expect("mobile login toggle");
+    assert!(
+        rect[2] >= crate::theme::metrics::MOBILE_TOUCH_MIN - 0.5
+            && rect[3] >= crate::theme::metrics::MOBILE_TOUCH_MIN - 0.5,
+        "mobile login toggle too small: {}x{}",
+        rect[2],
+        rect[3]
+    );
+    click(&mut mlrt, "sync-login-password-toggle");
+    assert!(mlrt.state.edit_login_password.is_revealed());
 }

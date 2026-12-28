@@ -1207,6 +1207,7 @@ impl UiState {
     /// Toggles Configurator login password visibility without resetting validation or sign-in
     /// status (`SecretInput::toggle_visibility` bumps `revision()`).
     pub fn toggle_login_password_visibility(&mut self) {
+        self.track_credential_edits();
         self.edit_login_password.toggle_visibility();
         self.last_login_inputs.2 = self.edit_login_password.revision();
     }
@@ -1214,6 +1215,7 @@ impl UiState {
     /// Toggles Setup wizard sync password visibility without resetting `setup.sync_check`
     /// (`SecretInput::toggle_visibility` bumps `revision()`).
     pub fn toggle_setup_password_visibility(&mut self) {
+        self.track_credential_edits();
         self.setup.edit_sync_password.toggle_visibility();
         self.setup.last_sync_inputs.2 = self.setup.edit_sync_password.revision();
     }

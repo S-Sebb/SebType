@@ -732,7 +732,7 @@ pub fn secret_field_submit(
     let eye_sprite = match (revealed, plain) {
         (false, false) => &bank.eye_picnic,
         (true, false) => &bank.eye_off_picnic,
-        (false, true) => &bank.eye_plain_muted,
+        (false, true) => &bank.eye_plain,
         (true, true) => &bank.eye_off_plain,
     };
 
@@ -751,16 +751,26 @@ pub fn secret_field_submit(
 
     let on_press_cb = on_toggle.clone();
     let on_a11y_cb = on_toggle;
-    let toggle_w = if mobile { 34.0 } else { 28.0 };
-    let toggle_h = if mobile { 32.0 } else { 24.0 };
+    let (toggle_w, toggle_h, toggle_my, toggle_mr) = if mobile {
+        (
+            metrics::MOBILE_TOUCH_MIN,
+            metrics::MOBILE_TOUCH_MIN,
+            -11.0,
+            -10.0,
+        )
+    } else {
+        (28.0, 24.0, -1.0, 0.0)
+    };
     let mut toggle = el()
         .key(format!("{key}-toggle"))
         .role("button")
         .label(toggle_label.to_string())
         .focusable(enabled)
+        .preserve_focus_on_press(true)
         .disabled(!enabled)
         .size(toggle_w, toggle_h)
-        .my(if mobile { -5.0 } else { -1.0 })
+        .my(toggle_my)
+        .mr(toggle_mr)
         .center()
         .hit()
         .radius(if plain { 4.0 } else { 0.0 })
@@ -774,7 +784,7 @@ pub fn secret_field_submit(
     if enabled {
         toggle = toggle
             .hover_fill(if plain {
-                th.surface
+                th.wash
             } else {
                 palette::PINK.alpha(0.35)
             })
