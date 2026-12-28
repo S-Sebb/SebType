@@ -440,6 +440,10 @@ mod win_pipe_tests {
         let (session, user) = rest.split_once('.').expect("session.user separator");
         assert!(session.parse::<u32>().is_ok(), "numeric session id");
         assert!(!user.is_empty(), "non-empty username");
+        assert!(
+            user.starts_with("S-1-"),
+            "expected user SID starting with S-1-, got: {user}"
+        );
     }
 
     #[test]

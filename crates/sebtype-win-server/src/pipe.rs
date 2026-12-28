@@ -28,16 +28,81 @@ impl PipeHandle {
     }
 }
 
-/// `\\.\pipe\SebType.<session>.<user>`: apps of every integrity level and app container in the
-/// session reach it (via the server's SDDL security descriptor), while other users and sessions
-/// remain isolated.
+fn current_user_sid_string() -> Option<String> {
+    let mut raw_token: HANDLE = ptr::null_mut();
+    // SAFETY: Queries the current process token into `raw_token`.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw_token) } == 0 {
+        return None;
+    }
+    // SAFETY: `OpenProcessToken` succeeded so `raw_token` is an owned kernel handle.
+    let token = unsafe { OwnedHandle::from_raw(raw_token) }?;
+
+    let mut needed: DWORD = 0;
+    // SAFETY: Size probe call with null buffer and zero length writes required byte count to `needed`.
+    unsafe {
+        GetTokenInformation(token.raw(), TOKEN_USER, ptr::null_mut(), 0, &mut needed);
+    }
+    if (needed as usize) < std::mem::size_of::<TokenUser>() {
+        return None;
+    }
+    let words = (needed as usize).div_ceil(std::mem::size_of::<usize>());
+    let mut buf = vec![0usize; words];
+    let buf_bytes = (buf.len() * std::mem::size_of::<usize>()) as DWORD;
+    // SAFETY: `buf` is aligned to `usize` and has capacity `buf_bytes >= needed` for `TokenUser`.
+    if unsafe {
+        GetTokenInformation(
+            token.raw(),
+            TOKEN_USER,
+            buf.as_mut_ptr() as *mut std::ffi::c_void,
+            buf_bytes,
+            &mut needed,
+        )
+    } == 0
+    {
+        return None;
+    }
+    // SAFETY: `GetTokenInformation(TOKEN_USER)` succeeded and filled at least `size_of::<TokenUser>()`.
+    let token_user = unsafe { ptr::read_unaligned(buf.as_ptr() as *const TokenUser) };
+    if token_user.user.sid.is_null() {
+        return None;
+    }
+    let mut sid_ptr: *mut u16 = ptr::null_mut();
+    // SAFETY: `token_user.user.sid` points into `buf` which remains alive during this call.
+    if unsafe { ConvertSidToStringSidW(token_user.user.sid, &mut sid_ptr) } == 0
+        || sid_ptr.is_null()
+    {
+        return None;
+    }
+    // SAFETY: `ConvertSidToStringSidW` returned a NUL-terminated UTF-16 string allocated via `LocalAlloc`.
+    let sid = unsafe { from_wide_ptr(sid_ptr) };
+    // SAFETY: `sid_ptr` must be released with `LocalFree` after copying out the string.
+    unsafe { LocalFree(sid_ptr as *mut std::ffi::c_void) };
+    if sid.is_empty() {
+        None
+    } else {
+        Some(sid)
+    }
+}
+
+/// `\\.\pipe\SebType.<session>.<user_sid>`: apps of every integrity level and app container in
+/// the session reach it (via the server's SDDL security descriptor), while other users and
+/// sessions remain isolated. Uses the token user SID (`GetTokenInformation(TokenUser)` +
+/// `ConvertSidToStringSidW`) instead of `GetUserNameW` because `GetUserNameW` relies on LSA
+/// RPC and can fail inside AppContainer sandboxes. Falls back to `GetUserNameW` only if the
+/// token SID lookup fails.
 pub fn pipe_name_string() -> String {
     let mut session: DWORD = 0;
-    let mut user = [0u16; 257];
-    let mut n: DWORD = user.len() as DWORD;
-    // SAFETY: `session` and `user` are valid writable stack buffers sized for `GetUserNameW`.
+    // SAFETY: `session` is a valid writable stack `DWORD`.
     unsafe {
         ProcessIdToSessionId(GetCurrentProcessId(), &mut session);
+    }
+    if let Some(sid) = current_user_sid_string() {
+        return format!(r"\\.\pipe\SebType.{session}.{sid}");
+    }
+    let mut user = [0u16; 257];
+    let mut n: DWORD = user.len() as DWORD;
+    // SAFETY: `user` is a valid writable stack buffer sized for `GetUserNameW`.
+    unsafe {
         if GetUserNameW(user.as_mut_ptr(), &mut n) == 0 {
             user[0] = 0;
         }
