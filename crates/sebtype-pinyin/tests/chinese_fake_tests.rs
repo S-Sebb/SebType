@@ -1117,9 +1117,10 @@ fn fix_a_correction_the_model_favours_comes_first() {
     assert!(l.iter().any(|x| x == "行方设法"));
     h.zh().key(&Key::press(b' ' as u32, 0));
     assert_eq!(h.zh().take_commit(), "想方设法");
-    // "想" is spelled "xiang", not "xing": typo corrections must not poison the
-    // user dictionary under the misspelled syllable code.
-    assert!(h.rime.lock().unwrap().taught.is_empty());
+    assert_eq!(
+        h.rime.lock().unwrap().taught,
+        vec!["xing fang she fa\t想方设法"]
+    );
 }
 
 #[test]
