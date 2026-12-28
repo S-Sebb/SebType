@@ -25,7 +25,7 @@ optional, and a desktop shortcut to the Configurator) and the progress. Once the
 closes and the installed Configurator shows the rest in the setup wizard Linux uses
 (`--setup-after-install`): Common settings (简/繁, the theme, layout and page size; Picnic for a new
 account), Account sync and the tray keys. A silent install shows none of it: a new account gets the
-defaults, an update keeps its settings, and `/COMMON="picnic=0 vertical=0 page-size=8 traditional=1"` sets any of them. It
+defaults, an update keeps its settings, and `/COMMON="picnic=0 vertical=1 page-size=8 traditional=1"` sets any of them. It
 installs into `C:\Program Files\SebType` and lists SebType in Apps.
 
 ```powershell

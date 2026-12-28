@@ -53,8 +53,8 @@ nobody's own input settings change, then removes the user and its profile:
    with sebtype-sync.exe on localhost; Setup again: no page but its progress, and the setup wizard it starts ending
    by itself without a window; the settings, sync.json and the login (a sync) kept; a silent uninstall.
 -Only common-page: only the setup wizard's Common settings page (#444, #471): an install in 中文 as a person
-   does it, with English and 日本語 ticked only; the page showing a new account's settings (简体, Picnic, Vertical, 6; 73-4-common-zh), then 繁體,
-   System style (the wizard turning plain at once), Horizontal and 8 chosen and Next, each read back with
+   does it, with English and 日本語 ticked only; the page showing a new account's settings (简体, Picnic, Horizontal, 6; 73-4-common-zh), then 繁體,
+   System style (the wizard turning plain at once), Vertical and 8 chosen and Next, each read back with
    sebtype-configurator --common-settings get; Skip to the ready page and 完成, then Windows' input methods and
    the Configurator's language switches (English and 日本語 on, 中文 off); each page (2-4) in both themes
    and both languages (73-wizard-<lang>-<step>-<theme>); the ready page's step with SebType's 日本語 taken off
@@ -1500,20 +1500,20 @@ namespace SebTypeSetupTest {
         # English and 日本語 only: the wizard must not lose the languages page's choice (#471).
         Install-Then-Wizard zh common-page 'en,ja'
         $null = Wizard-Shot '4-common-zh'
-        # A new account: 简体, Picnic, Vertical and 6 (#471: Picnic unless the account chose before).
-        $want = 'traditional=0 page-size=6 picnic=1 vertical=1'
+        # A new account: 简体, Picnic, Horizontal and 6 (#471: Picnic unless the account chose before).
+        $want = 'traditional=0 page-size=6 picnic=1 vertical=0'
         $now = Common-Settings
         if ($now -ne $want) { throw "a new account's settings: $now, want $want" }
         "$now; Inno closed after Install and the Configurator's wizard showed 常用设置"
       }
       Check 'common-page-next-saves' {
-        foreach ($t in '繁體', '系统样式', '横排', '8') { Ui-Click $t }
+        foreach ($t in '繁體', '系统样式', '竖排', '8') { Ui-Click $t }
         # The theme previews at once (#471): the plain wizard, before Next saves anything.
         $null = Wizard-Shot '4-common-zh-changed'
         Ui-Click '下一步'; $null = Ui-Find '账号同步'
-        $want = 'traditional=1 page-size=8 picnic=0 vertical=0'
+        $want = 'traditional=1 page-size=8 picnic=0 vertical=1'
         $now = Common-Settings
-        if ($now -ne $want) { throw "after 繁體, 系统样式, 横排 and 8: $now, want $want" }
+        if ($now -ne $want) { throw "after 繁體, 系统样式, 竖排 and 8: $now, want $want" }
         $now
       }
       Check 'common-page-finish' {
