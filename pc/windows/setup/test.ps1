@@ -1104,7 +1104,7 @@ namespace SebTypeSetupTest {
   # Setup as a person runs it in $lang (its default languages), until the wizard's Common settings page.
   # $tasks: the languages page's ticks before Install (Inno's /TASKS, as clicking them would leave them).
   function Install-Then-Wizard($lang, $what, $tasks = 'en,zh,ja') {
-    $next, $langs, $install, $common = @{ en = 'Next', 'Your languages', 'Install', 'Common settings'; zh = '下一步', '你的语言', '安装', '常用设置' }[$lang]
+    $next, $langs, $install, $common = @{ en = 'Next', 'Your languages', 'Install', 'Common settings'; zh = '下一步', '选择输入语言', '安装', '常用设置' }[$lang]
     Start-Process $setup "/LANG=$lang", "/TASKS=`"$tasks`"", "/LOG=`"$out\setup-$what.log`""
     $h = Window TWizardForm
     Page $h $next; Click $h $next; Page $h $langs  # the form shows before its buttons
@@ -1518,7 +1518,7 @@ namespace SebTypeSetupTest {
       }
       Check 'common-page-finish' {
         # The title waits for the page's own check of SebType's text service in the language list (#445).
-        Ui-Click '跳过'; $null = Ui-Find 'SebType 装好啦！'
+        Ui-Click '跳过'; $null = Ui-Find 'SebType 已准备就绪！'
         $null = Wizard-Shot '6-ready-zh'
         $script:c = Wizard-Finish '完成'
         'Skip leads to the ready page; 完成 closes the wizard and opens the Configurator'
@@ -1545,13 +1545,13 @@ namespace SebTypeSetupTest {
         if ((Languages) -like "*$JaTip*") { throw "SebType's 日本語 stayed in $(Languages)" }
         foreach ($lang in 'en', 'zh') { foreach ($theme in 'picnic', 'system') {
           Start-Process "$App\sebtype-configurator.exe" '--setup-after-install', '--lang', $lang, '--step', 4, '--theme', $theme
-          $null = Ui-Find @{ en = 'Almost ready'; zh = '快好啦' }[$lang] 30
+          $null = Ui-Find @{ en = 'Almost ready'; zh = '即将就绪' }[$lang] 30
           $null = Wizard-Shot "wizard-$lang-4-$theme-step"
           if ($lang -eq 'en' -or $theme -eq 'picnic') { Stop-Wizard }
         } }
         try {
           Ui-Click '添加'
-          $null = Ui-Find 'SebType 装好啦！' 60
+          $null = Ui-Find 'SebType 已准备就绪！' 60
           $null = Wizard-Shot 'wizard-zh-4-system-step-done'
         } finally { Stop-Wizard }
         if ((Languages) -notlike "* ja[[]$JaTip*") { throw "添加 left $(Languages)" }

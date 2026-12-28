@@ -69,84 +69,108 @@ Name: "zh"; MessagesFile: "ChineseSimplified.isl"
 Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
 
 [Messages]
-en.WelcomeLabel1=Hi! Let's set up SebType
-zh.WelcomeLabel1=你好！来装 SebType 吧
-ja.WelcomeLabel1=こんにちは！SebType をはじめよう
-en.WelcomeLabel2=SebType types Chinese, Japanese and English on this PC, just like on your phone.%n%nIt sets up Chinese (SebType's Pinyin and Wubi 86), Japanese (SebType's Romaji) and the SebType Configurator, and makes Win+Space the one key that switches language.%n%nAlready have SebType? This updates it and keeps every word it has learned.
-zh.WelcomeLabel2=SebType 让这台电脑像你的手机一样输入中文、日本語和英文。%n%n它会装好中文（SebType 拼音和五笔86）、日本語（SebType 罗马字）和 SebType 设置，并让 Win+Space 成为切换语言的唯一按键。%n%n已经装过 SebType？这次会更新它，并保留它学会的每一个词。
-ja.WelcomeLabel2=SebType で、この PC でもスマホと同じように中国語・日本語・英語を入力できます。%n%n中国語（SebType のピンインと五筆86）、日本語（SebType のローマ字）と SebType 設定をインストールし、言語の切り替えを Win+Space ひとつにします。%n%nSebType をもうお使いですか？アップデートしても、覚えた言葉はそのまま残ります。
+en.WelcomeLabel1=Hi! Let's install SebType
+zh.WelcomeLabel1=欢迎安装 SebType
+ja.WelcomeLabel1=SebType をインストールしましょう
+en.WelcomeLabel2=SebType types Chinese, Japanese and English on this PC, just like on your phone.%n%nIt sets up Chinese (SebType's Pinyin and Wubi 86), Japanese (SebType's Romaji) and the SebType Configurator, and makes Win+Space the one key that switches language.
+zh.WelcomeLabel2=SebType 让你在电脑上像在手机上一样流畅输入中文、日语和英文。%n%n安装程序将为你配置中文（SebType 拼音与五笔86）、日语（SebType 罗马字）以及 SebType 设置，并统一使用 Win+Space 切换输入语言。
+ja.WelcomeLabel2=SebType で、この PC でもスマホと同じように中国語・日本語・英語を入力できます。%n%n中国語（SebType のピンインと五筆86）、日本語（SebType のローマ字）と SebType 設定をインストールし、言語の切り替えを Win+Space ひとつにします。
 en.WizardSelectTasks=Your languages
-zh.WizardSelectTasks=你的语言
+zh.WizardSelectTasks=选择输入语言
 ja.WizardSelectTasks=使う言語
 en.SelectTasksDesc=Pick what you'd like.
-zh.SelectTasksDesc=选你想要的。
-ja.SelectTasksDesc=使いたいものを選んでください。
+zh.SelectTasksDesc=选择需要安装的语言与选项。
+ja.SelectTasksDesc=インストールする言語とオプションを選んでください。
 en.SelectTasksLabel2=SebType sets these up for you. Click Install when you're ready.
-zh.SelectTasksLabel2=SebType 会为你装好这些。准备好了就点“安装”。
-ja.SelectTasksLabel2=選んだものを SebType がセットアップします。準備ができたら［インストール］をクリックしてください。
-en.WizardInstalling=Setting up SebType
+zh.SelectTasksLabel2=SebType 将为你配置以下项目，准备就绪后点击“安装”即可开始。
+ja.SelectTasksLabel2=選んだ項目を SebType がセットアップします。準備ができたら［インストール］をクリックしてください。
+en.WizardInstalling=Installing SebType
 zh.WizardInstalling=正在安装 SebType
-ja.WizardInstalling=SebType をセットアップしています
-en.InstallingLabel=This takes about a minute. The words SebType has learned stay.
-zh.InstallingLabel=大约需要一分钟。SebType 学会的词都会保留。
-ja.InstallingLabel=1 分ほどかかります。SebType が覚えた言葉はそのまま残ります。
+ja.WizardInstalling=SebType をインストールしています
+en.InstallingLabel=This takes about a minute. Please wait.
+zh.InstallingLabel=安装大约需要一分钟，请稍候。
+ja.InstallingLabel=1 分ほどかかります。しばらくお待ちください。
 ClickFinish=
 en.ConfirmUninstall=Remove SebType from this PC?%n%nThe words SebType has learned on this PC are deleted with it.
-zh.ConfirmUninstall=要从这台电脑上移除 SebType 吗？%n%nSebType 在这台电脑上学会的词也会一起删除。
-ja.ConfirmUninstall=この PC から SebType を削除しますか？%n%nこの PC で SebType が覚えた言葉も削除されます。
+zh.ConfirmUninstall=确定要从这台电脑卸载 SebType 吗？%n%nSebType 在这台电脑上已学习的词库也会一并删除。
+ja.ConfirmUninstall=この PC から SebType を削除しますか？%n%nこの PC で SebType が学習した語句もあわせて削除されます。
 en.UninstalledAll=SebType was removed. Your keyboard is back to how it was before.
-zh.UninstalledAll=SebType 已移除，键盘已恢复原样。
+zh.UninstalledAll=SebType 已卸载，键盘与输入法设置已恢复原状。
 ja.UninstalledAll=SebType を削除しました。キーボードは元どおりです。
 en.WizardUninstalling=Removing SebType
-zh.WizardUninstalling=正在移除 SebType
+zh.WizardUninstalling=正在卸载 SebType
 ja.WizardUninstalling=SebType を削除しています
 en.UninstallStatusLabel=Bye for now! Removing SebType from this PC.
-zh.UninstallStatusLabel=下次见！正在从这台电脑上移除 SebType。
-ja.UninstallStatusLabel=またね！この PC から SebType を削除しています。
+zh.UninstallStatusLabel=正在从这台电脑卸载 SebType，请稍候。
+ja.UninstallStatusLabel=この PC から SebType を削除しています。しばらくお待ちください。
 
 [CustomMessages]
 en.Languages=Languages (Win+Space switches between them)
-zh.Languages=语言（用 Win+Space 切换）
+zh.Languages=输入语言（使用 Win+Space 切换）
 ja.Languages=言語（Win+Space で切り替え）
 en.English=English (the US keyboard)
 zh.English=English（美式键盘）
 ja.English=English（US キーボード）
 en.Chinese=中文 (拼音) Chinese (Pinyin)
-zh.Chinese=中文 (拼音)
+zh.Chinese=中文（拼音）
 ja.Chinese=中文 (拼音) 中国語（ピンイン）
 en.Wubi=中文 (五笔) Chinese (Wubi 86)
-zh.Wubi=中文 (五笔)
+zh.Wubi=中文（五笔86）
 ja.Wubi=中文 (五笔) 中国語（五筆86）
 en.Japanese=日本語 Japanese (Romaji)
-zh.Japanese=日本語（罗马字）
+zh.Japanese=日语（罗马字）
 ja.Japanese=日本語（ローマ字）
 en.Shortcuts=Shortcuts
 zh.Shortcuts=快捷方式
 ja.Shortcuts=ショートカット
 en.Desktop=SebType Configurator on the desktop
-zh.Desktop=在桌面上放 SebType 设置
-ja.Desktop=デスクトップに SebType 設定
+zh.Desktop=创建“SebType 设置”桌面快捷方式
+ja.Desktop=デスクトップに SebType 設定のショートカットを作成
 en.Configurator=SebType Configurator
 zh.Configurator=SebType 设置
 ja.Configurator=SebType 設定
 en.NoLanguage=Pick at least one language.
-zh.NoLanguage=请至少选一种语言。
+zh.NoLanguage=请至少选择一种输入语言。
 ja.NoLanguage=言語を 1 つ以上選んでください。
 en.Engines=Installing the input methods...
-zh.Engines=正在安装输入法…
+zh.Engines=正在安装输入法组件…
 ja.Engines=入力方式をインストールしています…
 en.Account=Setting up your keyboard...
-zh.Account=正在设置你的键盘…
+zh.Account=正在配置键盘与输入法…
 ja.Account=キーボードを設定しています…
 en.Undoing=Putting your old keyboards back...
-zh.Undoing=正在恢复你原来的键盘…
-ja.Undoing=元のキーボードに戻しています…
+zh.Undoing=正在恢复原有的输入法设置…
+ja.Undoing=元のキーボード設定に戻しています…
 en.Failed=Something went wrong while setting up SebType (step "%1", code %2).%n%nThe details are in %3. Running Setup again usually fixes it.
-zh.Failed=安装 SebType 时出了点问题（步骤“%1”，代码 %2）。%n%n详情见 %3。再运行一次安装程序通常就好了。
-ja.Failed=SebType のセットアップ中に問題が起きました（手順「%1」、コード %2）。%n%n詳しくは %3 を見てください。もう一度セットアップを実行すると、たいてい直ります。
+zh.Failed=安装 SebType 时遇到问题（步骤“%1”，错误代码 %2）。%n%n详情请查看 %3。重新运行安装程序通常可以解决此问题。
+ja.Failed=SebType のセットアップ中に問題が発生しました（手順「%1」、コード %2）。%n%n詳しくは %3 を確認してください。もう一度セットアップを実行すると直ることがあります。
 en.Kept=SebType couldn't send the words it learned on this PC to your sync server, so it kept them in %1.%n%nThey come back when you set up SebType with that language again.
-zh.Kept=SebType 没能把它在这台电脑上学会的词发到你的同步服务器，所以把它们留在了 %1。%n%n下次装 SebType 时选上这个语言，它们就会回来。
-ja.Kept=この PC で SebType が覚えた言葉を同期サーバーに送れなかったので、%1 に残しました。%n%nもう一度その言語で SebType をセットアップすると戻ります。
+zh.Kept=SebType 未能将这台电脑上已学习的词库上传至同步服务器，已将其保留在 %1。%n%n下次安装 SebType 并选择该语言时，这些词库会自动恢复。
+ja.Kept=この PC で SebType が学習した語句を同期サーバーに送信できなかったため、%1 に残しました。%n%nもう一度その言語で SebType をセットアップすると復元されます。
+en.UpdateWindowTitle=Update - SebType
+zh.UpdateWindowTitle=更新 - SebType
+ja.UpdateWindowTitle=アップデート - SebType
+en.UpdateWelcomeLabel1=Update SebType
+zh.UpdateWelcomeLabel1=更新 SebType
+ja.UpdateWelcomeLabel1=SebType をアップデート
+en.UpdateWelcomeLabel2=This updates SebType on this PC to the latest version.%n%nYour existing settings and learned words will be kept.
+zh.UpdateWelcomeLabel2=将这台电脑上的 SebType 更新到最新版本。%n%n你现有的设置和已学习的词库都会保留。
+ja.UpdateWelcomeLabel2=この PC の SebType を最新バージョンにアップデートします。%n%nこれまでの設定や学習した語句はそのまま残ります。
+en.UpdateWizardInstalling=Updating SebType
+zh.UpdateWizardInstalling=正在更新 SebType
+ja.UpdateWizardInstalling=SebType をアップデートしています
+en.UpdateInstallingLabel=This takes about a minute. Your existing settings and learned words will be kept.
+zh.UpdateInstallingLabel=大约需要一分钟。你现有的设置和已学习的词库都会保留。
+ja.UpdateInstallingLabel=1 分ほどかかります。これまでの設定や学習した語句はそのまま残ります。
+en.UpdateEngines=Updating the input methods...
+zh.UpdateEngines=正在更新输入法…
+ja.UpdateEngines=入力方式をアップデートしています…
+en.UpdateAccount=Updating your keyboard settings...
+zh.UpdateAccount=正在更新键盘配置…
+ja.UpdateAccount=キーボード設定を更新しています…
+en.UpdateFailed=Something went wrong while updating SebType (step "%1", code %2).%n%nThe details are in %3. Running Setup again usually fixes it.
+zh.UpdateFailed=更新 SebType 时遇到问题（步骤“%1”，错误代码 %2）。%n%n详情请查看 %3。重新运行安装程序通常可以解决此问题。
+ja.UpdateFailed=SebType のアップデート中に問題が発生しました（手順「%1」、コード %2）。%n%n詳しくは %3 を確認してください。もう一度セットアップを実行すると直ることがあります。
 ; Next checks the address and login before it saves them (#452), as the Configurator's Save does.
 
 [Tasks]
@@ -352,7 +376,10 @@ begin
   begin
     Log(Format('setup.ps1 %s failed: %d', [Arguments, Code]));
     FailCode := 1;
-    Tell(FmtMessage(CustomMessage('Failed'), [Name, IntToStr(Code), LogFile]), mbError);
+    if WasInstalled then
+      Tell(FmtMessage(CustomMessage('UpdateFailed'), [Name, IntToStr(Code), LogFile]), mbError)
+    else
+      Tell(FmtMessage(CustomMessage('Failed'), [Name, IntToStr(Code), LogFile]), mbError);
   end;
 end;
 
@@ -426,6 +453,12 @@ begin
   Body(WizardForm.SelectTasksLabel);
   Body(WizardForm.FilenameLabel);
   Restyle(WizardForm.StatusLabel, '', 0, Ink);
+  if WasInstalled then
+  begin
+    WizardForm.Caption := CustomMessage('UpdateWindowTitle');
+    WizardForm.WelcomeLabel1.Caption := CustomMessage('UpdateWelcomeLabel1');
+    WizardForm.WelcomeLabel2.Caption := CustomMessage('UpdateWelcomeLabel2');
+  end;
 end;
 
 // The setup wizard after the file copy, unless Setup runs silently, for an update (/NOUSERSTEPS) or failed.
@@ -474,6 +507,11 @@ procedure CurPageChanged(CurPageID: Integer);
 begin
   if CurPageID = wpSelectTasks then
     WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
+  if (CurPageID = wpInstalling) and WasInstalled then
+  begin
+    WizardForm.PageNameLabel.Caption := CustomMessage('UpdateWizardInstalling');
+    WizardForm.PageDescriptionLabel.Caption := CustomMessage('UpdateInstallingLabel');
+  end;
   // With every page before it skipped, Setup stops on Ready despite DisableReadyPage (the wizard is still hidden
   // then, and Inno's ClickToStartPage never goes past Ready): an upgrade clicks its Install itself (#703). Posted,
   // so it's handled once the wizard shows; the click a button tells its parent (WM_COMMAND), which VCL takes
@@ -558,7 +596,10 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep <> ssPostInstall then
     Exit;
-  WizardForm.StatusLabel.Caption := CustomMessage('Engines');
+  if WasInstalled then
+    WizardForm.StatusLabel.Caption := CustomMessage('UpdateEngines')
+  else
+    WizardForm.StatusLabel.Caption := CustomMessage('Engines');
   StopServers(True);  // one an app started again from the old files since PrepareToInstall
   // How the account is before SebType, saved before the machine step changes it.
   if not NoUserSteps then
@@ -568,7 +609,10 @@ begin
   // The account of the person who started Setup, not the administrator's it may run as.
   if NoUserSteps then
     Exit;
-  WizardForm.StatusLabel.Caption := CustomMessage('Account');
+  if WasInstalled then
+    WizardForm.StatusLabel.Caption := CustomMessage('UpdateAccount')
+  else
+    WizardForm.StatusLabel.Caption := CustomMessage('Account');
   // On an upgrade without an explicit /TASKS= override, omit -Languages so setup.ps1 -User carries
   // forward the user's Chosen languages from setup.json (preserving Wubi enabled in Configurator or
   // migrated from Scheme=wubi86) instead of reverting to Inno's stale saved tasks.

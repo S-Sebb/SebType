@@ -49,7 +49,7 @@ ConfirmTitle=确认
 ErrorTitle=错误
 
 ; *** SetupLdr messages
-SetupLdrStartupMessage=现在将安装 %1。您想要继续吗？
+SetupLdrStartupMessage=即将安装 %1，是否继续？
 LdrCannotCreateTemp=无法创建临时文件。安装程序已中止
 LdrCannotExecTemp=无法执行临时目录中的文件。安装程序已中止
 HelpTextNote=
@@ -58,7 +58,7 @@ HelpTextNote=
 LastErrorMessage=%1。%n%n错误 %2: %3
 SetupFileMissing=安装目录中缺少文件 %1。请修正这个问题或者获取程序的新副本。
 SetupFileCorrupt=安装文件已损坏。请获取程序的新副本。
-SetupFileCorruptOrWrongVer=安装文件已损坏，或是与这个安装程序的版本不兼容。请修正这个问题或获取新的程序副本。
+SetupFileCorruptOrWrongVer=安装文件已损坏，或与此安装程序的版本不兼容。请修正该问题或重新获取程序副本。
 InvalidParameter=无效的命令行参数：%n%n%1
 SetupAlreadyRunning=安装程序正在运行。
 WindowsVersionNotSupported=此程序不支持当前计算机运行的 Windows 版本。
@@ -89,7 +89,7 @@ ErrorTooManyFilesInDir=无法在目录“%1”中创建文件，因为里面包�
 
 ; *** 安装程序公共消息
 ExitSetupTitle=退出安装程序
-ExitSetupMessage=安装程序尚未完成。如果现在退出，将不会安装该程序。%n%n您之后可以再次运行安装程序完成安装。%n%n现在退出安装程序吗？
+ExitSetupMessage=安装尚未完成。如果现在退出，程序将不会被安装。%n%n您之后可以重新运行安装程序以完成安装。%n%n确定要现在退出吗？
 AboutSetupMenuItem=关于安装程序(&A)...
 AboutSetupTitle=关于安装程序
 AboutSetupMessage=%1 版本 %2%n%3%n%n%1 主页：%n%4
@@ -113,7 +113,7 @@ ButtonNewFolder=新建文件夹(&M)
 
 ; *** “选择语言”对话框消息
 SelectLanguageTitle=选择安装语言
-SelectLanguageLabel=选择安装时使用的语言。
+SelectLanguageLabel=请选择安装过程中使用的语言。
 
 ; *** 公共向导文字
 ClickNext=点击“下一步”继续，或点击“取消”退出安装程序。
@@ -168,7 +168,7 @@ CannotInstallToUNCPath=安装程序无法安装到一个 UNC 路径。
 InvalidPath=您必须输入一个带驱动器卷标的完整路径，例如：%n%nC:\APP%n%n或UNC路径：%n%n\\server\share
 InvalidDrive=您选定的驱动器或 UNC 共享不存在或不能访问。请选择其他位置。
 DiskSpaceWarningTitle=磁盘空间不足
-DiskSpaceWarning=安装程序至少需要 %1 KB 的可用空间才能安装，但选定驱动器只有 %2 KB 的可用空间。%n%n您一定要继续吗？
+DiskSpaceWarning=安装程序至少需要 %1 KB 的可用空间，但所选驱动器仅剩 %2 KB 可用空间。%n%n确定要继续吗？
 DirNameTooLong=文件夹名称或路径太长。
 InvalidDirName=文件夹名称无效。
 BadDirName32=文件夹名称不能包含下列任何字符：%n%n%1
@@ -378,21 +378,21 @@ UninstallNotFound=文件“%1”不存在。无法卸载。
 UninstallOpenError=文件“%1”不能被打开。无法卸载。
 UninstallUnsupportedVer=此版本的卸载程序无法识别卸载日志文件“%1”的格式。无法卸载
 UninstallUnknownEntry=卸载日志中遇到一个未知条目 (%1)
-ConfirmUninstall=您确认要完全移除 %1 及其所有组件吗？
+ConfirmUninstall=确定要完全卸载 %1 及其所有组件吗？
 UninstallOnlyOnWin64=仅允许在 64 位 Windows 中卸载此程序。
 OnlyAdminCanUninstall=仅使用管理员权限的用户能完成此卸载。
-UninstallStatusLabel=正在从您的电脑中移除 %1，请稍候。
-UninstalledAll=已顺利从您的电脑中移除 %1。
-UninstalledMost=%1 卸载完成。%n%n有部分内容未能被删除，但您可以手动删除它们。
+UninstallStatusLabel=正在从您的电脑卸载 %1，请稍候。
+UninstalledAll=已从您的电脑成功卸载 %1。
+UninstalledMost=%1 卸载完成。%n%n部分文件未能自动删除，您可以稍后手动删除。
 UninstalledAndNeedsRestart=为完成 %1 的卸载，需要重启您的电脑。%n%n立即重启电脑吗？
 UninstallDataCorrupted=文件“%1”已损坏。无法卸载
 
 ; *** 卸载状态消息
 ConfirmDeleteSharedFileTitle=删除共享的文件吗？
-ConfirmDeleteSharedFile2=系统表示下列共享的文件已不有其他程序使用。您希望卸载程序删除这些共享的文件吗？%n%n如果删除这些文件，但仍有程序在使用这些文件，则这些程序可能出现异常。如果您不能确定，请选择“否”，在系统中保留这些文件以免引发问题。
+ConfirmDeleteSharedFile2=系统显示下列共享文件不再被其他程序使用。是否让卸载程序删除这些共享文件？%n%n如果仍有程序在使用它们，删除后可能会导致这些程序异常。如果不确定，请选择“否”，在系统中保留这些文件。
 SharedFileNameLabel=文件名：
 SharedFileLocationLabel=位置：
-WizardUninstalling=卸载状态
+WizardUninstalling=正在卸载
 StatusUninstalling=正在卸载 %1...
 
 ; *** Shutdown block reasons
