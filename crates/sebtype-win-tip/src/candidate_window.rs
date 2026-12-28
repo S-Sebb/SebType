@@ -166,7 +166,7 @@ fn read_settings() -> Settings {
     // SAFETY: All section, key, and path strings are NUL-terminated UTF-16 buffers.
     unsafe {
         Settings {
-            vertical: GetPrivateProfileIntW(sec.as_ptr(), k_vert.as_ptr(), 1, file.as_ptr()) != 0,
+            vertical: GetPrivateProfileIntW(sec.as_ptr(), k_vert.as_ptr(), 0, file.as_ptr()) != 0,
             picnic: GetPrivateProfileIntW(sec.as_ptr(), k_picnic.as_ptr(), 0, file.as_ptr()) != 0,
             font_size: (GetPrivateProfileIntW(
                 sec.as_ptr(),
@@ -315,7 +315,7 @@ struct Style {
 impl Default for Style {
     fn default() -> Self {
         Self {
-            vertical: true,
+            vertical: false,
             picnic: false,
             dpi: 0,
             compact_scale: 1.0,

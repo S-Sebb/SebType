@@ -261,7 +261,7 @@ pub struct CandidateLayout {
 impl Default for CandidateLayout {
     fn default() -> Self {
         Self {
-            vertical: true,
+            vertical: false,
             picnic: false,
             expanded: false,
             max_rows: 0,

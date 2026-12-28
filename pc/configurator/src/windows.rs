@@ -235,13 +235,12 @@ pub(crate) fn fix(need: &crate::setup::Need) -> io::Result<()> {
 
 // --- The candidate window: sebtype.conf's [Candidates], which the text service reads ---
 
+fn candidates_from_conf(text: &str) -> Candidates {
+    conf::candidates_with_default_font(text, false, false, 12)
+}
+
 pub fn candidates() -> Candidates {
-    conf::candidates_with_default_font(
-        &fs::read_to_string(conf_path()).unwrap_or_default(),
-        true,
-        false,
-        12,
-    )
+    candidates_from_conf(&fs::read_to_string(conf_path()).unwrap_or_default())
 }
 
 /// Whether a candidate window style was ever saved: before that, setup offers Picnic (#471).
@@ -1136,5 +1135,13 @@ mod tests {
         assert!(!back.contains("HalfWidthSpace="));
         assert_eq!(conf::value(&back, "Candidates", "FontSize"), Some("16"));
         assert_eq!(conf::value(&back, "Candidates", "Picnic"), Some("1"));
+    }
+
+    #[test]
+    fn empty_conf_defaults_to_horizontal_candidates() {
+        let c = candidates_from_conf("");
+        assert!(!c.vertical);
+        assert!(!c.picnic);
+        assert_eq!(c.font_size, 12);
     }
 }
