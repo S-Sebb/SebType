@@ -2977,23 +2977,73 @@ fn core_integration_with_japanese_engine_alt_grave_katakana_expanded_and_trim() 
 
 #[test]
 fn romaji_alnum_display_skips_multikana_continuation_atoms() {
-    let mut table = RomajiTable::new();
-    table.load_builtin(false);
-    let mut buf = RomajiBuffer::new();
-    buf.init(Arc::new(table), false);
-    for ch in "kya".chars() {
-        buf.insert_char(ch as u32, false);
-    }
+    let make_kya = || {
+        let mut table = RomajiTable::new();
+        table.load_builtin(false);
+        let mut buf = RomajiBuffer::new();
+        buf.init(Arc::new(table), false);
+        for ch in "kya".chars() {
+            buf.insert_char(ch as u32, false);
+        }
+        buf
+    };
+
+    // (d) Intact "kya" renders "kya" / "ｋｙａ".
+    let mut buf = make_kya();
     assert_eq!(buf.reading(true), "きゃ");
     assert_eq!(buf.display_text().0, "きゃ");
-
     buf.set_mode(sebtype_japanese::InputMode::HalfAlnum);
     assert_eq!(buf.display_text().0, "kya");
     buf.set_mode(sebtype_japanese::InputMode::FullAlnum);
     assert_eq!(buf.display_text().0, "ｋｙａ");
-
     let snap = buf.snapshot();
     assert_eq!(snap.atoms.len(), 2);
     assert!(!snap.atoms[0].continuation);
     assert!(snap.atoms[1].continuation);
+
+    // (a) Backspace deleting 'き' from "きゃ" clears continuation on 'ゃ' so HalfAlnum displays "ゃ".
+    let mut buf = make_kya();
+    buf.move_cursor_left();
+    assert!(buf.backspace());
+    assert_eq!(buf.reading(true), "ゃ");
+    assert!(!buf.snapshot().atoms[0].continuation);
+    buf.set_mode(sebtype_japanese::InputMode::HalfAlnum);
+    assert_eq!(buf.display_text().0, "ゃ");
+
+    // (b) Deleting 'ゃ' from "きゃ" (via backspace or del) clears raw on 'き' so HalfAlnum displays "き".
+    let mut buf = make_kya();
+    assert!(buf.backspace());
+    assert_eq!(buf.reading(true), "き");
+    buf.set_mode(sebtype_japanese::InputMode::HalfAlnum);
+    assert_eq!(buf.display_text().0, "き");
+    let mut buf_del = make_kya();
+    buf_del.move_cursor_left();
+    assert!(buf_del.del());
+    assert_eq!(buf_del.reading(true), "き");
+    buf_del.set_mode(sebtype_japanese::InputMode::HalfAlnum);
+    assert_eq!(buf_del.display_text().0, "き");
+
+    // (c) Inserting between 'き' and 'ゃ' detaches the continuation and clears lead raw.
+    let mut buf = make_kya();
+    buf.move_cursor_left();
+    buf.insert_char(b'a' as u32, false);
+    assert_eq!(buf.reading(true), "きあゃ");
+    assert!(!buf.snapshot().atoms[2].continuation);
+    buf.set_mode(sebtype_japanese::InputMode::HalfAlnum);
+    assert_eq!(buf.display_text().0, "きaゃ");
+
+    // Prefix split and orphaned continuation defensive fallback in display_text().
+    let mut buf = make_kya();
+    buf.drop_prefix_atoms(1);
+    assert!(!buf.snapshot().atoms[0].continuation);
+    buf.set_mode(sebtype_japanese::InputMode::HalfAlnum);
+    assert_eq!(buf.display_text().0, "ゃ");
+
+    let mut orphan = make_kya();
+    let mut bad_snap = orphan.snapshot();
+    bad_snap.atoms.remove(0);
+    bad_snap.cursor = 0;
+    orphan.restore(&bad_snap);
+    orphan.set_mode(sebtype_japanese::InputMode::HalfAlnum);
+    assert_eq!(orphan.display_text().0, "ゃ");
 }
