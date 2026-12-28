@@ -461,6 +461,56 @@ fn compound_text_utf8_encoding() {
 }
 
 #[test]
+fn encode_text_bounded_preserves_utf8_and_compound_text_escapes() {
+    // 3-byte CJK chars ("你") and 4-byte emoji ("🚀") must never split mid-codepoint.
+    assert_eq!(xim::truncate_utf8_bytes("你好🚀", 0), "");
+    assert_eq!(xim::truncate_utf8_bytes("你好🚀", 2), "");
+    assert_eq!(xim::truncate_utf8_bytes("你好🚀", 3), "你");
+    assert_eq!(xim::truncate_utf8_bytes("你好🚀", 5), "你");
+    assert_eq!(xim::truncate_utf8_bytes("你好🚀", 6), "你好");
+    assert_eq!(xim::truncate_utf8_bytes("你好🚀", 9), "你好");
+    assert_eq!(xim::truncate_utf8_bytes("你好🚀", 10), "你好🚀");
+
+    // UTF8_STRING truncates on char boundary within max_bytes.
+    let cjk_long = "你".repeat(25_000); // 75_000 bytes > 0xfff0 (65_520)
+    let utf8_enc = xim::encode_text_bounded(&cjk_long, xim::TextEncoding::Utf8String, 0xfff0);
+    assert!(utf8_enc.len() <= 0xfff0);
+    assert_eq!(utf8_enc.len(), 65_520);
+    assert!(utf8_enc.chars().all(|c| c == '你'));
+
+    // CompoundText reserves 6 bytes for \x1b%G and \x1b%@ so closing escape is intact.
+    let ct_enc = xim::encode_text_bounded(&cjk_long, xim::TextEncoding::CompoundText, 0xfff0);
+    assert!(ct_enc.len() <= 0xfff0);
+    assert!(ct_enc.starts_with("\x1b%G"));
+    assert!(ct_enc.ends_with("\x1b%@"));
+    let inner = &ct_enc[3..ct_enc.len() - 3];
+    assert!(inner.chars().all(|c| c == '你'));
+    assert_eq!(inner.len(), 65_514); // 0xfff0 - 6 = 65_514, divisible by 3
+
+    // Non-multiple-of-char-width budget still preserves valid UTF-8 and closing escape.
+    let ct_small = xim::encode_text_bounded("你好🚀", xim::TextEncoding::CompoundText, 14);
+    // Budget for UTF-8 payload is 14 - 6 = 8 bytes -> fits "你好" (6 bytes), not "🚀".
+    assert_eq!(ct_small, "\x1b%G你好\x1b%@");
+    assert!(ct_small.len() <= 14);
+
+    // Printable-ASCII fast path under CompoundText keeps full max_bytes without reserving 6 bytes.
+    let ascii_long = "a".repeat(0xfff0 + 100);
+    let ct_ascii = xim::encode_text_bounded(&ascii_long, xim::TextEncoding::CompoundText, 0xfff0);
+    assert_eq!(ct_ascii.len(), 0xfff0);
+    assert!(ct_ascii.bytes().all(|b| b == b'a'));
+
+    // Budget smaller than escape wrapper overhead returns empty for non-ASCII, keeps ASCII.
+    assert_eq!(
+        xim::encode_text_bounded("你好", xim::TextEncoding::CompoundText, 5),
+        ""
+    );
+    assert_eq!(
+        xim::encode_text_bounded("abcdef", xim::TextEncoding::CompoundText, 5),
+        "abcde"
+    );
+}
+
+#[test]
 fn wm_class_and_xkb_rules_and_locales_and_button_mask() {
     assert_eq!(xim::parse_wm_class("navigator\0Firefox\0"), "Firefox");
     assert_eq!(xim::parse_wm_class("\0Steam\0"), "Steam");

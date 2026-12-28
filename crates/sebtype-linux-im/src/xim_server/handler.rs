@@ -1245,14 +1245,13 @@ impl XimProtocol {
         };
 
         if let Some(sink) = self.sink() {
-            let encoded = xim::encode_text(&committed, encoding);
-            let n = encoded.len().min(0xfff0);
+            let encoded = xim::encode_text_bounded(&committed, encoding, 0xfff0);
             let mut w = xim::WireWriter::new(order);
             w.write_u16(imid);
             w.write_u16(icid);
-            w.write_u16(n as u16);
-            if n > 0 {
-                w.write_bytes(&encoded.as_bytes()[..n]);
+            w.write_u16(encoded.len() as u16);
+            if !encoded.is_empty() {
+                w.write_bytes(encoded.as_bytes());
             }
             w.pad_to_4();
             sink.send_packet(client_id, &w.finish_packet(xim::OP_RESET_IC_REPLY, 0));

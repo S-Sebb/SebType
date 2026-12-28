@@ -1,18 +1,17 @@
 // SebType Apache-2.0 Wayland overlay popup surface (zwp_input_panel_surface_v1 + wl_shm + fractional scale).
 // Written from scratch for SebType. Apache-2.0, SebType.
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::ffi::{c_char, c_void};
+use std::ffi::c_void;
 use std::ptr;
 use std::rc::Rc;
 
 use crate::ffi::libc_sys;
 use crate::ffi::wayland::{
     self as wl, wl_buffer, wl_buffer_listener, wl_compositor, wl_display, wl_fixed_t, wl_output,
-    wl_pointer, wl_pointer_listener, wl_proxy, wl_seat, wl_seat_listener, wl_shm, wl_surface,
-    wl_surface_listener, wp_fractional_scale_manager_v1, wp_fractional_scale_v1,
-    wp_fractional_scale_v1_listener, wp_viewport, wp_viewporter, zwp_input_panel_surface_v1,
-    zwp_input_panel_v1,
+    wl_pointer, wl_pointer_listener, wl_proxy, wl_seat, wl_shm, wl_surface, wl_surface_listener,
+    wp_fractional_scale_manager_v1, wp_fractional_scale_v1, wp_fractional_scale_v1_listener,
+    wp_viewport, wp_viewporter, zwp_input_panel_surface_v1, zwp_input_panel_v1,
 };
 use crate::ui::candidate_renderer::RenderedBuffer;
 
@@ -20,6 +19,7 @@ const AXIS_STEP_THRESHOLD: f64 = 15.0;
 const POPUP_MARGIN_LOGICAL: f32 = 24.0;
 const MIN_MAX_WIDTH_LOGICAL: f32 = 240.0;
 const DEFAULT_MONITOR_WIDTH_PX: f32 = 1920.0;
+const MAX_BUFFER_SLOTS: usize = 4;
 
 struct BufferSlot {
     buffer: *mut wl_buffer,
@@ -28,9 +28,7 @@ struct BufferSlot {
     width: i32,
     height: i32,
     stride: i32,
-    /// Heap-boxed so its address passed as wl_buffer listener userdata stays stable even when
-    /// WaylandPopupState is borrowed. Destroyed only AFTER wl_buffer_destroy.
-    busy: Box<Cell<bool>>,
+    busy: bool,
 }
 
 impl Default for BufferSlot {
@@ -42,7 +40,7 @@ impl Default for BufferSlot {
             width: 0,
             height: 0,
             stride: 0,
-            busy: Box::new(Cell::new(false)),
+            busy: false,
         }
     }
 }
@@ -58,8 +56,9 @@ struct WaylandPopupState {
     fractional_scale: *mut wp_fractional_scale_v1,
     pointer: *mut wl_pointer,
 
-    buffers: [BufferSlot; 2],
+    buffers: Vec<BufferSlot>,
     next_slot: usize,
+    pending_frame: Option<RenderedBuffer>,
     mapped: bool,
     has_fractional_scale: bool,
     scale: f32,
@@ -99,11 +98,6 @@ static FRACTIONAL_SCALE_LISTENER: wp_fractional_scale_v1_listener =
         preferred_scale: WaylandPopup::on_fractional_scale,
     };
 
-static SEAT_LISTENER: wl_seat_listener = wl_seat_listener {
-    capabilities: WaylandPopup::on_seat_capabilities,
-    name: WaylandPopup::on_seat_name,
-};
-
 static POINTER_LISTENER: wl_pointer_listener = wl_pointer_listener {
     enter: WaylandPopup::on_pointer_enter,
     leave: WaylandPopup::on_pointer_leave,
@@ -127,20 +121,20 @@ impl WaylandPopup {
         input_panel: *mut zwp_input_panel_v1,
         viewporter: *mut wp_viewporter,
         fractional_scale_mgr: *mut wp_fractional_scale_manager_v1,
-        seat: *mut wl_seat,
     ) -> Rc<Self> {
         let popup = Rc::new(Self {
             state: RefCell::new(WaylandPopupState {
                 display,
                 shm,
-                seat,
+                seat: ptr::null_mut(),
                 surface: ptr::null_mut(),
                 panel_surface: ptr::null_mut(),
                 viewport: ptr::null_mut(),
                 fractional_scale: ptr::null_mut(),
                 pointer: ptr::null_mut(),
-                buffers: [BufferSlot::default(), BufferSlot::default()],
+                buffers: Vec::with_capacity(2),
                 next_slot: 0,
+                pending_frame: None,
                 mapped: false,
                 has_fractional_scale: false,
                 scale: 1.0,
@@ -187,36 +181,93 @@ impl WaylandPopup {
                     wl::zwp_input_panel_surface_v1_set_overlay_panel(panel_surface);
                     st.panel_surface = panel_surface;
                 }
-
-                if !viewporter.is_null() {
-                    st.viewport = wl::wp_viewporter_get_viewport(viewporter, surface);
-                }
-
-                if !fractional_scale_mgr.is_null() {
-                    let fs = wl::wp_fractional_scale_manager_v1_get_fractional_scale(
-                        fractional_scale_mgr,
-                        surface,
-                    );
-                    if !fs.is_null() {
-                        wl::wl_proxy_add_listener(
-                            fs as *mut wl_proxy,
-                            (&raw const FRACTIONAL_SCALE_LISTENER) as *const *const c_void,
-                            userdata,
-                        );
-                        st.fractional_scale = fs;
-                    }
-                }
-
-                if !seat.is_null() {
-                    wl::wl_proxy_add_listener(
-                        seat as *mut wl_proxy,
-                        (&raw const SEAT_LISTENER) as *const *const c_void,
-                        userdata,
-                    );
-                }
             }
         }
+        popup.attach_scaling_managers(viewporter, fractional_scale_mgr);
         popup
+    }
+
+    pub(crate) fn attach_scaling_managers(
+        self: &Rc<Self>,
+        viewporter: *mut wp_viewporter,
+        fractional_scale_mgr: *mut wp_fractional_scale_manager_v1,
+    ) {
+        let mut st = self.state.borrow_mut();
+        if st.surface.is_null() {
+            return;
+        }
+        let surface = st.surface;
+        let userdata = Rc::as_ptr(self) as *mut c_void;
+        let mut attached = false;
+        // SAFETY: Any non-null manager passed here is live; `detach_scaling_managers` and `Drop`
+        // destroy every created proxy before `self` or the manager is freed.
+        unsafe {
+            if !viewporter.is_null() && st.viewport.is_null() {
+                let vp = wl::wp_viewporter_get_viewport(viewporter, surface);
+                if !vp.is_null() {
+                    st.viewport = vp;
+                    attached = true;
+                }
+            }
+            if !fractional_scale_mgr.is_null() && st.fractional_scale.is_null() {
+                let fs = wl::wp_fractional_scale_manager_v1_get_fractional_scale(
+                    fractional_scale_mgr,
+                    surface,
+                );
+                if !fs.is_null() {
+                    wl::wl_proxy_add_listener(
+                        fs as *mut wl_proxy,
+                        (&raw const FRACTIONAL_SCALE_LISTENER) as *const *const c_void,
+                        userdata,
+                    );
+                    st.fractional_scale = fs;
+                    attached = true;
+                }
+            }
+            if attached && !st.display.is_null() {
+                wl::wl_display_flush(st.display);
+            }
+        }
+    }
+
+    pub(crate) fn detach_scaling_managers(
+        &self,
+        detach_viewporter: bool,
+        detach_fractional_scale: bool,
+    ) {
+        let mut st = self.state.borrow_mut();
+        // SAFETY: `st.viewport` and `st.fractional_scale` are owned Wayland proxies destroyed once.
+        unsafe {
+            if detach_viewporter && !st.viewport.is_null() {
+                wl::wp_viewport_destroy(st.viewport);
+                st.viewport = ptr::null_mut();
+            }
+            if detach_fractional_scale && !st.fractional_scale.is_null() {
+                wl::wp_fractional_scale_v1_destroy(st.fractional_scale);
+                st.fractional_scale = ptr::null_mut();
+                st.has_fractional_scale = false;
+            }
+        }
+    }
+
+    pub fn set_seat_pointer_capable(self: &Rc<Self>, seat: *mut wl_seat, has_pointer: bool) {
+        if !has_pointer || seat.is_null() {
+            self.state.borrow_mut().seat = seat;
+            self.destroy_pointer();
+            return;
+        }
+        if !self.is_ready() {
+            return;
+        }
+        let needs_rebind = {
+            let st = self.state.borrow();
+            !st.pointer.is_null() && st.seat != seat
+        };
+        if needs_rebind {
+            self.destroy_pointer();
+        }
+        self.state.borrow_mut().seat = seat;
+        self.bind_pointer(Rc::as_ptr(self) as *mut c_void);
     }
 
     pub fn is_ready(&self) -> bool {
@@ -284,7 +335,13 @@ impl WaylandPopup {
         self.state.borrow_mut().on_scale_changed = cb;
     }
 
-    fn ensure_slot(shm: *mut wl_shm, slot: &mut BufferSlot, width: i32, height: i32) -> bool {
+    fn ensure_slot(
+        shm: *mut wl_shm,
+        userdata: *mut c_void,
+        slot: &mut BufferSlot,
+        width: i32,
+        height: i32,
+    ) -> bool {
         if width <= 0 || height <= 0 {
             return false;
         }
@@ -350,12 +407,11 @@ impl WaylandPopup {
                 return false;
             }
 
-            slot.busy.set(false);
-            let busy_ptr = (&*slot.busy as *const Cell<bool>) as *mut c_void;
+            slot.busy = false;
             wl::wl_proxy_add_listener(
                 buf as *mut wl_proxy,
                 (&raw const BUFFER_LISTENER) as *const *const c_void,
-                busy_ptr,
+                userdata,
             );
 
             slot.buffer = buf;
@@ -384,30 +440,51 @@ impl WaylandPopup {
         slot.width = 0;
         slot.height = 0;
         slot.stride = 0;
-        slot.busy.set(false);
+        slot.busy = false;
     }
 
     pub fn present(&self, buffer: &RenderedBuffer) -> bool {
         if !self.is_ready() || buffer.is_empty() {
             return false;
         }
+        let phys_w = buffer.phys_width();
+        let phys_h = buffer.phys_height();
+        let userdata = (self as *const Self) as *mut c_void;
         let mut st = self.state.borrow_mut();
-        let mut idx = st.next_slot;
-        if st.buffers[idx].busy.get() && !st.buffers[1 - idx].busy.get() {
-            idx = 1 - idx;
-        }
+        let len = st.buffers.len();
+        let start = if len > 0 { st.next_slot % len } else { 0 };
+        // Prefer an idle slot with matching dimensions to avoid SHM reallocation, then any idle
+        // slot, and finally grow up to MAX_BUFFER_SLOTS so a busy wl_buffer is never destroyed or
+        // unmapped while still held by the compositor. If all slots are busy, retain only the
+        // latest skipped frame so `on_buffer_release` presents it as soon as a slot frees up.
+        let chosen = (0..len)
+            .map(|off| (start + off) % len)
+            .find(|&i| {
+                let s = &st.buffers[i];
+                !s.busy && !s.buffer.is_null() && s.width == phys_w && s.height == phys_h
+            })
+            .or_else(|| {
+                (0..len)
+                    .map(|off| (start + off) % len)
+                    .find(|&i| !st.buffers[i].busy)
+            });
+        let idx = match chosen {
+            Some(i) => i,
+            None if len < MAX_BUFFER_SLOTS => {
+                st.buffers.push(BufferSlot::default());
+                len
+            }
+            None => {
+                st.pending_frame = Some(buffer.clone());
+                return false;
+            }
+        };
         let shm = st.shm;
-        if st.buffers[idx].busy.get() {
-            Self::destroy_slot(&mut st.buffers[idx]);
-        }
-        if !Self::ensure_slot(
-            shm,
-            &mut st.buffers[idx],
-            buffer.phys_width(),
-            buffer.phys_height(),
-        ) {
+        debug_assert!(!st.buffers[idx].busy);
+        if !Self::ensure_slot(shm, userdata, &mut st.buffers[idx], phys_w, phys_h) {
             return false;
         }
+        st.pending_frame = None;
 
         let copy_bytes = st.buffers[idx].stride.min(buffer.stride()) as usize;
         let dst_stride = st.buffers[idx].stride as usize;
@@ -417,14 +494,14 @@ impl WaylandPopup {
         // SAFETY: `dst` points to a `byte_size` shm mapping where `byte_size >= height * dst_stride`,
         // `copy_bytes <= dst_stride`, and `src_row` does not overlap `dst`.
         unsafe {
-            for y in 0..(buffer.phys_height() as usize) {
+            for y in 0..(phys_h as usize) {
                 let src_row = &src_bytes[y * src_stride..y * src_stride + copy_bytes];
                 ptr::copy_nonoverlapping(src_row.as_ptr(), dst.add(y * dst_stride), copy_bytes);
             }
         }
 
-        st.buffers[idx].busy.set(true);
-        st.next_slot = 1 - idx;
+        st.buffers[idx].busy = true;
+        st.next_slot = (idx + 1) % st.buffers.len();
 
         let wl_buf = st.buffers[idx].buffer;
         let surface = st.surface;
@@ -435,6 +512,7 @@ impl WaylandPopup {
         unsafe {
             wl::wl_surface_attach(surface, wl_buf, 0, 0);
             if !viewport.is_null() {
+                wl::wl_surface_set_buffer_scale(surface, 1);
                 wl::wp_viewport_set_destination(
                     viewport,
                     buffer.logical_width(),
@@ -454,6 +532,7 @@ impl WaylandPopup {
     /// Unmaps the surface (attach nullptr + commit) while keeping surface & fractional scale alive (KDE Bug #527079).
     pub fn hide(&self) {
         let mut st = self.state.borrow_mut();
+        st.pending_frame = None;
         if !st.mapped || st.surface.is_null() || st.display.is_null() {
             return;
         }
@@ -508,9 +587,18 @@ impl WaylandPopup {
         }
     }
 
-    unsafe extern "C" fn on_buffer_release(data: *mut c_void, _buf: *mut wl_buffer) {
-        let busy = &*(data as *const Cell<bool>);
-        busy.set(false);
+    unsafe extern "C" fn on_buffer_release(data: *mut c_void, buf: *mut wl_buffer) {
+        let this = &*(data as *const Self);
+        let pending = {
+            let mut st = this.state.borrow_mut();
+            if let Some(slot) = st.buffers.iter_mut().find(|s| s.buffer == buf) {
+                slot.busy = false;
+            }
+            st.pending_frame.take()
+        };
+        if let Some(frame) = pending {
+            this.present(&frame);
+        }
     }
 
     unsafe extern "C" fn on_surface_enter(
@@ -607,22 +695,6 @@ impl WaylandPopup {
         if let Some((cb, s)) = cb_opt {
             cb(s);
         }
-    }
-
-    unsafe extern "C" fn on_seat_capabilities(data: *mut c_void, _seat: *mut wl_seat, caps: u32) {
-        let this = &*(data as *const Self);
-        if (caps & wl::WL_SEAT_CAPABILITY_POINTER) != 0 {
-            this.bind_pointer(data);
-        } else {
-            this.destroy_pointer();
-        }
-    }
-
-    unsafe extern "C" fn on_seat_name(
-        _data: *mut c_void,
-        _seat: *mut wl_seat,
-        _name: *const c_char,
-    ) {
     }
 
     unsafe extern "C" fn on_pointer_enter(
@@ -827,8 +899,11 @@ impl Drop for WaylandPopup {
         self.hide();
         self.destroy_pointer();
         let mut st = self.state.borrow_mut();
-        Self::destroy_slot(&mut st.buffers[0]);
-        Self::destroy_slot(&mut st.buffers[1]);
+        st.pending_frame = None;
+        for slot in &mut st.buffers {
+            Self::destroy_slot(slot);
+        }
+        st.buffers.clear();
         // SAFETY: Each non-null Wayland proxy is owned by `self` and destroyed once in reverse order.
         unsafe {
             if !st.fractional_scale.is_null() {

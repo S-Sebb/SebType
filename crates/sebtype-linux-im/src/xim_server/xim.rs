@@ -322,14 +322,16 @@ pub struct XkbRuleNamesData {
     pub options: String,
 }
 
+fn is_compound_text_plain_ascii(s: &str) -> bool {
+    s.bytes()
+        .all(|c| (0x20..=0x7e).contains(&c) || c == b'\t' || c == b'\n')
+}
+
 pub fn encode_compound_text_utf8(utf8: &str) -> String {
     if utf8.is_empty() {
         return String::new();
     }
-    let pure_ascii = utf8
-        .bytes()
-        .all(|c| (0x20..=0x7e).contains(&c) || c == b'\t' || c == b'\n');
-    if pure_ascii {
+    if is_compound_text_plain_ascii(utf8) {
         return utf8.to_string();
     }
     let mut out = String::with_capacity(utf8.len() + 6);
@@ -343,6 +345,31 @@ pub fn encode_text(utf8: &str, encoding: TextEncoding) -> String {
     match encoding {
         TextEncoding::Utf8String => utf8.to_string(),
         TextEncoding::CompoundText => encode_compound_text_utf8(utf8),
+    }
+}
+
+pub fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+pub fn encode_text_bounded(utf8: &str, encoding: TextEncoding, max_bytes: usize) -> String {
+    match encoding {
+        TextEncoding::Utf8String => truncate_utf8_bytes(utf8, max_bytes).to_string(),
+        TextEncoding::CompoundText => {
+            let full_candidate = truncate_utf8_bytes(utf8, max_bytes);
+            if is_compound_text_plain_ascii(full_candidate) {
+                return full_candidate.to_string();
+            }
+            // Reserve 6 bytes for CompoundText UTF-8 escape wrappers (`\x1b%G` and `\x1b%@`).
+            encode_compound_text_utf8(truncate_utf8_bytes(utf8, max_bytes.saturating_sub(6)))
+        }
     }
 }
 

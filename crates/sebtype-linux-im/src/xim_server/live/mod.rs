@@ -603,11 +603,14 @@ impl XimServer {
                 XcbBox::from_raw(xcb::xcb_get_property_reply(conn, cookie, ptr::null_mut()))
             {
                 if reply.type_ == xcb::XCB_ATOM_ATOM && reply.format == 32 {
-                    let count = (xcb::xcb_get_property_value_length(reply.as_ptr()) / 4) as usize;
+                    let len = xcb::xcb_get_property_value_length(reply.as_ptr());
                     let ptr = xcb::xcb_get_property_value(reply.as_ptr()) as *const xcb::xcb_atom_t;
-                    for &a in std::slice::from_raw_parts(ptr, count) {
-                        if a != xcb::XCB_ATOM_NONE && a != atom_server {
-                            servers.push(a);
+                    if len >= 4 && !ptr.is_null() {
+                        let count = (len / 4) as usize;
+                        for &a in std::slice::from_raw_parts(ptr, count) {
+                            if a != xcb::XCB_ATOM_NONE && a != atom_server {
+                                servers.push(a);
+                            }
                         }
                     }
                 }
@@ -659,13 +662,16 @@ impl XimServer {
                 XcbBox::from_raw(xcb::xcb_get_property_reply(conn, cookie, ptr::null_mut()))
             {
                 if reply.type_ == xcb::XCB_ATOM_ATOM && reply.format == 32 {
-                    let count = (xcb::xcb_get_property_value_length(reply.as_ptr()) / 4) as usize;
+                    let len = xcb::xcb_get_property_value_length(reply.as_ptr());
                     let ptr = xcb::xcb_get_property_value(reply.as_ptr()) as *const xcb::xcb_atom_t;
-                    for &a in std::slice::from_raw_parts(ptr, count) {
-                        if a == atom_server {
-                            found = true;
-                        } else if a != xcb::XCB_ATOM_NONE {
-                            remaining.push(a);
+                    if len >= 4 && !ptr.is_null() {
+                        let count = (len / 4) as usize;
+                        for &a in std::slice::from_raw_parts(ptr, count) {
+                            if a == atom_server {
+                                found = true;
+                            } else if a != xcb::XCB_ATOM_NONE {
+                                remaining.push(a);
+                            }
                         }
                     }
                 }

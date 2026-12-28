@@ -7,7 +7,8 @@ use sebtype_linux_im::ui::candidate_layout::{
 };
 use sebtype_linux_im::ui::candidate_renderer::RenderedBuffer;
 use sebtype_linux_im::ui::x11_popup::{
-    monitor_logical_width_for_caret, parse_xft_dpi, place_popup_rect, CaretRect, MonitorRect,
+    monitor_logical_width_for_caret, parse_xft_dpi, place_popup_rect, put_image_row_bands,
+    CaretRect, MonitorRect, XCB_PUT_IMAGE_HEADER_BYTES,
 };
 
 #[cfg(has_system_libs)]
@@ -572,6 +573,34 @@ fn x11_dpi_parsing_and_monitor_clamping() {
         ),
         1280.0 / 2.0 - 24.0,
     );
+}
+
+#[test]
+fn x11_put_image_row_bands_respects_max_request_length() {
+    // Fits in a single request.
+    assert_eq!(put_image_row_bands(400, 80, 65_535), vec![(0, 80)]);
+
+    // Oversized image splits into contiguous horizontal strips within request budget.
+    let max_units: u32 = 65_535;
+    let phys_w = 1000usize;
+    let phys_h = 200usize;
+    let bands = put_image_row_bands(phys_w, phys_h, max_units);
+    assert_eq!(bands, vec![(0, 65), (65, 65), (130, 65), (195, 5)]);
+    let mut covered_y = 0usize;
+    for (y, h) in bands {
+        assert_eq!(y, covered_y);
+        assert!(h > 0);
+        assert!(h * phys_w * 4 + XCB_PUT_IMAGE_HEADER_BYTES <= (max_units as usize) * 4);
+        covered_y += h;
+    }
+    assert_eq!(covered_y, phys_h);
+
+    // Degenerate / unrepresentable cases return empty.
+    assert!(put_image_row_bands(0, 10, 65_535).is_empty());
+    assert!(put_image_row_bands(10, 0, 65_535).is_empty());
+    assert!(put_image_row_bands(10, 10, 0).is_empty());
+    // Single row exceeds max request payload (1000 * 4 = 4000 > 100 * 4 - 32 = 368).
+    assert!(put_image_row_bands(1000, 10, 100).is_empty());
 }
 
 #[test]

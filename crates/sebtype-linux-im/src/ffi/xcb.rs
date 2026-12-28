@@ -450,6 +450,7 @@ extern "C" {
     pub fn xcb_get_file_descriptor(c: *mut xcb_connection_t) -> c_int;
     pub fn xcb_flush(c: *mut xcb_connection_t) -> c_int;
     pub fn xcb_generate_id(c: *mut xcb_connection_t) -> u32;
+    pub fn xcb_get_maximum_request_length(c: *mut xcb_connection_t) -> u32;
     pub fn xcb_get_setup(c: *mut xcb_connection_t) -> *const xcb_setup_t;
     pub fn xcb_get_extension_data(
         c: *mut xcb_connection_t,

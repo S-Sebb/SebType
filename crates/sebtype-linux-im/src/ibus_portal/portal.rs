@@ -196,6 +196,7 @@ impl IbusPortal {
                     "sebtype-im: warning: could not claim org.freedesktop.portal.IBus: {}",
                     libc_sys::strerror_string(-r)
                 );
+                self.stop();
                 return false;
             }
             self.state.borrow_mut().name_acquired = true;
