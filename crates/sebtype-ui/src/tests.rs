@@ -375,3 +375,48 @@ fn credential_revision_word_filter_reset_ipv6_and_mobile_touch_targets() {
     imp.import.importing = true;
     assert!(!imp.can_go_back());
 }
+
+#[test]
+fn configurator_audit_regressions() {
+    // 1. Desktop sidebar hides update dot when updates_enabled is false.
+    let mut disabled = UiState::demo(FormFactor::Desktop, Locale::En, Page::Languages);
+    disabled.updates_enabled = false;
+    disabled.update_status = crate::model::UpdateStatus::Available;
+    let rt = headless(disabled, (980.0, 700.0), 1.0);
+    assert!(rt.presented("nav-updates-dot").is_none());
+
+    // 2. Desktop subpage-back steps License -> Credits via handle_back_in(false).
+    let mut lic = UiState::demo(FormFactor::Desktop, Locale::En, Page::About);
+    lic.open_sub(SubPage::License(0));
+    let mut rt = headless(lic, (980.0, 700.0), 1.0);
+    click(&mut rt, "subpage-back");
+    assert_eq!(rt.state.sub, SubPage::Credits);
+
+    // 3. Confirm modal fits narrow mobile viewports without clipping past 360px.
+    let mut modal = UiState::demo(FormFactor::Mobile, Locale::En, Page::Privacy);
+    modal.narrow_page_open = true;
+    modal.confirm = Some(ConfirmDialog::Forget(LangId::Zh));
+    let rt = headless(modal, (360.0, 720.0), 1.0);
+    let (rect, _) = rt
+        .presented("confirm-modal-card")
+        .expect("confirm-modal-card presented");
+    assert!(
+        rect[0] >= 0.0 && rect[0] + rect[2] <= 360.0 + 0.5,
+        "modal clipped: rect={rect:?}"
+    );
+
+    // 4. About page renders releases_error and retry clears it & emits LoadMoreReleases.
+    let mut about = UiState::demo(FormFactor::Desktop, Locale::En, Page::About);
+    about.release_history.clear();
+    about.update_notes.clear();
+    about.releases_has_more = true;
+    about.releases_loading = false;
+    about.releases_error = "network down".into();
+    let mut rt = headless(about, (980.0, 700.0), 1.0);
+    assert!(rt.presented("about-releases-error").is_some());
+    assert!(rt.accessibility_action("about-retry-releases", A11yAction::Click, None));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.releases_error.is_empty());
+    assert!(rt.state.releases_loading);
+    assert!(rt.state.events.contains(&UiEvent::LoadMoreReleases));
+}

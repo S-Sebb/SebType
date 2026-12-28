@@ -1032,10 +1032,11 @@ pub fn run(start: Start, loc: Locale) {
     #[cfg(target_os = "linux")]
     drop(_launcher);
     if let Some(msg) = giveup_msg {
-        crate::handle_gpu_giveup(opaque_chrome, &msg);
+        crate::handle_gpu_giveup(opaque_chrome, &msg, || drop(_ready_signal));
     }
     if let Err(e) = run_res {
         eprintln!("sebtype-configurator --setup: {e}");
+        drop(_ready_signal);
         std::process::exit(1);
     }
 }

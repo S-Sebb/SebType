@@ -558,8 +558,22 @@ const SYNC_PATH: &str = "sebtype-sync.path";
 const SYNC_SOON: &str = "sebtype-sync-soon";
 const NETWORK_STATE: &str = "network-state";
 
+fn escape_systemd_exec_arg(exe: &Path) -> String {
+    let raw = exe.display().to_string();
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '%' => out.push_str("%%"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 fn sync_units(exe: &Path) -> [(&'static str, String); 4] {
-    let exe = exe.display();
+    let exe = escape_systemd_exec_arg(exe);
     [
         (
             "sebtype-sync.service",
@@ -613,7 +627,8 @@ impl NetworkState {
                     s.last_sync = secs
                         .parse()
                         .ok()
-                        .map(|t| (boot.to_string(), Duration::from_secs_f64(t)))
+                        .and_then(|t| Duration::try_from_secs_f64(t).ok())
+                        .map(|d| (boot.to_string(), d));
                 }
                 _ => {}
             }
@@ -635,7 +650,10 @@ fn boot_time() -> Option<BootTime> {
     let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
     let up = fs::read_to_string("/proc/uptime").ok()?;
     let up: f64 = up.split(' ').next()?.parse().ok()?;
-    Some((boot.trim().to_string(), Duration::from_secs_f64(up)))
+    Some((
+        boot.trim().to_string(),
+        Duration::try_from_secs_f64(up).ok()?,
+    ))
 }
 
 /// Since the last sync started, if it was on this boot.
@@ -810,7 +828,7 @@ pub fn notify_update(
         .build();
     let iter = MessageIterator::for_match_rule(rule, &conn, Some(64)).map_err(io::Error::other)?;
     let (tx, rx) = mpsc::channel::<(u32, bool)>();
-    std::thread::spawn(move || {
+    let listener = std::thread::spawn(move || {
         for msg in iter {
             let Ok(msg) = msg else { break };
             let header = msg.header();
@@ -837,6 +855,24 @@ pub fn notify_update(
             }
         }
     });
+    struct ListenerGuard {
+        conn: Option<Connection>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+    impl Drop for ListenerGuard {
+        fn drop(&mut self) {
+            if let Some(conn) = self.conn.take() {
+                let _ = conn.close();
+            }
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+    let guard = ListenerGuard {
+        conn: Some(conn.clone()),
+        thread: Some(listener),
+    };
 
     let mut hints: HashMap<&str, Value<'_>> = HashMap::new();
     hints.insert("desktop-entry", Value::from("sebtype-configurator"));
@@ -885,6 +921,8 @@ pub fn notify_update(
             let _ = conn.call_method(Some(NAME), PATH, Some(NAME), "CloseNotification", &(id,));
         }
     }
+    drop(rx);
+    drop(guard);
     Ok(())
 }
 
@@ -1879,6 +1917,17 @@ mod tests {
         );
         assert!(text("sebtype-sync.service")
             .contains("ExecStart=\"/opt/sebtype/sebtype-configurator\" --sync\n"));
+
+        let special = sync_units(Path::new(r#"/opt/a"b\c%d/sebtype-configurator"#));
+        let special_svc = &special
+            .iter()
+            .find(|(n, _)| *n == "sebtype-sync.service")
+            .unwrap()
+            .1;
+        assert!(
+            special_svc.contains(r#"ExecStart="/opt/a\"b\\c%%d/sebtype-configurator" --sync"#),
+            "{special_svc}"
+        );
     }
 
     /// A network sync waits for the change to settle, and starts at least 2 minutes after the last.
@@ -1897,6 +1946,21 @@ mod tests {
         };
         s.save(&d).unwrap();
         assert_eq!(NetworkState::load(&d), s);
+        for bad in ["NaN", "-1.0", "inf"] {
+            fs::write(
+                d.join(NETWORK_STATE),
+                format!("changes 2\nlast-sync b1 {bad}\n"),
+            )
+            .unwrap();
+            assert_eq!(
+                NetworkState::load(&d),
+                NetworkState {
+                    changes: 2,
+                    last_sync: None,
+                },
+                "invalid duration {bad:?} must not panic"
+            );
+        }
         fs::remove_dir_all(&d).unwrap();
         assert_eq!(
             since(&at("b1", 100.5), &at("b1", 130.5)),

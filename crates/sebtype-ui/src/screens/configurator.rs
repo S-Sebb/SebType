@@ -24,10 +24,12 @@ use crate::widgets::{
 
 fn on_content_tail_gap(s: &mut UiState, far: bool) -> bool {
     if !far
+        && s.updates_enabled
         && s.page == Page::About
         && s.sub == SubPage::None
         && s.releases_has_more
         && !s.releases_loading
+        && s.releases_error.is_empty()
     {
         s.releases_loading = true;
         s.emit(UiEvent::LoadMoreReleases);
@@ -144,7 +146,9 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
                     locale: state.locale,
                     ..ButtonOpts::secondary("subpage-back", back_label, state.locale)
                 },
-                |s| s.sub = SubPage::None,
+                |s| {
+                    s.handle_back_in(false);
+                },
             ));
         }
         right_head = right_head.child(
@@ -554,7 +558,7 @@ fn build_mobile_home(state: &UiState, t: &Strs) -> El {
 
 fn build_sidebar(state: &UiState, t: &Strs, narrow: bool) -> El {
     let bank = icons();
-    let update_available = state.update_status == UpdateStatus::Available;
+    let update_available = state.updates_enabled && state.update_status == UpdateStatus::Available;
 
     let mut bg_col = col()
         .key("configurator-sidebar-bg")
@@ -4114,7 +4118,10 @@ fn about_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
     }
 
     if state.updates_enabled
-        && (!feed_versions.is_empty() || state.releases_loading || !state.update_auto)
+        && (!feed_versions.is_empty()
+            || state.releases_loading
+            || !state.releases_error.is_empty()
+            || !state.update_auto)
     {
         let mut notes_col = col().key("about-update-notes").w_full().gap(6.0).child(
             text(t.tr("What's new", "更新内容", "新機能・変更点"))
@@ -4193,6 +4200,42 @@ fn about_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                 .font(typo::status())
                 .color(palette::MUTED)
                 .pt(8.0),
+            );
+        } else if !state.releases_error.is_empty() {
+            let retry_label = t.tr("Retry", "重试", "やり直す");
+            notes_col = notes_col.child(
+                col()
+                    .key("about-releases-error")
+                    .w_full()
+                    .gap(6.0)
+                    .pt(8.0)
+                    .child(
+                        text(&state.releases_error)
+                            .font(typo::status())
+                            .color(palette::ERROR)
+                            .wrap(),
+                    )
+                    .child(row().w_full().child(pixel_button(
+                        ButtonOpts {
+                            key: "about-retry-releases",
+                            label: retry_label,
+                            compact: true,
+                            mobile,
+                            locale: state.locale,
+                            ..ButtonOpts::secondary(
+                                "about-retry-releases",
+                                retry_label,
+                                state.locale,
+                            )
+                        },
+                        |s| {
+                            if !s.releases_loading {
+                                s.releases_error.clear();
+                                s.releases_loading = true;
+                                s.emit(UiEvent::LoadMoreReleases);
+                            }
+                        },
+                    ))),
             );
         } else if feed_versions.is_empty() {
             let load_notes_label = t.tr(
@@ -4498,7 +4541,7 @@ fn confirm_modal(dialog: &ConfirmDialog, locale: Locale) -> El {
     let dialog_copy = *dialog;
     let card = pixel_frame(false, palette::SURFACE, 18.0, 12.0)
         .key("confirm-modal-card")
-        .w(420.0)
+        .w_full()
         .max_w(420.0)
         .child(
             heading_text(title, locale, 19.0, false)
