@@ -110,7 +110,8 @@ impl TextService {
             return None;
         }
         // UAC-elevated and AppContainer processes never start the server (it would run elevated
-        // or sandboxed and be unable to serve normal desktop apps).
+        // or sandboxed and be unable to serve normal desktop apps). Fail closed on any token query
+        // error so a restricted sandbox never spawns a server.
         static CANNOT_SPAWN_SERVER: OnceLock<bool> = OnceLock::new();
         let cannot_spawn = *CANNOT_SPAWN_SERVER.get_or_init(|| {
             // SAFETY: Queries the current process token's elevation type and AppContainer status
@@ -118,29 +119,31 @@ impl TextService {
             unsafe {
                 let mut token: HANDLE = ptr::null_mut();
                 if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-                    return false;
+                    return true;
                 }
                 let mut elev_type: u32 = TOKEN_ELEVATION_TYPE_DEFAULT;
                 let mut n: DWORD = 0;
-                GetTokenInformation(
+                let elev_ok = GetTokenInformation(
                     token,
                     TOKEN_ELEVATION_TYPE,
                     &mut elev_type as *mut u32 as *mut c_void,
                     std::mem::size_of::<u32>() as DWORD,
                     &mut n,
-                );
+                ) != 0;
                 let mut is_app_container: DWORD = 0;
                 n = 0;
-                let app_container = GetTokenInformation(
+                let app_container_ok = GetTokenInformation(
                     token,
                     TOKEN_IS_APP_CONTAINER,
                     &mut is_app_container as *mut DWORD as *mut c_void,
                     std::mem::size_of::<DWORD>() as DWORD,
                     &mut n,
-                ) != 0
-                    && is_app_container != 0;
+                ) != 0;
                 CloseHandle(token);
-                elev_type == TOKEN_ELEVATION_TYPE_FULL || app_container
+                !elev_ok
+                    || elev_type == TOKEN_ELEVATION_TYPE_FULL
+                    || !app_container_ok
+                    || is_app_container != 0
             }
         });
         if cannot_spawn {
