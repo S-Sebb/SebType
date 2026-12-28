@@ -332,11 +332,15 @@ pub fn delete_on_server() -> bool {
         return false;
     }
     drop(_lock);
-    let Ok(mut s) = set_enabled(false) else {
-        return false;
-    };
-    s.ever_on = false; // nothing of this PC's is on the server any more
-    save(&s).is_ok()
+    change_schedule(
+        &dir(),
+        |s| {
+            s.enabled = false;
+            s.ever_on = false; // nothing of this PC's is on the server any more
+        },
+        platform::schedule,
+    )
+    .is_ok()
 }
 
 #[cfg(test)]

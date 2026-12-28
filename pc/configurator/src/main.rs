@@ -983,7 +983,9 @@ impl GpuGiveUpWatcher {
 
 /// Handles a `GpuSurfaceGiveUp` exit: retries once with `SEBTYPE_SOFTWARE_CHROME=1` when allowed,
 /// otherwise logs the error to stderr and exits with code 1 instead of silently exiting 0.
-pub(crate) fn handle_gpu_giveup(opaque_chrome: bool, msg: &str) -> ! {
+/// `on_exit` runs after any retried child exits (or right before exiting without retrying) so the
+/// caller's readiness signal stays alive while the Windows installer waits for a retried child.
+pub(crate) fn handle_gpu_giveup(opaque_chrome: bool, msg: &str, on_exit: impl FnOnce()) -> ! {
     let sw_env = std::env::var("SEBTYPE_SOFTWARE_CHROME").ok();
     let retried = std::env::var("SEBTYPE_SOFTWARE_FALLBACK_RETRIED").ok();
     if should_retry_software_chrome(
@@ -999,17 +1001,22 @@ pub(crate) fn handle_gpu_giveup(opaque_chrome: bool, msg: &str) -> ! {
                 .env("SEBTYPE_SOFTWARE_FALLBACK_RETRIED", "1")
                 .status();
             match status {
-                Ok(st) => std::process::exit(st.code().unwrap_or(1)),
+                Ok(st) => {
+                    on_exit();
+                    std::process::exit(st.code().unwrap_or(1));
+                }
                 Err(e) => {
                     eprintln!(
                         "SebType: GPU surface lost ({msg}); software chrome retry failed: {e}"
                     );
+                    on_exit();
                     std::process::exit(1);
                 }
             }
         }
     }
     eprintln!("SebType: GPU surface lost: {msg}");
+    on_exit();
     std::process::exit(1);
 }
 
@@ -1165,7 +1172,7 @@ fn run_configurator() {
         cvar.notify_all();
     }
     if let Some(msg) = giveup_msg {
-        handle_gpu_giveup(opaque_chrome, &msg);
+        handle_gpu_giveup(opaque_chrome, &msg, || {});
     }
     if let Err(e) = run_res {
         eprintln!("sebtype-configurator: {e}");

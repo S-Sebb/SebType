@@ -1123,23 +1123,22 @@ pub fn run_apply(opts: ApplyOptions) -> i32 {
     };
     let want_desktop = configurator_desktop_entry(&launch_bin);
     let src_bin_ok = opts.source_bin.as_deref().is_some_and(is_executable);
-    let bin_matches = opts
-        .source_bin
-        .as_deref()
-        .is_some_and(|s| files_equal(s, &p.app_bin));
-    let icon_matches = opts
+    let bin_matches = src_bin_ok
+        && opts
+            .source_bin
+            .as_deref()
+            .is_some_and(|s| files_equal(s, &p.app_bin));
+    let icon_needs_copy = opts
         .source_icon
         .as_deref()
-        .is_some_and(|s| files_equal(s, &p.app_icon));
+        .is_some_and(|s| s.is_file() && !files_equal(s, &p.app_icon));
     let desktop_matches = fs::read_to_string(&p.app_desktop)
         .ok()
         .is_some_and(|d| d == want_desktop);
 
-    if (opts.configurator_stale
-        || !src_bin_ok
-        || !bin_matches
-        || !desktop_matches
-        || !icon_matches)
+    let need_bin_install =
+        src_bin_ok && (opts.configurator_stale || !bin_matches || icon_needs_copy);
+    if need_bin_install
         && rep.change(&format!(
             "install SebType Configurator in {} with its app-menu entry (undo: {} --undo-configurator)",
             p.app_dir.display(),
@@ -1148,9 +1147,6 @@ pub fn run_apply(opts: ApplyOptions) -> i32 {
     {
         if let Some(src_bin) = opts.source_bin.as_deref().filter(|s| is_executable(s)) {
             let _ = fs::create_dir_all(&p.app_dir);
-            if let Some(parent) = p.app_desktop.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
             if let Some(parent) = p.app_icon.parent() {
                 let _ = fs::create_dir_all(parent);
             }
@@ -1162,16 +1158,35 @@ pub fn run_apply(opts: ApplyOptions) -> i32 {
                 eprintln!("error: install configurator: {e}");
                 return 1;
             }
-            if let Some(src_icon) = opts.source_icon.as_deref() {
+            if let Some(src_icon) = opts.source_icon.as_deref().filter(|s| s.is_file()) {
                 if let Err(e) = fs::copy(src_icon, &p.app_icon) {
                     eprintln!("error: install configurator icon: {e}");
                     return 1;
                 }
             }
-            if let Err(e) = fs::write(&p.app_desktop, &want_desktop) {
-                eprintln!("error: write {}: {e}", p.app_desktop.display());
-                return 1;
+            if !desktop_matches {
+                if let Some(parent) = p.app_desktop.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                if let Err(e) = fs::write(&p.app_desktop, &want_desktop) {
+                    eprintln!("error: write {}: {e}", p.app_desktop.display());
+                    return 1;
+                }
             }
+        }
+    } else if !need_bin_install
+        && !desktop_matches
+        && rep.change(&format!(
+            "update SebType Configurator app-menu entry {}",
+            p.app_desktop.display()
+        ))
+    {
+        if let Some(parent) = p.app_desktop.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Err(e) = fs::write(&p.app_desktop, &want_desktop) {
+            eprintln!("error: write {}: {e}", p.app_desktop.display());
+            return 1;
         }
     }
 
@@ -1447,7 +1462,10 @@ pub fn run_undo_all(opts: UndoAllOptions) -> i32 {
     if has_kconfig() {
         let cur_im = kread("kwinrc", "Wayland", "InputMethod");
         if cur_im == SEBTYPE_DESKTOP {
-            let mut prev_im = fs::read_to_string(&p.kwin_im_backup).unwrap_or_default();
+            let mut prev_im = fs::read_to_string(&p.kwin_im_backup)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
             if !prev_im.is_empty() && Path::new(&prev_im).is_file() {
                 println!(
                     "change: restore KWin's virtual keyboard to {prev_im} in {}/kwinrc",
