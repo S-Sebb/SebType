@@ -1,7 +1,7 @@
 //! Disk persistence, WAL compaction, reload reconciliation, and one-time legacy Mozc migration
 //! for [`JaStore`]. Apache-2.0, SebType.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -244,6 +244,12 @@ impl JaStore {
                 self.save_bigrams();
             }
         }
+        let prev_seqs: HashMap<(String, String), (i64, i32, u64)> = self
+            .own
+            .iter()
+            .filter(|(_, e)| !e.deleted && e.seq > 0)
+            .map(|(k, e)| (k.clone(), (e.last_time, e.commits, e.seq)))
+            .collect();
         let keep_pending_own = self.own_dirty || !self.pending_rollback_keys.is_empty();
         let (pending_own, pending_rollbacks, pending_wal_writes) = if keep_pending_own {
             (
@@ -351,6 +357,15 @@ impl JaStore {
             self.own_dirty = true;
             self.pending_rollback_keys = pending_rollbacks;
             self.wal_writes = self.wal_writes.max(pending_wal_writes);
+        }
+        for (key, e) in &mut self.own {
+            if !e.deleted && e.seq == 0 {
+                if let Some(&(prev_time, prev_commits, prev_seq)) = prev_seqs.get(key) {
+                    if e.last_time == prev_time && e.commits == prev_commits {
+                        e.seq = prev_seq;
+                    }
+                }
+            }
         }
 
         // 3. Other devices' synced records
@@ -561,6 +576,7 @@ impl JaStore {
                     entries.sort_by(|a, b| {
                         b.last_time
                             .cmp(&a.last_time)
+                            .then_with(|| b.seq.cmp(&a.seq))
                             .then_with(|| b.commits.cmp(&a.commits))
                     });
                     entries.truncate(Self::MAX_LEARNED);

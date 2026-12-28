@@ -231,6 +231,12 @@ impl UserStore {
     }
 
     pub fn reload(&mut self) {
+        let prev_seqs: HashMap<(String, String), (i64, i32, u64)> = self
+            .own
+            .iter()
+            .filter(|(_, e)| !e.deleted && e.seq > 0)
+            .map(|(k, e)| (k.clone(), (e.last_time, e.commits, e.seq)))
+            .collect();
         self.own.clear();
         self.synced.clear();
         self.my_words.clear();
@@ -289,6 +295,15 @@ impl UserStore {
             had_wal = !wal_data.is_empty();
             for e in Self::parse_learned_tsv_bytes(wal_data) {
                 self.own.insert((e.code.clone(), e.text.clone()), e);
+            }
+        }
+        for (key, e) in &mut self.own {
+            if !e.deleted {
+                if let Some(&(prev_time, prev_commits, prev_seq)) = prev_seqs.get(key) {
+                    if e.last_time == prev_time && e.commits == prev_commits {
+                        e.seq = prev_seq;
+                    }
+                }
             }
         }
         if lock_ok && had_wal && forg_res.is_ok() && tsv_res.is_ok() && wal_res.is_ok() {

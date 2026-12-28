@@ -193,9 +193,31 @@ impl JaLattice {
                 for len in 1..=max_len {
                     let span_read = &reading[sl.char_off[i]..sl.char_off[i + len]];
                     let is_full_span = i == 0 && len == m;
+                    let matches = store.lookup_exact(span_read);
+                    let (my_word_base, learned_base) = if is_full_span {
+                        let mut my_words = 0i32;
+                        let mut learned = 0i32;
+                        for um in &matches {
+                            if !use_history && um.learned && !um.my_word {
+                                continue;
+                            }
+                            if um.my_word {
+                                my_words = my_words.saturating_add(1);
+                            } else if um.learned {
+                                learned = learned.saturating_add(1);
+                            }
+                        }
+                        let learned_band = learned.max(2500);
+                        let my_word_band = my_words.max(2500);
+                        let learned_base = -learned_band;
+                        let my_word_base = learned_base.saturating_sub(my_word_band);
+                        (my_word_base, learned_base)
+                    } else {
+                        (0, 0)
+                    };
                     let mut my_word_rank = 0i32;
                     let mut learned_rank = 0i32;
-                    for um in store.lookup_exact(span_read) {
+                    for um in matches {
                         if !use_history && um.learned && !um.my_word {
                             continue;
                         }
@@ -203,22 +225,30 @@ impl JaLattice {
                             .valid_dict()
                             .map_or_else(UserPosInfo::default, |d| d.lookup_user_pos(um.pos_type));
                         let up_conn = if is_full_span {
-                            self.valid_dict()
-                                .map_or(0, |d| d.conn_cost(0, up.lid) + d.conn_cost(up.rid, 0))
+                            self.valid_dict().map_or(0, |d| {
+                                d.conn_cost(0, up.lid)
+                                    + d.prefix_penalty(up.lid)
+                                    + d.conn_cost(up.rid, 0)
+                                    + d.suffix_penalty(up.rid)
+                            })
                         } else {
                             0
                         };
                         let mut cost = up.cost as i32;
                         if um.my_word {
                             cost = if is_full_span {
-                                (-5000 + my_word_rank.min(32) * 100).saturating_sub(up_conn)
+                                my_word_base
+                                    .saturating_add(my_word_rank)
+                                    .saturating_sub(up_conn)
                             } else {
                                 cost.min(1600)
                             };
                             my_word_rank = my_word_rank.saturating_add(1);
                         } else if um.learned {
                             cost = if is_full_span {
-                                (-2500 + learned_rank.min(32) * 100).saturating_sub(up_conn)
+                                learned_base
+                                    .saturating_add(learned_rank)
+                                    .saturating_sub(up_conn)
                             } else {
                                 800.max(cost - 1400 - um.commits.min(8) * 150)
                                     + learned_rank.min(16) * 20

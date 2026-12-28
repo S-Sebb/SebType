@@ -3163,6 +3163,16 @@ fn ja_store_same_second_learn_seq_and_newer_synced_wins() {
     assert_eq!(store.lookup_exact("きしゃ")[0].surface, "記者");
     assert_eq!(store.lookup_prefix("きし", 5, false)[0].surface, "記者");
 
+    // In-process reload preserves same-second seq ordering for unchanged local entries.
+    store.reload();
+    let exact = store.lookup_exact("きしゃ");
+    assert_eq!(exact[0].surface, "記者");
+    assert_eq!(exact[1].surface, "帰社");
+    assert!(exact[0].seq > exact[1].seq);
+    let pref = store.lookup_prefix("きし", 5, false);
+    assert_eq!(pref[0].surface, "記者");
+    assert_eq!(pref[1].surface, "帰社");
+
     // Strictly newer cross-device pick (seq == 0, commits == 1) wins over older local entry.
     store.save();
     fs::write(
@@ -3230,4 +3240,76 @@ fn ja_lattice_full_span_learned_prefers_recency_over_commits_and_same_second_seq
     let res = lattice.convert("きしゃ", Some(&reloaded), true, PrevContext::default());
     let text: String = res.segments.iter().map(|s| s.surface.as_str()).collect();
     assert_eq!(text, "汽車");
+}
+
+#[test]
+fn ja_lattice_full_span_recency_uncapped_past_32() {
+    let tmp = TempDir::new("ja_lattice_uncapped_rank");
+    let ts = 1_750_000_000i64;
+    let mut dict = JaDict::new();
+    assert!(dict.open_buffer(build_standard_fixture()));
+    let dict_arc = Arc::new(dict);
+
+    let mut lattice = JaLattice::new();
+    lattice.init(Some(dict_arc.clone()), false);
+
+    // (a) 40 learned surfaces in the same second: decode_n_best preserves full lookup_exact order past rank 32.
+    let learned_dir = tmp.path.join("learned");
+    fs::create_dir_all(&learned_dir).unwrap();
+    let mut store = JaStore::new();
+    store.init(
+        learned_dir.to_string_lossy().into_owned(),
+        "",
+        Some(&dict_arc),
+        Some(Arc::new(move || ts)),
+    );
+    for i in 0..40 {
+        store.learn("きしゃ", &format!("学{i:02}"), true, None);
+    }
+    let expected_learned: Vec<String> = store
+        .lookup_exact("きしゃ")
+        .into_iter()
+        .filter(|m| m.learned && !m.my_word)
+        .map(|m| m.surface)
+        .collect();
+    assert_eq!(expected_learned.len(), 40);
+    assert_eq!(expected_learned[0], "学39");
+    assert_eq!(expected_learned[39], "学00");
+    let got_learned: Vec<String> = lattice
+        .decode_n_best("きしゃ", Some(&store), true, 40, 0, 0, u32::MAX, "")
+        .into_iter()
+        .take(40)
+        .map(|c| c.text)
+        .collect();
+    assert_eq!(got_learned, expected_learned);
+
+    // (b) 40 My words for the same reading: decode_n_best preserves full lookup_exact order past rank 32.
+    let mw_dir = tmp.path.join("my_words");
+    fs::create_dir_all(&mw_dir).unwrap();
+    let mut mw_tsv = String::new();
+    for i in (0..40).rev() {
+        mw_tsv.push_str(&format!("きしゃ\t語{i:02}\t名詞\n"));
+    }
+    fs::write(mw_dir.join("ja_my_words.tsv"), mw_tsv).unwrap();
+    let mut mw_store = JaStore::new();
+    mw_store.init(
+        mw_dir.to_string_lossy().into_owned(),
+        "",
+        Some(&dict_arc),
+        Some(Arc::new(move || ts)),
+    );
+    let expected_mw: Vec<String> = mw_store
+        .lookup_exact("きしゃ")
+        .into_iter()
+        .filter(|m| m.my_word)
+        .map(|m| m.surface)
+        .collect();
+    assert_eq!(expected_mw.len(), 40);
+    let got_mw: Vec<String> = lattice
+        .decode_n_best("きしゃ", Some(&mw_store), true, 40, 0, 0, u32::MAX, "")
+        .into_iter()
+        .take(40)
+        .map(|c| c.text)
+        .collect();
+    assert_eq!(got_mw, expected_mw);
 }

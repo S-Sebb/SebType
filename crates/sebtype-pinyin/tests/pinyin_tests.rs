@@ -3513,6 +3513,13 @@ fn store_same_second_learn_seq_tiebreaker_and_newer_synced_wins() {
     assert_eq!(m[0].text, "事实");
     assert_eq!(m[1].text, "是实");
 
+    // In-process reload preserves same-second seq ordering for unchanged local entries.
+    store.reload();
+    let m = store.lookup_exact("shi shi");
+    assert_eq!(m[0].text, "事实");
+    assert_eq!(m[1].text, "是实");
+    assert!(m[0].seq > m[1].seq);
+
     // A strictly newer cross-device entry (seq == 0) beats older local entries even with more commits.
     store.learn("shi shi", "事实", true);
     store.save();
