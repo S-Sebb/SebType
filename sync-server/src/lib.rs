@@ -709,8 +709,18 @@ fn clear_auth_failure(state: &ServerState, peer_ip: Option<IpAddr>, bucket: &str
         return;
     }
     if let Some(ip) = peer_ip {
+        let now = Instant::now();
+        let key = (ip, bucket.to_string());
         let mut limiter = state.auth_limiter.lock().unwrap_or_else(|e| e.into_inner());
-        limiter.cooldown_until.remove(&(ip, bucket.to_string()));
+        // Never erase an active cooldown recorded by a concurrent failed attempt; only drop
+        // entries that have already expired.
+        if limiter
+            .cooldown_until
+            .get(&key)
+            .is_some_and(|&until| until <= now)
+        {
+            limiter.cooldown_until.remove(&key);
+        }
     }
 }
 
@@ -2430,6 +2440,58 @@ mod tests {
         );
 
         server.shutdown();
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn clear_auth_failure_preserves_active_cooldown_and_removes_expired() {
+        let data = temp_dir("clear-auth-race");
+        let mut opts = ServerOptions::new(data.clone());
+        opts.auth_fail_delay = Duration::from_secs(1);
+        let state = ServerState::new(opts);
+        let ip = IpAddr::from([198, 51, 100, 42]);
+        let key = (ip, "alice".to_string());
+
+        // Active cooldown recorded by a concurrent failure must survive clear_auth_failure.
+        let active_until = Instant::now() + Duration::from_secs(5);
+        state
+            .auth_limiter
+            .lock()
+            .unwrap()
+            .cooldown_until
+            .insert(key.clone(), active_until);
+        clear_auth_failure(&state, Some(ip), "alice");
+        assert_eq!(
+            state
+                .auth_limiter
+                .lock()
+                .unwrap()
+                .cooldown_until
+                .get(&key)
+                .copied(),
+            Some(active_until)
+        );
+        assert!(matches!(
+            begin_auth_verification(&state, Some(ip), "alice"),
+            AuthPrecheck::RateLimited { .. }
+        ));
+
+        // Already-expired entry is cleaned up by clear_auth_failure.
+        let expired_until = Instant::now();
+        state
+            .auth_limiter
+            .lock()
+            .unwrap()
+            .cooldown_until
+            .insert(key.clone(), expired_until);
+        clear_auth_failure(&state, Some(ip), "alice");
+        assert!(!state
+            .auth_limiter
+            .lock()
+            .unwrap()
+            .cooldown_until
+            .contains_key(&key));
+
         let _ = fs::remove_dir_all(&data);
     }
 
