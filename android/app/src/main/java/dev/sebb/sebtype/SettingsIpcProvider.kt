@@ -122,22 +122,22 @@ class SettingsIpcProvider : ContentProvider() {
             }
             "set_languages" -> {
                 val order = (arg ?: "").split(',').filter { it.isNotBlank() }
-                if (order.isNotEmpty()) {
+                val ok = if (order.isNotEmpty()) {
                     changeConfBlocking(ctx, "[Languages]\nOrder=${order.joinToString(",")}\n")
-                    SettingsIpc.notifyIme(ctx)
+                } else {
+                    true
                 }
-                out.putBoolean("ok", true)
+                out.putBoolean("ok", ok)
             }
             "set_zh_settings" -> {
                 val trad = extras?.getBoolean("traditional", false) ?: false
                 val punct = extras?.getBoolean("full_punct", true) ?: true
                 val emoji = extras?.getBoolean("emoji", true) ?: true
-                changeConfBlocking(
+                val ok = changeConfBlocking(
                     ctx,
                     "[Chinese]\nTraditional=$trad\nFullWidthPunctuation=$punct\nEmoji=$emoji\n",
                 )
-                SettingsIpc.notifyIme(ctx)
-                out.putBoolean("ok", true)
+                out.putBoolean("ok", ok)
             }
             "set_fuzzy" -> {
                 val mask = extras?.getInt("mask", 0) ?: 0
@@ -146,22 +146,22 @@ class SettingsIpcProvider : ContentProvider() {
                     Prefs.editAll(ctx) { it[Prefs.FUZZY.key] = ChineseData.Fuzzy.names(set) }
                 }
                 val latch = CountDownLatch(1)
-                ChineseData.setFuzzy(ctx, set) { latch.countDown() }
-                latch.await(10, TimeUnit.SECONDS)
-                SettingsIpc.notifyIme(ctx)
-                out.putBoolean("ok", true)
+                ChineseData.setFuzzy(ctx, set) {
+                    SettingsIpc.notifyIme(ctx)
+                    latch.countDown()
+                }
+                val ok = latch.await(10, TimeUnit.SECONDS)
+                out.putBoolean("ok", ok)
             }
             "set_ja_settings" -> {
                 val half = extras?.getBoolean("half_space", false) ?: false
-                changeConfBlocking(ctx, "[Japanese]\nHalfWidthSpace=$half\n")
-                SettingsIpc.notifyIme(ctx)
-                out.putBoolean("ok", true)
+                val ok = changeConfBlocking(ctx, "[Japanese]\nHalfWidthSpace=$half\n")
+                out.putBoolean("ok", ok)
             }
             "set_learn" -> {
                 val on = extras?.getBoolean("on", true) ?: true
-                changeConfBlocking(ctx, "[Learning]\nOn=$on\n")
-                SettingsIpc.notifyIme(ctx)
-                out.putBoolean("ok", true)
+                val ok = changeConfBlocking(ctx, "[Learning]\nOn=$on\n")
+                out.putBoolean("ok", ok)
             }
             "set_incognito" -> {
                 val on = extras?.getBoolean("on", false) ?: false
@@ -197,10 +197,13 @@ class SettingsIpcProvider : ContentProvider() {
                 val existing = englishWordsSorted(ctx)
                 val match = existing.firstOrNull { it.word == oldWord }
                 if (match != null && word.isNotEmpty()) {
-                    PersonalWords.delete(ctx, match)
-                    PersonalWords.add(ctx, listOf(match.copy(word = word)))
-                    SettingsIpc.notifyIme(ctx)
-                    out.putString("status", "ok")
+                    val updated = PersonalWords.update(ctx, match, match.copy(word = word))
+                    if (updated) {
+                        SettingsIpc.notifyIme(ctx)
+                        out.putString("status", "ok")
+                    } else {
+                        out.putString("status", "word_gone")
+                    }
                 } else {
                     out.putString("status", if (match == null) "word_gone" else "failed")
                 }
@@ -309,10 +312,13 @@ class SettingsIpcProvider : ContentProvider() {
                     // Preserve the original Mozc POS verbatim unless the user explicitly changed it,
                     // so non-top-6 imported POS codes are never clobbered into NOUN.
                     val nextPos = if (posChanged) uiPosToMozcPos(uiPos) else match.pos
-                    PersonalWords.delete(ctx, match)
-                    PersonalWords.add(ctx, listOf(PersonalWord.japanese(reading, word, nextPos)))
-                    SettingsIpc.notifyIme(ctx)
-                    out.putString("status", "ok")
+                    val updated = PersonalWords.update(ctx, match, PersonalWord.japanese(reading, word, nextPos))
+                    if (updated) {
+                        SettingsIpc.notifyIme(ctx)
+                        out.putString("status", "ok")
+                    } else {
+                        out.putString("status", "word_gone")
+                    }
                 } else {
                     out.putString("status", if (match == null) "word_gone" else "failed")
                 }
@@ -453,13 +459,21 @@ class SettingsIpcProvider : ContentProvider() {
                 val ok = if (uriStr != null) {
                     runCatching {
                         val uri = Uri.parse(uriStr)
+                        var eof = false
                         val head = ctx.contentResolver.openInputStream(uri)!!.use { input ->
                             val buf = ByteArrayOutputStream()
                             val chunk = ByteArray(64 * 1024)
                             while (buf.size() < Import.HEAD_MAX) {
-                                val n = input.read(chunk)
-                                if (n < 0) break
+                                val remaining = Import.HEAD_MAX - buf.size()
+                                val n = input.read(chunk, 0, minOf(chunk.size, remaining))
+                                if (n < 0) {
+                                    eof = true
+                                    break
+                                }
                                 buf.write(chunk, 0, n)
+                            }
+                            if (!eof && input.read() < 0) {
+                                eof = true
                             }
                             buf.toByteArray()
                         }
@@ -467,12 +481,13 @@ class SettingsIpcProvider : ContentProvider() {
                         if (!expectedKind.isNullOrEmpty() && importKindCode(kind) != expectedKind) {
                             throw IllegalStateException("Import kind changed")
                         }
-                        fun open() = ctx.contentResolver.openInputStream(uri)!!
+                        fun open() = if (eof) head.inputStream() else ctx.contentResolver.openInputStream(uri)!!
+                        fun readAllBytes() = if (eof) head else ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
                         runBlocking {
                             when (kind) {
                                 Import.Backup -> open().use { Backup.import(ctx, it) }
                                 Import.RimeWordList -> {
-                                    val bytes = open().use { it.readBytes() }
+                                    val bytes = readAllBytes()
                                     check(suspendCoroutine { c ->
                                         ChineseData.importWordList(ctx, bytes.inputStream()) { c.resume(it) }
                                     })
@@ -481,7 +496,7 @@ class SettingsIpcProvider : ContentProvider() {
                                     check(open().use { ChineseData.importLearnedWords(ctx, it) })
                                 }
                                 Import.MozcDictionary -> {
-                                    PersonalWords.importJapanese(ctx, name, open().use { it.readBytes() })
+                                    PersonalWords.importJapanese(ctx, name, readAllBytes())
                                 }
                                 is Import.EnglishWords -> {
                                     val have = PersonalWords.all(ctx).map { it.word to it.locale }.toSet()
@@ -524,10 +539,13 @@ class SettingsIpcProvider : ContentProvider() {
         return out
     }
 
-    private fun changeConfBlocking(ctx: Context, ini: String) {
+    private fun changeConfBlocking(ctx: Context, ini: String): Boolean {
         val latch = CountDownLatch(1)
-        Engines.changeSettings(ctx, ini) { latch.countDown() }
-        latch.await(10, TimeUnit.SECONDS)
+        Engines.changeSettings(ctx, ini) {
+            SettingsIpc.notifyIme(ctx)
+            latch.countDown()
+        }
+        return latch.await(10, TimeUnit.SECONDS)
     }
 
     private fun editZhWordsBlocking(

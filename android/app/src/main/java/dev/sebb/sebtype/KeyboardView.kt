@@ -286,6 +286,7 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
     }
 
     fun release() {
+        cancelTouches()
         clearKeyCache()
         removeCallbacks(a11yInvalidate)
         a11yInvalidatePending = false

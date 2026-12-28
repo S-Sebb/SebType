@@ -604,6 +604,8 @@ class RuneMediaPlayer private constructor(
             notifyNative()
 
             var inputEos = false
+            var videoInputEos = videoCodec == null
+            var audioInputEos = audioCodec == null
             var videoEos = videoCodec == null
             var audioEos = audioCodec == null
             var audioPlaying = false
@@ -648,6 +650,8 @@ class RuneMediaPlayer private constructor(
                     videoCodec?.flush()
                     audioCodec?.flush()
                     inputEos = false
+                    videoInputEos = videoCodec == null
+                    audioInputEos = audioCodec == null
                     videoEos = videoCodec == null
                     audioEos = audioCodec == null
                     seekDropUntilUs = if (seekExact) seekTarget else -1L
@@ -689,10 +693,10 @@ class RuneMediaPlayer private constructor(
                     clockAnchorWallMs = SystemClock.elapsedRealtime()
                 }
 
-                if (!isPlaying && deliveredInitialFrame && !seeking) {
+                if (!isPlaying && (deliveredInitialFrame || ended) && !seeking) {
                     var interrupted = false
                     stateLock.withLock {
-                        if (!closed.get() && targetRate <= 0f && pendingSeekUs < 0L && !pendingRestart) {
+                        if (!closed.get() && (targetRate <= 0f || ended) && pendingSeekUs < 0L && !pendingRestart) {
                             try {
                                 stateChanged.await(200L, TimeUnit.MILLISECONDS)
                             } catch (_: InterruptedException) {
@@ -707,8 +711,6 @@ class RuneMediaPlayer private constructor(
                 if (!inputEos) {
                     val sampleTrack = extractor.sampleTrackIndex
                     if (sampleTrack < 0) {
-                        queueEos(videoCodec)
-                        queueEos(audioCodec)
                         inputEos = true
                     } else if (sampleTrack == tracks.videoIndex && videoCodec != null) {
                         val inIdx = videoCodec.dequeueInputBuffer(2_000L)
@@ -723,6 +725,8 @@ class RuneMediaPlayer private constructor(
                                     0L,
                                     MediaCodec.BUFFER_FLAG_END_OF_STREAM,
                                 )
+                                videoInputEos = true
+                                inputEos = true
                             } else {
                                 videoCodec.queueInputBuffer(
                                     inIdx,
@@ -747,6 +751,8 @@ class RuneMediaPlayer private constructor(
                                     0L,
                                     MediaCodec.BUFFER_FLAG_END_OF_STREAM,
                                 )
+                                audioInputEos = true
+                                inputEos = true
                             } else {
                                 audioCodec.queueInputBuffer(
                                     inIdx,
@@ -760,6 +766,14 @@ class RuneMediaPlayer private constructor(
                         }
                     } else {
                         extractor.advance()
+                    }
+                }
+                if (inputEos) {
+                    if (!videoInputEos) {
+                        videoInputEos = queueEos(videoCodec)
+                    }
+                    if (!audioInputEos) {
+                        audioInputEos = queueEos(audioCodec)
                     }
                 }
 
@@ -869,18 +883,27 @@ class RuneMediaPlayer private constructor(
                     }
                 }
 
-                if (videoEos && audioEos) {
+                if (videoEos && audioEos && !ended) {
                     if (audioPlaying) {
                         audioTrack?.pause()
                         audioPlaying = false
                     }
                     abandonAudioFocus()
-                    if (durationUs > 0L) {
-                        positionUs = durationUs
+                    val reachedEnd = stateLock.withLock {
+                        if (pendingSeekUs < 0L && !pendingRestart && !ended) {
+                            if (durationUs > 0L) {
+                                positionUs = durationUs
+                            }
+                            seeking = false
+                            ended = true
+                            true
+                        } else {
+                            false
+                        }
                     }
-                    seeking = false
-                    ended = true
-                    notifyNative()
+                    if (reachedEnd) {
+                        notifyNative()
+                    }
                 }
             }
         } catch (t: Throwable) {
@@ -1450,15 +1473,22 @@ class RuneMediaPlayer private constructor(
             return out
         }
 
-        private fun queueEos(codec: MediaCodec?) {
-            if (codec == null) return
-            try {
+        private fun queueEos(codec: MediaCodec?): Boolean {
+            if (codec == null) return true
+            return try {
                 val idx = codec.dequeueInputBuffer(5_000L)
                 if (idx >= 0) {
                     codec.queueInputBuffer(idx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                    true
+                } else {
+                    false
                 }
-            } catch (_: Throwable) {
-                // Ignore if codec is already stopping.
+            } catch (e: MediaCodec.CodecException) {
+                if (e.isTransient) {
+                    false
+                } else {
+                    throw e
+                }
             }
         }
 

@@ -1049,11 +1049,11 @@ object Updates {
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
             .apply { setAppPackageName(context.packageName) }
         val id = installer.createSession(params)
-        val session = installer.openSession(id)
-        // Mutable: the installer adds its status and, for the user's confirmation, its own screen
-        val flags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
-        val answers = PendingIntent.getBroadcast(context, id, Intent(context, UpdateInstalled::class.java), flags)
         try {
+            // Mutable: the installer adds its status and, for the user's confirmation, its own screen
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+            val answers = PendingIntent.getBroadcast(context, id, Intent(context, UpdateInstalled::class.java), flags)
+            val session = installer.openSession(id)
             handOff(object : InstallSession {
                 override fun write(apk: File) = session.openWrite("SebType.apk", 0, apk.length()).use { out ->
                     apk.inputStream().use { it.copyTo(out) }
@@ -1083,12 +1083,16 @@ object Updates {
     /** Writes [apk] into [session] and commits it; a failure before the commit abandons the session, not leaving it behind. */
     internal fun handOff(session: InstallSession, apk: File) {
         try {
-            session.write(apk)
-        } catch (e: Exception) {
-            session.abandon()
-            throw e
+            try {
+                session.write(apk)
+            } catch (e: Exception) {
+                session.abandon()
+                throw e
+            }
+            session.commit()
+        } finally {
+            session.close()
         }
-        session.use { it.commit() }
     }
 }
 

@@ -456,7 +456,7 @@ object SettingsBridge {
                     })?.getString("status")
                     loadWords(app, "zh")
                     if (status == "ok") nativeShowToast("saved_zh", "")
-                    else if (status != null) nativeShowToast("failed", "")
+                    else nativeShowToast("failed", "")
                 }
             }
             "edit_zh_word" -> {
@@ -502,6 +502,7 @@ object SettingsBridge {
                     })?.getString("status")
                     loadWords(app, "ja")
                     if (status == "ok") nativeShowToast("saved_ja", "")
+                    else nativeShowToast("failed", "")
                 }
             }
             "edit_ja_word" -> {

@@ -109,7 +109,7 @@ class UpdatesTest {
     fun failedHandoffAbandonsTheSession() {
         val full = FakeSession(failWrite = true)
         assertTrue(runCatching { Updates.handOff(full, File("SebType.apk")) }.exceptionOrNull() is IOException)
-        assertEquals(listOf("write", "abandon"), full.calls)
+        assertEquals(listOf("write", "abandon", "close"), full.calls)
         val ok = FakeSession(failWrite = false)
         Updates.handOff(ok, File("SebType.apk"))
         assertEquals(listOf("write", "commit", "close"), ok.calls)

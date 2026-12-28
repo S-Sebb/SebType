@@ -338,44 +338,66 @@ object Engines {
         }
     }
 
+    private val idleLock = Any()
     private val idleStops = HashMap<Int, Runnable>()
     private val using = HashSet<Int>()
+    private val idleGen = HashMap<Int, Long>()
 
     /** [lang] is in use (true), or was left (false): an engine left alone for [IDLE_MS] stops. */
     fun inUse(lang: Int, used: Boolean) {
         if (lang == NativeCore.ENGLISH) return
-        idleStops.remove(lang)?.let { main.removeCallbacks(it) }
-        if (used) using += lang else using -= lang
-        if (used) return
-        val stop = Runnable {
-            idleStops.remove(lang)
-            (if (lang == CHINESE || lang == WUBI) worker else japanese).execute {
-                if (!NativeCore.running(lang)) return@execute
-                when (lang) {
-                    CHINESE -> {
-                        // Not ready first, so no key starts 中文 again before the next setup.
-                        setChinese(Chinese.PREPARING)
-                        if (appContext?.let { hasPendingChineseWal(it) } != false) NativeCore.save(CHINESE)
-                        NativeCore.stop(CHINESE)
-                        Log.w(TAG, "Chinese unloaded")
+        synchronized(idleLock) {
+            idleStops.remove(lang)?.let { main.removeCallbacks(it) }
+            val gen = (idleGen[lang] ?: 0L) + 1L
+            idleGen[lang] = gen
+            if (used) using += lang else using -= lang
+            if (used) return
+            val stop = Runnable {
+                synchronized(idleLock) {
+                    if (idleGen[lang] != gen) return@Runnable
+                    idleStops.remove(lang)
+                }
+                (if (lang == CHINESE || lang == WUBI) worker else japanese).execute {
+                    val shouldNotify = synchronized(idleLock) {
+                        if (idleGen[lang] != gen || lang in using) return@execute
+                        if (!NativeCore.running(lang)) return@execute
+                        when (lang) {
+                            CHINESE -> {
+                                // Not ready first, so no key starts 中文 again before the next setup.
+                                chinese = Chinese.PREPARING
+                                true
+                            }
+                            WUBI -> {
+                                wubi = Chinese.PREPARING
+                                true
+                            }
+                            else -> false
+                        }
                     }
-                    WUBI -> {
-                        setWubi(Chinese.PREPARING)
-                        if (appContext?.let { hasPendingWubiWal(it) } != false) NativeCore.save(WUBI)
-                        NativeCore.stop(WUBI)
-                        Log.w(TAG, "Wubi unloaded")
-                    }
-                    else -> {
-                        NativeCore.save(JAPANESE)
-                        NativeCore.stop(JAPANESE)
-                        japaneseStopped = true
-                        Log.w(TAG, "Japanese unloaded")
+                    if (shouldNotify) main.post { onChange?.invoke() }
+                    when (lang) {
+                        CHINESE -> {
+                            if (appContext?.let { hasPendingChineseWal(it) } != false) NativeCore.save(CHINESE)
+                            NativeCore.stop(CHINESE)
+                            Log.w(TAG, "Chinese unloaded")
+                        }
+                        WUBI -> {
+                            if (appContext?.let { hasPendingWubiWal(it) } != false) NativeCore.save(WUBI)
+                            NativeCore.stop(WUBI)
+                            Log.w(TAG, "Wubi unloaded")
+                        }
+                        else -> {
+                            NativeCore.save(JAPANESE)
+                            NativeCore.stop(JAPANESE)
+                            japaneseStopped = true
+                            Log.w(TAG, "Japanese unloaded")
+                        }
                     }
                 }
             }
+            idleStops[lang] = stop
+            main.postDelayed(stop, IDLE_MS)
         }
-        idleStops[lang] = stop
-        main.postDelayed(stop, IDLE_MS)
     }
 
     /** Compacts 日本語's learned-word WAL and saves bigrams asynchronously. */

@@ -34,6 +34,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.KeyStore
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -363,33 +364,71 @@ object Sync {
 
     private fun user(context: Context) = Engines.userDir(context)
     private fun mergeFile(context: Context) = File(context.noBackupFilesDir, "sync/merge-needed")
-    @Volatile private var mergeMarked = false
+    private val chineseCommitGen = AtomicLong(0L)
+    private val chineseSyncedGen = AtomicLong(0L)
+    private val chineseMarkerLock = Any()
+    private val chineseMarkerPending = AtomicBoolean(false)
 
     private fun markMerge(context: Context) {
-        mergeMarked = true
-        mergeFile(context).apply { parentFile!!.mkdirs(); createNewFile() }
+        chineseCommitGen.incrementAndGet()
+        synchronized(chineseMarkerLock) {
+            mergeFile(context).apply { parentFile!!.mkdirs(); createNewFile() }
+            chineseMarkerPending.set(true)
+        }
     }
 
     fun onChineseCommit(context: Context) {
-        if (mergeMarked) return
+        chineseCommitGen.incrementAndGet()
+        if (!chineseMarkerPending.compareAndSet(false, true)) return
         val app = context.applicationContext
-        mergeMarked = true
-        scope.launch { markMerge(app) }
+        scope.launch {
+            synchronized(chineseMarkerLock) {
+                if (chineseCommitGen.get() != chineseSyncedGen.get()) {
+                    mergeFile(app).apply { parentFile!!.mkdirs(); createNewFile() }
+                } else {
+                    chineseMarkerPending.set(false)
+                    if (chineseCommitGen.get() != chineseSyncedGen.get() &&
+                        chineseMarkerPending.compareAndSet(false, true)
+                    ) {
+                        mergeFile(app).apply { parentFile!!.mkdirs(); createNewFile() }
+                    }
+                }
+            }
+        }
     }
 
     private fun wubiMergeFile(context: Context) = File(context.noBackupFilesDir, "sync/wb-merge-needed")
-    @Volatile private var wubiMergeMarked = false
+    private val wubiCommitGen = AtomicLong(0L)
+    private val wubiSyncedGen = AtomicLong(0L)
+    private val wubiMarkerLock = Any()
+    private val wubiMarkerPending = AtomicBoolean(false)
 
     private fun markWubiMerge(context: Context) {
-        wubiMergeMarked = true
-        wubiMergeFile(context).apply { parentFile!!.mkdirs(); createNewFile() }
+        wubiCommitGen.incrementAndGet()
+        synchronized(wubiMarkerLock) {
+            wubiMergeFile(context).apply { parentFile!!.mkdirs(); createNewFile() }
+            wubiMarkerPending.set(true)
+        }
     }
 
     fun onWubiCommit(context: Context) {
-        if (wubiMergeMarked) return
+        wubiCommitGen.incrementAndGet()
+        if (!wubiMarkerPending.compareAndSet(false, true)) return
         val app = context.applicationContext
-        wubiMergeMarked = true
-        scope.launch { markWubiMerge(app) }
+        scope.launch {
+            synchronized(wubiMarkerLock) {
+                if (wubiCommitGen.get() != wubiSyncedGen.get()) {
+                    wubiMergeFile(app).apply { parentFile!!.mkdirs(); createNewFile() }
+                } else {
+                    wubiMarkerPending.set(false)
+                    if (wubiCommitGen.get() != wubiSyncedGen.get() &&
+                        wubiMarkerPending.compareAndSet(false, true)
+                    ) {
+                        wubiMergeFile(app).apply { parentFile!!.mkdirs(); createNewFile() }
+                    }
+                }
+            }
+        }
     }
 
     internal fun ensureInstallationId(userDir: File): String =
@@ -452,8 +491,14 @@ object Sync {
             PendingDict(name, localPath, newBytes, oldBytes)
         }
 
-        if ((flags and 1) != 0) mergeMarked = true
-        if ((flags and 2) != 0) wubiMergeMarked = true
+        if ((flags and 1) != 0) {
+            chineseCommitGen.incrementAndGet()
+            chineseMarkerPending.set(true)
+        }
+        if ((flags and 2) != 0) {
+            wubiCommitGen.incrementAndGet()
+            wubiMarkerPending.set(true)
+        }
         val hasOwnRemote = (flags and 8) != 0
         val hasOwnWbRemote = (flags and 16) != 0
 
@@ -466,21 +511,55 @@ object Sync {
 
         replay(context).arrange()
 
-        if (mergeFile(context).exists() || !hasOwnRemote) {
+        val zhGen = chineseCommitGen.get()
+        val zhNeedsMerge = zhGen != chineseSyncedGen.get() ||
+            synchronized(chineseMarkerLock) { mergeFile(context).exists() } ||
+            !hasOwnRemote
+        if (zhNeedsMerge) {
             if (keyboardShown) return null
-            mergeMarked = false
-            mergeFile(context).delete()
             if (!Engines.syncChinese(context)) { markMerge(context); return null }
+            synchronized(chineseMarkerLock) {
+                if (chineseCommitGen.get() == zhGen) {
+                    chineseSyncedGen.set(zhGen)
+                    mergeFile(context).delete()
+                    chineseMarkerPending.set(false)
+                    if (chineseCommitGen.get() != zhGen &&
+                        chineseMarkerPending.compareAndSet(false, true)
+                    ) {
+                        mergeFile(context).apply { parentFile!!.mkdirs(); createNewFile() }
+                    }
+                } else {
+                    mergeFile(context).apply { parentFile!!.mkdirs(); createNewFile() }
+                    chineseMarkerPending.set(true)
+                }
+            }
             stateFile(context).apply { parentFile!!.mkdirs(); writeText("") }
         }
 
         val hasOwnWubiData = File(userDir, ChineseData.WUBI_LEARNED).isFile ||
             File(userDir, "wb86_learned.wal").isFile
-        if (wubiMergeFile(context).exists() || (hasOwnWubiData && !hasOwnWbRemote)) {
+        val wbGen = wubiCommitGen.get()
+        val wbNeedsMerge = wbGen != wubiSyncedGen.get() ||
+            synchronized(wubiMarkerLock) { wubiMergeFile(context).exists() } ||
+            (hasOwnWubiData && !hasOwnWbRemote)
+        if (wbNeedsMerge) {
             if (keyboardShown) return null
-            wubiMergeMarked = false
-            wubiMergeFile(context).delete()
             if (!Engines.syncWubi(context)) { markWubiMerge(context); return null }
+            synchronized(wubiMarkerLock) {
+                if (wubiCommitGen.get() == wbGen) {
+                    wubiSyncedGen.set(wbGen)
+                    wubiMergeFile(context).delete()
+                    wubiMarkerPending.set(false)
+                    if (wubiCommitGen.get() != wbGen &&
+                        wubiMarkerPending.compareAndSet(false, true)
+                    ) {
+                        wubiMergeFile(context).apply { parentFile!!.mkdirs(); createNewFile() }
+                    }
+                } else {
+                    wubiMergeFile(context).apply { parentFile!!.mkdirs(); createNewFile() }
+                    wubiMarkerPending.set(true)
+                }
+            }
             stateFile(context).apply { parentFile!!.mkdirs(); writeText("") }
         }
 

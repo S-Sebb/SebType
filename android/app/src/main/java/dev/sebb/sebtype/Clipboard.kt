@@ -25,6 +25,7 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.Executors
 
@@ -138,6 +139,8 @@ class Clipboard(context: Context, private val private: () -> Boolean) {
     /** On the saver's thread: the image copied into [dir] by its MD5, with its thumbnail; then it heads the history. */
     private fun saveImage(uri: Uri, mimeTypes: List<String>, now: Long, copying: Int) {
         val mime = IMAGE_TYPES.keys.firstOrNull { it in mimeTypes } ?: return
+        var addedName: String? = null
+        var handedOff = false
         try {
             dir.mkdirs()
             val part = File(dir, "copying.part")
@@ -164,9 +167,10 @@ class Clipboard(context: Context, private val private: () -> Boolean) {
             val name = md5.digest().joinToString("") { "%02x".format(it) } + "." + IMAGE_TYPES.getValue(mime)
             val image = File(dir, name)
             images.adding(name)
+            addedName = name
             if (image.exists()) part.delete() else part.renameTo(image)
             thumbnail(image)
-            main.post {
+            handedOff = main.post {
                 // Not if the history was cleared or turned off meanwhile.
                 if (copying == generation && keep) {
                     val pinned = history.any { it.file == name && it.pinned }
@@ -177,6 +181,10 @@ class Clipboard(context: Context, private val private: () -> Boolean) {
             }
         } catch (e: Exception) {
             Log.w(TAG, "Can't keep a copied image", e)
+        } finally {
+            if (addedName != null && !handedOff) {
+                images.added(addedName)
+            }
         }
     }
 
@@ -210,7 +218,16 @@ class Clipboard(context: Context, private val private: () -> Boolean) {
         if (kept.size != history.size) update(kept)
     }
 
-    fun imageFile(clip: Clip): File? = clip.file?.let { File(dir, it) }
+    fun imageFile(clip: Clip): File? {
+        val name = clip.file?.takeIf { isSafeBackingFile(it) } ?: return null
+        return try {
+            val canonicalDir = dir.canonicalFile
+            val canonicalFile = File(dir, name).canonicalFile
+            if (canonicalFile.parentFile == canonicalDir) canonicalFile else null
+        } catch (_: IOException) {
+            null
+        }
+    }
 
     fun thumbnailFile(clip: Clip): File? = imageFile(clip)?.let { File(dir, it.name + THUMB) }
 
@@ -237,7 +254,7 @@ class Clipboard(context: Context, private val private: () -> Boolean) {
     /** The saved history, without images whose file is gone; null if there is none or it can't be read */
     private fun load(): List<Clip>? = try {
         if (!file.isFile) null
-        else decode(file.readText(), System.currentTimeMillis()).filter { it.file == null || imageFile(it)!!.isFile }
+        else decode(file.readText(), System.currentTimeMillis()).filter { it.file == null || imageFile(it)?.isFile == true }
     } catch (e: JSONException) {
         Log.w(TAG, "Can't read the clipboard history", e)
         null
@@ -305,6 +322,10 @@ class Clipboard(context: Context, private val private: () -> Boolean) {
         private const val THUMB_SIZE = 384
         private val IMAGE_TYPES = linkedMapOf("image/png" to "png", "image/jpeg" to "jpg", "image/jpg" to "jpg", "image/webp" to "webp")
 
+        internal fun isSafeBackingFile(name: String): Boolean =
+            name.isNotEmpty() && name != "." && name != ".." &&
+                '/' !in name && '\\' !in name && '\u0000' !in name
+
         /**
          * The saved history, newest first: today's file is oldest first; stage 4's (text and pinned only, no
          * timestamps, its clips counted as copied [now]) newest first. A clip that can't be read (not text, not
@@ -316,7 +337,7 @@ class Clipboard(context: Context, private val private: () -> Boolean) {
             val clips = (0 until a.length()).mapNotNull { i ->
                 val o = a.optJSONObject(i) ?: return@mapNotNull null
                 val text = if (o.isNull("text")) null else o.optString("text")
-                val file = if (o.isNull("backingFile")) null else o.optString("backingFile")
+                val file = if (o.isNull("backingFile")) null else o.optString("backingFile").takeIf { isSafeBackingFile(it) }
                 if (text == null && file == null) return@mapNotNull null
                 val types = o.optJSONArray("mimeTypes")?.let { t -> (0 until t.length()).map { t.optString(it) } }.orEmpty()
                 val size = if (o.isNull("sizeMb")) null else o.optDouble("sizeMb").toFloat()

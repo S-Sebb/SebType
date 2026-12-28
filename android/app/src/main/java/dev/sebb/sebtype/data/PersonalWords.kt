@@ -75,6 +75,45 @@ object PersonalWords {
         if (words.any { it.japanese }) refreshJapanese(context)
     }
 
+    fun update(context: Context, old: PersonalWord, next: PersonalWord): Boolean {
+        val ids = ArrayList<Long>()
+        context.contentResolver.query(
+            UserDictionary.Words.CONTENT_URI,
+            arrayOf(UserDictionary.Words._ID, UserDictionary.Words.LOCALE, UserDictionary.Words.SHORTCUT),
+            "${UserDictionary.Words.WORD}=?",
+            arrayOf(old.word),
+            null,
+        )?.use { c ->
+            while (c.moveToNext()) {
+                if (c.getString(1) == old.locale && c.getString(2) == old.shortcut) ids += c.getLong(0)
+            }
+        }
+        val targetId = ids.firstOrNull() ?: return false
+        val values = ContentValues().apply {
+            put(UserDictionary.Words.WORD, next.word)
+            put(UserDictionary.Words.FREQUENCY, next.frequency)
+            put(UserDictionary.Words.LOCALE, next.locale)
+            put(UserDictionary.Words.APP_ID, next.appId)
+            put(UserDictionary.Words.SHORTCUT, next.shortcut)
+        }
+        val updated = context.contentResolver.update(
+            UserDictionary.Words.CONTENT_URI,
+            values,
+            "${UserDictionary.Words._ID}=?",
+            arrayOf(targetId.toString()),
+        )
+        if (updated <= 0) return false
+        for (dupId in ids.drop(1)) {
+            context.contentResolver.delete(
+                UserDictionary.Words.CONTENT_URI,
+                "${UserDictionary.Words._ID}=?",
+                arrayOf(dupId.toString()),
+            )
+        }
+        if (old.japanese || next.japanese) refreshJapanese(context)
+        return true
+    }
+
     fun delete(context: Context, vararg words: PersonalWord) {
         val ids = ArrayList<Long>()
         for (word in words) context.contentResolver.query(UserDictionary.Words.CONTENT_URI,
