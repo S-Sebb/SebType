@@ -427,8 +427,33 @@ pub(super) fn commits_first(sym: u32) -> bool {
     !c.is_ascii_alphanumeric() && !matches!(c, b'\'' | b'-' | b'=' | b'[' | b']')
 }
 
-pub(super) fn picks(sym: u32, nine_key: bool) -> bool {
+#[inline]
+pub(super) fn digit_slot(d: u8) -> i32 {
+    if d == 0 {
+        9
+    } else {
+        (d - 1) as i32
+    }
+}
+
+pub(super) fn picks(sym: u32, nine_key: bool, page_size: i32) -> bool {
     sym == keysym::SPACE
-        || (!nine_key && digit_of(sym).is_some_and(|d| d > 0))
+        || (!nine_key && digit_of(sym).is_some_and(|d| digit_slot(d) < page_size))
         || commits_first(sym)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn digit_zero_maps_to_slot_nine_on_ten_item_pages() {
+        assert_eq!(digit_slot(0), 9);
+        assert_eq!(digit_slot(1), 0);
+        assert!(!picks(b'0' as u32, false, 6));
+        assert!(!picks(b'0' as u32, false, 9));
+        assert!(picks(b'0' as u32, false, 10));
+        assert!(picks(keysym::KP_0, false, 10));
+        assert!(!picks(b'0' as u32, true, 10));
+    }
 }

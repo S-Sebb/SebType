@@ -3421,3 +3421,62 @@ fn no_multichar_after_single_char_in_expanded_list_touch_and_pc() {
         }
     }
 }
+
+#[test]
+fn store_compaction_same_second_disk_tombstone_wins() {
+    let tmp = TempDir::new("store-same-sec-tombstone");
+    let uc = tmp.path.join("user");
+    fs::create_dir_all(&uc).unwrap();
+    let mut dict = PinyinDict::new();
+    assert!(dict.open_buffer(make_standard_test_dict()));
+    let dict = Arc::new(dict);
+
+    let ts = 1765000100i64;
+    let mut store_a = UserStore::new();
+    store_a.init(
+        uc.to_string_lossy().into_owned(),
+        Some(dict.clone()),
+        Some(Arc::new(move || ts)),
+    );
+    let mut store_b = UserStore::new();
+    store_b.init(
+        uc.to_string_lossy().into_owned(),
+        Some(dict.clone()),
+        Some(Arc::new(move || ts)),
+    );
+
+    store_a.learn("wo mei", "我没", true);
+    store_b.reload();
+    assert!(store_b.remove_learned("wo mei", "我没"));
+
+    // Compaction on A sees B's same-second tombstone on disk and must let it win.
+    store_a.save();
+    assert!(store_a.lookup_exact("wo mei").is_empty());
+
+    let mut store_c = UserStore::new();
+    store_c.init(
+        uc.to_string_lossy().into_owned(),
+        Some(dict),
+        Some(Arc::new(move || ts + 10)),
+    );
+    assert!(store_c.lookup_exact("wo mei").is_empty());
+}
+
+#[test]
+fn lattice_rejects_input_exceeding_u16_max() {
+    let mut dict = PinyinDict::new();
+    assert!(dict.open_buffer(make_standard_test_dict()));
+    let mut lattice = PinyinLattice::new();
+    lattice.init(Arc::new(dict), false);
+
+    let huge = "a".repeat(u16::MAX as usize + 1);
+    assert!(lattice.decode(&huge, None, 6, false, u32::MAX).is_empty());
+    assert!(lattice
+        .decode_corrections_with_context(&huge, &[], None, u32::MAX, 6)
+        .is_empty());
+    let huge_digits = "2".repeat(u16::MAX as usize + 1);
+    assert!(lattice
+        .decode_nine_key(&huge_digits, &[], None, 6, false, u32::MAX)
+        .candidates
+        .is_empty());
+}

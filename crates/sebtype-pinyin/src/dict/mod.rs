@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use sebtype_core::mmap::MappedFile;
 
 use self::format::{
-    parse_mapped, read_i16_le, read_u16_le, read_u32_le, DictLayout, ABBR_ENTRY_SIZE,
+    parse_mapped, read_i16_le, read_u16_le, read_u32_le, span_fits, DictLayout, ABBR_ENTRY_SIZE,
     EMOJ_ENTRY_SIZE, HEADER_SIZE, LATN_ENTRY_SIZE, SYL_ENTRY_SIZE, TRIE_NODE_SIZE, WORD_META_SIZE,
 };
 
@@ -486,7 +486,11 @@ impl PinyinDict {
             return String::new();
         }
         let (char_off, char_len, _) = self.word_meta(word_id);
-        if (char_off as usize) + (char_len as usize) > self.layout.word_total_chars as usize {
+        if !span_fits(
+            char_off as usize,
+            char_len as usize,
+            self.layout.word_total_chars as usize,
+        ) {
             return String::new();
         }
         let data = self.data();
@@ -591,7 +595,11 @@ impl PinyinDict {
                         }
                         let (char_off, char_len, _) = dict.word_meta(wid);
                         if char_len as usize != len
-                            || (char_off as usize) + len > dict.layout.word_total_chars as usize
+                            || !span_fits(
+                                char_off as usize,
+                                len,
+                                dict.layout.word_total_chars as usize,
+                            )
                         {
                             return;
                         }
@@ -694,7 +702,11 @@ impl PinyinDict {
         let (child_start, _, child_count, _) = self.trie_node(node_idx);
         let child_start = child_start as usize;
         let child_count = child_count as usize;
-        if child_start + child_count > self.layout.trie_edge_count as usize {
+        if !span_fits(
+            child_start,
+            child_count,
+            self.layout.trie_edge_count as usize,
+        ) {
             return None;
         }
         let data = self.data();
@@ -726,7 +738,11 @@ impl PinyinDict {
         let (child_start, _, child_count, _) = self.trie_node(node_idx);
         let child_start = child_start as usize;
         let child_count = child_count as usize;
-        if child_start + child_count > self.layout.trie_edge_count as usize {
+        if !span_fits(
+            child_start,
+            child_count,
+            self.layout.trie_edge_count as usize,
+        ) {
             return;
         }
         let data = self.data();
@@ -767,7 +783,7 @@ impl PinyinDict {
         let (_, post_start, _, post_count) = self.trie_node(target);
         let start = post_start as usize;
         let count = post_count as usize;
-        if start + count > self.layout.posting_count as usize {
+        if !span_fits(start, count, self.layout.posting_count as usize) {
             return (0, 0);
         }
         (start, count)
@@ -815,7 +831,7 @@ impl PinyinDict {
         }
         let ref_start = read_u32_le(data, off + 4) as usize;
         let ref_count = read_u32_le(data, off + 8) as usize;
-        if ref_start + ref_count > self.layout.abbr_word_count as usize {
+        if !span_fits(ref_start, ref_count, self.layout.abbr_word_count as usize) {
             return (0, 0);
         }
         (ref_start, ref_count)
@@ -919,7 +935,7 @@ impl PinyinDict {
             let off = self.layout.emoj_entries_off + mid * EMOJ_ENTRY_SIZE;
             let key_off = read_u32_le(data, off) as usize;
             let key_len = read_u16_le(data, off + 8) as usize;
-            if key_off + key_len > pool_bytes {
+            if !span_fits(key_off, key_len, pool_bytes) {
                 corrupt = true;
                 return false;
             }
@@ -933,7 +949,7 @@ impl PinyinDict {
         let val_off = read_u32_le(data, off + 4) as usize;
         let key_len = read_u16_le(data, off + 8) as usize;
         let val_len = read_u16_le(data, off + 10) as usize;
-        if key_off + key_len > pool_bytes || val_off + val_len > pool_bytes {
+        if !span_fits(key_off, key_len, pool_bytes) || !span_fits(val_off, val_len, pool_bytes) {
             return Vec::new();
         }
         if &data[pool_off + key_off..pool_off + key_off + key_len] != key {
@@ -963,7 +979,7 @@ impl PinyinDict {
             let off = self.layout.latn_entries_off + mid * LATN_ENTRY_SIZE;
             let key_off = read_u32_le(data, off) as usize;
             let key_len = read_u16_le(data, off + 8) as usize;
-            if key_off + key_len > pool_bytes {
+            if !span_fits(key_off, key_len, pool_bytes) {
                 corrupt = true;
                 return false;
             }
@@ -979,7 +995,8 @@ impl PinyinDict {
             let val_off = read_u32_le(data, off + 4) as usize;
             let key_len = read_u16_le(data, off + 8) as usize;
             let val_len = read_u16_le(data, off + 10) as usize;
-            if key_off + key_len > pool_bytes || val_off + val_len > pool_bytes {
+            if !span_fits(key_off, key_len, pool_bytes) || !span_fits(val_off, val_len, pool_bytes)
+            {
                 break;
             }
             if &data[pool_off + key_off..pool_off + key_off + key_len] != key {
