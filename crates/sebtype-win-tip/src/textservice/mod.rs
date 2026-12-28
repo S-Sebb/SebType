@@ -26,6 +26,7 @@ mod keys;
 mod vtables;
 
 use ipc::{close_idle_server_pipes, ACTIVE_SERVICES};
+pub(crate) use keys::K_REPLAY_WINDOW_CLASS_W;
 use vtables::{
     TS_ATTR_PROV_VTBL, TS_COMPART_SINK_VTBL, TS_COMP_SINK_VTBL, TS_KEY_SINK_VTBL,
     TS_PROFILE_SINK_VTBL, TS_TIP_VTBL, TS_TM_SINK_VTBL,
@@ -56,6 +57,26 @@ pub(super) struct Held {
     pub(super) l_param: LPARAM,
     pub(super) state: [u8; 256],
     pub(super) own: bool,
+}
+
+pub(super) struct ServiceRefGuard(*const TextService);
+
+impl ServiceRefGuard {
+    pub(super) unsafe fn acquire(svc: *const TextService) -> Self {
+        (*svc).add_ref();
+        Self(svc)
+    }
+
+    pub(super) unsafe fn get(&self) -> &TextService {
+        &*self.0
+    }
+}
+
+impl Drop for ServiceRefGuard {
+    fn drop(&mut self) {
+        // SAFETY: Releases the COM reference taken in `ServiceRefGuard::acquire`.
+        unsafe { (*self.0).release() };
+    }
 }
 
 pub(super) unsafe fn get_compartment(owner: *mut c_void, guid: &Guid) -> *mut ITfCompartment {
@@ -242,7 +263,19 @@ impl TextService {
         let prev = self.refs.fetch_sub(1, Ordering::SeqCst);
         let n = prev - 1;
         if n == 0 {
+            self.leaving.set(true);
             self.disarm_shift_hook();
+            self.stop_watching();
+            self.stop_refreshing();
+            self.drop_held();
+            self.end_replay();
+            let rw = self.replay_window.replace(ptr::null_mut());
+            if !rw.is_null() {
+                SetWindowLongPtrW(rw, GWLP_USERDATA, 0);
+                DestroyWindow(rw);
+            }
+            com_release(self.composition.replace(ptr::null_mut()));
+            com_release(self.context.replace(ptr::null_mut()));
             let btn = self.button.replace(ptr::null_mut());
             if !btn.is_null() {
                 (*btn).detach();
@@ -254,6 +287,9 @@ impl TextService {
                 (*elem).clear();
                 (*elem).release();
             }
+            if let Some(win) = self.window.borrow_mut().take() {
+                win.destroy_window();
+            }
             let tm = self.thread_mgr.replace(ptr::null_mut());
             if !tm.is_null() {
                 com_release(tm);
@@ -262,9 +298,6 @@ impl TextService {
                 }
             } else if ACTIVE_SERVICES.load(Ordering::SeqCst) == 0 {
                 close_idle_server_pipes();
-            }
-            if let Some(win) = self.window.borrow_mut().take() {
-                win.destroy_window();
             }
             drop(Box::from_raw(self as *const Self as *mut Self));
             DLL_REFS.fetch_sub(1, Ordering::SeqCst);

@@ -481,21 +481,22 @@ pub(crate) mod win {
                         &mut elev as *mut TokenElevation as *mut c_void,
                         std::mem::size_of::<TokenElevation>() as DWORD,
                         &mut n,
-                    ) != 0
-                        && elev.token_is_elevated != 0
+                    ) == 0
+                        || elev.token_is_elevated != 0
                 };
+                // Fail closed if `TOKEN_IS_APP_CONTAINER` cannot be queried so restricted
+                // sandboxes never attempt to spawn the Configurator.
                 let mut is_app_container: DWORD = 0;
                 n = 0;
-                let app_container = GetTokenInformation(
+                let app_container_ok = GetTokenInformation(
                     token,
                     TOKEN_IS_APP_CONTAINER,
                     &mut is_app_container as *mut DWORD as *mut c_void,
                     std::mem::size_of::<DWORD>() as DWORD,
                     &mut n,
-                ) != 0
-                    && is_app_container != 0;
+                ) != 0;
                 CloseHandle(token);
-                !elevated && !app_container
+                !elevated && app_container_ok && is_app_container == 0
             }
         })
     }

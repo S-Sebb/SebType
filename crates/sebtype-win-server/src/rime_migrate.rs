@@ -189,10 +189,10 @@ fn parse_rime_value(meta: &str) -> Option<(i32, i64, bool)> {
         }
         let end = bytes[pos..]
             .iter()
-            .position(|&b| b == b' ')
+            .position(|&b| matches!(b, b' ' | b'\t' | b'\r'))
             .map(|rel| pos + rel)
             .unwrap_or(bytes.len());
-        let kv = meta[pos..end].trim_end_matches(['\r', '\t']);
+        let kv = &meta[pos..end];
         if let Some(rest) = kv.strip_prefix("c=") {
             if let Some(v) = parse_i64_strict(rest) {
                 c = v;

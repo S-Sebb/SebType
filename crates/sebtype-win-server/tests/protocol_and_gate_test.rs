@@ -6,7 +6,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use sebtype_core::{modifier, Key, Lang, Preedit, Segment};
+use sebtype_core::{modifier, Candidate, Key, Lang, MenuItem, Preedit, Segment};
 use sebtype_win_server::gate::CoreGate;
 use sebtype_win_server::protocol::{
     decode_reply, decode_request, encode_reply, encode_request, left_in_field, Composer, DrawQueue,
@@ -406,11 +406,56 @@ fn core_gate_nonblocking_refresh_and_later_worker() {
     assert_eq!(runs.load(Ordering::SeqCst), 1);
 }
 
+#[test]
+fn decode_reply_rejects_counts_exceeding_caps() {
+    let mut at_seg_cap = Reply::default();
+    at_seg_cap.preedit.segments = vec![Segment::new("a", false, false); 1024];
+    assert_eq!(
+        decode_reply(&encode_reply(&at_seg_cap))
+            .expect("1024 segments allowed")
+            .preedit
+            .segments
+            .len(),
+        1024
+    );
+
+    let mut over_seg_cap = Reply::default();
+    over_seg_cap.preedit.segments = vec![Segment::new("a", false, false); 1025];
+    assert!(decode_reply(&encode_reply(&over_seg_cap)).is_none());
+
+    let mut over_item_cap = Reply::default();
+    over_item_cap.page.items = vec![Candidate::default(); 1025];
+    assert!(decode_reply(&encode_reply(&over_item_cap)).is_none());
+
+    let mut over_label_cap = Reply::default();
+    over_label_cap.page.labels = vec!["1".to_owned(); 1025];
+    assert!(decode_reply(&encode_reply(&over_label_cap)).is_none());
+
+    let at_menu_cap = Reply {
+        menu: vec![MenuItem::default(); 64],
+        ..Reply::default()
+    };
+    assert_eq!(
+        decode_reply(&encode_reply(&at_menu_cap))
+            .expect("64 menu items allowed")
+            .menu
+            .len(),
+        64
+    );
+
+    let over_menu_cap = Reply {
+        menu: vec![MenuItem::default(); 65],
+        ..Reply::default()
+    };
+    assert!(decode_reply(&encode_reply(&over_menu_cap)).is_none());
+}
+
 #[cfg(windows)]
 mod win_pipe_tests {
     use super::*;
     use sebtype_win_server::pipe::{
-        call_named, client_gone, create_pipe_instance, pipe_name_string, serve_connection, Guarded,
+        call_named, client_gone, create_pipe_instance, create_pipe_instance_opts, pipe_name_string,
+        serve_connection, Guarded,
     };
     use std::sync::atomic::{AtomicBool, AtomicI32};
 
@@ -444,6 +489,54 @@ mod win_pipe_tests {
             user.starts_with("S-1-"),
             "expected user SID starting with S-1-, got: {user}"
         );
+    }
+
+    #[test]
+    fn first_pipe_instance_flag_and_security_descriptor_roundtrip() {
+        // SAFETY: `GetCurrentProcessId` is a lock-free Win32 query with no preconditions.
+        let pid = unsafe { GetCurrentProcessId() };
+        let test_pipe = format!(r"\\.\pipe\SebType.Test.{pid}.first");
+        let pipe_w = to_wide(&test_pipe);
+
+        let first = create_pipe_instance_opts(&pipe_w, true, true);
+        assert!(
+            first.is_valid(),
+            "initial pipe with security descriptor created"
+        );
+
+        let dup_first = create_pipe_instance_opts(&pipe_w, true, true);
+        assert!(
+            !dup_first.is_valid(),
+            "duplicate FILE_FLAG_FIRST_PIPE_INSTANCE must fail"
+        );
+
+        let second = create_pipe_instance_opts(&pipe_w, true, false);
+        assert!(second.is_valid(), "subsequent pipe instance created");
+
+        let srv = thread::spawn(move || {
+            // SAFETY: `first.0` is a valid named-pipe server handle owned by this thread.
+            let connected = unsafe {
+                ConnectNamedPipe(first.0, std::ptr::null_mut()) != 0
+                    || GetLastError() == ERROR_PIPE_CONNECTED
+            };
+            assert!(connected, "client connected to secured pipe");
+            serve_connection(first, |_q, out| {
+                let r = Reply {
+                    taken: true,
+                    ..Reply::default()
+                };
+                *out = encode_reply(&r);
+                false
+            });
+        });
+
+        let reply = call_named(&pipe_w, &Request::new(Op::State), 1000, 1000)
+            .expect("PIPE_CLIENT_ACCESS connects to tightened SDDL pipe");
+        assert!(reply.taken);
+        srv.join().unwrap();
+
+        // SAFETY: `second.0` was validated with `is_valid()` and is exclusively owned here.
+        unsafe { CloseHandle(second.0) };
     }
 
     #[test]

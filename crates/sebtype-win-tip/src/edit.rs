@@ -198,6 +198,40 @@ unsafe fn read_before(ec: DWORD, range: *mut ITfRange, units: LONG) -> Option<Ve
     Some(text)
 }
 
+/// Owns the COM references for an async `TextService::type_in` edit session so both
+/// `ITfComposition` and `ITfContext` are released even if the TSF host discards the
+/// edit session without invoking `DoEditSession`.
+struct TypeInGuard {
+    ctx: *mut ITfContext,
+    comp: *mut ITfComposition,
+}
+
+impl TypeInGuard {
+    unsafe fn new(ctx: *mut ITfContext, comp: *mut ITfComposition) -> Self {
+        IUnknown::add_ref(ctx as *mut c_void);
+        Self { ctx, comp }
+    }
+
+    fn take_comp(&mut self) -> *mut ITfComposition {
+        std::mem::replace(&mut self.comp, ptr::null_mut())
+    }
+
+    fn ctx(&self) -> *mut ITfContext {
+        self.ctx
+    }
+}
+
+impl Drop for TypeInGuard {
+    fn drop(&mut self) {
+        // SAFETY: `comp` (if not consumed by `end_composition_with_text`) and `ctx`
+        // (add-ref'd in `TypeInGuard::new`) are each owned once by this guard.
+        unsafe {
+            com_release(self.comp);
+            com_release(self.ctx);
+        }
+    }
+}
+
 impl TextService {
     /// Reads up to `max_units` UTF-16 code units before `selection_range` (stripping U+FFFC
     /// `TS_CHAR_EMBEDDED` and any leading orphan low surrogate).
@@ -326,20 +360,17 @@ impl TextService {
             com_release(comp);
             return;
         }
-        IUnknown::add_ref(ctx as *mut c_void);
-        let ctx_addr = ctx as usize;
-        let comp_addr = comp as usize;
-        let hr = edit_session(ctx, self.client_id(), false, TF_ES_READWRITE, move |ec| {
-            let ctx = ctx_addr as *mut ITfContext;
-            let comp = comp_addr as *mut ITfComposition;
-            Self::end_composition_with_text(ec, ctx, comp, &typed);
-            com_release(ctx);
+        let guard = TypeInGuard::new(ctx, comp);
+        let _ = edit_session(ctx, self.client_id(), false, TF_ES_READWRITE, move |ec| {
+            // Move the entire `TypeInGuard` into the closure so both COM refs stay owned
+            // until the edit session runs or is discarded by the host.
+            let mut guard = guard;
+            let comp = guard.take_comp();
+            if !comp.is_null() {
+                Self::end_composition_with_text(ec, guard.ctx(), comp, &typed);
+            }
             S_OK
         });
-        if failed(hr) {
-            com_release(comp);
-            com_release(ctx);
-        }
     }
 
     pub(crate) unsafe fn end_composition(&self, ec: DWORD, context: *mut ITfContext) -> HRESULT {

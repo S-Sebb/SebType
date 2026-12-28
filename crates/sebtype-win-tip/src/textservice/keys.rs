@@ -10,11 +10,40 @@ use sebtype_core::{
 };
 use sebtype_win_server::protocol::{DrawQueue, Op, Request};
 
-use super::{Held, InputField, Tested, TextService, K_MAX_SURROUNDING_UNITS};
+use super::{Held, InputField, ServiceRefGuard, Tested, TextService, K_MAX_SURROUNDING_UNITS};
 use crate::com::{com_release, ITfContext, IUnknown};
 use crate::dll::dll_instance;
 use crate::ui_element::is_latin_icon;
 use crate::win32::*;
+
+/// Null-terminated UTF-16 encoding of `"SebType.Replay"` for allocation-free use in `DllMain`.
+pub(crate) const K_REPLAY_WINDOW_CLASS_W: &[u16] = &[
+    b'S' as u16,
+    b'e' as u16,
+    b'b' as u16,
+    b'T' as u16,
+    b'y' as u16,
+    b'p' as u16,
+    b'e' as u16,
+    b'.' as u16,
+    b'R' as u16,
+    b'e' as u16,
+    b'p' as u16,
+    b'l' as u16,
+    b'a' as u16,
+    b'y' as u16,
+    0,
+];
+const _: () = {
+    let bytes = b"SebType.Replay";
+    assert!(K_REPLAY_WINDOW_CLASS_W.len() == bytes.len() + 1);
+    assert!(K_REPLAY_WINDOW_CLASS_W[bytes.len()] == 0);
+    let mut i = 0;
+    while i < bytes.len() {
+        assert!(K_REPLAY_WINDOW_CLASS_W[i] == bytes[i] as u16);
+        i += 1;
+    }
+};
 
 const K_REPLAY_NEXT: UINT = WM_APP;
 const K_REPLAY_AFTER: UINT = WM_APP + 1;
@@ -46,7 +75,12 @@ unsafe extern "system" fn shift_mouse_proc(code: i32, w_param: WPARAM, l_param: 
 unsafe extern "system" fn draw_timer_proc(_: HWND, _: UINT, _: usize, _: DWORD) {
     let svc = DRAW_WAITING.with(|d| d.get());
     if !svc.is_null() {
-        (*svc).release_held();
+        let guard = ServiceRefGuard::acquire(svc);
+        if guard.get().is_activated() {
+            guard.get().release_held();
+        } else {
+            guard.get().stop_draw_timer();
+        }
     }
 }
 
@@ -395,12 +429,12 @@ impl TextService {
 
     unsafe fn release_held(&self) {
         let ctx = self.draw_context.get();
-        if ctx.is_null() {
+        if ctx.is_null() || !self.is_activated() {
             self.stop_draw_timer();
             return;
         }
         IUnknown::add_ref(ctx as *mut c_void);
-        if self.send_held() {
+        if self.send_held() && self.is_activated() {
             self.apply(ctx);
         }
         com_release(ctx);
@@ -464,19 +498,18 @@ impl TextService {
 
     pub(super) unsafe fn replay(&self) {
         if self.replay_window.get().is_null() {
-            let cls_w = to_wide_str("SebType.Replay");
             let wc = WndClassExW {
                 cb_size: std::mem::size_of::<WndClassExW>() as UINT,
                 lpfn_wnd_proc: Some(Self::replay_proc),
                 h_instance: dll_instance(),
-                lpsz_class_name: cls_w.as_ptr(),
+                lpsz_class_name: K_REPLAY_WINDOW_CLASS_W.as_ptr(),
                 ..WndClassExW::default()
             };
             RegisterClassExW(&wc);
             let empty_w = [0u16; 1];
             let rw = CreateWindowExW(
                 0,
-                cls_w.as_ptr(),
+                K_REPLAY_WINDOW_CLASS_W.as_ptr(),
                 empty_w.as_ptr(),
                 0,
                 0,
@@ -552,7 +585,12 @@ impl TextService {
         {
             return DefWindowProcW(hwnd, msg, w_param, l_param);
         }
-        let this = &*self_ptr;
+        let guard = ServiceRefGuard::acquire(self_ptr);
+        let this = guard.get();
+        if !this.is_activated() {
+            this.end_replay();
+            return 0;
+        }
         if msg == WM_TIMER {
             this.end_replay();
         } else if msg == K_REPLAY_AFTER {
@@ -585,7 +623,8 @@ impl TextService {
                 let down_lparam = (h.l_param as usize & !0xc000_0000usize) as LPARAM;
                 this.key_event(ctx, h.w_param, down_lparam, false, false, &mut eaten);
                 this.replay_own.set(false);
-                let still = this.draw_gen.get() == generation
+                let still = this.is_activated()
+                    && this.draw_gen.get() == generation
                     && this.context.get() == ctx
                     && GetFocus() == this.held_for.get();
                 if still && eaten != 0 {
@@ -596,7 +635,7 @@ impl TextService {
                     this.replay_own.set(false);
                 }
                 com_release(ctx);
-                if !still {
+                if !still || !this.is_activated() {
                     this.end_replay();
                     return 0;
                 }
@@ -773,7 +812,12 @@ impl TextService {
                 .holds(q.clone(), Self::held_key(w_param, l_param), now);
         if held_by_draw {
             if self.draw_timer.get() == 0 {
-                DRAW_WAITING.with(|d| d.set(self as *const Self));
+                let self_ptr = self as *const Self;
+                let prev = DRAW_WAITING.with(|d| d.get());
+                if !prev.is_null() && prev != self_ptr {
+                    (*prev).stop_draw_timer();
+                }
+                DRAW_WAITING.with(|d| d.set(self_ptr));
                 IUnknown::add_ref(context as *mut c_void);
                 com_release(self.draw_context.replace(context));
                 let since = self.draw_queue.borrow().since;
@@ -781,7 +825,11 @@ impl TextService {
                     .saturating_sub(now.wrapping_sub(since))
                     .max(1);
                 let id = SetTimer(ptr::null_mut(), 0, wait, Some(draw_timer_proc));
-                self.draw_timer.set(id);
+                if id != 0 {
+                    self.draw_timer.set(id);
+                } else {
+                    self.stop_draw_timer();
+                }
             }
             *eaten = 1;
             if test {

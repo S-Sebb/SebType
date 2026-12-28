@@ -8,7 +8,7 @@ use crate::candidate_window::K_WINDOW_CLASS_W;
 use crate::com::*;
 use crate::guids::*;
 use crate::reg_util::*;
-use crate::textservice::TextService;
+use crate::textservice::{TextService, K_REPLAY_WINDOW_CLASS_W};
 use crate::win32::*;
 
 static DLL_INSTANCE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
@@ -270,6 +270,7 @@ pub unsafe fn dll_main(instance: HINSTANCE, reason: DWORD) -> BOOL {
         DisableThreadLibraryCalls(instance);
     } else if reason == DLL_PROCESS_DETACH {
         UnregisterClassW(K_WINDOW_CLASS_W.as_ptr(), instance);
+        UnregisterClassW(K_REPLAY_WINDOW_CLASS_W.as_ptr(), instance);
     }
     1
 }
