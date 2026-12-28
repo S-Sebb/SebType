@@ -2,7 +2,6 @@
 
 use std::cell::Cell;
 use std::ffi::c_void;
-use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::AtomicI32;
 use std::sync::OnceLock;
@@ -13,9 +12,10 @@ use sebtype_core::{
 use sebtype_win_server::pipe::Guarded;
 use sebtype_win_server::protocol::{Op, Reply, Request};
 
-use super::TextService;
+use super::{ServiceRefGuard, TextService};
 use crate::com::ITfContext;
 use crate::dll::dll_instance;
+use crate::tray_util;
 use crate::win32::*;
 
 static SERVER: OnceLock<Guarded> = OnceLock::new();
@@ -42,15 +42,23 @@ thread_local! {
 
 unsafe extern "system" fn readiness_timer_proc(_: HWND, _: UINT, _: usize, _: DWORD) {
     let svc = WATCHING.with(|w| w.get());
-    if !svc.is_null() {
-        (*svc).poll_readiness();
+    if let Some(guard) = ServiceRefGuard::try_acquire(svc) {
+        if guard.get().is_activated() {
+            guard.get().poll_readiness();
+        } else {
+            guard.get().stop_watching();
+        }
     }
 }
 
 unsafe extern "system" fn refresh_timer_proc(_: HWND, _: UINT, _: usize, _: DWORD) {
     let svc = REFRESHING.with(|r| r.get());
-    if !svc.is_null() {
-        (*svc).refresh();
+    if let Some(guard) = ServiceRefGuard::try_acquire(svc) {
+        if guard.get().is_activated() {
+            guard.get().refresh();
+        } else {
+            guard.get().stop_refreshing();
+        }
     }
 }
 
@@ -62,19 +70,17 @@ fn same_preedit(a: &Preedit, b: &Preedit) -> bool {
     a.cursor == b.cursor && a.segments == b.segments
 }
 
-fn server_path() -> PathBuf {
-    let mut buf = [0u16; MAX_PATH];
-    // SAFETY: `buf` is a writable UTF-16 buffer of length `MAX_PATH` and `dll_instance()`
-    // is the module handle captured in `DllMain`.
-    let len = unsafe { GetModuleFileNameW(dll_instance(), buf.as_mut_ptr(), MAX_PATH as DWORD) };
-    let path = PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]));
-    let dir = path.parent().unwrap_or(path.as_path());
-    let here = dir.join("sebtype-server.exe");
-    if here.exists() {
-        here
-    } else {
-        dir.parent().unwrap_or(dir).join("sebtype-server.exe")
+fn server_path() -> Option<String> {
+    let module_path = tray_util::win::module_file_path(dll_instance());
+    let resolved = tray_util::resolve_install_exe_path(
+        &module_path,
+        "sebtype-server.exe",
+        tray_util::win::win_file_exists,
+    );
+    if resolved.is_empty() || !tray_util::win::win_file_exists(&resolved) {
+        return None;
     }
+    Some(resolved)
 }
 
 impl TextService {
@@ -155,9 +161,10 @@ impl TextService {
         if started != 0 && now.saturating_sub(started) < 10_000 {
             return None;
         }
-        let srv_path = server_path();
-        if let Some(dir) = srv_path.parent() {
-            let mark = to_wide_str(&dir.join("uninstalling").to_string_lossy());
+        let srv_path = server_path()?;
+        let dir = tray_util::parent_dir_of(&srv_path);
+        if !dir.is_empty() {
+            let mark = to_wide_str(&format!("{dir}\\uninstalling"));
             // SAFETY: `mark` is NUL-terminated UTF-16.
             if unsafe { GetFileAttributesW(mark.as_ptr()) } != INVALID_FILE_ATTRIBUTES {
                 return None;
@@ -170,16 +177,14 @@ impl TextService {
             ..StartupInfoW::default()
         };
         let mut pi = ProcessInformation::default();
-        let mut cmd = to_wide_str(&format!(
-            "\"{}\" /error:{}",
-            srv_path.to_string_lossy(),
-            error
-        ));
-        // SAFETY: `cmd` is a mutable NUL-terminated UTF-16 command line, `si` has valid `cb`,
-        // and `pi` receives the new process/thread handles.
+        let app_w = to_wide_str(&srv_path);
+        let mut cmd = to_wide_str(&format!("\"{srv_path}\" /error:{error}"));
+        // SAFETY: `app_w` is a NUL-terminated UTF-16 executable path, `cmd` is a mutable
+        // NUL-terminated UTF-16 command line, `si` has valid `cb`, and `pi` receives the new
+        // process/thread handles.
         let launched = unsafe {
             CreateProcessW(
-                ptr::null(),
+                app_w.as_ptr(),
                 cmd.as_mut_ptr(),
                 ptr::null(),
                 ptr::null(),
@@ -303,11 +308,15 @@ impl TextService {
         let Ok(r) = server().call(q) else {
             return;
         };
+        if !self.is_activated() {
+            self.stop_watching();
+            return;
+        }
         self.warned.set(false);
         let ready_now = !not_ready(&r.icon);
         self.reply.borrow_mut().icon = r.icon;
         self.update_button();
-        if ready_now {
+        if ready_now || !self.is_activated() {
             self.stop_watching();
         }
     }
@@ -393,18 +402,30 @@ impl TextService {
                     let rep = self.reply_clone();
                     let caret = self.caret.get();
                     win.show(&rep, !was_inline, &caret);
+                    if !self.is_activated() {
+                        self.stop_refreshing();
+                        return;
+                    }
                     if !was_inline && self.inline_preedit() {
                         self.refresh_inline_preedit();
                     }
                 }
             }
+            if !self.is_activated() {
+                self.stop_refreshing();
+                return;
+            }
             self.update_button();
-            self.watch_readiness();
-            self.watch_updates();
+            if self.is_activated() {
+                self.watch_readiness();
+                self.watch_updates();
+            }
         } else {
             self.apply(ctx);
         }
-        self.refresh_until.set(until);
+        if self.is_activated() {
+            self.refresh_until.set(until);
+        }
     }
 
     pub(crate) fn window_waits(&self, commits: bool) -> bool {

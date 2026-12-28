@@ -557,3 +557,24 @@ fn failed_leveldb_defers_writes_until_clean_retry_and_preserves_raw_peer_sync_by
     .unwrap();
     assert_eq!(copied_peer, raw_peer);
 }
+
+#[test]
+fn tab_and_cr_delimited_rime_metadata_tokens_parse() {
+    let tmp = TempDir::new("tab-meta");
+    let rime = tmp.path.join("Rime");
+    let dest = tmp.path.join("chinese");
+
+    write_bytes(
+        &rime.join("rime_ice.userdb.txt"),
+        "# Rime user dictionary\nni hao \t你好\tc=6\td=1.0\tt=42\nwo men \t我们\tc=3\rd=1.0\rt=55\r\n"
+            .as_bytes(),
+    );
+
+    let r = migrate_from_rime(&rime, &dest, None, 1_765_001_000);
+    assert!(r.ran && r.ok);
+    assert_eq!(r.learned_count, 2);
+
+    let learned = fs::read_to_string(dest.join("zh_learned.tsv")).unwrap();
+    assert!(learned.contains("ni hao\t你好\t6\t1577836842\t0\n"));
+    assert!(learned.contains("wo men\t我们\t3\t1577836855\t0\n"));
+}

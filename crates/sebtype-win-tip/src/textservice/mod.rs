@@ -26,6 +26,7 @@ mod keys;
 mod vtables;
 
 use ipc::{close_idle_server_pipes, ACTIVE_SERVICES};
+pub(crate) use keys::K_REPLAY_WINDOW_CLASS_W;
 use vtables::{
     TS_ATTR_PROV_VTBL, TS_COMPART_SINK_VTBL, TS_COMP_SINK_VTBL, TS_KEY_SINK_VTBL,
     TS_PROFILE_SINK_VTBL, TS_TIP_VTBL, TS_TM_SINK_VTBL,
@@ -56,6 +57,31 @@ pub(super) struct Held {
     pub(super) l_param: LPARAM,
     pub(super) state: [u8; 256],
     pub(super) own: bool,
+}
+
+/// RAII COM reference guard for `TextService` callbacks (Win32 timers, window procedures).
+/// Uses [`TextService::try_add_ref`] so reentrant callbacks during final teardown (`refs == 0`)
+/// fail safely instead of reviving a dying object and triggering a recursive double-free.
+pub(crate) struct ServiceRefGuard(*const TextService);
+
+impl ServiceRefGuard {
+    pub(crate) unsafe fn try_acquire(svc: *const TextService) -> Option<Self> {
+        if svc.is_null() || !(*svc).try_add_ref() {
+            return None;
+        }
+        Some(Self(svc))
+    }
+
+    pub(crate) unsafe fn get(&self) -> &TextService {
+        &*self.0
+    }
+}
+
+impl Drop for ServiceRefGuard {
+    fn drop(&mut self) {
+        // SAFETY: Releases the COM reference taken in `ServiceRefGuard::try_acquire`.
+        unsafe { (*self.0).release() };
+    }
 }
 
 pub(super) unsafe fn get_compartment(owner: *mut c_void, guid: &Guid) -> *mut ITfCompartment {
@@ -238,23 +264,68 @@ impl TextService {
         (self.refs.fetch_add(1, Ordering::SeqCst) + 1) as ULONG
     }
 
+    /// Increments the COM refcount only if it is currently positive, preventing reentrant
+    /// Win32 callbacks during final teardown (`refs == 0`) from reviving a dying `TextService`.
+    pub(crate) fn try_add_ref(&self) -> bool {
+        let mut cur = self.refs.load(Ordering::SeqCst);
+        loop {
+            if cur <= 0 {
+                return false;
+            }
+            match self
+                .refs
+                .compare_exchange_weak(cur, cur + 1, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => return true,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
     pub unsafe fn release(&self) -> ULONG {
         let prev = self.refs.fetch_sub(1, Ordering::SeqCst);
         let n = prev - 1;
         if n == 0 {
+            // Phase 1: Mark inactive and detach all callback/hook/timer/window sources before
+            // releasing any external COM references that could reenter into this thread.
+            self.leaving.set(true);
+            let tm = self.thread_mgr.replace(ptr::null_mut());
             self.disarm_shift_hook();
+            self.stop_watching();
+            self.stop_refreshing();
+            *self.draw_queue.borrow_mut() = DrawQueue::default();
+            let draw_ctx = self.detach_draw_timer();
+            self.end_replay();
+            let rw = self.replay_window.replace(ptr::null_mut());
+            if !rw.is_null() {
+                SetWindowLongPtrW(rw, GWLP_USERDATA, 0);
+                DestroyWindow(rw);
+            }
             let btn = self.button.replace(ptr::null_mut());
             if !btn.is_null() {
                 (*btn).detach();
-                (*btn).release();
             }
             let elem = self.ui_element.replace(ptr::null_mut());
             if !elem.is_null() {
                 (*elem).detach_service();
+            }
+            if let Some(win) = self.window.borrow_mut().take() {
+                win.destroy_window();
+            }
+            let comp = self.composition.replace(ptr::null_mut());
+            let ctx = self.context.replace(ptr::null_mut());
+
+            // Phase 2: Release owned COM objects and external host references.
+            if !btn.is_null() {
+                (*btn).release();
+            }
+            if !elem.is_null() {
                 (*elem).clear();
                 (*elem).release();
             }
-            let tm = self.thread_mgr.replace(ptr::null_mut());
+            com_release(draw_ctx);
+            com_release(comp);
+            com_release(ctx);
             if !tm.is_null() {
                 com_release(tm);
                 if ACTIVE_SERVICES.fetch_sub(1, Ordering::SeqCst) == 1 {
@@ -262,9 +333,6 @@ impl TextService {
                 }
             } else if ACTIVE_SERVICES.load(Ordering::SeqCst) == 0 {
                 close_idle_server_pipes();
-            }
-            if let Some(win) = self.window.borrow_mut().take() {
-                win.destroy_window();
             }
             drop(Box::from_raw(self as *const Self as *mut Self));
             DLL_REFS.fetch_sub(1, Ordering::SeqCst);

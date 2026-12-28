@@ -476,6 +476,15 @@ impl<'a> Reader<'a> {
             None => String::new(),
         }
     }
+
+    fn count(&mut self, max: u32) -> Option<usize> {
+        let n = self.u32();
+        if !self.ok || n > max {
+            self.ok = false;
+            return None;
+        }
+        Some(n as usize)
+    }
 }
 
 pub fn encode_request(r: &Request) -> Vec<u8> {
@@ -599,7 +608,7 @@ pub fn decode_reply(input: &[u8]) -> Option<Reply> {
     let taken = rd.b();
     let commit = rd.s();
 
-    let seg_count = rd.u32().min(1024) as usize;
+    let seg_count = rd.count(1024)?;
     let mut segments = Vec::with_capacity(seg_count);
     for _ in 0..seg_count {
         let text = rd.s();
@@ -613,7 +622,7 @@ pub fn decode_reply(input: &[u8]) -> Option<Reply> {
     }
     let preedit_cursor = rd.i32();
 
-    let item_count = rd.u32().min(1024) as usize;
+    let item_count = rd.count(1024)?;
     let mut items = Vec::with_capacity(item_count);
     for _ in 0..item_count {
         let text = rd.s();
@@ -625,7 +634,7 @@ pub fn decode_reply(input: &[u8]) -> Option<Reply> {
         });
     }
 
-    let label_count = rd.u32().min(1024) as usize;
+    let label_count = rd.count(1024)?;
     let mut labels = Vec::with_capacity(label_count);
     for _ in 0..label_count {
         labels.push(rd.s());
@@ -644,7 +653,7 @@ pub fn decode_reply(input: &[u8]) -> Option<Reply> {
     };
     let icon = rd.s();
 
-    let menu_count = rd.u32().min(64) as usize;
+    let menu_count = rd.count(64)?;
     let mut menu = Vec::with_capacity(menu_count);
     for _ in 0..menu_count {
         let kind = match menu_kind_from_u32(rd.u32()) {

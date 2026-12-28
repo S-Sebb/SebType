@@ -144,7 +144,7 @@ unsafe extern "system" fn ai_reset(_this: *mut c_void) -> HRESULT {
 struct AttributeEnum {
     vtbl: *const IEnumTfDisplayAttributeInfoVtbl,
     refs: AtomicI32,
-    next: Cell<i32>,
+    next: Cell<u32>,
 }
 
 static ATTR_ENUM_VTBL: IEnumTfDisplayAttributeInfoVtbl = IEnumTfDisplayAttributeInfoVtbl {
@@ -160,7 +160,7 @@ static ATTR_ENUM_VTBL: IEnumTfDisplayAttributeInfoVtbl = IEnumTfDisplayAttribute
 };
 
 impl AttributeEnum {
-    fn new_com(next: i32) -> *mut c_void {
+    fn new_com(next: u32) -> *mut c_void {
         DLL_REFS.fetch_add(1, Ordering::SeqCst);
         Box::into_raw(Box::new(Self {
             vtbl: &ATTR_ENUM_VTBL,
@@ -219,11 +219,17 @@ unsafe extern "system" fn ae_next(
     out: *mut *mut c_void,
     fetched: *mut ULONG,
 ) -> HRESULT {
+    if count > 0 && out.is_null() {
+        if !fetched.is_null() {
+            *fetched = 0;
+        }
+        return E_INVALIDARG;
+    }
     let s = &*(this as *const AttributeEnum);
     let mut n = 0u32;
     while n < count {
         let cur = s.next.get();
-        let item = attribute_info(cur);
+        let item = attribute_info(cur as i32);
         *out.add(n as usize) = item;
         if item.is_null() {
             break;
@@ -248,9 +254,9 @@ unsafe extern "system" fn ae_reset(this: *mut c_void) -> HRESULT {
 
 unsafe extern "system" fn ae_skip(this: *mut c_void, count: ULONG) -> HRESULT {
     let s = &*(this as *const AttributeEnum);
-    let n = s.next.get() + count as i32;
-    s.next.set(n);
-    if n <= 2 {
+    let sum = s.next.get().saturating_add(count);
+    s.next.set(sum.min(2));
+    if sum <= 2 {
         S_OK
     } else {
         S_FALSE

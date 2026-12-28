@@ -25,7 +25,7 @@ use crate::com::{com_release, IUnknown};
 use crate::dll::dll_instance;
 use crate::guids::*;
 use crate::resource::IDR_PIG;
-use crate::textservice::TextService;
+use crate::textservice::{ServiceRefGuard, TextService};
 use crate::ui_element::{resolve_candidate_band, ZBID_DESKTOP};
 use crate::win32::*;
 
@@ -148,19 +148,43 @@ struct Settings {
     font_size: i32,
 }
 
-fn settings_file() -> Vec<u16> {
+fn settings_file() -> Option<Vec<u16>> {
     let mut app_data = [0u16; MAX_PATH];
     let var = to_wide_str("APPDATA");
     // SAFETY: `var` is NUL-terminated UTF-16 and `app_data` is writable for `MAX_PATH` units.
-    let len =
-        unsafe { GetEnvironmentVariableW(var.as_ptr(), app_data.as_mut_ptr(), MAX_PATH as DWORD) }
-            as usize;
-    let base = String::from_utf16_lossy(&app_data[..len.min(MAX_PATH)]);
-    to_wide_str(&format!("{base}\\SebType\\sebtype.conf"))
+    let len = unsafe {
+        GetEnvironmentVariableW(var.as_ptr(), app_data.as_mut_ptr(), app_data.len() as DWORD)
+    } as usize;
+    if len == 0 {
+        return None;
+    }
+    let base = if len < app_data.len() {
+        String::from_utf16_lossy(&app_data[..len])
+    } else {
+        let mut buf = vec![0u16; len];
+        // SAFETY: `var` is NUL-terminated UTF-16 and `buf` is writable for `buf.len()` units.
+        let actual =
+            unsafe { GetEnvironmentVariableW(var.as_ptr(), buf.as_mut_ptr(), buf.len() as DWORD) }
+                as usize;
+        if actual == 0 || actual >= buf.len() {
+            return None;
+        }
+        String::from_utf16_lossy(&buf[..actual])
+    };
+    if base.is_empty() {
+        return None;
+    }
+    Some(to_wide_str(&format!("{base}\\SebType\\sebtype.conf")))
 }
 
 fn read_settings() -> Settings {
-    let file = settings_file();
+    let Some(file) = settings_file() else {
+        return Settings {
+            vertical: false,
+            picnic: false,
+            font_size: DEFAULT_FONT_SIZE,
+        };
+    };
     let sec = to_wide_str("Candidates");
     let k_vert = to_wide_str("Vertical");
     let k_picnic = to_wide_str("Picnic");
@@ -183,7 +207,9 @@ fn read_settings() -> Settings {
 
 /// `sebtype.conf` `[Candidates] PinyinRow` (#447).
 pub fn pinyin_row_setting() -> bool {
-    let file = settings_file();
+    let Some(file) = settings_file() else {
+        return true;
+    };
     let sec = to_wide_str("Candidates");
     let key = to_wide_str("PinyinRow");
     // SAFETY: All section, key, and path strings are NUL-terminated UTF-16 buffers.
@@ -967,356 +993,407 @@ impl Inner {
     }
 
     fn draw(&mut self) {
-        if self.hwnd.is_null() || !self.ensure_graphics() {
-            return;
-        }
         let w = self.layout.width.ceil() as i32;
         let h = self.layout.height.ceil() as i32;
-        if w <= 0 || h <= 0 {
+        if self.hwnd.is_null() || w <= 0 || h <= 0 {
             return;
         }
-        // Lazily load pig bitmap before borrowing self.layout.
-        let pig_bmp = if !self.layout.pig_box.is_empty() {
-            self.pig()
-        } else {
-            ptr::null_mut()
-        };
-
-        // SAFETY: Creates a 32-bit premultiplied DIB section, binds `self.target` to render the
-        // candidate card into it, pushes it via `UpdateLayeredWindow`, and cleans up all GDI/COM objects.
-        unsafe {
-            let bi = BitmapInfo {
-                bmi_header: BitmapInfoHeader {
-                    bi_size: std::mem::size_of::<BitmapInfoHeader>() as DWORD,
-                    bi_width: w,
-                    bi_height: -h,
-                    bi_planes: 1,
-                    bi_bit_count: 32,
-                    bi_compression: BI_RGB,
-                    ..BitmapInfoHeader::default()
-                },
-                bmi_colors: [0],
-            };
-            let mut bits: *mut c_void = ptr::null_mut();
-            let screen = GetDC(ptr::null_mut());
-            let dc = CreateCompatibleDC(screen);
-            let bitmap = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
-            let old = SelectObject(dc, bitmap);
-            let all = Rect {
-                left: 0,
-                top: 0,
-                right: w,
-                bottom: h,
+        for attempt in 0..2 {
+            if !self.ensure_graphics() {
+                return;
+            }
+            // Lazily load pig bitmap before borrowing self.layout.
+            let pig_bmp = if !self.layout.pig_box.is_empty() {
+                self.pig()
+            } else {
+                ptr::null_mut()
             };
 
-            if !bitmap.is_null() && succeeded(ID2D1DCRenderTarget::bind_dc(self.target, dc, &all)) {
-                let s = self.style.scale;
-                let base_border = if self.style.picnic {
-                    K_PICNIC_BORDER
-                } else {
-                    K_SYSTEM_BORDER
+            let mut retry_recreate = false;
+            // SAFETY: Creates a 32-bit premultiplied DIB section, binds `self.target` to render the
+            // candidate card into it, pushes it via `UpdateLayeredWindow` on success, and cleans up
+            // all GDI/COM objects.
+            unsafe {
+                let bi = BitmapInfo {
+                    bmi_header: BitmapInfoHeader {
+                        bi_size: std::mem::size_of::<BitmapInfoHeader>() as DWORD,
+                        bi_width: w,
+                        bi_height: -h,
+                        bi_planes: 1,
+                        bi_bit_count: 32,
+                        bi_compression: BI_RGB,
+                        ..BitmapInfoHeader::default()
+                    },
+                    bmi_colors: [0],
                 };
-                let border = (base_border * s).round().max(1.0);
-                let pad = hilite_padding(s);
-                let mut brush: *mut ID2D1SolidColorBrush = ptr::null_mut();
-                ID2D1DCRenderTarget::begin_draw(self.target);
-                let clear = D2D1ColorF::from_rgb(0, 0.0);
-                ID2D1DCRenderTarget::clear(self.target, &clear);
-                let back_c = D2D1ColorF::from_rgb(self.style.colors.back, 1.0);
-                ID2D1DCRenderTarget::create_solid_color_brush(self.target, &back_c, &mut brush);
+                let mut bits: *mut c_void = ptr::null_mut();
+                let screen = GetDC(ptr::null_mut());
+                let dc = if !screen.is_null() {
+                    CreateCompatibleDC(screen)
+                } else {
+                    ptr::null_mut()
+                };
+                let bitmap = if !dc.is_null() {
+                    CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0)
+                } else {
+                    ptr::null_mut()
+                };
+                let old = if !bitmap.is_null() {
+                    SelectObject(dc, bitmap)
+                } else {
+                    ptr::null_mut()
+                };
+                let all = Rect {
+                    left: 0,
+                    top: 0,
+                    right: w,
+                    bottom: h,
+                };
 
-                if !brush.is_null() {
-                    let target = self.target;
-                    let round_stroke = self.round;
-                    let set_color = |rgb: u32| {
-                        let c = D2D1ColorF::from_rgb(rgb, 1.0);
-                        ID2D1SolidColorBrush::set_color(brush, &c);
-                    };
-                    let fill_pill = |b: &LayoutBox, inflate: f32, radius: f32, rgb: u32| {
-                        set_color(rgb);
-                        let rr = D2D1RoundedRect {
-                            rect: D2D1RectF {
-                                left: b.l - inflate,
-                                top: b.t - inflate,
-                                right: b.r + inflate,
-                                bottom: b.b + inflate,
-                            },
-                            radius_x: radius,
-                            radius_y: radius,
-                        };
-                        ID2D1DCRenderTarget::fill_rounded_rectangle(target, &rr, brush);
-                    };
-                    let draw_text = |t: &str, b: &LayoutBox, rgb: u32, constrain: bool| {
-                        if constrain && b.is_empty() {
-                            return;
-                        }
-                        let w_units = if constrain {
-                            let trimmed = self.trim_for_ellipsis(t, (b.r - b.l).max(0.0));
-                            if trimmed.is_empty() {
-                                return;
-                            }
-                            trimmed
+                let mut drawn_ok = false;
+                if !bitmap.is_null() && !old.is_null() {
+                    let bind_hr = ID2D1DCRenderTarget::bind_dc(self.target, dc, &all);
+                    if bind_hr == D2DERR_RECREATE_TARGET {
+                        self.discard_device_resources();
+                        retry_recreate = attempt == 0;
+                    } else if succeeded(bind_hr) {
+                        let s = self.style.scale;
+                        let base_border = if self.style.picnic {
+                            K_PICNIC_BORDER
                         } else {
-                            to_wide_units(t)
+                            K_SYSTEM_BORDER
                         };
-                        let tl = if constrain {
-                            Self::text_layout_w(
-                                self.dwrite,
-                                self.format,
-                                &w_units,
-                                (b.r - b.l).max(0.0),
-                                true,
-                            )
-                        } else {
-                            Self::text_layout_w(self.dwrite, self.format, &w_units, 1e5, false)
-                        };
-                        if tl.is_null() {
-                            return;
-                        }
-                        set_color(rgb);
-                        let opts = if constrain {
-                            D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP
-                        } else {
-                            D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT
-                        };
-                        ID2D1DCRenderTarget::draw_text_layout(
-                            target,
-                            D2D1Point2F { x: b.l, y: b.t },
-                            tl,
-                            brush,
-                            opts,
+                        let border = (base_border * s).round().max(1.0);
+                        let pad = hilite_padding(s);
+                        let mut brush: *mut ID2D1SolidColorBrush = ptr::null_mut();
+                        ID2D1DCRenderTarget::begin_draw(self.target);
+                        let clear = D2D1ColorF::from_rgb(0, 0.0);
+                        ID2D1DCRenderTarget::clear(self.target, &clear);
+                        let back_c = D2D1ColorF::from_rgb(self.style.colors.back, 1.0);
+                        ID2D1DCRenderTarget::create_solid_color_brush(
+                            self.target,
+                            &back_c,
+                            &mut brush,
                         );
-                        com_release(tl);
-                    };
 
-                    // Card and border
-                    let card = D2D1RoundedRect {
-                        rect: D2D1RectF {
-                            left: border / 2.0,
-                            top: border / 2.0,
-                            right: self.layout.width - border / 2.0,
-                            bottom: self.layout.height - border / 2.0,
-                        },
-                        radius_x: K_CORNER_RADIUS * s,
-                        radius_y: K_CORNER_RADIUS * s,
-                    };
-                    set_color(self.style.colors.back);
-                    ID2D1DCRenderTarget::fill_rounded_rectangle(target, &card, brush);
-                    set_color(if self.pill_border != 0 {
-                        self.pill_border
-                    } else {
-                        self.style.colors.border
-                    });
-                    ID2D1DCRenderTarget::draw_rounded_rectangle(
-                        target,
-                        &card,
-                        brush,
-                        border,
-                        ptr::null_mut(),
-                    );
+                        let brush_ok = !brush.is_null();
+                        if brush_ok {
+                            let target = self.target;
+                            let round_stroke = self.round;
+                            let set_color = |rgb: u32| {
+                                let c = D2D1ColorF::from_rgb(rgb, 1.0);
+                                ID2D1SolidColorBrush::set_color(brush, &c);
+                            };
+                            let fill_pill = |b: &LayoutBox, inflate: f32, radius: f32, rgb: u32| {
+                                set_color(rgb);
+                                let rr = D2D1RoundedRect {
+                                    rect: D2D1RectF {
+                                        left: b.l - inflate,
+                                        top: b.t - inflate,
+                                        right: b.r + inflate,
+                                        bottom: b.b + inflate,
+                                    },
+                                    radius_x: radius,
+                                    radius_y: radius,
+                                };
+                                ID2D1DCRenderTarget::fill_rounded_rectangle(target, &rr, brush);
+                            };
+                            let draw_text = |t: &str, b: &LayoutBox, rgb: u32, constrain: bool| {
+                                if constrain && b.is_empty() {
+                                    return;
+                                }
+                                let w_units = if constrain {
+                                    let trimmed = self.trim_for_ellipsis(t, (b.r - b.l).max(0.0));
+                                    if trimmed.is_empty() {
+                                        return;
+                                    }
+                                    trimmed
+                                } else {
+                                    to_wide_units(t)
+                                };
+                                let tl = if constrain {
+                                    Self::text_layout_w(
+                                        self.dwrite,
+                                        self.format,
+                                        &w_units,
+                                        (b.r - b.l).max(0.0),
+                                        true,
+                                    )
+                                } else {
+                                    Self::text_layout_w(
+                                        self.dwrite,
+                                        self.format,
+                                        &w_units,
+                                        1e5,
+                                        false,
+                                    )
+                                };
+                                if tl.is_null() {
+                                    return;
+                                }
+                                set_color(rgb);
+                                let opts = if constrain {
+                                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT
+                                        | D2D1_DRAW_TEXT_OPTIONS_CLIP
+                                } else {
+                                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT
+                                };
+                                ID2D1DCRenderTarget::draw_text_layout(
+                                    target,
+                                    D2D1Point2F { x: b.l, y: b.t },
+                                    tl,
+                                    brush,
+                                    opts,
+                                );
+                                com_release(tl);
+                            };
 
-                    // Preedit row
-                    for (i, seg) in self.layout.preedit.iter().enumerate() {
-                        let hi = i as i32 == self.preedit_highlight;
-                        if hi {
-                            fill_pill(
-                                &self.layout.preedit_boxes[i],
-                                pad,
-                                K_ROUND_CORNER * s,
-                                self.style.colors.hilite_back,
-                            );
-                        }
-                        draw_text(
-                            seg,
-                            &self.layout.preedit_boxes[i],
-                            if hi {
-                                self.style.colors.hilite_text
+                            // Card and border
+                            let card = D2D1RoundedRect {
+                                rect: D2D1RectF {
+                                    left: border / 2.0,
+                                    top: border / 2.0,
+                                    right: self.layout.width - border / 2.0,
+                                    bottom: self.layout.height - border / 2.0,
+                                },
+                                radius_x: K_CORNER_RADIUS * s,
+                                radius_y: K_CORNER_RADIUS * s,
+                            };
+                            set_color(self.style.colors.back);
+                            ID2D1DCRenderTarget::fill_rounded_rectangle(target, &card, brush);
+                            set_color(if self.pill_border != 0 {
+                                self.pill_border
                             } else {
-                                self.style.colors.text
-                            },
-                            false,
-                        );
-                    }
-                    if !self.layout.aux.is_empty() {
-                        draw_text(
-                            &self.layout.aux,
-                            &self.layout.aux_box,
-                            self.style.colors.text,
-                            true,
-                        );
-                    }
-                    if !self.layout.divider_box.is_empty() {
-                        let div_c = D2D1ColorF::from_rgb(
-                            self.style.colors.text,
-                            if self.style.picnic { 0.20 } else { 0.16 },
-                        );
-                        ID2D1SolidColorBrush::set_color(brush, &div_c);
-                        let dr = D2D1RectF {
-                            left: self.layout.divider_box.l,
-                            top: self.layout.divider_box.t,
-                            right: self.layout.divider_box.r,
-                            bottom: self.layout.divider_box.b,
-                        };
-                        ID2D1DCRenderTarget::fill_rectangle(target, &dr, brush);
-                    }
-
-                    // Candidates
-                    for (i, c) in self.layout.cells.iter().enumerate() {
-                        let hi = i as i32 == self.cursor;
-                        if hi {
-                            let hb = self.layout.highlight_box(i);
-                            fill_pill(
-                                &hb,
-                                pad,
-                                K_ROUND_CORNER * s,
-                                self.style.colors.cand_hilite_back,
+                                self.style.colors.border
+                            });
+                            ID2D1DCRenderTarget::draw_rounded_rectangle(
+                                target,
+                                &card,
+                                brush,
+                                border,
+                                ptr::null_mut(),
                             );
+
+                            // Preedit row
+                            for (i, seg) in self.layout.preedit.iter().enumerate() {
+                                let hi = i as i32 == self.preedit_highlight;
+                                if hi {
+                                    fill_pill(
+                                        &self.layout.preedit_boxes[i],
+                                        pad,
+                                        K_ROUND_CORNER * s,
+                                        self.style.colors.hilite_back,
+                                    );
+                                }
+                                draw_text(
+                                    seg,
+                                    &self.layout.preedit_boxes[i],
+                                    if hi {
+                                        self.style.colors.hilite_text
+                                    } else {
+                                        self.style.colors.text
+                                    },
+                                    false,
+                                );
+                            }
+                            if !self.layout.aux.is_empty() {
+                                draw_text(
+                                    &self.layout.aux,
+                                    &self.layout.aux_box,
+                                    self.style.colors.text,
+                                    true,
+                                );
+                            }
+                            if !self.layout.divider_box.is_empty() {
+                                let div_c = D2D1ColorF::from_rgb(
+                                    self.style.colors.text,
+                                    if self.style.picnic { 0.20 } else { 0.16 },
+                                );
+                                ID2D1SolidColorBrush::set_color(brush, &div_c);
+                                let dr = D2D1RectF {
+                                    left: self.layout.divider_box.l,
+                                    top: self.layout.divider_box.t,
+                                    right: self.layout.divider_box.r,
+                                    bottom: self.layout.divider_box.b,
+                                };
+                                ID2D1DCRenderTarget::fill_rectangle(target, &dr, brush);
+                            }
+
+                            // Candidates
+                            for (i, c) in self.layout.cells.iter().enumerate() {
+                                let hi = i as i32 == self.cursor;
+                                if hi {
+                                    let hb = self.layout.highlight_box(i);
+                                    fill_pill(
+                                        &hb,
+                                        pad,
+                                        K_ROUND_CORNER * s,
+                                        self.style.colors.cand_hilite_back,
+                                    );
+                                }
+                                let fg = if hi {
+                                    self.style.colors.cand_hilite_text
+                                } else {
+                                    self.style.colors.cand_text
+                                };
+                                let label_fg = if self.layout.expanded && !hi {
+                                    self.style.colors.comment
+                                } else {
+                                    fg
+                                };
+                                if !c.label.is_empty() {
+                                    draw_text(&c.label, &c.label_box, label_fg, false);
+                                }
+                                draw_text(&c.text, &c.text_box, fg, c.ellipsize_text);
+                                if !c.comment.is_empty() && !c.comment_box.is_empty() {
+                                    draw_text(
+                                        &c.comment,
+                                        &c.comment_box,
+                                        if hi { fg } else { self.style.colors.comment },
+                                        c.ellipsize_comment,
+                                    );
+                                }
+                            }
+
+                            // Page arrows
+                            let draw_chevron = |b: &LayoutBox, right: bool, there: bool| {
+                                if b.is_empty() {
+                                    return;
+                                }
+                                let half = ((b.b - b.t) * K_CHEVRON_HEIGHT / 2.0).round();
+                                let cx = (b.l + b.r) / 2.0;
+                                let cy = (b.t + b.b) / 2.0;
+                                let dx = (half / 2.0) * if right { 1.0 } else { -1.0 };
+                                set_color(if there {
+                                    self.style.colors.text
+                                } else {
+                                    self.style.colors.faint
+                                });
+                                let stroke = (self.style.font_px * K_CHEVRON_STROKE).max(1.5);
+                                ID2D1DCRenderTarget::draw_line(
+                                    target,
+                                    D2D1Point2F {
+                                        x: cx - dx,
+                                        y: cy - half,
+                                    },
+                                    D2D1Point2F { x: cx + dx, y: cy },
+                                    brush,
+                                    stroke,
+                                    round_stroke,
+                                );
+                                ID2D1DCRenderTarget::draw_line(
+                                    target,
+                                    D2D1Point2F { x: cx + dx, y: cy },
+                                    D2D1Point2F {
+                                        x: cx - dx,
+                                        y: cy + half,
+                                    },
+                                    brush,
+                                    stroke,
+                                    round_stroke,
+                                );
+                            };
+                            draw_chevron(&self.layout.prev_box, false, self.layout.has_prev);
+                            draw_chevron(&self.layout.next_box, true, self.layout.has_next);
+
+                            // Expand / collapse chevron
+                            if !self.layout.expand_box.is_empty() {
+                                let b = &self.layout.expand_box;
+                                let half = ((b.b - b.t) * K_CHEVRON_HEIGHT / 2.0).round();
+                                let cx = (b.l + b.r) / 2.0;
+                                let cy = (b.t + b.b) / 2.0;
+                                let dy =
+                                    (half / 2.0) * if self.layout.expanded { -1.0 } else { 1.0 };
+                                set_color(self.style.colors.text);
+                                let stroke = (self.style.font_px * K_CHEVRON_STROKE).max(1.5);
+                                ID2D1DCRenderTarget::draw_line(
+                                    target,
+                                    D2D1Point2F {
+                                        x: cx - half,
+                                        y: cy - dy,
+                                    },
+                                    D2D1Point2F { x: cx, y: cy + dy },
+                                    brush,
+                                    stroke,
+                                    round_stroke,
+                                );
+                                ID2D1DCRenderTarget::draw_line(
+                                    target,
+                                    D2D1Point2F { x: cx, y: cy + dy },
+                                    D2D1Point2F {
+                                        x: cx + half,
+                                        y: cy - dy,
+                                    },
+                                    brush,
+                                    stroke,
+                                    round_stroke,
+                                );
+                            }
+
+                            // Picnic pig
+                            if !self.layout.pig_box.is_empty() && !pig_bmp.is_null() {
+                                let dest = D2D1RectF {
+                                    left: self.layout.pig_box.l,
+                                    top: self.layout.pig_box.t,
+                                    right: self.layout.pig_box.r,
+                                    bottom: self.layout.pig_box.b,
+                                };
+                                ID2D1DCRenderTarget::draw_bitmap(
+                                    target,
+                                    pig_bmp,
+                                    &dest,
+                                    1.0,
+                                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                                );
+                            }
+                            com_release(brush);
                         }
-                        let fg = if hi {
-                            self.style.colors.cand_hilite_text
-                        } else {
-                            self.style.colors.cand_text
-                        };
-                        let label_fg = if self.layout.expanded && !hi {
-                            self.style.colors.comment
-                        } else {
-                            fg
-                        };
-                        if !c.label.is_empty() {
-                            draw_text(&c.label, &c.label_box, label_fg, false);
-                        }
-                        draw_text(&c.text, &c.text_box, fg, c.ellipsize_text);
-                        if !c.comment.is_empty() && !c.comment_box.is_empty() {
-                            draw_text(
-                                &c.comment,
-                                &c.comment_box,
-                                if hi { fg } else { self.style.colors.comment },
-                                c.ellipsize_comment,
-                            );
+
+                        let end_hr = ID2D1DCRenderTarget::end_draw(self.target);
+                        if end_hr == D2DERR_RECREATE_TARGET {
+                            self.discard_device_resources();
+                            retry_recreate = attempt == 0;
+                        } else if succeeded(end_hr) && brush_ok {
+                            drawn_ok = true;
                         }
                     }
+                }
 
-                    // Page arrows
-                    let draw_chevron = |b: &LayoutBox, right: bool, there: bool| {
-                        if b.is_empty() {
-                            return;
-                        }
-                        let half = ((b.b - b.t) * K_CHEVRON_HEIGHT / 2.0).round();
-                        let cx = (b.l + b.r) / 2.0;
-                        let cy = (b.t + b.b) / 2.0;
-                        let dx = (half / 2.0) * if right { 1.0 } else { -1.0 };
-                        set_color(if there {
-                            self.style.colors.text
-                        } else {
-                            self.style.colors.faint
-                        });
-                        let stroke = (self.style.font_px * K_CHEVRON_STROKE).max(1.5);
-                        ID2D1DCRenderTarget::draw_line(
-                            target,
-                            D2D1Point2F {
-                                x: cx - dx,
-                                y: cy - half,
-                            },
-                            D2D1Point2F { x: cx + dx, y: cy },
-                            brush,
-                            stroke,
-                            round_stroke,
-                        );
-                        ID2D1DCRenderTarget::draw_line(
-                            target,
-                            D2D1Point2F { x: cx + dx, y: cy },
-                            D2D1Point2F {
-                                x: cx - dx,
-                                y: cy + half,
-                            },
-                            brush,
-                            stroke,
-                            round_stroke,
-                        );
+                if drawn_ok {
+                    let mut r = Rect::default();
+                    GetWindowRect(self.hwnd, &mut r);
+                    let src = Point { x: 0, y: 0 };
+                    let pos = Point {
+                        x: r.left,
+                        y: r.top,
                     };
-                    draw_chevron(&self.layout.prev_box, false, self.layout.has_prev);
-                    draw_chevron(&self.layout.next_box, true, self.layout.has_next);
-
-                    // Expand / collapse chevron
-                    if !self.layout.expand_box.is_empty() {
-                        let b = &self.layout.expand_box;
-                        let half = ((b.b - b.t) * K_CHEVRON_HEIGHT / 2.0).round();
-                        let cx = (b.l + b.r) / 2.0;
-                        let cy = (b.t + b.b) / 2.0;
-                        let dy = (half / 2.0) * if self.layout.expanded { -1.0 } else { 1.0 };
-                        set_color(self.style.colors.text);
-                        let stroke = (self.style.font_px * K_CHEVRON_STROKE).max(1.5);
-                        ID2D1DCRenderTarget::draw_line(
-                            target,
-                            D2D1Point2F {
-                                x: cx - half,
-                                y: cy - dy,
-                            },
-                            D2D1Point2F { x: cx, y: cy + dy },
-                            brush,
-                            stroke,
-                            round_stroke,
-                        );
-                        ID2D1DCRenderTarget::draw_line(
-                            target,
-                            D2D1Point2F { x: cx, y: cy + dy },
-                            D2D1Point2F {
-                                x: cx + half,
-                                y: cy - dy,
-                            },
-                            brush,
-                            stroke,
-                            round_stroke,
-                        );
-                    }
-
-                    // Picnic pig
-                    if !self.layout.pig_box.is_empty() && !pig_bmp.is_null() {
-                        let dest = D2D1RectF {
-                            left: self.layout.pig_box.l,
-                            top: self.layout.pig_box.t,
-                            right: self.layout.pig_box.r,
-                            bottom: self.layout.pig_box.b,
-                        };
-                        ID2D1DCRenderTarget::draw_bitmap(
-                            target,
-                            pig_bmp,
-                            &dest,
-                            1.0,
-                            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                        );
-                    }
-                    com_release(brush);
+                    let size = Size { cx: w, cy: h };
+                    let blend = BlendFunction {
+                        blend_op: AC_SRC_OVER,
+                        blend_flags: 0,
+                        source_constant_alpha: 255,
+                        alpha_format: AC_SRC_ALPHA,
+                    };
+                    UpdateLayeredWindow(
+                        self.hwnd, screen, &pos, &size, dc, &src, 0, &blend, ULW_ALPHA,
+                    );
                 }
-
-                if ID2D1DCRenderTarget::end_draw(self.target) == D2DERR_RECREATE_TARGET {
-                    self.discard_device_resources();
+                if !old.is_null() {
+                    SelectObject(dc, old);
+                }
+                if !bitmap.is_null() {
+                    DeleteObject(bitmap);
+                }
+                if !dc.is_null() {
+                    DeleteDC(dc);
+                }
+                if !screen.is_null() {
+                    ReleaseDC(ptr::null_mut(), screen);
                 }
             }
-
-            let mut r = Rect::default();
-            GetWindowRect(self.hwnd, &mut r);
-            let src = Point { x: 0, y: 0 };
-            let pos = Point {
-                x: r.left,
-                y: r.top,
-            };
-            let size = Size { cx: w, cy: h };
-            let blend = BlendFunction {
-                blend_op: AC_SRC_OVER,
-                blend_flags: 0,
-                source_constant_alpha: 255,
-                alpha_format: AC_SRC_ALPHA,
-            };
-            UpdateLayeredWindow(
-                self.hwnd, screen, &pos, &size, dc, &src, 0, &blend, ULW_ALPHA,
-            );
-            SelectObject(dc, old);
-            if !bitmap.is_null() {
-                DeleteObject(bitmap);
+            if !retry_recreate {
+                break;
             }
-            DeleteDC(dc);
-            ReleaseDC(ptr::null_mut(), screen);
         }
     }
 
@@ -1950,23 +2027,6 @@ impl CandidateWindow {
         w_param: WPARAM,
         l_param: LPARAM,
     ) -> LRESULT {
-        struct ServiceRefGuard(*const TextService);
-        impl ServiceRefGuard {
-            unsafe fn acquire(svc: *const TextService) -> Self {
-                (*svc).add_ref();
-                Self(svc)
-            }
-            unsafe fn get(&self) -> &TextService {
-                &*self.0
-            }
-        }
-        impl Drop for ServiceRefGuard {
-            fn drop(&mut self) {
-                // SAFETY: Matches the `add_ref()` taken in `ServiceRefGuard::acquire`.
-                unsafe { (*self.0).release() };
-            }
-        }
-
         // SAFETY: `GWLP_USERDATA` is always populated from a live `Rc<CandidateWindow>` owned
         // by `TextService`, and cleared before `DestroyWindow`, in `WM_NCDESTROY`, and in `Drop`.
         let clone_this = || -> Option<Rc<CandidateWindow>> {
@@ -2007,15 +2067,18 @@ impl CandidateWindow {
             WM_TIMER => {
                 if w_param == K_NOTICE_TIMER {
                     if let Some(this) = clone_this() {
-                        let _svc = ServiceRefGuard::acquire(this.service);
-                        this.hide();
+                        if let Some(_svc) = ServiceRefGuard::try_acquire(this.service) {
+                            this.hide();
+                        }
                     }
                 }
                 return 0;
             }
             WM_LBUTTONUP => {
                 if let Some(this) = clone_this() {
-                    let svc = ServiceRefGuard::acquire(this.service);
+                    let Some(svc) = ServiceRefGuard::try_acquire(this.service) else {
+                        return 0;
+                    };
                     if !svc.get().is_activated() {
                         return 0;
                     }
@@ -2054,7 +2117,9 @@ impl CandidateWindow {
             }
             WM_MOUSEWHEEL => {
                 if let Some(this) = clone_this() {
-                    let svc = ServiceRefGuard::acquire(this.service);
+                    let Some(svc) = ServiceRefGuard::try_acquire(this.service) else {
+                        return 0;
+                    };
                     let delta = ((w_param >> 16) as u16 as i16) as i32;
                     let mut steps = Vec::new();
                     {
