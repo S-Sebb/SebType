@@ -1246,21 +1246,31 @@ mod tests {
         fs::remove_file(&corrupt).unwrap();
 
         // 2. When .forgotten did not exist before and run_forget fails, remove the written file.
-        let err = forget_with_watermarks(&d, rime::LEARNED_FORGOTTEN, &[snap.clone()], || {
-            assert!(forg.is_file());
-            Err(io::Error::other("boom"))
-        });
+        let err = forget_with_watermarks(
+            &d,
+            rime::LEARNED_FORGOTTEN,
+            std::slice::from_ref(&snap),
+            || {
+                assert!(forg.is_file());
+                Err(io::Error::other("boom"))
+            },
+        );
         assert!(err.is_err());
         assert!(!forg.exists());
 
         // 3. When .forgotten existed before and run_forget fails, restore the previous bytes.
         let prev = b"1700000001\nother\t1700000002\n";
         fs::write(&forg, prev).unwrap();
-        let err = forget_with_watermarks(&d, rime::LEARNED_FORGOTTEN, &[snap.clone()], || {
-            let mid = fs::read_to_string(&forg).unwrap();
-            assert!(mid.contains("phone\t1700000123"));
-            Err(io::Error::other("boom"))
-        });
+        let err = forget_with_watermarks(
+            &d,
+            rime::LEARNED_FORGOTTEN,
+            std::slice::from_ref(&snap),
+            || {
+                let mid = fs::read_to_string(&forg).unwrap();
+                assert!(mid.contains("phone\t1700000123"));
+                Err(io::Error::other("boom"))
+            },
+        );
         assert!(err.is_err());
         assert_eq!(fs::read(&forg).unwrap(), prev);
 
