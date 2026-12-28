@@ -35,9 +35,10 @@ object Backup {
     // Today's app's names for what moved (Migration): English's learned words and imported Mozc files.
     private const val LEGACY_ENGLISH = "userdict/"
     private const val LEGACY_JAPANESE = "ext/"
-    private const val MAX_IMPORT_ENTRIES = 4096
-    private const val MAX_IMPORT_ENTRY_BYTES = 64L * 1024 * 1024
-    private const val MAX_IMPORT_TOTAL_BYTES = 256L * 1024 * 1024
+    private const val LEGACY_TRANSFORMERS = "transformers/"
+    private const val MAX_IMPORT_ENTRIES = 16_384
+    private const val MAX_IMPORT_ENTRY_BYTES = 256L * 1024 * 1024
+    private const val MAX_IMPORT_TOTAL_BYTES = 1024L * 1024 * 1024
 
     /** Folders included in new exports, by their entry prefix in a backup. */
     internal fun exportFolders(
@@ -113,6 +114,62 @@ object Backup {
         }
     }
 
+    private fun shouldSkipExtract(entry: ZipEntry): Boolean {
+        if (entry.isDirectory) return true
+        val name = entry.name
+        if (name == INSTALLATION || name.startsWith(LEGACY_TRANSFORMERS)) return true
+        if (name.startsWith(LEGACY_JAPANESE)) {
+            val rel = name.removePrefix(LEGACY_JAPANESE)
+            if ('/' in rel || " ja " !in rel) return true
+        }
+        return false
+    }
+
+    internal fun extractZip(
+        input: InputStream,
+        staging: File,
+        maxEntries: Int = MAX_IMPORT_ENTRIES,
+        maxEntryBytes: Long = MAX_IMPORT_ENTRY_BYTES,
+        maxTotalBytes: Long = MAX_IMPORT_TOTAL_BYTES,
+    ) {
+        val root = staging.canonicalPath + File.separator
+        var entries = 0
+        var totalBytes = 0L
+        val buffer = ByteArray(8192)
+        ZipInputStream(input.buffered()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                if (++entries > maxEntries) {
+                    throw IOException("Backup exceeds maximum entry count ($maxEntries)")
+                }
+                val dst = if (shouldSkipExtract(entry)) {
+                    null
+                } else {
+                    val out = File(staging, entry.name)
+                    if (!out.canonicalPath.startsWith(root)) throw IOException("Bad entry ${entry.name}")
+                    out.parentFile!!.mkdirs()
+                    out.outputStream()
+                }
+                var entryBytes = 0L
+                dst.use { outStream ->
+                    while (true) {
+                        val n = zip.read(buffer)
+                        if (n < 0) break
+                        entryBytes += n
+                        if (entryBytes > maxEntryBytes) {
+                            throw IOException("Backup entry ${entry.name} exceeds size limit")
+                        }
+                        totalBytes += n
+                        if (totalBytes > maxTotalBytes) {
+                            throw IOException("Backup exceeds total size limit")
+                        }
+                        outStream?.write(buffer, 0, n)
+                    }
+                }
+            }
+        }
+    }
+
     /**
      * Restores a backup over the phone's data. Rime and Mozc are stopped meanwhile; the parts a backup doesn't
      * have (an older one's clipboard history) stay as they are. Blocks.
@@ -120,38 +177,7 @@ object Backup {
     suspend fun import(context: Context, input: InputStream) = withContext(Dispatchers.IO) {
         val staging = File(context.cacheDir, "import").apply { deleteRecursively(); mkdirs() }
         try {
-            val root = staging.canonicalPath + File.separator
-            var entries = 0
-            var totalBytes = 0L
-            val buffer = ByteArray(8192)
-            ZipInputStream(input.buffered()).use { zip ->
-                while (true) {
-                    val entry = zip.nextEntry ?: break
-                    if (++entries > MAX_IMPORT_ENTRIES) {
-                        throw IOException("Backup exceeds maximum entry count ($MAX_IMPORT_ENTRIES)")
-                    }
-                    if (entry.isDirectory || entry.name == INSTALLATION) continue
-                    val out = File(staging, entry.name)
-                    if (!out.canonicalPath.startsWith(root)) throw IOException("Bad entry ${entry.name}")
-                    out.parentFile!!.mkdirs()
-                    var entryBytes = 0L
-                    out.outputStream().use { dst ->
-                        while (true) {
-                            val n = zip.read(buffer)
-                            if (n < 0) break
-                            entryBytes += n
-                            if (entryBytes > MAX_IMPORT_ENTRY_BYTES) {
-                                throw IOException("Backup entry ${entry.name} exceeds size limit")
-                            }
-                            totalBytes += n
-                            if (totalBytes > MAX_IMPORT_TOTAL_BYTES) {
-                                throw IOException("Backup exceeds total size limit")
-                            }
-                            dst.write(buffer, 0, n)
-                        }
-                    }
-                }
-            }
+            extractZip(input, staging)
             restore(context, staging)
         } finally {
             staging.deleteRecursively()

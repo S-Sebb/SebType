@@ -123,9 +123,7 @@ class SettingsIpcProvider : ContentProvider() {
             "set_languages" -> {
                 val order = (arg ?: "").split(',').filter { it.isNotBlank() }
                 val ok = if (order.isNotEmpty()) {
-                    changeConfBlocking(ctx, "[Languages]\nOrder=${order.joinToString(",")}\n").also {
-                        if (it) SettingsIpc.notifyIme(ctx)
-                    }
+                    changeConfBlocking(ctx, "[Languages]\nOrder=${order.joinToString(",")}\n")
                 } else {
                     true
                 }
@@ -139,7 +137,6 @@ class SettingsIpcProvider : ContentProvider() {
                     ctx,
                     "[Chinese]\nTraditional=$trad\nFullWidthPunctuation=$punct\nEmoji=$emoji\n",
                 )
-                if (ok) SettingsIpc.notifyIme(ctx)
                 out.putBoolean("ok", ok)
             }
             "set_fuzzy" -> {
@@ -149,21 +146,21 @@ class SettingsIpcProvider : ContentProvider() {
                     Prefs.editAll(ctx) { it[Prefs.FUZZY.key] = ChineseData.Fuzzy.names(set) }
                 }
                 val latch = CountDownLatch(1)
-                ChineseData.setFuzzy(ctx, set) { latch.countDown() }
+                ChineseData.setFuzzy(ctx, set) {
+                    SettingsIpc.notifyIme(ctx)
+                    latch.countDown()
+                }
                 val ok = latch.await(10, TimeUnit.SECONDS)
-                if (ok) SettingsIpc.notifyIme(ctx)
                 out.putBoolean("ok", ok)
             }
             "set_ja_settings" -> {
                 val half = extras?.getBoolean("half_space", false) ?: false
                 val ok = changeConfBlocking(ctx, "[Japanese]\nHalfWidthSpace=$half\n")
-                if (ok) SettingsIpc.notifyIme(ctx)
                 out.putBoolean("ok", ok)
             }
             "set_learn" -> {
                 val on = extras?.getBoolean("on", true) ?: true
                 val ok = changeConfBlocking(ctx, "[Learning]\nOn=$on\n")
-                if (ok) SettingsIpc.notifyIme(ctx)
                 out.putBoolean("ok", ok)
             }
             "set_incognito" -> {
@@ -544,7 +541,10 @@ class SettingsIpcProvider : ContentProvider() {
 
     private fun changeConfBlocking(ctx: Context, ini: String): Boolean {
         val latch = CountDownLatch(1)
-        Engines.changeSettings(ctx, ini) { latch.countDown() }
+        Engines.changeSettings(ctx, ini) {
+            SettingsIpc.notifyIme(ctx)
+            latch.countDown()
+        }
         return latch.await(10, TimeUnit.SECONDS)
     }
 

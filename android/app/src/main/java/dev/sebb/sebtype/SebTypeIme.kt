@@ -969,6 +969,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             if (recomposed != null) show(recomposed)
         }
         keysSent = null
+        Engines.inUse(lang, true)
         when (lang) {
             CHINESE -> Engines.prepareChinese(this)
             WUBI -> Engines.prepareWubi(this)
@@ -979,7 +980,6 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
                 Engines.prepareJapanese(this)
             }
         }
-        Engines.inUse(lang, true)
         state = null
     }
 

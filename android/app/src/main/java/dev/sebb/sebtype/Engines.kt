@@ -358,20 +358,30 @@ object Engines {
                     idleStops.remove(lang)
                 }
                 (if (lang == CHINESE || lang == WUBI) worker else japanese).execute {
-                    synchronized(idleLock) {
+                    val shouldNotify = synchronized(idleLock) {
                         if (idleGen[lang] != gen || lang in using) return@execute
+                        if (!NativeCore.running(lang)) return@execute
+                        when (lang) {
+                            CHINESE -> {
+                                // Not ready first, so no key starts 中文 again before the next setup.
+                                chinese = Chinese.PREPARING
+                                true
+                            }
+                            WUBI -> {
+                                wubi = Chinese.PREPARING
+                                true
+                            }
+                            else -> false
+                        }
                     }
-                    if (!NativeCore.running(lang)) return@execute
+                    if (shouldNotify) main.post { onChange?.invoke() }
                     when (lang) {
                         CHINESE -> {
-                            // Not ready first, so no key starts 中文 again before the next setup.
-                            setChinese(Chinese.PREPARING)
                             if (appContext?.let { hasPendingChineseWal(it) } != false) NativeCore.save(CHINESE)
                             NativeCore.stop(CHINESE)
                             Log.w(TAG, "Chinese unloaded")
                         }
                         WUBI -> {
-                            setWubi(Chinese.PREPARING)
                             if (appContext?.let { hasPendingWubiWal(it) } != false) NativeCore.save(WUBI)
                             NativeCore.stop(WUBI)
                             Log.w(TAG, "Wubi unloaded")

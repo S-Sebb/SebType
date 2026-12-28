@@ -1483,9 +1483,12 @@ class RuneMediaPlayer private constructor(
                 } else {
                     false
                 }
-            } catch (_: Throwable) {
-                // Codec is already stopping or terminally unavailable; do not spin retrying EOS.
-                true
+            } catch (e: MediaCodec.CodecException) {
+                if (e.isTransient) {
+                    false
+                } else {
+                    throw e
+                }
             }
         }
 

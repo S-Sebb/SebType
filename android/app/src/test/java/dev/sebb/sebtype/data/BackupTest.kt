@@ -2,11 +2,17 @@ package dev.sebb.sebtype.data
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class BackupTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -91,5 +97,103 @@ class BackupTest {
         assertEquals(mapOf("rime_ice.userdb.txt" to "backup's words", "installation.yaml" to "phone's id"), contents(rime))
         assertEquals("backup's clips", clipboard.readText())
         assertFalse(File(tmp.root, "originals").exists())
+    }
+
+    private fun zipBytes(vararg entries: Pair<String, ByteArray>): ByteArray =
+        ByteArrayOutputStream().apply {
+            ZipOutputStream(this).use { zip ->
+                for ((name, bytes) in entries) {
+                    zip.putNextEntry(ZipEntry(name))
+                    if (bytes.isNotEmpty()) zip.write(bytes)
+                    zip.closeEntry()
+                }
+            }
+        }.toByteArray()
+
+    @Test
+    fun extractZipEnforcesLimitsOnWrittenAndSkippedEntries() {
+        val staging = tmp.newFolder("staging")
+
+        // Oversized written entry fails per-entry cap.
+        val oversizedWritten = zipBytes("sebtype.conf" to ByteArray(2048))
+        assertThrows(IOException::class.java) {
+            Backup.extractZip(
+                ByteArrayInputStream(oversizedWritten),
+                staging,
+                maxEntries = 10,
+                maxEntryBytes = 1024,
+                maxTotalBytes = 4096,
+            )
+        }
+
+        // Oversized skipped entry (installation.yaml) still counts against bounds instead of draining unboundedly.
+        val oversizedInstallation = zipBytes(
+            "rime/user/installation.yaml" to ByteArray(2048),
+            "sebtype.conf" to "ok".toByteArray(),
+        )
+        assertThrows(IOException::class.java) {
+            Backup.extractZip(
+                ByteArrayInputStream(oversizedInstallation),
+                staging,
+                maxEntries = 10,
+                maxEntryBytes = 1024,
+                maxTotalBytes = 4096,
+            )
+        }
+
+        // Oversized payload stuffed inside a directory entry also hits the bounded drain check.
+        val oversizedDirPayload = zipBytes(
+            "rime/" to ByteArray(2048),
+            "sebtype.conf" to "ok".toByteArray(),
+        )
+        assertThrows(IOException::class.java) {
+            Backup.extractZip(
+                ByteArrayInputStream(oversizedDirPayload),
+                staging,
+                maxEntries = 10,
+                maxEntryBytes = 1024,
+                maxTotalBytes = 4096,
+            )
+        }
+
+        // Cumulative bytes across skipped and written entries enforce maxTotalBytes.
+        val cumulativeOverflow = zipBytes(
+            "transformers/old.bin" to ByteArray(900),
+            "ext/unused.dat" to ByteArray(900),
+            "sebtype.conf" to ByteArray(500),
+        )
+        assertThrows(IOException::class.java) {
+            Backup.extractZip(
+                ByteArrayInputStream(cumulativeOverflow),
+                staging,
+                maxEntries = 10,
+                maxEntryBytes = 1024,
+                maxTotalBytes = 2000,
+            )
+        }
+
+        // Valid archive skips unused legacy files and installation.yaml on disk while keeping legacy Japanese dicts.
+        val cleanStaging = tmp.newFolder("clean-staging")
+        val valid = zipBytes(
+            "rime/user/installation.yaml" to "id: skip".toByteArray(),
+            "transformers/unused.bin" to "legacy".toByteArray(),
+            "ext/unused.dat" to "unused".toByteArray(),
+            "ext/My ja dict.txt" to "reading\tword".toByteArray(),
+            "sebtype.conf" to "[Chinese]\n".toByteArray(),
+        )
+        Backup.extractZip(
+            ByteArrayInputStream(valid),
+            cleanStaging,
+            maxEntries = 10,
+            maxEntryBytes = 1024,
+            maxTotalBytes = 4096,
+        )
+        assertEquals(
+            mapOf(
+                "ext/My ja dict.txt" to "reading\tword",
+                "sebtype.conf" to "[Chinese]\n",
+            ),
+            contents(cleanStaging),
+        )
     }
 }
