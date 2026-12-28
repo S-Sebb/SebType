@@ -2149,15 +2149,35 @@ impl RomajiBuffer {
         out
     }
 
+    fn push_raw_atoms(atoms: &[RomajiAtom], out: &mut String, has_lead: &mut bool) {
+        for a in atoms {
+            if a.latin {
+                *has_lead = false;
+                out.push_str(&a.raw);
+                continue;
+            }
+            if a.continuation && *has_lead {
+                continue;
+            }
+            if a.raw.is_empty() {
+                *has_lead = false;
+                out.push_str(&a.hira);
+            } else {
+                *has_lead = !a.continuation;
+                out.push_str(&a.raw);
+            }
+        }
+    }
+
     pub fn raw_ascii(&self) -> String {
         let mut out = String::with_capacity(self.atoms.len() * 2 + self.pending.len());
-        for a in &self.atoms[..self.cursor] {
-            out.push_str(&a.raw);
+        let mut has_lead = false;
+        Self::push_raw_atoms(&self.atoms[..self.cursor], &mut out, &mut has_lead);
+        if !self.pending.is_empty() {
+            has_lead = false;
+            out.push_str(&self.pending);
         }
-        out.push_str(&self.pending);
-        for a in &self.atoms[self.cursor..] {
-            out.push_str(&a.raw);
-        }
+        Self::push_raw_atoms(&self.atoms[self.cursor..], &mut out, &mut has_lead);
         out
     }
 
@@ -2175,9 +2195,8 @@ impl RomajiBuffer {
         let end = end_atom.min(self.atoms.len());
         let start = start_atom.min(end);
         let mut out = String::new();
-        for a in &self.atoms[start..end] {
-            out.push_str(&a.raw);
-        }
+        let mut has_lead = false;
+        Self::push_raw_atoms(&self.atoms[start..end], &mut out, &mut has_lead);
         out
     }
 
