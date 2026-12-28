@@ -35,6 +35,9 @@ object Backup {
     // Today's app's names for what moved (Migration): English's learned words and imported Mozc files.
     private const val LEGACY_ENGLISH = "userdict/"
     private const val LEGACY_JAPANESE = "ext/"
+    private const val MAX_IMPORT_ENTRIES = 4096
+    private const val MAX_IMPORT_ENTRY_BYTES = 64L * 1024 * 1024
+    private const val MAX_IMPORT_TOTAL_BYTES = 256L * 1024 * 1024
 
     /** Folders included in new exports, by their entry prefix in a backup. */
     internal fun exportFolders(
@@ -118,12 +121,35 @@ object Backup {
         val staging = File(context.cacheDir, "import").apply { deleteRecursively(); mkdirs() }
         try {
             val root = staging.canonicalPath + File.separator
+            var entries = 0
+            var totalBytes = 0L
+            val buffer = ByteArray(8192)
             ZipInputStream(input.buffered()).use { zip ->
-                generateSequence { zip.nextEntry }.filter { !it.isDirectory && it.name != INSTALLATION }.forEach { entry ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    if (++entries > MAX_IMPORT_ENTRIES) {
+                        throw IOException("Backup exceeds maximum entry count ($MAX_IMPORT_ENTRIES)")
+                    }
+                    if (entry.isDirectory || entry.name == INSTALLATION) continue
                     val out = File(staging, entry.name)
                     if (!out.canonicalPath.startsWith(root)) throw IOException("Bad entry ${entry.name}")
                     out.parentFile!!.mkdirs()
-                    out.outputStream().use { zip.copyTo(it) }
+                    var entryBytes = 0L
+                    out.outputStream().use { dst ->
+                        while (true) {
+                            val n = zip.read(buffer)
+                            if (n < 0) break
+                            entryBytes += n
+                            if (entryBytes > MAX_IMPORT_ENTRY_BYTES) {
+                                throw IOException("Backup entry ${entry.name} exceeds size limit")
+                            }
+                            totalBytes += n
+                            if (totalBytes > MAX_IMPORT_TOTAL_BYTES) {
+                                throw IOException("Backup exceeds total size limit")
+                            }
+                            dst.write(buffer, 0, n)
+                        }
+                    }
                 }
             }
             restore(context, staging)

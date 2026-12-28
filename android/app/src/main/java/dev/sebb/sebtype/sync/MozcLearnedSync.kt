@@ -37,10 +37,13 @@ object MozcLearnedSync {
 
     /** All of [input], or null past [max] bytes, read no further: a server can send more than its list said. */
     fun readAtMost(input: InputStream, max: Long = MAX_BYTES): ByteArray? {
+        if (max < 0) return null
         val out = ByteArrayOutputStream()
         val buffer = ByteArray(8192)
         while (true) {
-            val n = input.read(buffer, 0, minOf(buffer.size.toLong(), max + 1 - out.size()).toInt())
+            val remaining = max - out.size()
+            val toRead = if (remaining >= buffer.size) buffer.size else (remaining + 1).toInt()
+            val n = input.read(buffer, 0, toRead)
             if (n < 0) return out.toByteArray()
             out.write(buffer, 0, n)
             if (out.size() > max) return null

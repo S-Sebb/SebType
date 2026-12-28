@@ -502,6 +502,7 @@ object SettingsBridge {
                     })?.getString("status")
                     loadWords(app, "ja")
                     if (status == "ok") nativeShowToast("saved_ja", "")
+                    else if (status != null) nativeShowToast("failed", "")
                 }
             }
             "edit_ja_word" -> {

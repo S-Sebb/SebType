@@ -289,10 +289,14 @@ class Editor(private val ime: InputMethodService?, private val target: InputConn
         selEnd = info.initialSelEnd
         composing = false
         composeStart = -1
+        composeLength = 0
+        movedInside = -1
         regionText = null
         expected.clear()
         model = null
         blind = false
+        surrounds = false
+        placed = false
         // A swipe going on was in the field before
         swipe?.dead = true
     }

@@ -2158,9 +2158,14 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         val info = currentInputEditorInfo
         val ic = currentInputConnection
         // The history's own images are granted by the paste; another app's (the quick clip's) only if it lets us.
-        try {
-            if (info != null) grantUriPermission(info.packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        } catch (e: SecurityException) {}
+        val pkg = info?.packageName
+        if (!pkg.isNullOrEmpty()) {
+            try {
+                grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: SecurityException) {
+            } catch (_: IllegalArgumentException) {
+            }
+        }
         val pasted = info != null && ic != null && InputConnectionCompat.commitContent(ic, info,
             InputContentInfoCompat(uri, ClipDescription("", mimeTypes.toTypedArray()), null),
             InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null)

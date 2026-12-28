@@ -8,6 +8,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import java.io.File
 import java.io.FileNotFoundException
+import java.io.IOException
 import java.util.UUID
 
 /**
@@ -22,13 +23,32 @@ class ClipProvider : ContentProvider() {
         private const val MINUTES_5 = 5 * 60_000L
         private val shared = HashMap<String, Shared>()
 
+        private fun verifiedFile(context: Context, file: File): File {
+            val app = context.applicationContext ?: context
+            val dir = try {
+                File(app.filesDir, "clipboardfiles").canonicalFile
+            } catch (e: IOException) {
+                throw SecurityException("Invalid clipboard directory", e)
+            }
+            val canonical = try {
+                file.canonicalFile
+            } catch (e: IOException) {
+                throw SecurityException("Invalid clipboard file", e)
+            }
+            if (canonical.parentFile != dir) {
+                throw SecurityException("Clipboard file outside clipboardfiles directory")
+            }
+            return canonical
+        }
+
         /** A link to [file] for the app it is pasted into */
         @Synchronized
         fun share(context: Context, file: File, mime: String): Uri {
+            val canonical = verifiedFile(context, file)
             val now = SystemClock.elapsedRealtime()
             shared.values.removeAll { it.until < now }
             val id = UUID.randomUUID().toString()
-            shared[id] = Shared(file, mime, now + MINUTES_5)
+            shared[id] = Shared(canonical, mime, now + MINUTES_5)
             return Uri.parse("content://${context.packageName}.clipboard/clip/$id")
         }
 
@@ -42,8 +62,10 @@ class ClipProvider : ContentProvider() {
     override fun getType(uri: Uri) = find(uri)?.mime
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        val ctx = context ?: throw FileNotFoundException("No context")
         val s = find(uri) ?: throw FileNotFoundException(uri.toString())
-        return ParcelFileDescriptor.open(s.file, ParcelFileDescriptor.MODE_READ_ONLY)
+        val canonical = verifiedFile(ctx, s.file)
+        return ParcelFileDescriptor.open(canonical, ParcelFileDescriptor.MODE_READ_ONLY)
     }
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?) = null
