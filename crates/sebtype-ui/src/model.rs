@@ -474,6 +474,7 @@ pub struct ReadyCheck {
 pub struct SetupState {
     pub first_step: SetupStep,
     pub show_langs: bool,
+    pub installed: bool,
     pub upgrade: bool,
     pub step: SetupStep,
     pub install_phase: InstallPhase,
@@ -516,6 +517,7 @@ impl Default for SetupState {
         Self {
             first_step: SetupStep::Welcome,
             show_langs: true,
+            installed: false,
             upgrade: false,
             step: SetupStep::Welcome,
             install_phase: InstallPhase::Packages,

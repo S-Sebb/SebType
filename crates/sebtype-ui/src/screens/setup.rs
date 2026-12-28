@@ -87,6 +87,39 @@ pub fn view(state: &UiState, ctx: &ViewCtx) -> El {
 fn welcome_step(state: &UiState, t: &Strs, plain: bool) -> El {
     let bank = icons();
     let th = ThemeColors::for_plain(plain);
+    let is_update = state.setup.installed || state.setup.upgrade;
+
+    let (heading, lead, detail, button_label) = if is_update {
+        (
+            t.tr("Update SebType", "更新 SebType", "SebType をアップデート"),
+            t.tr(
+                "Updates SebType to the latest version.",
+                "将 SebType 更新到最新版本。",
+                "SebType を最新バージョンに更新します。",
+            ),
+            t.tr(
+                "Your settings and learned words stay right where they are.",
+                "原有设置和已学词库都会保留。",
+                "設定や学習した単語はそのまま引き継がれます。",
+            ),
+            t.tr("Update", "更新", "アップデート"),
+        )
+    } else {
+        (
+            t.tr("Install SebType", "安装 SebType", "SebType をインストール"),
+            t.tr(
+                "Chinese, Japanese, and English input in one place.",
+                "支持中文、日语和英文输入。",
+                "中国語・日本語・英語をまとめて入力できます。",
+            ),
+            t.tr(
+                "Installs Chinese (Pinyin and Wubi 86), Japanese, and SebType Configurator.",
+                "包含中文（拼音、五笔 86）、日语、英文输入，以及 SebType 设置。",
+                "中国語（ピンイン・五筆86）、日本語、英語と、SebType 設定をインストールします。",
+            ),
+            t.tr("Install", "安装", "インストール"),
+        )
+    };
 
     let footer = row()
         .w_full()
@@ -96,15 +129,11 @@ fn welcome_step(state: &UiState, t: &Strs, plain: bool) -> El {
         .child(pixel_button(
             ButtonOpts {
                 key: "setup-install-btn",
-                label: t.tr("Install", "安装", "インストール"),
+                label: button_label,
                 primary: true,
                 locale: state.locale,
                 plain,
-                ..ButtonOpts::primary(
-                    "setup-install-btn",
-                    t.tr("Install", "安装", "インストール"),
-                    state.locale,
-                )
+                ..ButtonOpts::primary("setup-install-btn", button_label, state.locale)
             },
             |s| s.emit(UiEvent::SetupStartInstall),
         ));
@@ -118,53 +147,25 @@ fn welcome_step(state: &UiState, t: &Strs, plain: bool) -> El {
         .child(spacer())
         .child(bank.mascot_view(72.0))
         .child(
-            heading_text(
-                t.tr(
-                    "Hi! Let's set up SebType",
-                    "欢迎安装 SebType",
-                    "こんにちは！SebType をはじめよう",
-                ),
-                state.locale,
-                24.0,
-                plain,
-            )
-            .color(th.key)
-            .align(Align::Center)
-            .wrap(),
+            heading_text(heading, state.locale, 24.0, plain)
+                .color(th.key)
+                .align(Align::Center)
+                .wrap(),
         )
         .child(
-            text(t.tr(
-                "SebType types Chinese, Japanese and English on this PC, just like on your phone.",
-                "SebType 让你在电脑上像在手机上一样流畅输入中文、日语和英文。",
-                "SebType で、この PC でもスマホと同じように中国語・日本語・英語を入力できます。",
-            ))
-            .font(typo::body())
-            .color(th.ink)
-            .align(Align::Center)
-            .wrap(),
+            text(lead)
+                .font(typo::body())
+                .color(th.ink)
+                .align(Align::Center)
+                .wrap(),
         )
         .child(
-            text(t.tr(
-                "This installs Chinese (Pinyin and Wubi 86), Japanese, and the SebType Configurator.",
-                "将为你安装中文（拼音与五笔86）、日语和 SebType 设置。",
-                "中国語（ピンイン・五筆86）、日本語、SebType 設定をインストールします。",
-            ))
-            .font(typo::body())
-            .color(th.ink)
-            .w_full()
-            .pt(6.0)
-            .wrap(),
-        )
-        .child(
-            text(t.tr(
-                "Already have SebType? This updates it and keeps every word it has learned.",
-                "如果已经安装过 SebType，这次会直接更新并保留已学习的词库。",
-                "SebType をもうお使いですか？アップデートしても、覚えた言葉はそのまま残ります。",
-            ))
-            .font(typo::status())
-            .color(th.muted)
-            .w_full()
-            .wrap(),
+            text(detail)
+                .font(typo::body())
+                .color(th.ink)
+                .w_full()
+                .pt(6.0)
+                .wrap(),
         )
         .child(spacer())
         .child(footer)
@@ -175,22 +176,52 @@ fn welcome_step(state: &UiState, t: &Strs, plain: bool) -> El {
 fn installing_step(state: &UiState, t: &Strs, plain: bool) -> El {
     let th = ThemeColors::for_plain(plain);
     let phase = state.setup.install_phase;
+    let is_update = state.setup.installed || state.setup.upgrade;
 
-    let status_text = match phase {
-        InstallPhase::Packages => t.tr(
-            "Installing SebType packages…",
-            "正在安装 SebType 软件包…",
-            "SebType パッケージをインストールしています…",
+    let heading = if is_update {
+        t.tr(
+            "Updating SebType",
+            "正在更新 SebType",
+            "SebType をアップデート中",
+        )
+    } else {
+        t.tr(
+            "Installing SebType",
+            "正在安装 SebType",
+            "SebType をインストール中",
+        )
+    };
+
+    let status_text = match (is_update, phase) {
+        (true, InstallPhase::Packages) => t.tr(
+            "Updating packages…",
+            "正在更新软件包…",
+            "パッケージを更新しています…",
         ),
-        InstallPhase::UserSetup => t.tr(
-            "Setting up your account…",
-            "正在配置你的账户…",
-            "アカウントを設定しています…",
+        (true, InstallPhase::UserSetup) => t.tr(
+            "Updating your setup…",
+            "正在更新配置…",
+            "設定を更新しています…",
         ),
-        InstallPhase::Failed => t.tr(
-            "Installation didn't finish",
+        (true, InstallPhase::Failed) => t.tr(
+            "Couldn't finish updating",
+            "更新未能完成",
+            "アップデートに失敗しました",
+        ),
+        (false, InstallPhase::Packages) => t.tr(
+            "Installing packages…",
+            "正在安装软件包…",
+            "パッケージをインストールしています…",
+        ),
+        (false, InstallPhase::UserSetup) => t.tr(
+            "Finishing setup…",
+            "正在完成配置…",
+            "初期設定を行っています…",
+        ),
+        (false, InstallPhase::Failed) => t.tr(
+            "Couldn't finish installing",
             "安装未能完成",
-            "インストールが完了しませんでした",
+            "インストールに失敗しました",
         ),
     };
 
@@ -201,18 +232,9 @@ fn installing_step(state: &UiState, t: &Strs, plain: bool) -> El {
         .items_center()
         .child(spacer())
         .child(
-            heading_text(
-                t.tr(
-                    "Setting up SebType",
-                    "正在安装 SebType",
-                    "SebType をセットアップしています",
-                ),
-                state.locale,
-                22.0,
-                plain,
-            )
-            .color(th.key)
-            .align(Align::Center),
+            heading_text(heading, state.locale, 22.0, plain)
+                .color(th.key)
+                .align(Align::Center),
         )
         .child(
             text(status_text)
@@ -227,18 +249,27 @@ fn installing_step(state: &UiState, t: &Strs, plain: bool) -> El {
         );
 
     if phase != InstallPhase::Failed {
-        let detail = if phase == InstallPhase::Packages {
-            t.tr(
-                "Approve the administrator prompt when asked. The words SebType has learned stay.",
-                "请在提示时批准管理员授权。已学习的词库都会保留。",
-                "管理者認証が表示されたら許可してください。SebType が覚えた言葉はそのまま残ります。",
-            )
-        } else {
-            t.tr(
-                "Configuring SebType, Chinese, Japanese, and SebType Configurator…",
-                "正在配置 SebType、中文、日语和 SebType 设置…",
-                "SebType、中国語、日本語、SebType 設定を構成しています…",
-            )
+        let detail = match (is_update, phase) {
+            (true, InstallPhase::Packages) => t.tr(
+                "Approve the administrator prompt when it appears. Your settings and learned words won't be touched.",
+                "需要管理员权限，请在弹窗中允许。原有设置和词库都会保留。",
+                "管理者パスワードの確認が出たら許可してください。設定や学習した単語はそのまま残ります。",
+            ),
+            (true, _) => t.tr(
+                "Updating input methods and SebType Configurator…",
+                "正在更新输入法和 SebType 设置…",
+                "入力環境と SebType 設定を更新しています…",
+            ),
+            (false, InstallPhase::Packages) => t.tr(
+                "Approve the administrator prompt when it appears.",
+                "需要管理员权限，请在弹窗中允许。",
+                "管理者パスワードの確認が出たら許可してください。",
+            ),
+            (false, _) => t.tr(
+                "Setting up your input methods and SebType Configurator…",
+                "正在配置输入法和 SebType 设置…",
+                "入力環境と SebType 設定を準備しています…",
+            ),
         };
         let frac = if phase == InstallPhase::Packages {
             0.45
@@ -329,9 +360,9 @@ fn common_step(state: &UiState, t: &Strs, plain: bool, narrow: bool, mobile: boo
             )
             .child(
                 text(t.tr(
-                    "You can change all of these later in SebType Configurator.",
-                    "这些都可以稍后在 SebType 设置里更改。",
-                    "どれもあとから SebType 設定で変更できます。",
+                    "You can change any of these later in SebType Configurator.",
+                    "之后随时可以在 SebType 设置里调整。",
+                    "あとから SebType 設定でいつでも変更できます。",
                 ))
                 .font(typo::status())
                 .color(th.muted)
@@ -594,9 +625,9 @@ fn sync_step(state: &UiState, t: &Strs, plain: bool) -> El {
         )
         .child(
             text(t.tr(
-                "Sync your learned words and dictionaries across devices with your own sync server. You can also set this up later in SebType Configurator.",
-                "通过你自己的同步服务器，在多台设备间同步学到的词和自定义词库。也可以稍后在 SebType 设置里开启。",
-                "自分の同期サーバーを使って、学習した単語やユーザー辞書を端末間で同期できます。あとから SebType 設定で有効にすることもできます。",
+                "Use your own sync server to keep learned words and custom dictionaries in sync across devices. You can also set this up later.",
+                "连接你的同步服务器，在多台设备间同步词库和常用词。也可以先跳过，以后在 SebType 设置里再配。",
+                "自分の同期サーバーをつなぐと、学習した単語や辞書をほかの端末と同期できます。あとから SebType 設定で設定することもできます。",
             ))
             .font(typo::status())
             .color(th.muted)
@@ -807,9 +838,9 @@ fn ready_step(state: &UiState, t: &Strs, plain: bool, mobile: bool) -> El {
     if !state.setup.ready && !state.setup.ready_checks.is_empty() {
         body = body.child(
             text(t.tr(
-                "Still to do, so SebType types in every app:",
-                "完成以下步骤后，即可在所有应用中使用 SebType：",
-                "SebType をどのアプリでも使うには、あと次の操作が必要です：",
+                "A few quick steps left so SebType works everywhere:",
+                "还有几步，完成后就能在所有应用里使用 SebType：",
+                "すべてのアプリで使うには、あと次の手順が必要です：",
             ))
             .font(typo::status())
             .color(th.muted)
@@ -854,20 +885,24 @@ fn ready_step(state: &UiState, t: &Strs, plain: bool, mobile: bool) -> El {
             .child(tip_row(
                 "Shift",
                 t.tr(
-                    "Tap for quick English in 中文 or 日本語",
-                    "在中文或日语模式下轻按一下，临时输入英文",
-                    "中国語や日本語で軽く押すと一時的に英語入力",
+                    "Tap Shift in Chinese or Japanese for quick English",
+                    "中文或日语输入时轻按 Shift 临时打英文",
+                    "中国語・日本語の入力中に短く押すと英字入力",
                 ),
                 plain,
             ))
             .child(tip_row(
                 "Ctrl+Shift+F",
-                t.tr("Switch 简 ↔ 繁", "切换简 ↔ 繁", "簡体 ↔ 繁体 を切り替え"),
+                t.tr("Switch 简 ↔ 繁", "切换简 ↔ 繁", "簡体字 ↔ 繁体字を切り替え"),
                 plain,
             ))
             .child(tip_row(
                 "Alt+`",
-                t.tr("Switch あ ↔ ア", "切换 あ ↔ ア", "あ ↔ ア を切り替え"),
+                t.tr(
+                    "Switch あ ↔ ア",
+                    "切换 あ ↔ ア",
+                    "ひらがな ↔ カタカナを切り替え",
+                ),
                 plain,
             ));
     }
@@ -970,29 +1005,29 @@ fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
 
     let lead_text = match step {
         1 => t.tr(
-            "Welcome to SebType. To get started, turn SebType on in Android's list of keyboards.",
-            "欢迎使用 SebType。首先请在 Android 键盘列表中启用 SebType。",
-            "SebType へようこそ。まずは Android のキーボード一覧で SebType をオンにしてください。",
+            "Welcome to SebType! First, turn it on in Android's keyboard settings.",
+            "欢迎使用 SebType！先去系统设置里开启 SebType。",
+            "SebType へようこそ！まず Android の設定で SebType をオンにしてください。",
         ),
         2 => t.tr(
-            "Now choose SebType as the keyboard you type with.",
-            "现在将 SebType 选为你的输入键盘。",
-            "次に、入力に使うキーボードとして SebType を選んでください。",
+            "Next, switch your keyboard to SebType.",
+            "接下来，把当前输入法切换为 SebType。",
+            "次に、使うキーボードを SebType に切り替えてください。",
         ),
         3 => t.tr(
-            "Choose how SebType types. You can change all of this later in Settings.",
-            "选择 SebType 的输入方式。这些都可以稍后在设置里更改。",
-            "SebType の入力スタイルを選びましょう。あとから設定でいつでも変更できます。",
+            "Pick your defaults. Everything here can be changed later in Settings.",
+            "选一下常用偏好，之后随时可以在设置里调整。",
+            "基本の設定を選びましょう。あとから設定でいつでも変えられます。",
         ),
         4 => t.tr(
-            "Sync your learned words and custom phrases across devices with your own sync server. You can also set this up later in Settings.",
-            "通过你自己的同步服务器，在多台设备间同步学到的词和自定义词组。也可以稍后在设置里开启。",
-            "自分の同期サーバーを使って、学習した単語やユーザー辞書を端末間で同期できます。あとから設定で有効にすることもできます。",
+            "Connect your own sync server to share learned words and dictionaries across devices, or skip for now.",
+            "连接你的同步服务器，在多台设备间同步词库和常用词；也可以先跳过。",
+            "自分の同期サーバーをつなぐと、学習した単語や辞書をほかの端末と同期できます。あとで設定することもできます。",
         ),
         _ => t.tr(
-            "You're all set. A few things that are easy to miss:",
-            "已经准备好了！有几个容易错过的实用手势：",
-            "準備完了です！見落としやすい便利な操作をいくつか紹介します：",
+            "You're all set! A few handy gestures to know:",
+            "一切就绪！这几个手势很好用：",
+            "準備完了です！知っておくと便利な操作：",
         ),
     };
 

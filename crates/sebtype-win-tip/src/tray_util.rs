@@ -152,39 +152,58 @@ pub fn mode_label(lang: Lang, icon: &str, locale: TrayLocale) -> &'static str {
         "py" => "中文 (拼音)",
         "zh-wait" => {
             if lang == Lang::Wubi {
-                "中文 (五笔) (…)"
+                match locale {
+                    TrayLocale::ZhHant => "中文 (五筆) (…)",
+                    _ => "中文 (五笔) (…)",
+                }
             } else {
                 "中文 (拼音) (…)"
             }
         }
         "zh-off" => {
             if lang == Lang::Wubi {
-                "中文 (五笔) (!)"
+                match locale {
+                    TrayLocale::ZhHant => "中文 (五筆) (!)",
+                    _ => "中文 (五笔) (!)",
+                }
             } else {
                 "中文 (拼音) (!)"
             }
         }
         "zh" => {
             if lang == Lang::Wubi {
-                "中文 (五笔)"
+                match locale {
+                    TrayLocale::ZhHant => "中文 (五筆)",
+                    _ => "中文 (五笔)",
+                }
             } else {
                 "中文 (拼音)"
             }
         }
         "wb-a" => match locale {
             TrayLocale::En => "中文 (五笔) (English)",
-            TrayLocale::ZhHans | TrayLocale::ZhHant => "中文 (五笔)（英文）",
+            TrayLocale::ZhHans => "中文 (五笔)（英文）",
+            TrayLocale::ZhHant => "中文 (五筆)（英文）",
             TrayLocale::Ja => "中文 (五笔) (英数)",
         },
         "wb-caps" => match locale {
             TrayLocale::En => "中文 (五笔) (CAPS)",
             TrayLocale::ZhHans => "中文 (五笔)（大写）",
-            TrayLocale::ZhHant => "中文 (五笔)（大寫）",
+            TrayLocale::ZhHant => "中文 (五筆)（大寫）",
             TrayLocale::Ja => "中文 (五笔) (大文字)",
         },
-        "wb-wait" => "中文 (五笔) (…)",
-        "wb-off" => "中文 (五笔) (!)",
-        "wb" => "中文 (五笔)",
+        "wb-wait" => match locale {
+            TrayLocale::ZhHant => "中文 (五筆) (…)",
+            _ => "中文 (五笔) (…)",
+        },
+        "wb-off" => match locale {
+            TrayLocale::ZhHant => "中文 (五筆) (!)",
+            _ => "中文 (五笔) (!)",
+        },
+        "wb" => match locale {
+            TrayLocale::ZhHant => "中文 (五筆)",
+            _ => "中文 (五笔)",
+        },
         "kata" => "カタカナ",
         "ja-a" => match locale {
             TrayLocale::En => "日本語 (English)",
@@ -202,7 +221,10 @@ pub fn mode_label(lang: Lang, icon: &str, locale: TrayLocale) -> &'static str {
         "hira" => "日本語",
         _ => match lang {
             Lang::Japanese => "日本語",
-            Lang::Wubi => "中文 (五笔)",
+            Lang::Wubi => match locale {
+                TrayLocale::ZhHant => "中文 (五筆)",
+                _ => "中文 (五笔)",
+            },
             Lang::Chinese | Lang::English => "中文 (拼音)",
         },
     }

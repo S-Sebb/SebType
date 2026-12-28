@@ -574,6 +574,7 @@ pub fn run(start: Start, loc: Locale) {
     initial.setup.step = wizard.step.into();
     initial.setup.install_phase = (&wizard.install_phase).into();
     initial.setup.open_configurator = wizard.open_configurator;
+    initial.setup.installed = update;
     initial.setup.upgrade = upgrade;
 
     if after_install {

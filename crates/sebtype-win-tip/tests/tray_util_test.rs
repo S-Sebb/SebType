@@ -128,17 +128,63 @@ fn mode_labels_all_states() {
     assert_eq!(mode_label(Lang::Wubi, "en", TrayLocale::En), "中文 (五笔)");
 
     // Localized English / CAPS suffixes across ZhHans, ZhHant, and Ja.
-    for locale in [TrayLocale::ZhHans, TrayLocale::ZhHant] {
-        assert_eq!(
-            mode_label(Lang::Chinese, "zh-a", locale),
-            "中文 (拼音)（英文）"
-        );
-        assert_eq!(
-            mode_label(Lang::Wubi, "wb-a", locale),
-            "中文 (五笔)（英文）"
-        );
-        assert_eq!(mode_label(Lang::Japanese, "ja-a", locale), "日本語（英文）");
-    }
+    assert_eq!(
+        mode_label(Lang::Chinese, "zh-a", TrayLocale::ZhHans),
+        "中文 (拼音)（英文）"
+    );
+    assert_eq!(
+        mode_label(Lang::Chinese, "zh-a", TrayLocale::ZhHant),
+        "中文 (拼音)（英文）"
+    );
+    assert_eq!(
+        mode_label(Lang::Wubi, "wb-a", TrayLocale::ZhHans),
+        "中文 (五笔)（英文）"
+    );
+    assert_eq!(
+        mode_label(Lang::Wubi, "wb-a", TrayLocale::ZhHant),
+        "中文 (五筆)（英文）"
+    );
+    assert_eq!(
+        mode_label(Lang::Japanese, "ja-a", TrayLocale::ZhHans),
+        "日本語（英文）"
+    );
+    assert_eq!(
+        mode_label(Lang::Japanese, "ja-a", TrayLocale::ZhHant),
+        "日本語（英文）"
+    );
+    // ZhHant uses 五筆 consistently across all Wubi tooltip states.
+    assert_eq!(
+        mode_label(Lang::Wubi, "wb", TrayLocale::ZhHant),
+        "中文 (五筆)"
+    );
+    assert_eq!(
+        mode_label(Lang::Wubi, "wb-wait", TrayLocale::ZhHant),
+        "中文 (五筆) (…)"
+    );
+    assert_eq!(
+        mode_label(Lang::Wubi, "wb-off", TrayLocale::ZhHant),
+        "中文 (五筆) (!)"
+    );
+    assert_eq!(
+        mode_label(Lang::Wubi, "zh", TrayLocale::ZhHant),
+        "中文 (五筆)"
+    );
+    assert_eq!(
+        mode_label(Lang::Wubi, "zh-wait", TrayLocale::ZhHant),
+        "中文 (五筆) (…)"
+    );
+    assert_eq!(
+        mode_label(Lang::Wubi, "zh-off", TrayLocale::ZhHant),
+        "中文 (五筆) (!)"
+    );
+    assert_eq!(
+        mode_label(Lang::Wubi, "", TrayLocale::ZhHant),
+        "中文 (五筆)"
+    );
+    assert_eq!(
+        mode_label(Lang::Wubi, "en", TrayLocale::ZhHant),
+        "中文 (五筆)"
+    );
     assert_eq!(
         mode_label(Lang::Chinese, "zh-caps", TrayLocale::ZhHans),
         "中文 (拼音)（大写）"
@@ -153,7 +199,7 @@ fn mode_labels_all_states() {
     );
     assert_eq!(
         mode_label(Lang::Wubi, "wb-caps", TrayLocale::ZhHant),
-        "中文 (五笔)（大寫）"
+        "中文 (五筆)（大寫）"
     );
     assert_eq!(
         mode_label(Lang::Japanese, "ja-caps", TrayLocale::ZhHans),

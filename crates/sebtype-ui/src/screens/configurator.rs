@@ -2327,7 +2327,7 @@ fn keyboard_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                                 .color(palette::INK),
                         )
                         .child(
-                            text(t.tr("中文 and 日本語", "中文和日本語", "中文と日本語"))
+                            text(t.tr("中文 and 日本語", "中文和日语", "中文と日本語"))
                                 .font(typo::status())
                                 .color(palette::MUTED),
                         ),
@@ -2336,7 +2336,7 @@ fn keyboard_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
         } else {
             settings_row(
                 t.tr("Candidates per page", "每页候选词", "1 ページの候補数"),
-                Some(t.tr("中文 and 日本語", "中文和日本語", "中文と日本語")),
+                Some(t.tr("中文 and 日本語", "中文和日语", "中文と日本語")),
                 true,
                 false,
                 page_size_seg,
@@ -2427,7 +2427,7 @@ fn keyboard_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
         .child(settings_row(
             t.tr(
                 "English letters in 中文 or 日本語",
-                "在中文或日本語里输入英文字母",
+                "在中文或日语中输入英文字母",
                 "中文・日本語で英字を入力",
             ),
             Some(t.tr(
@@ -3037,7 +3037,7 @@ fn theme_page(state: &UiState, t: &Strs, stack_cards: bool) -> El {
         .child(
             text(t.tr(
                 "The candidate windows of 中文 and 日本語 both use this style.",
-                "中文和日本語的候选窗都使用此样式。",
+                "中文和日语的候选窗都使用此样式。",
                 "中文と日本語の候補ウィンドウはどちらもこのスタイルです。",
             ))
             .font(typo::status())
@@ -3057,13 +3057,13 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
             Some(if mobile {
                 t.tr(
                     "English, 中文 and 日本語 remember the words you pick",
-                    "英文、中文和日本語记住你选过的词",
+                    "英文、中文和日语会记住你的选词习惯",
                     "英語・中文・日本語で選んだ単語を記憶します",
                 )
             } else {
                 t.tr(
                     "中文 and 日本語 remember the words you pick and put them first next time",
-                    "中文和日本語记住你选过的词，下次排在前面",
+                    "中文和日语会记住你的选词习惯，优先排在前面",
                     "中文と日本語は選んだ単語を覚えて、次から先に出します",
                 )
             }),
@@ -3192,7 +3192,7 @@ fn privacy_page(state: &UiState, t: &Strs, mobile: bool) -> El {
             "日本語",
             Some(t.tr(
                 "Deletes the words 日本語 learned; your own words stay",
-                "删除日本語学到的词；你自己的词保留",
+                "清空日语已学词库，自定义词条会保留",
                 "日本語が学習した単語を削除します。自分で追加した単語は残ります",
             )),
             state.ja_available,
@@ -4307,31 +4307,31 @@ pub(crate) fn mobile_tips_card(quick_switch: bool, t: &Strs) -> El {
     let bank = icons();
     let globe_text = if quick_switch {
         t.tr(
-            "Tap the globe key to switch between English and your other language; hold it to pick a language or another keyboard.",
-            "点按地球键在英文和另一种语言之间切换；长按可选择语言或其他键盘。",
-            "地球儀キーをタップすると英語ともう 1 つの言語を切り替え、長押しで言語やほかのキーボードを選べます。",
+            "Tap the globe to toggle English and your last language; hold to pick another.",
+            "轻按地球键在英文和上次用的语言间切换；长按可切换其他语言或键盘。",
+            "地球儀キーをタップすると英語と直前の言語を切り替え、長押しで一覧を開きます。",
         )
     } else {
         t.tr(
-            "Tap the globe key for the next language; hold it to switch to another keyboard.",
-            "点按地球键切换下一种语言；长按可切换其他键盘。",
-            "地球儀キーをタップすると次の言語に切り替わり、長押しでほかのキーボードに切り替えられます。",
+            "Tap the globe for the next language; hold to switch keyboards.",
+            "轻按地球键切换下一种语言；长按可切换其他键盘。",
+            "地球儀キーをタップすると次の言語に切り替え、長押しでキーボードを変更できます。",
         )
     };
     let space_text = t.tr(
-        "Slide the space bar to move the cursor.",
-        "在空格键上左右滑动可移动光标。",
-        "スペースキーを左右にスライドしてカーソルを移動できます。",
+        "Slide along the space bar to move the cursor.",
+        "在空格键上左右滑动即可移动光标。",
+        "スペースキーを左右になぞるとカーソルを動かせます。",
     );
     let delete_text = t.tr(
-        "Slide left from Backspace to delete whole words.",
+        "Swipe left from Backspace to delete whole words.",
         "从退格键向左滑动可整词删除。",
-        "バックスペースから左へスライドすると単語単位で削除できます。",
+        "バックスペースから左へスワイプすると単語単位で消せます。",
     );
     let kana_text = t.tr(
-        "In 日本語, tap the あ chip for katakana.",
-        "在日本語中，点按 あ 按钮切换片假名。",
-        "日本語では「あ」チップをタップするとカタカナに切り替わります。",
+        "In Japanese, tap あ to switch between hiragana and katakana.",
+        "在日语模式下，点按「あ」即可切换平假名与片假名。",
+        "日本語モードでは「あ」をタップするとひらがなとカタカナを切り替えられます。",
     );
 
     let tip_row = |badge: El, desc: &str| {
@@ -4516,12 +4516,12 @@ fn confirm_modal(dialog: &ConfirmDialog, locale: Locale) -> El {
             LangId::Ja => (
                 t.tr(
                     "Forget 日本語's typing history?",
-                    "忘记日本語的输入历史？",
+                    "清除日语的输入历史？",
                     "日本語の入力履歴を消去しますか？",
                 ),
                 t.tr(
                     "The words and order 日本語 learned are deleted for good. Your own words stay.",
-                    "日本語学到的词和顺序会被删除，无法恢复。你自己的词保留。",
+                    "日语学到的词条和词序会被永久清除，自定义词条不受影响。",
                     "日本語が学習した単語と順番は削除され、元に戻せません。自分で追加した単語は残ります。",
                 ),
                 t.tr("Forget", "忘记", "消去"),
