@@ -11,7 +11,7 @@
 set -euo pipefail
 run=$1; shift
 seeds=${*:-0 1 2}
-py="$HOME/scratch/SebType/cache/english-lm-venv/bin/python"
+py=("$HOME/scratch/SebType/cache/english-lm-venv/bin/python")
 cd "$(dirname "$0")"
 d=$run/data harness=../../android/test/english dict=../../data/en-dict/en_US.dict
 
@@ -34,12 +34,12 @@ step() {
   echo "$hash" > "$out.stamp"
 }
 
-step "$d/corpus/wikipedia.txt" corpus.py $harness/sets $dict "$d/src" -- $py -I corpus.py "$run"
-[[ -s $d/tokenizer.model ]] || $py -I tokenizer.py "$run"
-$py -I test.py "$run"
+step "$d/corpus/wikipedia.txt" corpus.py $harness/sets $dict "$d/src" -- "${py[@]}" -I corpus.py "$run"
+[[ -s $d/tokenizer.model ]] || "${py[@]}" -I tokenizer.py "$run"
+"${py[@]}" -I test.py "$run"
 step "$d/typos.tsv" noise.py $harness/make_sets.py $harness/layout.tsv "$d/corpus/wikipedia.txt.stamp" -- \
-  $py -I noise.py "$run"
-$py -I dev_sets.py "$run"
+  "${py[@]}" -I noise.py "$run"
+"${py[@]}" -I dev_sets.py "$run"
 packed=(pack.py noise.py $harness/make_sets.py $dict "$d/tokenizer.model" "$d/typos.tsv.stamp" "$d/corpus/wikipedia.txt.stamp")
-step "$d/dev.0.bin" "${packed[@]}" -- $py -I pack.py "$run" dev 0
-for s in $seeds; do step "$d/train.$s.bin" "${packed[@]}" -- $py -I pack.py "$run" train "$s"; done
+step "$d/dev.0.bin" "${packed[@]}" -- "${py[@]}" -I pack.py "$run" dev 0
+for s in $seeds; do step "$d/train.$s.bin" "${packed[@]}" -- "${py[@]}" -I pack.py "$run" train "$s"; done

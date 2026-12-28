@@ -1,6 +1,6 @@
 //! Puts a PC Rime userdb into a FUTO Keyboard settings backup, so its learned words carry over.
 
-use std::fs::{self, DirBuilder};
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
@@ -193,15 +193,38 @@ pub fn write_zip(entries: &[ZipEntry]) -> io::Result<Vec<u8>> {
     let mut central = Vec::new();
 
     for entry in entries {
-        let local_offset = out.len() as u32;
+        let local_offset = u32::try_from(out.len()).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "ZIP archive exceeds 4 GiB offset limit",
+            )
+        })?;
         let crc = crc32fast::hash(&entry.data);
-        let uncomp_len = entry.data.len() as u32;
+        let uncomp_len = u32::try_from(entry.data.len()).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "ZIP entry '{}' exceeds 4 GiB uncompressed limit",
+                    entry.name
+                ),
+            )
+        })?;
         let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
         enc.write_all(&entry.data)?;
         let comp = enc.finish()?;
-        let comp_len = comp.len() as u32;
+        let comp_len = u32::try_from(comp.len()).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("ZIP entry '{}' exceeds 4 GiB compressed limit", entry.name),
+            )
+        })?;
         let name_bytes = entry.name.as_bytes();
-        let name_len = name_bytes.len() as u16;
+        let name_len = u16::try_from(name_bytes.len()).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("ZIP entry name '{}' exceeds 65535 bytes", entry.name),
+            )
+        })?;
         let utf8_flag: u16 = 0x0800;
 
         // Local file header
@@ -240,9 +263,24 @@ pub fn write_zip(entries: &[ZipEntry]) -> io::Result<Vec<u8>> {
         central.extend_from_slice(name_bytes);
     }
 
-    let cd_offset = out.len() as u32;
-    let cd_size = central.len() as u32;
-    let count = entries.len() as u16;
+    let cd_offset = u32::try_from(out.len()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ZIP central directory offset exceeds 4 GiB limit",
+        )
+    })?;
+    let cd_size = u32::try_from(central.len()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ZIP central directory exceeds 4 GiB limit",
+        )
+    })?;
+    let count = u16::try_from(entries.len()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ZIP archive exceeds 65535 entries",
+        )
+    })?;
     out.extend_from_slice(&central);
 
     // End of central directory
@@ -257,6 +295,50 @@ pub fn write_zip(entries: &[ZipEntry]) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
+fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let pid = std::process::id();
+    let stem = path
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_else(|| "out".into());
+    for _ in 0..128 {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = parent.join(format!(".{stem}.tmp-{pid}-{nanos:x}-{n}"));
+        let mut file = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        let res = (|| -> io::Result<()> {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&tmp_path, path)
+        })();
+        if res.is_err() {
+            let _ = fs::remove_file(&tmp_path);
+        }
+        return res;
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "failed to create unique temporary output file after 128 attempts",
+    ))
+}
+
 /// Replace `rime/user/rime_ice.userdb/*` inside `backup_zip` with files from `uncompressed_dir`.
 pub fn splice_userdb_into_backup(
     backup_zip: &Path,
@@ -269,18 +351,16 @@ pub fn splice_userdb_into_backup(
         .filter(|e| !e.name.starts_with(PREFIX))
         .collect();
 
-    let mut db_files: Vec<(String, PathBuf)> = fs::read_dir(uncompressed_dir)
+    let mut db_files: Vec<(String, PathBuf)> = Vec::new();
+    for entry in fs::read_dir(uncompressed_dir)
         .map_err(|e| format!("{}: {e}", uncompressed_dir.display()))?
-        .filter_map(|r| r.ok())
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().to_string();
-            if SKIP_DB_FILES.contains(&name.as_str()) {
-                None
-            } else {
-                Some((name, e.path()))
-            }
-        })
-        .collect();
+    {
+        let entry = entry.map_err(|e| format!("{}: {e}", uncompressed_dir.display()))?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !SKIP_DB_FILES.contains(&name.as_str()) {
+            db_files.push((name, entry.path()));
+        }
+    }
     db_files.sort_by(|a, b| a.0.cmp(&b.0));
 
     for (name, path) in db_files {
@@ -295,7 +375,7 @@ pub fn splice_userdb_into_backup(
     }
 
     let bytes = write_zip(&entries).map_err(|e| e.to_string())?;
-    fs::write(out_zip, bytes).map_err(|e| format!("{}: {e}", out_zip.display()))?;
+    write_atomic(out_zip, &bytes).map_err(|e| format!("{}: {e}", out_zip.display()))?;
     Ok(())
 }
 
@@ -422,6 +502,9 @@ mod leveldb {
                     let msg = CStr::from_ptr(err).to_string_lossy().into_owned();
                     (self.free)(err as *mut c_void);
                     return Err(format!("{}: {msg}", path.display()));
+                }
+                if db.is_null() {
+                    return Err(format!("{}: leveldb_open returned null", path.display()));
                 }
                 Ok(db)
             }
@@ -608,5 +691,33 @@ mod tests {
             p
         };
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn write_zip_rejects_oversized_entry_name() {
+        let err = write_zip(&[ZipEntry {
+            name: "a".repeat(u16::MAX as usize + 1),
+            data: b"x".to_vec(),
+            mod_time: 0,
+            mod_date: 0x0021,
+            external_attr: 0o644 << 16,
+        }])
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("65535 bytes"));
+    }
+
+    #[test]
+    fn write_atomic_overwrites_and_leaves_no_temp_files() {
+        let tmp = TempDirGuard::new().unwrap();
+        let target = tmp.path().join("backup.zip");
+        write_atomic(&target, b"first").unwrap();
+        write_atomic(&target, b"second").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"second");
+        let names: Vec<String> = fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["backup.zip".to_string()]);
     }
 }

@@ -268,6 +268,7 @@ impl CheckRunner {
             1
         };
 
+        let mut all_passed = true;
         for run in 1..=runs {
             let of = if runs > 1 {
                 format!(" (run {run}/{runs})")
@@ -288,13 +289,14 @@ impl CheckRunner {
 
             match outcome {
                 Ok(detail) => {
-                    self.passed.insert(name.to_string());
                     self.record_result("PASS", name, &format!("{detail}{of}{warn}"))?;
                 }
                 Err(Error::Skip(detail)) => {
+                    all_passed = false;
                     self.record_result("SKIP", name, &format!("{detail}{of}{warn}"))?;
                 }
                 Err(Error::Fail(msg) | Error::Fault(msg)) => {
+                    all_passed = false;
                     self.record_result("FAIL", name, &format!("{msg}{of}{warn}"))?;
                     if let Some(adb) = adb {
                         let suffix = if runs > 1 {
@@ -313,6 +315,9 @@ impl CheckRunner {
                     }
                 }
             }
+        }
+        if all_passed {
+            self.passed.insert(name.to_string());
         }
         Ok(())
     }

@@ -480,6 +480,7 @@ pub fn render_html(outdir: &Path, failed: &HashMap<String, String>) -> String {
             for app in ["today", "new"] {
                 let n = format!("{mode}-{state}-{app}");
                 if let Some(err) = failed.get(&n) {
+                    let err = crate::escape_html(err);
                     row.push_str(&format!("<td>not taken: {err}</td>"));
                 } else {
                     row.push_str(&format!("<td><img src=\"{n}.png\"></td>"));
@@ -500,7 +501,7 @@ pub fn render_html(outdir: &Path, failed: &HashMap<String, String>) -> String {
     )
 }
 
-pub fn run(today_apk: &str, new_apk: &str, field_apk: &str, outdir: &Path) -> Result<()> {
+pub fn run(today_apk: &str, new_apk: &str, field_apk: &str, outdir: &Path) -> Result<bool> {
     let serial = std::env::var("ANDROID_SERIAL")
         .map_err(|_| Error::fail("ANDROID_SERIAL environment variable is not set"))?;
     let only: HashSet<String> = std::env::var("ONLY")
@@ -579,5 +580,5 @@ pub fn run(today_apk: &str, new_apk: &str, field_apk: &str, outdir: &Path) -> Re
     let index_path = outdir.join("index.html");
     fs::write(&index_path, html)?;
     println!("{}", index_path.display());
-    Ok(())
+    Ok(ctx.failed.is_empty())
 }

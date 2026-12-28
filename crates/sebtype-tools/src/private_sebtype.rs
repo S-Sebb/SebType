@@ -217,6 +217,45 @@ pub fn extract_ibus_text_owned(val: OwnedValue) -> Option<String> {
     }
 }
 
+struct ChildGuard {
+    child: Option<Child>,
+    stop_listener: Option<Arc<AtomicBool>>,
+}
+
+impl ChildGuard {
+    fn new(child: Child) -> Self {
+        Self {
+            child: Some(child),
+            stop_listener: None,
+        }
+    }
+
+    fn as_mut(&mut self) -> &mut Child {
+        self.child.as_mut().expect("child guard still holds child")
+    }
+
+    fn set_stop_listener(&mut self, stop_listener: Arc<AtomicBool>) {
+        self.stop_listener = Some(stop_listener);
+    }
+
+    fn disarm(&mut self) -> Child {
+        self.stop_listener = None;
+        self.child.take().expect("child guard still holds child")
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop_listener.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 pub struct SebTypeDaemon {
     pub conn: Connection,
     pub child: Child,
@@ -242,11 +281,12 @@ impl SebTypeDaemon {
         }
         cmd.stdout(Stdio::from(log_file))
             .stderr(Stdio::from(log_err));
-        let mut child = cmd.spawn().map_err(|e| format!("spawn {exe}: {e}"))?;
+        let mut child_guard =
+            ChildGuard::new(cmd.spawn().map_err(|e| format!("spawn {exe}: {e}"))?);
 
         let mut ready = false;
         for _ in 0..150 {
-            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            if let Some(status) = child_guard.as_mut().try_wait().map_err(|e| e.to_string())? {
                 return Err(format!("sebtype-im exited with {status}"));
             }
             if !name_has_owner(&conn, CTRL_BUS) || !name_has_owner(&conn, IBUS_BUS) {
@@ -260,8 +300,6 @@ impl SebTypeDaemon {
             thread::sleep(Duration::from_millis(100));
         }
         if !ready {
-            let _ = child.kill();
-            let _ = child.wait();
             return Err("sebtype-im did not come up on D-Bus".to_string());
         }
 
@@ -270,6 +308,7 @@ impl SebTypeDaemon {
         let epoch = Instant::now();
         let last_update_ns = Arc::new(AtomicU64::new(0));
         let stop_listener = Arc::new(AtomicBool::new(false));
+        child_guard.set_stop_listener(Arc::clone(&stop_listener));
 
         let rule = MatchRule::builder()
             .msg_type(MessageType::Signal)
@@ -317,7 +356,7 @@ impl SebTypeDaemon {
 
         Ok(Self {
             conn,
-            child,
+            child: child_guard.disarm(),
             ic_path,
             typed,
             epoch,
@@ -400,6 +439,16 @@ impl SebTypeDaemon {
     }
 }
 
+impl Drop for SebTypeDaemon {
+    fn drop(&mut self) {
+        if self.is_alive() {
+            self.stop();
+        } else {
+            self.stop_listener.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -419,5 +468,20 @@ mod tests {
             .unwrap();
         let val = Value::Structure(st);
         assert_eq!(extract_ibus_text(&val).as_deref(), Some("你好"));
+    }
+
+    #[test]
+    fn child_guard_kills_and_reaps_on_drop() {
+        let child = Command::new("sleep").arg("60").spawn().unwrap();
+        let pid = child.id() as libc::pid_t;
+        let stop = Arc::new(AtomicBool::new(false));
+        {
+            let mut guard = ChildGuard::new(child);
+            guard.set_stop_listener(Arc::clone(&stop));
+        }
+        assert!(stop.load(Ordering::Relaxed));
+        // After kill + wait, kill(pid, 0) must fail with ESRCH.
+        let rc = unsafe { libc::kill(pid, 0) };
+        assert_eq!(rc, -1);
     }
 }

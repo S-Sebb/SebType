@@ -44,10 +44,16 @@ hf bst ParlAI/blended_skill_talk d7b0093243439fa5f0cd9663125cc47575ced2ea 'data/
 # Tatoeba replaces its export every week and keeps no old ones: the checked export is kept in the cache.
 tatoeba=$cache/english-lm/tatoeba-eng_sentences-20261114.tsv.bz2
 mkdir -p "${tatoeba%/*}"
-[[ -s $tatoeba ]] ||
-  { curl --limit-rate 35M -sfo "$tatoeba.part" https://downloads.tatoeba.org/exports/per_language/eng/eng_sentences.tsv.bz2 &&
-    echo "3b5b3ecfcac5037b09f81ef048fa16fedc4d24838db5b6fbeedca1dfab374cbf  $tatoeba.part" | sha256sum -c --status && mv "$tatoeba.part" "$tatoeba" ||
-    { echo "fetch: Tatoeba's export changed since 2026-11-14; check its licence and pin the new one" >&2; exit 1; }; }
+if [[ ! -s $tatoeba ]]; then
+  curl --limit-rate 35M -sfo "$tatoeba.part" https://downloads.tatoeba.org/exports/per_language/eng/eng_sentences.tsv.bz2 ||
+    { rm -f "$tatoeba.part"; echo "fetch: failed to download Tatoeba export" >&2; exit 1; }
+  if ! echo "3b5b3ecfcac5037b09f81ef048fa16fedc4d24838db5b6fbeedca1dfab374cbf  $tatoeba.part" | sha256sum -c --status; then
+    rm -f "$tatoeba.part"
+    echo "fetch: Tatoeba's export changed since 2026-11-14; check its licence and pin the new one" >&2
+    exit 1
+  fi
+  mv "$tatoeba.part" "$tatoeba"
+fi
 ln -sf "$tatoeba" tatoeba-eng_sentences.tsv.bz2
 [[ -s enwikinews-20261101.xml.bz2 ]] ||
   { curl --limit-rate 35M -sfo wikinews.part https://dumps.wikimedia.org/enwikinews/20261101/enwikinews-20261101-pages-articles.xml.bz2 &&

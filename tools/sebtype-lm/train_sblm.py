@@ -828,6 +828,9 @@ class MixedShardedCorpus:
         return x_cat, b_cat
 
 
+_ERROR = object()
+
+
 class AsyncPrefetcher:
     """Deterministic per-micro-batch prefetcher indexed by consumed micro-batch counter for exact resume parity."""
 
@@ -871,11 +874,24 @@ class AsyncPrefetcher:
                         continue
         except BaseException as e:
             self.exc = e
+            while not self.stop_event.is_set():
+                try:
+                    self.q.put(_ERROR, timeout=0.5)
+                    break
+                except queue.Full:
+                    continue
 
     def next_cpu(self) -> tuple[torch.Tensor, torch.Tensor | None, int]:
         if self.exc is not None:
             raise self.exc
-        return self.q.get()
+        item = self.q.get()
+        if item is _ERROR or self.exc is not None:
+            raise (
+                self.exc
+                if self.exc is not None
+                else RuntimeError("AsyncPrefetcher worker failed")
+            )
+        return item
 
     def next_cuda(self) -> tuple[torch.Tensor, torch.Tensor | None, int]:
         x_t, b_t, n_primary = self.next_cpu()

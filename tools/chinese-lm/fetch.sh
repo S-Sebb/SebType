@@ -27,7 +27,7 @@ hf wikipedia wikimedia/wikipedia b04c8d1ceb2f5cd4588862100d08de323dccfbaa '20231
 hf oasst2 OpenAssistant/oasst2 179dd21fc55192153d94adb0e0ce8f69e222bf75 '2023-11-05_oasst2_all.messages.jsonl.gz'
 hf hundredcv-chat Jax-dan/HundredCV-Chat cece0fa1b87a8c3fdb08a7c45852863fea7ddfab synthesized_.jsonl
 [[ -s zhwikinews-20261101.xml.bz2 ]] ||
-  { curl --limit-rate 35M -sfo zhwikinews.part https://dumps.wikimedia.org/zhwikinews/20261101/zhwikinews-20261101-pages-articles.xml.bz2 &&
+  { curl --limit-rate 35M -sfo zhwikinews.part --retry 3 https://dumps.wikimedia.org/zhwikinews/20261101/zhwikinews-20261101-pages-articles.xml.bz2 &&
     mv zhwikinews.part zhwikinews-20261101.xml.bz2; }
 mkdir -p wikimisc
 while read -r wiki sha; do
@@ -54,11 +54,16 @@ done
 # Tatoeba replaces its export every week and keeps no old ones: the checked export is kept in the cache.
 tatoeba=$cache/chinese-lm/tatoeba-cmn_sentences_detailed-20261124.tsv.bz2
 mkdir -p "$(dirname "$tatoeba")"
-[[ -s $tatoeba ]] ||
-  { curl --limit-rate 35M -sfo "$tatoeba.part" https://downloads.tatoeba.org/exports/per_language/cmn/cmn_sentences_detailed.tsv.bz2 &&
-    echo "48b42fd1531c8a75c1f586a9b287c07910f3dbc719219e62970bef70cfcd42eb  $tatoeba.part" | sha256sum -c --status &&
-    mv "$tatoeba.part" "$tatoeba" ||
-    { echo "fetch: Tatoeba's export changed since 2026-11-24; check its licence and pin the new one" >&2; exit 1; }; }
+if [[ ! -s $tatoeba ]]; then
+  curl --limit-rate 35M -sfo "$tatoeba.part" https://downloads.tatoeba.org/exports/per_language/cmn/cmn_sentences_detailed.tsv.bz2 ||
+    { rm -f "$tatoeba.part"; echo "fetch: failed to download Tatoeba export" >&2; exit 1; }
+  if ! echo "48b42fd1531c8a75c1f586a9b287c07910f3dbc719219e62970bef70cfcd42eb  $tatoeba.part" | sha256sum -c --status; then
+    rm -f "$tatoeba.part"
+    echo "fetch: Tatoeba's export changed since 2026-11-24; check its licence and pin the new one" >&2
+    exit 1
+  fi
+  mv "$tatoeba.part" "$tatoeba"
+fi
 mkdir -p tatoeba && ln -sf "$tatoeba" tatoeba/cmn_sentences_detailed.tsv.bz2
 # 白霜's dictionary (pinned): its readings correct pypinyin's during LM corpus preparation.
 RIME_FROST_VERSION=1.0.4
