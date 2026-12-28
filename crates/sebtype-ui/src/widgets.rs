@@ -701,17 +701,22 @@ pub fn text_field_submit(
     wrap_field_frame(label_text, enabled, plain, field)
 }
 
-/// Masked password field in a sunk-in notched Picnic frame, invoking `on_submit` on Enter.
+/// Masked password field in a sunk-in notched Picnic frame with a show/hide visibility toggle
+/// button, invoking `on_submit` on Enter.
 #[allow(clippy::too_many_arguments)]
 pub fn secret_field_submit(
     key: &str,
     label_text: &str,
     placeholder: &str,
+    show_label: &str,
+    hide_label: &str,
     enabled: bool,
     plain: bool,
+    mobile: bool,
     secret: &SecretInput,
     lens: impl for<'a> Fn(&'a mut UiState) -> &'a mut SecretInput + 'static,
     on_submit: impl Fn(&mut UiState, &mut Tx) + 'static,
+    on_toggle: impl Fn(&mut UiState) + Clone + 'static,
 ) -> El {
     let th = ThemeColors::for_plain(plain);
     let a11y_name = if !label_text.is_empty() {
@@ -721,6 +726,16 @@ pub fn secret_field_submit(
     } else {
         key
     };
+    let revealed = secret.is_revealed();
+    let toggle_label = if revealed { hide_label } else { show_label };
+    let bank = icons();
+    let eye_sprite = match (revealed, plain) {
+        (false, false) => &bank.eye_picnic,
+        (true, false) => &bank.eye_off_picnic,
+        (false, true) => &bank.eye_plain,
+        (true, true) => &bank.eye_off_plain,
+    };
+
     let field = secret_input(secret, typo::body())
         .key(key)
         .label(a11y_name.to_string())
@@ -728,12 +743,79 @@ pub fn secret_field_submit(
         .color(th.ink)
         .no_focus_ring()
         .disabled(!enabled)
-        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
         .min_h(22.0)
         .on_secret_edit(lens)
         .on_submit(on_submit);
 
-    wrap_field_frame(label_text, enabled, plain, field)
+    let on_press_cb = on_toggle.clone();
+    let on_a11y_cb = on_toggle;
+    let (toggle_w, toggle_h, toggle_my, toggle_mr) = if mobile {
+        (
+            metrics::MOBILE_TOUCH_MIN,
+            metrics::MOBILE_TOUCH_MIN,
+            -11.0,
+            -10.0,
+        )
+    } else {
+        (28.0, 24.0, -1.0, 0.0)
+    };
+    let mut toggle = el()
+        .key(format!("{key}-toggle"))
+        .role("button")
+        .label(toggle_label.to_string())
+        .focusable(enabled)
+        .preserve_focus_on_press(true)
+        .disabled(!enabled)
+        .size(toggle_w, toggle_h)
+        .my(toggle_my)
+        .mr(toggle_mr)
+        .center()
+        .hit()
+        .radius(if plain { 4.0 } else { 0.0 })
+        .cursor(if enabled {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        })
+        .child(eye_sprite.view(2.0));
+
+    if enabled {
+        toggle = toggle
+            .hover_fill(if plain {
+                th.wash
+            } else {
+                palette::PINK.alpha(0.35)
+            })
+            .press_offset(0.0, 1.0)
+            .press_brightness(0.92)
+            .focus_ring(2.0, 1.0, th.accent);
+    }
+
+    let toggle = toggle
+        .on_press(move |s: &mut UiState| {
+            if enabled {
+                on_press_cb(s);
+            }
+        })
+        .on_a11y_action(move |s: &mut UiState, _key: &str, action: A11yAction, _| {
+            if enabled && action == A11yAction::Click {
+                on_a11y_cb(s);
+                true
+            } else {
+                false
+            }
+        });
+
+    let inner = row()
+        .w_full()
+        .items_center()
+        .gap(6.0)
+        .child(field)
+        .child(toggle);
+
+    wrap_field_frame(label_text, enabled, plain, inner)
 }
 
 fn wrap_field_frame(label_text: &str, enabled: bool, plain: bool, field: El) -> El {

@@ -3644,11 +3644,15 @@ fn sync_login_page(state: &UiState, t: &Strs, mobile: bool) -> El {
             "sync-login-password",
             t.tr("Password", "密码", "パスワード"),
             "",
+            t.tr("Show password", "显示密码", "パスワードを表示"),
+            t.tr("Hide password", "隐藏密码", "パスワードを隠す"),
             true,
             false,
+            mobile,
             &state.edit_login_password,
             |s| &mut s.edit_login_password,
             |s, _| submit_sync_login(s),
+            UiState::toggle_login_password_visibility,
         ));
 
     if state.login_check != SyncCheck::None {
