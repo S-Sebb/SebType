@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::ptr;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use sebtype_core::{modifier, not_ready_icon, Lang, MenuItem, Preedit, Readiness};
@@ -126,14 +127,12 @@ pub struct TextService {
     pinyin_row: Cell<bool>,
     pub(super) caret: Cell<Rect>,
     pub(super) tested: Cell<Tested>,
-    pub(super) window: Cell<*mut CandidateWindow>,
+    pub(super) window: RefCell<Option<Rc<CandidateWindow>>>,
     pub(super) button: Cell<*mut LangBarButton>,
     ui_element: Cell<*mut CandidateUiElement>,
     ui_element_id: Cell<DWORD>,
     ui_element_active: Cell<bool>,
     ui_session_gen: Cell<u64>,
-    ui_callback_depth: Cell<u32>,
-    window_pending_drop: Cell<*mut CandidateWindow>,
     pub(super) secure_mode: Cell<bool>,
     last_conversion_mode: Cell<Option<i32>>,
     pub(super) server_started: Cell<u64>,
@@ -198,14 +197,12 @@ impl TextService {
             pinyin_row: Cell::new(true),
             caret: Cell::new(Rect::default()),
             tested: Cell::new(Tested::default()),
-            window: Cell::new(ptr::null_mut()),
+            window: RefCell::new(None),
             button: Cell::new(ptr::null_mut()),
             ui_element: Cell::new(ptr::null_mut()),
             ui_element_id: Cell::new(0),
             ui_element_active: Cell::new(false),
             ui_session_gen: Cell::new(0),
-            ui_callback_depth: Cell::new(0),
-            window_pending_drop: Cell::new(ptr::null_mut()),
             secure_mode: Cell::new(false),
             last_conversion_mode: Cell::new(None),
             server_started: Cell::new(0),
@@ -266,13 +263,8 @@ impl TextService {
             } else if ACTIVE_SERVICES.load(Ordering::SeqCst) == 0 {
                 close_idle_server_pipes();
             }
-            let win = self.window.replace(ptr::null_mut());
-            if !win.is_null() {
-                drop(Box::from_raw(win));
-            }
-            let pending = self.window_pending_drop.replace(ptr::null_mut());
-            if !pending.is_null() {
-                drop(Box::from_raw(pending));
+            if let Some(win) = self.window.borrow_mut().take() {
+                win.destroy_window();
             }
             drop(Box::from_raw(self as *const Self as *mut Self));
             DLL_REFS.fetch_sub(1, Ordering::SeqCst);
@@ -439,13 +431,8 @@ impl TextService {
         *self.committed.borrow_mut() = w;
     }
 
-    pub(crate) unsafe fn window_ref(&self) -> Option<&CandidateWindow> {
-        let p = self.window.get();
-        if p.is_null() {
-            None
-        } else {
-            Some(&*p)
-        }
+    pub(crate) fn window_rc(&self) -> Option<Rc<CandidateWindow>> {
+        self.window.borrow().clone()
     }
 
     // --- Activation & Deactivation ---
@@ -536,10 +523,12 @@ impl TextService {
             com_release(cats);
         }
 
-        let win = Box::into_raw(CandidateWindow::new(self as *const Self));
-        let old_win = self.window.replace(win);
-        if !old_win.is_null() {
-            drop(Box::from_raw(old_win));
+        let prev_win = self
+            .window
+            .borrow_mut()
+            .replace(CandidateWindow::new(self as *const Self));
+        if let Some(old_win) = prev_win {
+            old_win.destroy_window();
         }
 
         let btn = LangBarButton::new_com(self as *const Self);
@@ -657,16 +646,9 @@ impl TextService {
             (*elem).clear();
             (*elem).release();
         }
-        let win = self.window.replace(ptr::null_mut());
-        if !win.is_null() {
-            if self.ui_callback_depth.get() > 0 {
-                let prev = self.window_pending_drop.replace(win);
-                if !prev.is_null() {
-                    drop(Box::from_raw(prev));
-                }
-            } else {
-                drop(Box::from_raw(win));
-            }
+        let win = self.window.borrow_mut().take();
+        if let Some(win) = win {
+            win.destroy_window();
         }
         self.last_conversion_mode.set(None);
         self.secure_mode.set(false);
@@ -801,7 +783,7 @@ impl TextService {
         if self.leaving.get() || self.thread_mgr.get().is_null() {
             return;
         }
-        if let Some(win) = self.window_ref() {
+        if let Some(win) = self.window_rc() {
             if !visible {
                 win.hide_visual();
             } else if self.ui_element_active.get() {
@@ -812,13 +794,69 @@ impl TextService {
         }
     }
 
+    /// Updates the active TSF `ITfCandidateListUIElement` with an empty snapshot so UI-less
+    /// hosts clear stale candidates without ending host visibility ownership.
+    pub(crate) unsafe fn clear_ui_element_items(&self) -> bool {
+        if !self.ui_element_active.get() {
+            return !self.leaving.get() && !self.thread_mgr.get().is_null();
+        }
+        let tm = self.thread_mgr.get();
+        if self.leaving.get() || tm.is_null() {
+            return false;
+        }
+        let elem = self.ui_element.get();
+        if elem.is_null() {
+            return false;
+        }
+        let mut focused: *mut ITfDocumentMgr = ptr::null_mut();
+        if failed(ITfThreadMgr::get_focus(tm, &mut focused)) {
+            focused = ptr::null_mut();
+        }
+        (*elem).update(Vec::new(), -1, focused);
+        com_release(focused);
+
+        let mut mgr_raw: *mut c_void = ptr::null_mut();
+        if failed(IUnknown::query_interface(
+            tm as *mut c_void,
+            &IID_ITF_UI_ELEMENT_MGR,
+            &mut mgr_raw,
+        )) || mgr_raw.is_null()
+        {
+            return (*elem).is_shown();
+        }
+        let mgr = mgr_raw as *mut ITfUIElementMgr;
+        struct Guard<'a> {
+            svc: &'a TextService,
+            elem: *mut CandidateUiElement,
+        }
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                // SAFETY: Releases extra `CandidateUiElement` ref before `TextService` ref.
+                unsafe {
+                    (*self.elem).release();
+                    self.svc.release();
+                }
+            }
+        }
+        self.add_ref();
+        (*elem).add_ref();
+        let _guard = Guard { svc: self, elem };
+        let gen = self.ui_session_gen.get();
+        ITfUIElementMgr::update_ui_element(mgr, self.ui_element_id.get());
+        com_release(mgr);
+        if self.leaving.get() || self.thread_mgr.get() != tm || self.ui_session_gen.get() != gen {
+            false
+        } else {
+            (*elem).is_shown()
+        }
+    }
+
     /// Updates the TSF `ITfCandidateListUIElement` snapshot and notifies `ITfUIElementMgr`.
     /// Returns `true` if SebType should render its own `CandidateWindow`, or `false` if the
     /// host took over rendering (UI-less mode) or the service deactivated reentrantly.
     pub(crate) unsafe fn update_ui_element_items(&self, items: Vec<String>, cursor: i32) -> bool {
         if items.is_empty() {
-            self.end_ui_element();
-            return !self.leaving.get() && !self.thread_mgr.get().is_null();
+            return self.clear_ui_element_items();
         }
         let tm = self.thread_mgr.get();
         if self.leaving.get() || tm.is_null() {
@@ -856,17 +894,8 @@ impl TextService {
         }
         impl Drop for UiCallbackGuard<'_> {
             fn drop(&mut self) {
-                // SAFETY: Releases deferred window destruction (when unwinding to depth 0),
-                // then the extra `CandidateUiElement` ref, and finally the `TextService` ref last.
+                // SAFETY: Releases the extra `CandidateUiElement` ref and finally `TextService`.
                 unsafe {
-                    let depth = self.svc.ui_callback_depth.get().saturating_sub(1);
-                    self.svc.ui_callback_depth.set(depth);
-                    if depth == 0 {
-                        let pending = self.svc.window_pending_drop.replace(ptr::null_mut());
-                        if !pending.is_null() {
-                            drop(Box::from_raw(pending));
-                        }
-                    }
                     if !self.elem.is_null() {
                         (*self.elem).release();
                     }
@@ -876,7 +905,6 @@ impl TextService {
         }
 
         self.add_ref();
-        self.ui_callback_depth.set(self.ui_callback_depth.get() + 1);
         (*elem).add_ref();
         let _guard = UiCallbackGuard { svc: self, elem };
 
@@ -936,17 +964,8 @@ impl TextService {
                 {
                     let mgr = mgr_raw as *mut ITfUIElementMgr;
                     self.add_ref();
-                    self.ui_callback_depth.set(self.ui_callback_depth.get() + 1);
                     ITfUIElementMgr::end_ui_element(mgr, id);
                     com_release(mgr);
-                    let depth = self.ui_callback_depth.get().saturating_sub(1);
-                    self.ui_callback_depth.set(depth);
-                    if depth == 0 {
-                        let pending = self.window_pending_drop.replace(ptr::null_mut());
-                        if !pending.is_null() {
-                            drop(Box::from_raw(pending));
-                        }
-                    }
                     self.release();
                 }
             }
@@ -979,7 +998,7 @@ impl TextService {
         if self.reply_is_composing() {
             self.drop_undo();
         }
-        if let Some(win) = self.window_ref() {
+        if let Some(win) = self.window_rc() {
             win.hide();
         }
     }
@@ -1024,7 +1043,7 @@ impl TextService {
             let commit = self.take_reply_commit();
             self.type_in(to_wide_units(&commit));
         }
-        if let Some(win) = self.window_ref() {
+        if let Some(win) = self.window_rc() {
             win.hide();
         }
         self.update_button();
@@ -1132,7 +1151,7 @@ impl TextService {
                 }
             }
             com_release(self.composition.replace(ptr::null_mut()));
-            if let Some(win) = self.window_ref() {
+            if let Some(win) = self.window_rc() {
                 win.hide();
             }
         }

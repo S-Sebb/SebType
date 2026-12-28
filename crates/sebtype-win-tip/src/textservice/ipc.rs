@@ -380,7 +380,7 @@ impl TextService {
             return;
         }
         let list_only = !self.composition.get().is_null()
-            && !self.window.get().is_null()
+            && self.window.borrow().is_some()
             && r.commit.is_empty()
             && r.delete_before == 0
             && r.notice.is_empty()
@@ -388,10 +388,14 @@ impl TextService {
         *self.reply.borrow_mut() = r;
         if list_only {
             if !self.window_waits(false) {
-                if let Some(win) = self.window_ref() {
+                if let Some(win) = self.window_rc() {
+                    let was_inline = self.inline_preedit();
                     let rep = self.reply_clone();
                     let caret = self.caret.get();
-                    win.show(&rep, !self.inline_preedit(), &caret);
+                    win.show(&rep, !was_inline, &caret);
+                    if !was_inline && self.inline_preedit() {
+                        self.refresh_inline_preedit();
+                    }
                 }
             }
             self.update_button();
@@ -427,10 +431,14 @@ impl TextService {
         if !self.list_waiting.replace(false) {
             return;
         }
-        if let Some(win) = self.window_ref() {
+        if let Some(win) = self.window_rc() {
+            let was_inline = self.inline_preedit();
             let rep = self.reply_clone();
             let caret = self.caret.get();
-            win.show(&rep, !self.inline_preedit(), &caret);
+            win.show(&rep, !was_inline, &caret);
+            if !was_inline && self.inline_preedit() {
+                self.refresh_inline_preedit();
+            }
         }
     }
 

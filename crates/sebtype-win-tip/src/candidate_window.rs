@@ -7,6 +7,7 @@
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr;
+use std::rc::Rc;
 
 use sebtype_core::{
     is_modifier, keycap, Candidate, ExpandedGridMetrics, ExpandedGridState, ExpandedKeyKind,
@@ -1366,11 +1367,29 @@ pub struct CandidateWindow {
 }
 
 impl CandidateWindow {
-    pub fn new(service: *const TextService) -> Box<Self> {
-        Box::new(Self {
+    pub fn new(service: *const TextService) -> Rc<Self> {
+        Rc::new(Self {
             service,
             inner: RefCell::new(Inner::default()),
         })
+    }
+
+    pub(crate) fn destroy_window(&self) {
+        let mut g = self.inner.borrow_mut();
+        // SAFETY: Clears `GWLP_USERDATA`, destroys the popup HWND if alive, and releases device resources.
+        unsafe {
+            if !g.hwnd.is_null() {
+                if IsWindow(g.hwnd) != 0 {
+                    KillTimer(g.hwnd, K_NOTICE_TIMER);
+                    SetWindowLongPtrW(g.hwnd, GWLP_USERDATA, 0);
+                    DestroyWindow(g.hwnd);
+                }
+                g.hwnd = ptr::null_mut();
+                g.owner_hwnd = ptr::null_mut();
+                g.band_target = ZBID_DESKTOP;
+                g.discard_device_resources();
+            }
+        }
     }
 
     unsafe fn service(&self) -> &TextService {
@@ -1457,9 +1476,10 @@ impl CandidateWindow {
                         return;
                     }
                 } else {
-                    // SAFETY: `self.service` outlives `CandidateWindow`.
-                    let was_hidden = unsafe { self.service().ui_element_hidden() };
-                    if was_hidden {
+                    // Clear stale candidates in an active UI-less host without ending host ownership.
+                    // SAFETY: `self.service` outlives active `CandidateWindow` usage.
+                    let show_self = unsafe { self.service().clear_ui_element_items() };
+                    if !show_self {
                         self.hide_window(false);
                         return;
                     }
@@ -1574,6 +1594,11 @@ impl CandidateWindow {
             return;
         }
         if let Some((hwnd, x, y, w, h)) = show_args {
+            // SAFETY: Re-check activation in case a reentrant host callback deactivated us.
+            if !unsafe { self.service().is_activated() } {
+                self.hide_window(false);
+                return;
+            }
             let _screen = ScreenPixels::enter();
             // SAFETY: `hwnd` is the valid popup window handle owned by `self`.
             unsafe {

@@ -56,7 +56,7 @@ impl TextService {
         if self.list_waiting.get() {
             return;
         }
-        let Some(win) = self.window_ref() else {
+        let Some(win) = self.window_rc() else {
             return;
         };
         let mut q = Request::new(Op::Candidates);

@@ -666,13 +666,13 @@ impl TextService {
         q.key = k;
 
         if types_text(&q.key) {
-            if let Some(win) = self.window_ref() {
+            if let Some(win) = self.window_rc() {
                 if win.noticing() {
                     win.hide();
                 }
             }
         }
-        if let Some(win) = self.window_ref() {
+        if let Some(win) = self.window_rc() {
             if win.has_expanded_key() {
                 if self.settling.get()
                     || self.list_waiting.get()

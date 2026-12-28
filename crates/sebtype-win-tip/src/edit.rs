@@ -421,7 +421,7 @@ impl TextService {
         }
     }
 
-    unsafe fn write_inline_preedit(
+    pub(crate) unsafe fn write_inline_preedit(
         &self,
         ec: DWORD,
         context: *mut ITfContext,
@@ -492,6 +492,26 @@ impl TextService {
         }
     }
 
+    pub(crate) unsafe fn refresh_inline_preedit(&self) {
+        let ctx = self.context_ptr();
+        let comp = self.composition_ptr();
+        if ctx.is_null() || comp.is_null() {
+            return;
+        }
+        edit_session_sync(ctx, self.client_id(), TF_ES_READWRITE, |ec| {
+            let comp = self.composition_ptr();
+            let mut range: *mut ITfRange = ptr::null_mut();
+            if !comp.is_null()
+                && succeeded(ITfComposition::get_range(comp, &mut range))
+                && !range.is_null()
+            {
+                self.write_inline_preedit(ec, ctx, range);
+                com_release(range);
+            }
+            S_OK
+        });
+    }
+
     pub(crate) unsafe fn update(
         &self,
         ec: DWORD,
@@ -546,7 +566,7 @@ impl TextService {
         if !composing {
             self.set_list_waiting(false);
             self.end_composition(ec, context);
-            if let Some(win) = self.window_ref() {
+            if let Some(win) = self.window_rc() {
                 if !win.noticing() {
                     win.hide();
                 }
@@ -615,7 +635,7 @@ impl TextService {
             }
 
             if !self.window_waits(!commit.is_empty() || !undone.is_empty()) {
-                if let Some(win) = self.window_ref() {
+                if let Some(win) = self.window_rc() {
                     let reply = self.reply_clone();
                     let caret = self.caret();
                     win.show(&reply, !was_inline, &caret);
@@ -638,7 +658,7 @@ impl TextService {
 
         let (notice, icon) = self.take_reply_notice_and_icon();
         if !notice.is_empty() && !composing {
-            if let Some(win) = self.window_ref() {
+            if let Some(win) = self.window_rc() {
                 let mut sel = TfSelection::default();
                 let mut n: ULONG = 0;
                 let mut caret = Rect::default();
