@@ -345,12 +345,17 @@ pub fn run(args: &[String]) -> i32 {
         }
     };
 
+    let clear_context = |f: &SebTypeDaemon| {
+        let _ = f.key('\n', 0);
+    };
+
     let mut ready = login_rc == 0
         && f.language("zh").unwrap_or(false)
         && f.language("ja").unwrap_or(false)
         && configurator(&["--learning", "off"]);
     let mut first = BTreeMap::<&str, String>::new();
     for &w in reading.keys() {
+        clear_context(&f);
         first.insert(w, f.type_keys(&format!("{w} \n")).unwrap_or_default());
     }
     ready = ready && configurator(&["--learning", "on"]);
@@ -364,7 +369,9 @@ pub fn run(args: &[String]) -> i32 {
         ),
     );
 
+    clear_context(&f);
     let picked = f.type_keys(&format!("{kisha}    \n")).unwrap_or_default();
+    clear_context(&f);
     let again = f.type_keys(&format!("{kisha} \n")).unwrap_or_default();
     let recorded = read_own().contains(&format!("きしゃ\t{picked}\t"));
     result(
@@ -393,7 +400,9 @@ pub fn run(args: &[String]) -> i32 {
             if synced { "synced" } else { "no sync" }
         ),
     );
+    clear_context(&f);
     let now_kanji = f.type_keys(&format!("{kanji} \n")).unwrap_or_default();
+    clear_context(&f);
     let now_kisha = f.type_keys(&format!("{kisha} \n")).unwrap_or_default();
     result(
         "phone-pick-reaches-pc",
@@ -411,6 +420,7 @@ pub fn run(args: &[String]) -> i32 {
 
     let _ = phone_picks(reading[kisha], phone_pick[kisha], unix_now() + 10);
     let synced = sync();
+    clear_context(&f);
     let now_kisha = f.type_keys(&format!("{kisha} \n")).unwrap_or_default();
     result(
         "same-reading-phone-later-first",
@@ -421,9 +431,12 @@ pub fn run(args: &[String]) -> i32 {
         ),
     );
 
-    let before = read_own();
     let off = configurator(&["--learning", "off"]);
+    // Snapshot after ReloadConfig compacts earlier entries so compaction is not misreported as a write.
+    let before = read_own();
+    clear_context(&f);
     let picked_off = f.type_keys(&format!("{seika}   \n")).unwrap_or_default();
+    clear_context(&f);
     let now_seika = f.type_keys(&format!("{seika} \n")).unwrap_or_default();
     let after_off = read_own();
     result(
@@ -444,6 +457,7 @@ pub fn run(args: &[String]) -> i32 {
 
     let _ = phone_picks(reading[touki], phone_pick[touki], unix_now() + 20);
     let synced = sync();
+    clear_context(&f);
     let now_touki = f.type_keys(&format!("{touki} \n")).unwrap_or_default();
     result(
         "learning-off-still-learns-phone",
@@ -455,29 +469,55 @@ pub fn run(args: &[String]) -> i32 {
     );
     let on = configurator(&["--learning", "on"]);
 
-    let picked_kana = f.type_keys(&format!("{seika}   \n")).unwrap_or_default();
+    clear_context(&f);
+    let picked_kana = {
+        thread::sleep(Duration::from_millis(20));
+        if let Ok(mut g) = f.typed.lock() {
+            g.clear();
+        }
+        for ch in seika.chars() {
+            let _ = f.key(ch, 0);
+            thread::sleep(Duration::from_millis(30));
+        }
+        let _ = f.keysym(0xFFC3, 0); // F6 converts composition to hiragana
+        thread::sleep(Duration::from_millis(30));
+        let _ = f.key('\n', 0);
+        thread::sleep(Duration::from_millis(200));
+        f.typed.lock().map(|g| g.concat()).unwrap_or_default()
+    };
     let recorded = read_own().contains(&format!("{}\t{}\t", reading[seika], reading[seika]));
     result(
         "kana-pick-recorded",
         on && picked_kana == reading[seika] && recorded,
         &format!(
-            "3rd '{picked_kana}', {} the record",
+            "F6 '{picked_kana}', {} the record",
             if recorded { "in" } else { "not in" }
         ),
     );
+
+    let probe_words =
+        |f: &SebTypeDaemon, words: &[&'static str]| -> (bool, BTreeMap<&'static str, String>) {
+            let mut ok = configurator(&["--learning", "off"]);
+            let out = words
+                .iter()
+                .map(|&w| {
+                    clear_context(f);
+                    (w, f.type_keys(&format!("{w} \n")).unwrap_or_default())
+                })
+                .collect();
+            ok = configurator(&["--learning", "on"]) && ok;
+            (ok, out)
+        };
 
     let forgot = configurator(&["--forget", "ja"]);
     let emptied =
         own_entries().is_empty() && Path::new(&format!("{ja_dir}/ja_learned.forgotten")).is_file();
     let check_words = [kisha, kanji, touki];
-    let back: BTreeMap<&str, String> = check_words
-        .iter()
-        .map(|&w| (w, f.type_keys(&format!("{w} \n")).unwrap_or_default()))
-        .collect();
+    let (probe_ok, back) = probe_words(&f, &check_words);
     let want: BTreeMap<&str, String> = check_words.iter().map(|&w| (w, first[w].clone())).collect();
     result(
         "forget-clears-record",
-        on && forgot && emptied && back == want,
+        on && forgot && emptied && probe_ok && back == want,
         &format!(
             "record {}, first {back:?}, want {want:?}",
             if emptied {
@@ -490,19 +530,18 @@ pub fn run(args: &[String]) -> i32 {
 
     let synced = sync();
     let uploaded = pc_on_server();
-    let back: BTreeMap<&str, String> = check_words
-        .iter()
-        .map(|&w| (w, f.type_keys(&format!("{w} \n")).unwrap_or_default()))
-        .collect();
+    let (probe_ok, back) = probe_words(&f, &check_words);
     result(
         "forget-stays-after-sync",
-        synced && uploaded == HEADER && back == want,
+        synced && uploaded == HEADER && probe_ok && back == want,
         &format!("the PC's record on the server {uploaded:?}, first {back:?}"),
     );
 
     let _ = phone_picks(reading[seika], phone_pick[seika], unix_now() + 30);
     let synced = sync();
+    clear_context(&f);
     let now_seika = f.type_keys(&format!("{seika} \n")).unwrap_or_default();
+    clear_context(&f);
     let now_kanji = f.type_keys(&format!("{kanji} \n")).unwrap_or_default();
     result(
         "phone-picks-after-forget-come",

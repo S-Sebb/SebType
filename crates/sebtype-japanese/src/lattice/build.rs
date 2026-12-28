@@ -192,6 +192,9 @@ impl JaLattice {
                 let max_len = (m - i).min(24);
                 for len in 1..=max_len {
                     let span_read = &reading[sl.char_off[i]..sl.char_off[i + len]];
+                    let is_full_span = i == 0 && len == m;
+                    let mut my_word_rank = 0i32;
+                    let mut learned_rank = 0i32;
                     for um in store.lookup_exact(span_read) {
                         if !use_history && um.learned && !um.my_word {
                             continue;
@@ -199,11 +202,28 @@ impl JaLattice {
                         let up = self
                             .valid_dict()
                             .map_or_else(UserPosInfo::default, |d| d.lookup_user_pos(um.pos_type));
+                        let up_conn = if is_full_span {
+                            self.valid_dict()
+                                .map_or(0, |d| d.conn_cost(0, up.lid) + d.conn_cost(up.rid, 0))
+                        } else {
+                            0
+                        };
                         let mut cost = up.cost as i32;
                         if um.my_word {
-                            cost = cost.min(1600);
+                            cost = if is_full_span {
+                                (-5000 + my_word_rank.min(32) * 100).saturating_sub(up_conn)
+                            } else {
+                                cost.min(1600)
+                            };
+                            my_word_rank = my_word_rank.saturating_add(1);
                         } else if um.learned {
-                            cost = 800.max(cost - 1400 - um.commits.min(8) * 150);
+                            cost = if is_full_span {
+                                (-2500 + learned_rank.min(32) * 100).saturating_sub(up_conn)
+                            } else {
+                                800.max(cost - 1400 - um.commits.min(8) * 150)
+                                    + learned_rank.min(16) * 20
+                            };
+                            learned_rank = learned_rank.saturating_add(1);
                         }
                         add_node(
                             &mut by_start,

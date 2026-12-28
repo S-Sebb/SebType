@@ -3480,3 +3480,54 @@ fn lattice_rejects_input_exceeding_u16_max() {
         .candidates
         .is_empty());
 }
+
+#[test]
+fn store_same_second_learn_seq_tiebreaker_and_newer_synced_wins() {
+    let tmp = TempDir::new("store-learn-seq");
+    let uc = tmp.path.join("user");
+    let dev_dir = uc.join("sync/phone");
+    fs::create_dir_all(&dev_dir).unwrap();
+    let mut dict = PinyinDict::new();
+    assert!(dict.open_buffer(make_standard_test_dict()));
+    let dict = Arc::new(dict);
+
+    let ts = 1765000100i64;
+    let mut store = UserStore::new();
+    store.init(
+        uc.to_string_lossy().into_owned(),
+        Some(dict.clone()),
+        Some(Arc::new(move || ts)),
+    );
+
+    // Same-second picks: the newer learn ("是实") ranks ahead of the earlier pick ("事实").
+    store.learn("shi shi", "事实", true);
+    store.learn("shi shi", "是实", true);
+    let m = store.lookup_exact("shi shi");
+    assert_eq!(m[0].text, "是实");
+    assert_eq!(m[1].text, "事实");
+    assert!(m[0].seq > m[1].seq);
+
+    // Re-learning the earlier pick in the same second gives it a higher seq and puts it first.
+    store.learn("shi shi", "事实", true);
+    let m = store.lookup_exact("shi shi");
+    assert_eq!(m[0].text, "事实");
+    assert_eq!(m[1].text, "是实");
+
+    // A strictly newer cross-device entry (seq == 0) beats older local entries even with more commits.
+    store.learn("shi shi", "事实", true);
+    store.save();
+    fs::write(
+        dev_dir.join("zh_learned.txt"),
+        format!("# SebType zh_learned 1\nshi shi\t试事\t1\t{}\t0\n", ts + 1),
+    )
+    .unwrap();
+    let mut reloaded = UserStore::new();
+    reloaded.init(
+        uc.to_string_lossy().into_owned(),
+        Some(dict),
+        Some(Arc::new(move || ts + 5)),
+    );
+    let m = reloaded.lookup_exact("shi shi");
+    assert_eq!(m[0].text, "试事");
+    assert_eq!(m[0].seq, 0);
+}

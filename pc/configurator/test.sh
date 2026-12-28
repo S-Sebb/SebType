@@ -366,9 +366,12 @@ EOF
     hold() { flock "$own/$1" sh -c "until [ -e \"$d/release-$1\" ]; do sleep 0.2; done" & }  # until release <lock>
     release() { touch "$d/release-$1"; }
     # The syncs and the network trigger see only this sandbox, never the owner'"'"'s sync.json or keyring.
+    # Override ExecStart so systemd runs this checkout'"'"'s binary instead of /usr/libexec/sebtype/sebtype-configurator.
     for s in sebtype-sync sebtype-sync-network; do
-      printf "[Service]\nEnvironment=\"HOME=%s\" \"XDG_CONFIG_HOME=%s\" \"XDG_DATA_HOME=%s\" \"DBUS_SESSION_BUS_ADDRESS=%s\"\n" \
-        "$d" "$d/config" "$d/data" "$DBUS_SESSION_BUS_ADDRESS" > "$units/$s.service.d/sandbox.conf"
+      arg=--sync
+      [[ $s == sebtype-sync-network ]] && arg=--network-changed
+      printf "[Service]\nEnvironment=\"HOME=%s\" \"XDG_CONFIG_HOME=%s\" \"XDG_DATA_HOME=%s\" \"DBUS_SESSION_BUS_ADDRESS=%s\"\nExecStart=\nExecStart=\"%s\" %s\n" \
+        "$d" "$d/config" "$d/data" "$DBUS_SESSION_BUS_ADDRESS" "$bin" "$arg" > "$units/$s.service.d/sandbox.conf"
     done
     SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_COLOR=0 /usr/lib/systemd/systemd --user --unit=sebtype-test.target > "$d/manager.log" 2>&1 & m=$!
     # systemd leaves its inaccessible/ files without permissions: the sandbox couldn'"'"'t be removed.

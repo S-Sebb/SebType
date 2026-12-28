@@ -832,14 +832,12 @@ impl WubiStore {
                     }
                 }
             }
-            if atomic_write_str(
-                &dir.join("wb86_learned.forgotten"),
-                &Self::format_forgotten(&self.forgotten),
-            )
-            .is_err()
-                && self.forget_error.is_empty()
+            let forg_path = dir.join("wb86_learned.forgotten");
+            if let Err(err) = atomic_write_str(&forg_path, &Self::format_forgotten(&self.forgotten))
             {
-                self.forget_error = "write wb86_learned.forgotten failed".to_owned();
+                if self.forget_error.is_empty() {
+                    self.forget_error = format!("write {}: {err}", forg_path.display());
+                }
             }
         }
         self.rebuild_index();

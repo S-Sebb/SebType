@@ -397,7 +397,10 @@ impl SebTypeDaemon {
     }
 
     pub fn key(&self, ch: char, state: u32) -> Result<bool, String> {
-        let sym = char_to_keysym(ch);
+        self.keysym(char_to_keysym(ch), state)
+    }
+
+    pub fn keysym(&self, sym: u32, state: u32) -> Result<bool, String> {
         let taken = ibus_process_key_event(&self.conn, &self.ic_path, sym, 0, state)?;
         let _ =
             ibus_process_key_event(&self.conn, &self.ic_path, sym, 0, state | IBUS_RELEASE_MASK)?;

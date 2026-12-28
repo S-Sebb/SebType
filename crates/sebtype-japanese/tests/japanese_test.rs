@@ -3125,3 +3125,109 @@ fn japanese_engine_kya_edit_f9_f10_and_flush_preserve_text() {
     eng.flush_input();
     assert_eq!(eng.take_commit(), "きaゃ");
 }
+
+#[test]
+fn ja_store_same_second_learn_seq_and_newer_synced_wins() {
+    let tmp = TempDir::new("ja_learn_seq");
+    let udir = tmp.path.join("user");
+    let sync_dir = udir.join("ja_learned");
+    fs::create_dir_all(&sync_dir).unwrap();
+    let ts = 1_750_000_000i64;
+    let mut dict = JaDict::new();
+    assert!(dict.open_buffer(build_standard_fixture()));
+
+    let mut store = JaStore::new();
+    store.init(
+        udir.to_string_lossy().into_owned(),
+        "",
+        Some(&dict),
+        Some(Arc::new(move || ts)),
+    );
+
+    // Same-second picks: newer pick ("帰社") ranks ahead of earlier pick ("記者").
+    store.learn("きしゃ", "記者", true, None);
+    store.learn("きしゃ", "帰社", true, None);
+    let exact = store.lookup_exact("きしゃ");
+    assert_eq!(exact[0].surface, "帰社");
+    assert_eq!(exact[1].surface, "記者");
+    assert!(exact[0].seq > exact[1].seq);
+
+    let pref = store.lookup_prefix("きし", 5, false);
+    assert_eq!(pref[0].surface, "帰社");
+    assert_eq!(pref[1].surface, "記者");
+
+    // Re-learning the earlier pick in the same second gives it a higher seq and puts it first.
+    store.learn("きしゃ", "記者", true, None);
+    store.learn("きしゃ", "記者", true, None);
+    store.learn("きしゃ", "記者", true, None);
+    assert_eq!(store.lookup_exact("きしゃ")[0].surface, "記者");
+    assert_eq!(store.lookup_prefix("きし", 5, false)[0].surface, "記者");
+
+    // Strictly newer cross-device pick (seq == 0, commits == 1) wins over older local entry.
+    store.save();
+    fs::write(
+        sync_dir.join("phone.tsv"),
+        format!("# SebType ja_learned 1\nきしゃ\t汽車\t1\t{}\t0\n", ts + 1),
+    )
+    .unwrap();
+    let mut reloaded = JaStore::new();
+    reloaded.init(
+        udir.to_string_lossy().into_owned(),
+        "",
+        Some(&dict),
+        Some(Arc::new(move || ts + 5)),
+    );
+    let exact = reloaded.lookup_exact("きしゃ");
+    assert_eq!(exact[0].surface, "汽車");
+    assert_eq!(exact[0].seq, 0);
+}
+
+#[test]
+fn ja_lattice_full_span_learned_prefers_recency_over_commits_and_same_second_seq() {
+    let tmp = TempDir::new("ja_lattice_learned_recency");
+    let udir = tmp.path.join("user");
+    let sync_dir = udir.join("ja_learned");
+    fs::create_dir_all(&sync_dir).unwrap();
+    let ts = 1_750_000_000i64;
+    let mut dict = JaDict::new();
+    assert!(dict.open_buffer(build_standard_fixture()));
+    let dict_arc = Arc::new(dict);
+
+    let mut lattice = JaLattice::new();
+    lattice.init(Some(dict_arc.clone()), false);
+
+    // (a) Same-second local picks: second pick beats first pick in convert().
+    let mut store = JaStore::new();
+    store.init(
+        udir.to_string_lossy().into_owned(),
+        "",
+        Some(&dict_arc),
+        Some(Arc::new(move || ts)),
+    );
+    store.learn("きしゃ", "記者", true, None);
+    store.learn("きしゃ", "帰社", true, None);
+    let res = lattice.convert("きしゃ", Some(&store), true, PrevContext::default());
+    let text: String = res.segments.iter().map(|s| s.surface.as_str()).collect();
+    assert_eq!(text, "帰社");
+
+    // (b) Synced phone pick at t+1 (commits=1) beats local pick with 3 commits at earlier t.
+    store.learn("きしゃ", "記者", true, None);
+    store.learn("きしゃ", "記者", true, None);
+    store.learn("きしゃ", "記者", true, None);
+    store.save();
+    fs::write(
+        sync_dir.join("phone.tsv"),
+        format!("# SebType ja_learned 1\nきしゃ\t汽車\t1\t{}\t0\n", ts + 1),
+    )
+    .unwrap();
+    let mut reloaded = JaStore::new();
+    reloaded.init(
+        udir.to_string_lossy().into_owned(),
+        "",
+        Some(&dict_arc),
+        Some(Arc::new(move || ts + 5)),
+    );
+    let res = lattice.convert("きしゃ", Some(&reloaded), true, PrevContext::default());
+    let text: String = res.segments.iter().map(|s| s.surface.as_str()).collect();
+    assert_eq!(text, "汽車");
+}

@@ -772,6 +772,19 @@ fn main() {
         let res = migrate_stores_locked();
         std::process::exit(i32::from(res.is_err()));
     }
+    if std::env::args().any(|a| a == "--check-updates") {
+        std::process::exit(update::scheduled().map_or_else(
+            |e| {
+                eprintln!("--check-updates: {e}");
+                1
+            },
+            |_| 0,
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    if std::env::args().any(|a| a == "--network-changed") {
+        std::process::exit(sync::network_changed().map_or(1, |_| 0));
+    }
     #[cfg(target_os = "linux")]
     if let Err(e) = platform::migrate_classicui() {
         eprintln!("candidates migration: {e}");
@@ -788,19 +801,6 @@ fn main() {
     }
     if let Some(a) = std::env::args().find(|a| a == "--sync" || a == "--sync-before-removal") {
         std::process::exit(sync::run(a == "--sync-before-removal").map_or(1, |_| 0));
-    }
-    if std::env::args().any(|a| a == "--check-updates") {
-        std::process::exit(update::scheduled().map_or_else(
-            |e| {
-                eprintln!("--check-updates: {e}");
-                1
-            },
-            |_| 0,
-        ));
-    }
-    #[cfg(target_os = "linux")]
-    if std::env::args().any(|a| a == "--network-changed") {
-        std::process::exit(sync::network_changed().map_or(1, |_| 0));
     }
     if let Some(i) = std::env::args().position(|a| a == "--forget") {
         let arg = std::env::args().nth(i + 1);
@@ -1020,6 +1020,84 @@ pub(crate) fn handle_gpu_giveup(opaque_chrome: bool, msg: &str, on_exit: impl Fn
     std::process::exit(1);
 }
 
+struct ConfiguratorReadyHook {
+    fired: AtomicBool,
+    handle: AppHandle<UiState>,
+    ev_tx: mpsc::Sender<Vec<UiEvent>>,
+    update_status: Arc<Mutex<UpdateStatus>>,
+    initial_sync: sync::Sync,
+    from_notification: bool,
+    start_page: Page,
+    start_has_sync_user: bool,
+    stop_refresh: Arc<(Mutex<bool>, Condvar)>,
+}
+
+static CONFIGURATOR_READY_HOOK: OnceLock<ConfiguratorReadyHook> = OnceLock::new();
+
+fn start_configurator_background() {
+    let Some(hook) = CONFIGURATOR_READY_HOOK.get() else {
+        return;
+    };
+    if hook.fired.swap(true, Ordering::SeqCst) {
+        return;
+    }
+
+    if hook.initial_sync.enabled {
+        std::thread::spawn(sync::refresh_schedule);
+    }
+
+    // Trigger initial page side effects (Sync connection check / About update check or refresh).
+    if hook.from_notification {
+        match platform::update_error() {
+            Some(e) => {
+                *hook.update_status.lock().unwrap_or_else(|e| e.into_inner()) =
+                    UpdateStatus::Failed;
+                set_update_status(&hook.handle, UpdateStatus::Failed, e);
+            }
+            None => check_updates(hook.handle.clone(), hook.update_status.clone()),
+        }
+    } else if hook.start_page == Page::About {
+        refresh_updates(hook.handle.clone(), hook.update_status.clone());
+        load_releases_page(hook.handle.clone(), 1);
+    } else if hook.start_page == Page::Sync && hook.start_has_sync_user {
+        let _ = hook.ev_tx.send(vec![UiEvent::OpenedSyncPage]);
+    }
+
+    // Watch sync.json every 10s while the window is open, waking the UI thread ONLY when sync
+    // state on disk actually changed (zero idle UI wakeups) and exiting promptly on close.
+    // `last_sync` only advances once the UI closure actually applies the snapshot (not when
+    // skipped mid-sync), so a skipped update is retried on the next poll.
+    let stop = hook.stop_refresh.clone();
+    let h = hook.handle.clone();
+    let last_sync = Arc::new(Mutex::new(hook.initial_sync.clone()));
+    std::thread::spawn(move || {
+        let (lock, cvar) = &*stop;
+        let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while !*stopped {
+            let (guard, _) = cvar
+                .wait_timeout(stopped, Duration::from_secs(10))
+                .unwrap_or_else(|e| e.into_inner());
+            stopped = guard;
+            if *stopped {
+                break;
+            }
+            drop(stopped);
+            let s = sync::load();
+            let changed = *last_sync.lock().unwrap_or_else(|e| e.into_inner()) != s;
+            if changed {
+                let last = last_sync.clone();
+                h.update(move |st, _| {
+                    if st.sync_status != SyncStatus::Syncing {
+                        apply_sync_to_ui(st, &s, false);
+                        *last.lock().unwrap_or_else(|e| e.into_inner()) = s;
+                    }
+                });
+            }
+            stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+        }
+    });
+}
+
 fn run_configurator() {
     let loc = locale();
     let mirror = Arc::new(Mutex::new(ControllerMirror::from_platform()));
@@ -1032,9 +1110,6 @@ fn run_configurator() {
 
     let initial_sync = sync::load();
     apply_sync_to_ui(&mut initial, &initial_sync, false);
-    if initial_sync.enabled {
-        std::thread::spawn(sync::refresh_schedule);
-    }
 
     let initial_update = update::load();
     initial.update_auto = initial_update.auto;
@@ -1071,6 +1146,9 @@ fn run_configurator() {
 
     let app = sebtype_ui::build_app(initial, (940.0, 680.0), "sebtype-configurator")
         .args(std::iter::empty::<String>())
+        .on_ready(|_| {
+            start_configurator_background();
+        })
         .turn_scope(|_| {}, drain_configurator_events);
     let handle = app.handle();
 
@@ -1087,58 +1165,20 @@ fn run_configurator() {
         }));
     }
 
-    // Trigger initial page side effects (Sync connection check / About update check or refresh).
-    if from_notification {
-        match platform::update_error() {
-            Some(e) => {
-                *update_status.lock().unwrap_or_else(|e| e.into_inner()) = UpdateStatus::Failed;
-                set_update_status(&handle, UpdateStatus::Failed, e);
-            }
-            None => check_updates(handle.clone(), update_status.clone()),
-        }
-    } else if start_page == Page::About {
-        refresh_updates(handle.clone(), update_status.clone());
-        load_releases_page(handle.clone(), 1);
-    } else if start_page == Page::Sync && start_has_sync_user {
-        let _ = ev_tx.send(vec![UiEvent::OpenedSyncPage]);
-    }
-
-    // Watch sync.json every 10s while the window is open, waking the UI thread ONLY when sync
-    // state on disk actually changed (zero idle UI wakeups) and exiting promptly on close.
-    // `last_sync` only advances once the UI closure actually applies the snapshot (not when
-    // skipped mid-sync), so a skipped update is retried on the next poll.
+    // Defer network, sync schedule, and sync.json polling side effects until Rune signals the
+    // window is ready, so a headless compositor failure exits without firing HTTP checks.
     let stop_refresh = Arc::new((Mutex::new(false), Condvar::new()));
-    {
-        let stop = stop_refresh.clone();
-        let h = handle.clone();
-        let last_sync = Arc::new(Mutex::new(initial_sync));
-        std::thread::spawn(move || {
-            let (lock, cvar) = &*stop;
-            let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
-            while !*stopped {
-                let (guard, _) = cvar
-                    .wait_timeout(stopped, Duration::from_secs(10))
-                    .unwrap_or_else(|e| e.into_inner());
-                stopped = guard;
-                if *stopped {
-                    break;
-                }
-                drop(stopped);
-                let s = sync::load();
-                let changed = *last_sync.lock().unwrap_or_else(|e| e.into_inner()) != s;
-                if changed {
-                    let last = last_sync.clone();
-                    h.update(move |st, _| {
-                        if st.sync_status != SyncStatus::Syncing {
-                            apply_sync_to_ui(st, &s, false);
-                            *last.lock().unwrap_or_else(|e| e.into_inner()) = s;
-                        }
-                    });
-                }
-                stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
-            }
-        });
-    }
+    let _ = CONFIGURATOR_READY_HOOK.set(ConfiguratorReadyHook {
+        fired: AtomicBool::new(false),
+        handle: handle.clone(),
+        ev_tx: ev_tx.clone(),
+        update_status: update_status.clone(),
+        initial_sync,
+        from_notification,
+        start_page,
+        start_has_sync_user,
+        stop_refresh: stop_refresh.clone(),
+    });
 
     // Main controller event thread handling every UiEvent emitted by sebtype-ui.
     {
