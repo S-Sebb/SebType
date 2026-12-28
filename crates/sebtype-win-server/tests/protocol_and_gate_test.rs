@@ -505,6 +505,7 @@ mod win_pipe_tests {
         );
 
         let initial_srv = thread::spawn(move || {
+            let initial = initial;
             // SAFETY: `initial.0` is a valid named-pipe server handle owned by this thread.
             let connected = unsafe {
                 ConnectNamedPipe(initial.0, std::ptr::null_mut()) != 0

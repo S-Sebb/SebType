@@ -1,6 +1,6 @@
 //! Virtual-key translation, Shift tap mouse-hook guard, `DrawQueue` holding, and key replay.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::ptr;
 
@@ -49,7 +49,7 @@ const K_REPLAY_NEXT: UINT = WM_APP;
 const K_REPLAY_AFTER: UINT = WM_APP + 1;
 
 thread_local! {
-    static DRAW_WAITING: Cell<*const TextService> = const { Cell::new(ptr::null()) };
+    static DRAW_TIMERS: RefCell<Vec<(usize, *const TextService)>> = const { RefCell::new(Vec::new()) };
     static SHIFT_MOUSE_HOOK: Cell<HHOOK> = const { Cell::new(ptr::null_mut()) };
     static SHIFT_MOUSE_OWNER: Cell<*const TextService> = const { Cell::new(ptr::null()) };
 }
@@ -72,13 +72,27 @@ unsafe extern "system" fn shift_mouse_proc(code: i32, w_param: WPARAM, l_param: 
     CallNextHookEx(hook, code, w_param, l_param)
 }
 
-unsafe extern "system" fn draw_timer_proc(_: HWND, _: UINT, _: usize, _: DWORD) {
-    let svc = DRAW_WAITING.with(|d| d.get());
+unsafe extern "system" fn draw_timer_proc(_: HWND, _: UINT, id_event: usize, _: DWORD) {
+    let svc = DRAW_TIMERS.with(|d| {
+        let mut timers = d.borrow_mut();
+        timers
+            .iter()
+            .position(|&(id, _)| id == id_event)
+            .map(|idx| timers.swap_remove(idx).1)
+    });
+    let Some(svc) = svc else {
+        return;
+    };
+    KillTimer(ptr::null_mut(), id_event);
     if let Some(guard) = ServiceRefGuard::try_acquire(svc) {
-        if guard.get().is_activated() {
-            guard.get().release_held();
+        let s = guard.get();
+        if s.draw_timer.get() == id_event {
+            s.draw_timer.set(0);
+        }
+        if s.is_activated() {
+            s.release_held();
         } else {
-            guard.get().stop_draw_timer();
+            s.stop_draw_timer();
         }
     }
 }
@@ -449,18 +463,17 @@ impl TextService {
         self.stop_draw_timer();
     }
 
-    /// Kills `draw_timer`, clears `DRAW_WAITING`, and takes `draw_context` without releasing it yet.
+    /// Kills `draw_timer`, removes any `DRAW_TIMERS` entry, and takes `draw_context` without releasing it yet.
     pub(super) unsafe fn detach_draw_timer(&self) -> *mut ITfContext {
         let id = self.draw_timer.replace(0);
+        let self_ptr = self as *const Self;
+        DRAW_TIMERS.with(|d| {
+            d.borrow_mut()
+                .retain(|&(tid, ptr)| (id == 0 || tid != id) && ptr != self_ptr);
+        });
         if id != 0 {
             KillTimer(ptr::null_mut(), id);
         }
-        let self_ptr = self as *const Self;
-        DRAW_WAITING.with(|d| {
-            if d.get() == self_ptr {
-                d.set(ptr::null());
-            }
-        });
         self.draw_context.replace(ptr::null_mut())
     }
 
@@ -818,39 +831,29 @@ impl TextService {
                 .holds(q.clone(), Self::held_key(w_param, l_param), now);
         if held_by_draw {
             if self.draw_timer.get() == 0 {
-                let self_ptr = self as *const Self;
-                let prev = DRAW_WAITING.with(|d| d.get());
-                if !prev.is_null() && prev != self_ptr {
-                    if let Some(prev_guard) = ServiceRefGuard::try_acquire(prev) {
-                        if prev_guard.get().is_activated() {
-                            prev_guard.get().release_held();
-                        } else {
-                            prev_guard.get().stop_draw_timer();
-                        }
-                    } else {
-                        DRAW_WAITING.with(|d| {
-                            if d.get() == prev {
-                                d.set(ptr::null());
-                            }
-                        });
-                    }
-                    if !self.is_activated() {
-                        self.drop_held();
-                        return;
-                    }
-                }
-                DRAW_WAITING.with(|d| d.set(self_ptr));
                 IUnknown::add_ref(context as *mut c_void);
-                com_release(self.draw_context.replace(context));
+                let old_ctx = self.draw_context.replace(context);
                 let since = self.draw_queue.borrow().since;
                 let wait = DrawQueue::<Held>::WAIT_MS
                     .saturating_sub(now.wrapping_sub(since))
                     .max(1);
                 let id = SetTimer(ptr::null_mut(), 0, wait, Some(draw_timer_proc));
                 if id != 0 {
+                    let self_ptr = self as *const Self;
                     self.draw_timer.set(id);
+                    DRAW_TIMERS.with(|d| {
+                        let mut timers = d.borrow_mut();
+                        timers.retain(|&(_, p)| p != self_ptr);
+                        timers.push((id, self_ptr));
+                    });
+                    com_release(old_ctx);
                 } else {
                     self.stop_draw_timer();
+                    com_release(old_ctx);
+                    if !self.is_activated() {
+                        self.drop_held();
+                        return;
+                    }
                     // Could not arm fallback timer: flush held keys immediately so
                     // already-eaten keys are never stranded in `draw_queue`.
                     if self.send_held() && self.is_activated() {
