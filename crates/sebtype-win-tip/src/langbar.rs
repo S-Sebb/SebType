@@ -19,7 +19,7 @@ use crate::textservice::TextService;
 use crate::tray_util::{
     build_lang_bar_menu, mode_label, resolve_chinese_icon,
     win::{
-        can_launch_configurator, launch_configurator, populate_tf_menu,
+        can_launch_configurator, current_tray_locale, launch_configurator, populate_tf_menu,
         query_enabled_sebtype_profiles, show_tray_popup_menu,
     },
     MENU_ID_OPEN_CONFIGURATOR, MENU_ID_SWITCH_BASE,
@@ -184,7 +184,11 @@ impl LangBarButton {
             if svc.is_activated() {
                 svc.refresh_menu();
                 let menu_items = svc.reply_menu();
-                let entries = build_lang_bar_menu(&menu_items, can_launch_configurator());
+                let entries = build_lang_bar_menu(
+                    &menu_items,
+                    can_launch_configurator(),
+                    current_tray_locale(),
+                );
                 let id =
                     show_tray_popup_menu(dll_instance(), pt, &entries, MENU_ID_OPEN_CONFIGURATOR);
                 if id != 0 && (id == MENU_ID_OPEN_CONFIGURATOR || svc.is_activated()) {
@@ -243,7 +247,10 @@ unsafe extern "system" fn lb_get_info(this: *mut c_void, info: *mut TfLangBarIte
     (*info).guid_item = K_LBI_INPUT_MODE;
     (*info).dw_style = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_BTN_MENU | TF_LBI_STYLE_SHOWNINTRAY;
     (*info).ul_sort = 0;
-    copy_wide_trunc(&mut (*info).sz_description, mode_label(lang, &icon));
+    copy_wide_trunc(
+        &mut (*info).sz_description,
+        mode_label(lang, &icon, current_tray_locale()),
+    );
     S_OK
 }
 unsafe extern "system" fn lb_get_status(_this: *mut c_void, status: *mut DWORD) -> HRESULT {
@@ -262,7 +269,7 @@ unsafe extern "system" fn lb_get_tooltip(this: *mut c_void, out: *mut BSTR) -> H
     }
     let btn = LangBarButton::from_button(this);
     let (lang, icon) = btn.state_snapshot();
-    let w = to_wide_str(mode_label(lang, &icon));
+    let w = to_wide_str(mode_label(lang, &icon, current_tray_locale()));
     *out = SysAllocString(w.as_ptr());
     if (*out).is_null() {
         E_OUTOFMEMORY
@@ -307,7 +314,11 @@ unsafe extern "system" fn lb_init_menu(this: *mut c_void, menu: *mut ITfMenu) ->
     } else {
         Vec::new()
     };
-    let entries = build_lang_bar_menu(&menu_items, can_launch_configurator());
+    let entries = build_lang_bar_menu(
+        &menu_items,
+        can_launch_configurator(),
+        current_tray_locale(),
+    );
     populate_tf_menu(menu, &entries);
     btn.release();
     S_OK

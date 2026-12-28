@@ -89,11 +89,64 @@ pub fn resolve_chinese_notice(notice: &str, lang: Lang, both_chinese: bool) -> &
     }
 }
 
-/// Display text & tooltip for the Chinese / Wubi / Japanese taskbar button reflecting active mode (#872).
-pub fn mode_label(lang: Lang, icon: &str) -> &'static str {
+/// UI locale used to localize Windows tray menu items, button text, and tooltips (#938).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TrayLocale {
+    #[default]
+    En,
+    ZhHans,
+    ZhHant,
+    Ja,
+}
+
+impl TrayLocale {
+    /// Maps a Windows `LANGID` (e.g. from `GetUserDefaultUILanguage`) to a [`TrayLocale`].
+    pub fn from_langid(langid: u16) -> Self {
+        let primary = langid & 0x03ff;
+        let sublang = langid >> 10;
+        match primary {
+            0x04 => match sublang {
+                0x01 | 0x03 | 0x05 => Self::ZhHant, // TW, HK, MO
+                _ => Self::ZhHans,
+            },
+            0x11 => Self::Ja,
+            _ => Self::En,
+        }
+    }
+}
+
+/// Display text & tooltip for the standalone English (`sebtype-en.dll`) taskbar button (#938).
+pub fn english_mode_label(locale: TrayLocale) -> &'static str {
+    match locale {
+        TrayLocale::En => "English",
+        TrayLocale::ZhHans | TrayLocale::ZhHant => "英文",
+        TrayLocale::Ja => "英語",
+    }
+}
+
+fn open_configurator_label(locale: TrayLocale) -> &'static str {
+    match locale {
+        TrayLocale::En => "Open SebType Configurator",
+        TrayLocale::ZhHans => "打开 SebType 设置",
+        TrayLocale::ZhHant => "開啟 SebType 設定",
+        TrayLocale::Ja => "SebType 設定を開く",
+    }
+}
+
+/// Display text & tooltip for the Chinese / Wubi / Japanese taskbar button reflecting active mode (#872, #938).
+pub fn mode_label(lang: Lang, icon: &str, locale: TrayLocale) -> &'static str {
     match icon {
-        "zh-a" => "中文 (拼音) (English)",
-        "zh-caps" => "中文 (拼音) (CAPS)",
+        "zh-a" => match locale {
+            TrayLocale::En => "中文 (拼音) (English)",
+            TrayLocale::ZhHans | TrayLocale::ZhHant => "中文 (拼音)（英文）",
+            TrayLocale::Ja => "中文 (拼音) (英数)",
+        },
+        "zh-caps" => match locale {
+            TrayLocale::En => "中文 (拼音) (CAPS)",
+            TrayLocale::ZhHans => "中文 (拼音)（大写）",
+            TrayLocale::ZhHant => "中文 (拼音)（大寫）",
+            TrayLocale::Ja => "中文 (拼音) (大文字)",
+        },
         "py-wait" => "中文 (拼音) (…)",
         "py-off" => "中文 (拼音) (!)",
         "py" => "中文 (拼音)",
@@ -118,14 +171,32 @@ pub fn mode_label(lang: Lang, icon: &str) -> &'static str {
                 "中文 (拼音)"
             }
         }
-        "wb-a" => "中文 (五笔) (English)",
-        "wb-caps" => "中文 (五笔) (CAPS)",
+        "wb-a" => match locale {
+            TrayLocale::En => "中文 (五笔) (English)",
+            TrayLocale::ZhHans | TrayLocale::ZhHant => "中文 (五笔)（英文）",
+            TrayLocale::Ja => "中文 (五笔) (英数)",
+        },
+        "wb-caps" => match locale {
+            TrayLocale::En => "中文 (五笔) (CAPS)",
+            TrayLocale::ZhHans => "中文 (五笔)（大写）",
+            TrayLocale::ZhHant => "中文 (五笔)（大寫）",
+            TrayLocale::Ja => "中文 (五笔) (大文字)",
+        },
         "wb-wait" => "中文 (五笔) (…)",
         "wb-off" => "中文 (五笔) (!)",
         "wb" => "中文 (五笔)",
         "kata" => "カタカナ",
-        "ja-a" => "日本語 (English)",
-        "ja-caps" => "日本語 (CAPS)",
+        "ja-a" => match locale {
+            TrayLocale::En => "日本語 (English)",
+            TrayLocale::ZhHans | TrayLocale::ZhHant => "日本語（英文）",
+            TrayLocale::Ja => "日本語 (英数)",
+        },
+        "ja-caps" => match locale {
+            TrayLocale::En => "日本語 (CAPS)",
+            TrayLocale::ZhHans => "日本語（大写）",
+            TrayLocale::ZhHant => "日本語（大寫）",
+            TrayLocale::Ja => "日本語 (大文字)",
+        },
         "hira-wait" => "日本語 (…)",
         "hira-off" => "日本語 (!)",
         "hira" => "日本語",
@@ -139,10 +210,11 @@ pub fn mode_label(lang: Lang, icon: &str) -> &'static str {
 
 /// Builds the Chinese / Japanese tray menu from the server's `MenuItem` list. When
 /// `include_configurator` is true (normal non-elevated, non-AppContainer host), appends a
-/// separator (only when switch items exist) and "Open SebType Configurator".
+/// separator (only when switch items exist) and a localized "Open SebType Configurator" item.
 pub fn build_lang_bar_menu(
     server_menu: &[MenuItem],
     include_configurator: bool,
+    locale: TrayLocale,
 ) -> Vec<TrayMenuEntry> {
     let mut entries = Vec::new();
     let mut has_switch = false;
@@ -170,7 +242,7 @@ pub fn build_lang_bar_menu(
         entries.push(TrayMenuEntry {
             id: MENU_ID_OPEN_CONFIGURATOR,
             action: TrayMenuAction::OpenConfigurator,
-            label: "Open SebType Configurator".to_owned(),
+            label: open_configurator_label(locale).to_owned(),
             checked: false,
         });
     }
@@ -178,35 +250,54 @@ pub fn build_lang_bar_menu(
 }
 
 /// Builds the English tray menu: switch entries for enabled SebType profiles plus
-/// "Open SebType Configurator" when allowed for this host process.
+/// a localized "Open SebType Configurator" item when allowed for this host process.
 pub fn build_english_tray_menu(
     has_chinese: bool,
     has_wubi: bool,
     has_japanese: bool,
     include_configurator: bool,
+    locale: TrayLocale,
 ) -> Vec<TrayMenuEntry> {
     let mut entries = Vec::new();
     if has_chinese {
+        let label = match locale {
+            TrayLocale::En => "Switch to 中文 (拼音)",
+            TrayLocale::ZhHans => "切换到中文（拼音）",
+            TrayLocale::ZhHant => "切換到中文（拼音）",
+            TrayLocale::Ja => "中文（ピンイン）に切り替え",
+        };
         entries.push(TrayMenuEntry {
             id: MENU_ID_SWITCH_CHINESE,
             action: TrayMenuAction::SwitchToChinese,
-            label: "Switch to 中文 (拼音)".to_owned(),
+            label: label.to_owned(),
             checked: false,
         });
     }
     if has_wubi {
+        let label = match locale {
+            TrayLocale::En => "Switch to 中文 (五笔)",
+            TrayLocale::ZhHans => "切换到中文（五笔）",
+            TrayLocale::ZhHant => "切換到中文（五筆）",
+            TrayLocale::Ja => "中文（五筆）に切り替え",
+        };
         entries.push(TrayMenuEntry {
             id: MENU_ID_SWITCH_WUBI,
             action: TrayMenuAction::SwitchToWubi,
-            label: "Switch to 中文 (五笔)".to_owned(),
+            label: label.to_owned(),
             checked: false,
         });
     }
     if has_japanese {
+        let label = match locale {
+            TrayLocale::En => "Switch to 日本語 (Japanese)",
+            TrayLocale::ZhHans => "切换到日语",
+            TrayLocale::ZhHant => "切換到日語",
+            TrayLocale::Ja => "日本語に切り替え",
+        };
         entries.push(TrayMenuEntry {
             id: MENU_ID_SWITCH_JAPANESE,
             action: TrayMenuAction::SwitchToJapanese,
-            label: "Switch to 日本語 (Japanese)".to_owned(),
+            label: label.to_owned(),
             checked: false,
         });
     }
@@ -222,7 +313,7 @@ pub fn build_english_tray_menu(
         entries.push(TrayMenuEntry {
             id: MENU_ID_OPEN_CONFIGURATOR,
             action: TrayMenuAction::OpenConfigurator,
-            label: "Open SebType Configurator".to_owned(),
+            label: open_configurator_label(locale).to_owned(),
             checked: false,
         });
     }
@@ -286,10 +377,18 @@ pub(crate) mod win {
     use std::ptr;
     use std::sync::OnceLock;
 
-    use super::{parent_dir_of, resolve_install_exe_path, TrayMenuAction, TrayMenuEntry};
+    use super::{
+        parent_dir_of, resolve_install_exe_path, TrayLocale, TrayMenuAction, TrayMenuEntry,
+    };
     use crate::com::*;
     use crate::guids::*;
     use crate::win32::*;
+
+    /// Returns the tray locale matching the current Windows user UI language (#938).
+    pub fn current_tray_locale() -> TrayLocale {
+        // SAFETY: `GetUserDefaultUILanguage` takes no arguments and returns a Windows `LANGID`.
+        TrayLocale::from_langid(unsafe { GetUserDefaultUILanguage() })
+    }
 
     /// Queries Windows TSF for which SebType input processor profiles are currently enabled.
     /// Returns `(has_pinyin, has_wubi, has_japanese)`.
