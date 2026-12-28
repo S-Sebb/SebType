@@ -16,11 +16,110 @@ use std::sync::{
     mpsc, Arc, Condvar, Mutex, OnceLock,
 };
 
+struct ReadyAction {
+    started_file: Option<std::path::PathBuf>,
+    ready_event: Option<String>,
+    on_signal: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl ReadyAction {
+    fn fire(self) {
+        if let Some(path) = self.started_file {
+            let _ = std::fs::write(path, "1");
+        }
+        if let Some(name) = self.ready_event {
+            signal_ready_event(&name);
+        }
+        if let Some(cb) = self.on_signal {
+            cb();
+        }
+    }
+}
+
+struct ReadySignalInner(Mutex<Option<ReadyAction>>);
+
+impl ReadySignalInner {
+    fn signal_now(&self) {
+        if let Some(action) = self.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            action.fire();
+        }
+    }
+}
+
+impl Drop for ReadySignalInner {
+    fn drop(&mut self) {
+        if let Some(action) = self.0.get_mut().unwrap_or_else(|e| e.into_inner()).take() {
+            action.fire();
+        }
+    }
+}
+
+struct ReadySignal(Arc<ReadySignalInner>);
+
+impl ReadySignal {
+    fn new(started_file: Option<std::path::PathBuf>, ready_event: Option<String>) -> Self {
+        Self(Arc::new(ReadySignalInner(Mutex::new(Some(ReadyAction {
+            started_file,
+            ready_event,
+            on_signal: None,
+        })))))
+    }
+
+    #[cfg(test)]
+    fn with_callback(
+        started_file: Option<std::path::PathBuf>,
+        ready_event: Option<String>,
+        on_signal: impl FnOnce() + Send + 'static,
+    ) -> Self {
+        Self(Arc::new(ReadySignalInner(Mutex::new(Some(ReadyAction {
+            started_file,
+            ready_event,
+            on_signal: Some(Box::new(on_signal)),
+        })))))
+    }
+
+    #[cfg(test)]
+    fn signal_now(&self) {
+        self.0.signal_now();
+    }
+
+    fn downgrade(&self) -> std::sync::Weak<ReadySignalInner> {
+        Arc::downgrade(&self.0)
+    }
+}
+
+#[cfg(windows)]
+fn signal_ready_event(name: &str) {
+    use std::ffi::c_void;
+
+    const EVENT_MODIFY_STATE: u32 = 0x0002;
+
+    extern "system" {
+        fn OpenEventW(desired_access: u32, inherit_handle: i32, name: *const u16) -> *mut c_void;
+        fn SetEvent(handle: *mut c_void) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    let name_w: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: `name_w` is NUL-terminated UTF-16 for the duration of `OpenEventW`;
+    // `handle` is only passed to `SetEvent`/`CloseHandle` when non-null.
+    unsafe {
+        let handle = OpenEventW(EVENT_MODIFY_STATE, 0, name_w.as_ptr());
+        if !handle.is_null() {
+            SetEvent(handle);
+            CloseHandle(handle);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn signal_ready_event(_name: &str) {}
+
 struct SetupTurnHook {
     ev_tx: mpsc::Sender<Vec<UiEvent>>,
     cur_step: Arc<Mutex<SetupStep>>,
     fixing_active: Arc<AtomicBool>,
-    started_file: Mutex<Option<std::path::PathBuf>>,
+    ready_signal: std::sync::Weak<ReadySignalInner>,
 }
 
 static SETUP_TURN_HOOK: OnceLock<SetupTurnHook> = OnceLock::new();
@@ -28,13 +127,8 @@ static SETUP_TURN_HOOK: OnceLock<SetupTurnHook> = OnceLock::new();
 fn drain_setup_events(state: &mut UiState) {
     state.track_credential_edits();
     if let Some(hook) = SETUP_TURN_HOOK.get() {
-        if let Some(path) = hook
-            .started_file
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
-            let _ = std::fs::write(path, "1");
+        if let Some(signal) = hook.ready_signal.upgrade() {
+            signal.signal_now();
         }
         *hook.cur_step.lock().unwrap_or_else(|e| e.into_inner()) = state.setup.step;
         hook.fixing_active
@@ -426,7 +520,10 @@ pub enum Start {
         started_file: Option<std::path::PathBuf>,
     },
     /// Windows Setup has welcomed, set the languages and copied the files.
-    AfterInstall,
+    AfterInstall {
+        started_file: Option<std::path::PathBuf>,
+        ready_event: Option<String>,
+    },
 }
 
 fn apply_common_to_ui(st: &mut UiState, common: &Common, langs: &[(String, bool)]) {
@@ -442,7 +539,14 @@ fn apply_common_to_ui(st: &mut UiState, common: &Common, langs: &[(String, bool)
 }
 
 pub fn run(start: Start, loc: Locale) {
-    let after_install = matches!(start, Start::AfterInstall);
+    let (after_install, started_file, ready_event) = match &start {
+        Start::Install { started_file, .. } => (false, started_file.clone(), None),
+        Start::AfterInstall {
+            started_file,
+            ready_event,
+        } => (true, started_file.clone(), ready_event.clone()),
+    };
+    let _ready_signal = ReadySignal::new(started_file, ready_event);
     #[cfg(target_os = "linux")]
     let update = platform::installed_configurator().exists();
     #[cfg(not(target_os = "linux"))]
@@ -495,14 +599,10 @@ pub fn run(start: Start, loc: Locale) {
 
     let auto_start_install =
         cli_step.is_none() && upgrade && matches!(start, Start::Install { .. });
-    let started_file = match &start {
-        Start::Install { started_file, .. } => started_file.clone(),
-        Start::AfterInstall => None,
-    };
     #[cfg(target_os = "linux")]
     let installer_path = match &start {
         Start::Install { installer, .. } => Some(installer.clone()),
-        Start::AfterInstall => None,
+        Start::AfterInstall { .. } => None,
     };
 
     let (ev_tx, ev_rx) = mpsc::channel::<Vec<UiEvent>>();
@@ -512,7 +612,7 @@ pub fn run(start: Start, loc: Locale) {
         ev_tx: ev_tx.clone(),
         cur_step: cur_step.clone(),
         fixing_active: fixing_active.clone(),
-        started_file: Mutex::new(started_file),
+        ready_signal: _ready_signal.downgrade(),
     });
 
     // Ensure `try_run()` returns cleanly on exit so `WizardLauncher::drop` removes its temporary
@@ -525,13 +625,8 @@ pub fn run(start: Start, loc: Locale) {
         .args(std::iter::empty::<String>())
         .on_ready(|_| {
             if let Some(hook) = SETUP_TURN_HOOK.get() {
-                if let Some(path) = hook
-                    .started_file
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .take()
-                {
-                    let _ = std::fs::write(path, "1");
+                if let Some(signal) = hook.ready_signal.upgrade() {
+                    signal.signal_now();
                 }
             }
         })
@@ -1189,5 +1284,53 @@ mod tests {
                 _ => assert_eq!(rt.state.setup.sync_password_string(), "b"),
             }
         }
+    }
+
+    #[test]
+    fn ready_signal_is_idempotent_and_fires_on_drop() {
+        use std::sync::atomic::AtomicUsize;
+
+        let dir = std::env::temp_dir().join(format!(
+            "sebtype-ready-signal-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+
+        // Explicit signal_now fires once, writes started_file, and Drop does not fire again.
+        let file1 = dir.join("started1");
+        let calls1 = Arc::new(AtomicUsize::new(0));
+        let calls1_cb = calls1.clone();
+        let sig1 = ReadySignal::with_callback(Some(file1.clone()), None, move || {
+            calls1_cb.fetch_add(1, Ordering::SeqCst);
+        });
+        let weak1 = sig1.downgrade();
+        sig1.signal_now();
+        assert_eq!(std::fs::read_to_string(&file1).unwrap(), "1");
+        assert_eq!(calls1.load(Ordering::SeqCst), 1);
+        sig1.signal_now();
+        if let Some(inner) = weak1.upgrade() {
+            inner.signal_now();
+        }
+        drop(sig1);
+        assert_eq!(calls1.load(Ordering::SeqCst), 1);
+
+        // Without calling signal_now, Drop fires exactly once and writes started_file.
+        let file2 = dir.join("started2");
+        let calls2 = Arc::new(AtomicUsize::new(0));
+        let calls2_cb = calls2.clone();
+        {
+            let _sig2 = ReadySignal::with_callback(Some(file2.clone()), None, move || {
+                calls2_cb.fetch_add(1, Ordering::SeqCst);
+            });
+            assert!(!file2.exists());
+            assert_eq!(calls2.load(Ordering::SeqCst), 0);
+        }
+        assert_eq!(std::fs::read_to_string(&file2).unwrap(), "1");
+        assert_eq!(calls2.load(Ordering::SeqCst), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

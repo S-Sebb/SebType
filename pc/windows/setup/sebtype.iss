@@ -138,6 +138,9 @@ ja.Engines=入力方式をインストールしています…
 en.Account=Setting up your keyboard...
 zh.Account=正在配置键盘与输入法…
 ja.Account=キーボードを設定しています…
+en.OpeningWizard=Opening setup wizard...
+zh.OpeningWizard=正在打开设置向导…
+ja.OpeningWizard=セットアップウィザードを開いています…
 en.Undoing=Putting your old keyboards back...
 zh.Undoing=正在恢复原有的输入法设置…
 ja.Undoing=元のキーボード設定に戻しています…
@@ -234,8 +237,6 @@ Root: HKLM; Subkey: "Software\Classes\sebtype-configurator"; ValueType: string; 
 Root: HKLM; Subkey: "Software\Classes\sebtype-configurator\shell\open\command"; ValueType: string; ValueData: """{app}\sebtype-configurator.exe"" --update"
 
 [Run]
-; The setup wizard's Common settings, Account sync and Ready pages (#471), as the person who started Setup.
-Filename: "{app}\sebtype-configurator.exe"; Parameters: "--setup-after-install --lang {language}{code:UpgradeFlag}"; Flags: nowait runasoriginaluser; Check: UserWizard
 ; Without the wizard: a new account's Common settings, or /COMMON="picnic=0 page-size=7 …" (the wizard's keys).
 Filename: "{app}\sebtype-configurator.exe"; Parameters: "--common-settings set{code:UpgradeFlag} {param:COMMON|}"; Flags: runasoriginaluser runhidden; Check: SilentCommon
 
@@ -285,6 +286,31 @@ const
   Ink = $222F4A;    // Picnic's ink #4A2F22 and key berry #C2506A, as TColor ($BBGGRR)
   Berry = $6A50C2;
   FR_PRIVATE = $10;
+  SDDL_REVISION_1 = 1;
+  PM_REMOVE = 1;
+  WAIT_OBJECT_0 = 0;
+  WAIT_FAILED = $FFFFFFFF;
+
+type
+  TSecurityAttributes = record
+    nLength: Cardinal;
+    lpSecurityDescriptor: Cardinal;
+    bInheritHandle: Integer;
+  end;
+
+  TWinPoint = record
+    X: Longint;
+    Y: Longint;
+  end;
+
+  TWinMsg = record
+    hwnd: Cardinal;
+    message: Cardinal;
+    wParam: Cardinal;
+    lParam: Longint;
+    time: Cardinal;
+    pt: TWinPoint;
+  end;
 
 var
   FailCode: Integer;
@@ -298,6 +324,39 @@ function RemoveFontResourceEx(Name: String; Flags: Cardinal; Reserved: Cardinal)
   external 'RemoveFontResourceExW@gdi32.dll stdcall';
 function MoveFileEx(Existing: String; New: String; Flags: Cardinal): Boolean;
   external 'MoveFileExW@kernel32.dll stdcall';
+function GetCurrentProcessId: Cardinal;
+  external 'GetCurrentProcessId@kernel32.dll stdcall';
+function GetTickCount: Cardinal;
+  external 'GetTickCount@kernel32.dll stdcall';
+function ConvertStringSecurityDescriptorToSecurityDescriptorW(
+  StringSecurityDescriptor: String;
+  StringSDRevision: Cardinal;
+  var SecurityDescriptor: Cardinal;
+  SecurityDescriptorSize: Cardinal): Boolean;
+  external 'ConvertStringSecurityDescriptorToSecurityDescriptorW@advapi32.dll stdcall';
+function LocalFree(hMem: Cardinal): Cardinal;
+  external 'LocalFree@kernel32.dll stdcall';
+function CreateEventW(
+  var lpEventAttributes: TSecurityAttributes;
+  bManualReset: Boolean;
+  bInitialState: Boolean;
+  lpName: String): THandle;
+  external 'CreateEventW@kernel32.dll stdcall';
+function WaitForSingleObject(hHandle: THandle; dwMilliseconds: Cardinal): Cardinal;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(hObject: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+function PeekMessageW(
+  var lpMsg: TWinMsg;
+  hWnd: THandle;
+  wMsgFilterMin: Cardinal;
+  wMsgFilterMax: Cardinal;
+  wRemoveMsg: Cardinal): Boolean;
+  external 'PeekMessageW@user32.dll stdcall';
+function TranslateMessage(var lpMsg: TWinMsg): Boolean;
+  external 'TranslateMessage@user32.dll stdcall';
+function DispatchMessageW(var lpMsg: TWinMsg): Longint;
+  external 'DispatchMessageW@user32.dll stdcall';
 
 // SebType's languages Setup sets up, as setup.ps1 -Languages takes them.
 function Chosen: String;
@@ -592,6 +651,72 @@ begin
   MoveAside(ExpandConstant('{app}\vcruntime140_1.dll'));
   Result := '';
 end;
+// Keep Setup visible with a marquee until the Configurator setup wizard window is ready (#933),
+// then close seamlessly without a blank gap.
+procedure LaunchWizardAndWait;
+var
+  EventName: String;
+  SD: Cardinal;
+  SA: TSecurityAttributes;
+  hEvent: THandle;
+  Params: String;
+  Code: Integer;
+  StartTick, Elapsed, WaitRes: Cardinal;
+  Msg: TWinMsg;
+begin
+  WizardForm.StatusLabel.Caption := CustomMessage('OpeningWizard');
+  WizardForm.ProgressGauge.Style := npbstMarquee;
+  while PeekMessageW(Msg, 0, 0, 0, PM_REMOVE) do
+  begin
+    TranslateMessage(Msg);
+    DispatchMessageW(Msg);
+  end;
+
+  EventName := 'Local\SebTypeWizardReady-' + IntToStr(GetCurrentProcessId) + '-' + IntToStr(GetTickCount);
+  SD := 0;
+  // Grant SYNCHRONIZE (0x00100000) | EVENT_MODIFY_STATE (0x00000002) to Authenticated Users.
+  if not ConvertStringSecurityDescriptorToSecurityDescriptorW('D:(A;;0x00100002;;;AU)', SDDL_REVISION_1, SD, 0) then
+  begin
+    Log('ConvertStringSecurityDescriptorToSecurityDescriptorW failed; using default SD');
+    SD := 0;
+  end;
+
+  SA.nLength := SizeOf(SA);
+  SA.lpSecurityDescriptor := SD;
+  SA.bInheritHandle := 0;
+  hEvent := CreateEventW(SA, True, False, EventName);
+  if hEvent = 0 then
+    Log('CreateEventW failed for ' + EventName);
+
+  Params := '--setup-after-install --lang ' + ActiveLanguage + UpgradeFlag('') + ' --ready-event "' + EventName + '"';
+  try
+    if ExecAsOriginalUser(ExpandConstant('{app}\sebtype-configurator.exe'), Params, '', SW_SHOWNORMAL, ewNoWait, Code) then
+    begin
+      Log('Parameters: ' + Params);
+      if hEvent <> 0 then
+      begin
+        StartTick := GetTickCount;
+        repeat
+          WaitRes := WaitForSingleObject(hEvent, 50);
+          while PeekMessageW(Msg, 0, 0, 0, PM_REMOVE) do
+          begin
+            TranslateMessage(Msg);
+            DispatchMessageW(Msg);
+          end;
+          Elapsed := GetTickCount - StartTick;
+        until (WaitRes = WAIT_OBJECT_0) or (WaitRes = WAIT_FAILED) or (Elapsed >= 20000);
+      end;
+    end
+    else
+      Log('ExecAsOriginalUser failed for sebtype-configurator.exe: ' + IntToStr(Code));
+  finally
+    if hEvent <> 0 then
+      CloseHandle(hEvent);
+    if SD <> 0 then
+      LocalFree(SD);
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep <> ssPostInstall then
@@ -620,6 +745,8 @@ begin
     Step('-User', '-User', '%LOCALAPPDATA%\SebType\setup.log', True)
   else
     Step('-User', '-User -Languages ' + Chosen, '%LOCALAPPDATA%\SebType\setup.log', True);
+  if UserWizard then
+    LaunchWizardAndWait;
 end;
 function GetCustomSetupExitCode: Integer;
 begin

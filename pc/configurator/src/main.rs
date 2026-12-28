@@ -883,14 +883,27 @@ fn main() {
         );
         return;
     }
-    // Windows Setup's pages after its file copy (#471): `--setup-after-install [--lang en|zh|ja]`.
+    // Windows Setup's pages after its file copy (#471):
+    // `--setup-after-install [--lang en|zh|ja] [--started-file <path>] [--ready-event <name>]`.
     if std::env::args().any(|a| a == "--setup-after-install") {
-        let loc = std::env::args()
-            .skip_while(|a| a != "--lang")
-            .nth(1)
+        let args: Vec<String> = std::env::args().collect();
+        let arg = |name: &str| {
+            args.iter()
+                .position(|a| a == name)
+                .and_then(|i| args.get(i + 1).cloned())
+        };
+        let loc = arg("--lang")
             .map(|l| Locale::from_tag(&l))
             .unwrap_or_else(locale);
-        setup::run(setup::Start::AfterInstall, loc);
+        let started_file = arg("--started-file").map(std::path::PathBuf::from);
+        let ready_event = arg("--ready-event");
+        setup::run(
+            setup::Start::AfterInstall {
+                started_file,
+                ready_event,
+            },
+            loc,
+        );
         return;
     }
 
