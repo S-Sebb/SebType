@@ -512,6 +512,7 @@ impl WaylandPopup {
         unsafe {
             wl::wl_surface_attach(surface, wl_buf, 0, 0);
             if !viewport.is_null() {
+                wl::wl_surface_set_buffer_scale(surface, 1);
                 wl::wp_viewport_set_destination(
                     viewport,
                     buffer.logical_width(),
