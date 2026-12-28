@@ -182,7 +182,8 @@ function Restart-Server([scriptblock]$change) {
     $hold.Dispose()
     # Started again when it left with no pipe there: an app's server, rejected, may have held the mutex then.
     # The pipe is asked for, not opened (Test-Path does): opened, it is busy, and seems gone.
-    $name = "\\.\pipe\SebType.$((Get-Process -Id $PID).SessionId).$env:USERNAME"  # windows/src/pipe.h
+    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $name = "\\.\pipe\SebType.$((Get-Process -Id $PID).SessionId).$sid"  # crates/sebtype-win-server/src/pipe.rs
     $up = { [SebTypePipe]::Exists($name) }
     # One deadline for whichever server starts; another start only when none runs (it left as a second one).
     $end = (Get-Date).AddSeconds(20); $starts = 0

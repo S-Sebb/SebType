@@ -36,7 +36,7 @@ function Fail($why) {
 trap { Fail $_.Exception.Message }
 function Quote-Arg([string]$a) {
   if ($a -eq '') { return '""' }
-  if ($a -match '[\s"]') { return '"' + ($a -replace '"', '\"') + '"' }
+  if ($a -match '[\s"]') { return '"' + ($a -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }
   return $a
 }
 function Step([string[]]$arguments, [int]$timeoutSec = 0) {
@@ -214,7 +214,20 @@ if (-not $NoSetup) {
   }
   Log "start-setup.ps1 exited with $setupExit"
   # The download stays until here: the admin side copies it once it runs.
-  Remove-Item -Recurse -Force (Split-Path $Setup) -ErrorAction SilentlyContinue
+  # Only recursively delete the parent folder when it is a direct child directory of $State\updates.
+  try {
+    $setupFull = [IO.Path]::GetFullPath($Setup)
+    $setupDir = ([IO.Path]::GetDirectoryName($setupFull)).TrimEnd('\', '/')
+    $setupParent = [IO.Path]::GetDirectoryName($setupDir)
+    $updatesRoot = [IO.Path]::GetFullPath((Join-Path $State 'updates')).TrimEnd('\', '/')
+    if ($setupParent -and [string]::Equals($setupParent.TrimEnd('\', '/'), $updatesRoot, [StringComparison]::OrdinalIgnoreCase)) {
+      Remove-Item -LiteralPath $setupDir -Recurse -Force -ErrorAction SilentlyContinue
+    } else {
+      Remove-Item -LiteralPath $setupFull -Force -ErrorAction SilentlyContinue
+    }
+  } catch {
+    Remove-Item -LiteralPath $Setup -Force -ErrorAction SilentlyContinue
+  }
   if ($setupExit -eq 90) { Fail "the setup isn't the release's" }
   if ($setupExit -ne 0) { Fail "Setup exited with $setupExit ($App\setup.log)" }
 }

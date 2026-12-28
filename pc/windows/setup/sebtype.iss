@@ -779,23 +779,58 @@ begin
 end;
 
 // What apps still have loaded (the text service, until they close) goes to %TEMP%, as a rename on the same
-// drive can: no restart, and nothing pending in the folder to stop a new Setup.
+// drive can: no restart, and nothing pending in the folder to stop a new Setup. If %TEMP% is on another
+// drive, fall back to a same-volume sibling *.old name (skipping files already ending in .old) and schedule
+// removal on reboot via RestartReplace when the file cannot be deleted right away.
 procedure MoveOut(Dir: String);
 var
   F: TFindRec;
-  N: Integer;
+  N, M: Integer;
+  Path, Old, Tick: String;
 begin
   N := 0;
   if FindFirst(Dir + '\*', F) then
     try
       repeat
-        if (F.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0) and (Pos('unins', F.Name) <> 1) and
-           not DeleteFile(Dir + '\' + F.Name) then
+        if (F.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0) and (Pos('unins', F.Name) <> 1) then
         begin
-          N := N + 1;
-          if not RenameFile(Dir + '\' + F.Name, ExpandConstant('{%TEMP}\SebType-') +
-              GetDateTimeString('yyyymmddhhnnss', #0, #0) + '-' + IntToStr(N) + '-' + F.Name) then
-            Log('could not move out ' + Dir + '\' + F.Name);
+          Path := Dir + '\' + F.Name;
+          if not DeleteFile(Path) then
+          begin
+            N := N + 1;
+            Old := ExpandConstant('{%TEMP}\SebType-') +
+              GetDateTimeString('yyyymmddhhnnss', #0, #0) + '-' + IntToStr(N) + '-' + F.Name;
+            if not RenameFile(Path, Old) then
+            begin
+              if CompareText(ExtractFileExt(F.Name), '.old') = 0 then
+              begin
+                Log('scheduling reboot removal for ' + Path);
+                RestartReplace(Path, '');
+              end
+              else
+              begin
+                Tick := IntToStr(GetTickCount);
+                M := 0;
+                repeat
+                  M := M + 1;
+                  Old := Path + '.' + Tick + '-' + IntToStr(M) + '.old';
+                until not FileExists(Old) or DeleteFile(Old);
+                if RenameFile(Path, Old) then
+                begin
+                  if (not DeleteFile(Old)) and FileExists(Old) then
+                  begin
+                    Log('scheduling reboot removal for ' + Old);
+                    RestartReplace(Old, '');
+                  end;
+                end
+                else
+                begin
+                  Log('could not move out ' + Path + '; scheduling reboot removal');
+                  RestartReplace(Path, '');
+                end;
+              end;
+            end;
+          end;
         end;
       until not FindNext(F);
     finally
@@ -804,17 +839,38 @@ begin
 end;
 
 // The text service an app has loaded can't be deleted, which the uninstaller would report as not removed: it
-// moves out to %TEMP% where the app keeps it, and an unloaded copy takes its place for the uninstaller to
-// unregister and delete. Where no app has it, the moved one is deleted at once.
+// moves out to %TEMP% (or a same-volume sibling *.old name if %TEMP% is on another drive) where the app keeps
+// it, and an unloaded copy takes its place for the uninstaller to unregister and delete. Where no app has it,
+// the moved one is deleted at once; if a same-volume fallback file is still locked, schedule removal on
+// reboot via RestartReplace so uninstall doesn't leave it behind.
 procedure MoveOutLoaded(Path, Tag: String);
 var
-  Old: String;
+  Old, Tick: String;
+  N: Integer;
+  SameVolume: Boolean;
 begin
+  if not FileExists(Path) then
+    Exit;
+  SameVolume := False;
   Old := ExpandConstant('{%TEMP}\SebType-') + GetDateTimeString('yyyymmddhhnnss', #0, #0) + '-' + Tag + ExtractFileName(Path);
-  if FileExists(Path) and RenameFile(Path, Old) then begin
-    if not FileCopy(Old, Path, False) then
-      Log('could not copy back ' + Path);
-    DeleteFile(Old);
+  if not RenameFile(Path, Old) then begin
+    SameVolume := True;
+    Tick := IntToStr(GetTickCount);
+    N := 0;
+    repeat
+      N := N + 1;
+      Old := Path + '.' + Tick + '-' + IntToStr(N) + '.old';
+    until not FileExists(Old) or DeleteFile(Old);
+    if not RenameFile(Path, Old) then begin
+      Log('could not move out loaded ' + Path);
+      Exit;
+    end;
+  end;
+  if not FileCopy(Old, Path, False) then
+    Log('could not copy back ' + Path);
+  if (not DeleteFile(Old)) and SameVolume and FileExists(Old) then begin
+    Log('scheduling reboot removal for ' + Old);
+    RestartReplace(Old, '');
   end;
 end;
 
@@ -849,8 +905,14 @@ begin
     MoveOut(ExpandConstant('{app}\x86'));
     MoveOut(ExpandConstant('{app}'));
     // The uninstaller tried to remove {app} before this step, while those files were still in it.
-    RemoveDir(ExpandConstant('{app}\x86'));
-    RemoveDir(ExpandConstant('{app}'));
+    if (not RemoveDir(ExpandConstant('{app}\x86'))) and DirExists(ExpandConstant('{app}\x86')) then begin
+      Log('scheduling reboot removal for ' + ExpandConstant('{app}\x86'));
+      RestartReplace(ExpandConstant('{app}\x86'), '');
+    end;
+    if (not RemoveDir(ExpandConstant('{app}'))) and DirExists(ExpandConstant('{app}')) then begin
+      Log('scheduling reboot removal for ' + ExpandConstant('{app}'));
+      RestartReplace(ExpandConstant('{app}'), '');
+    end;
   end;
   if CurUninstallStep <> usUninstall then
     Exit;
