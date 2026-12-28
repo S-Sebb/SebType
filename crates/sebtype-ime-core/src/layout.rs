@@ -771,10 +771,13 @@ pub fn panel_cells(
     }
     let side = SIDE_PADDING_DP * density;
     let unit = (width - 2.0 * side) / 10.0;
+    if !unit.is_finite() || unit <= 0.0 {
+        return Vec::new();
+    }
     let rows = count.div_ceil(5);
     let cols = count.div_ceil(rows);
     let cell_h = row_height * 0.82;
-    let column = ((key_rect.center_x() - side) / unit) as i32;
+    let column = (((key_rect.center_x() - side) / unit) as i32).clamp(0, 9);
     let cols_i = cols as i32;
     let mut right = ((cols_i - 1) - (cols_i - 1) / 2).min(9 - column);
     let left = (cols_i - 1 - right).min(column);
@@ -1049,5 +1052,21 @@ mod tests {
         assert_eq!(roll_action(KeyCode::Shift, false), RollAction::Keep);
         assert_eq!(roll_action(KeyCode::Globe, true), RollAction::Close);
         assert_eq!(roll_action(KeyCode::Text, false), RollAction::Type);
+    }
+
+    #[test]
+    fn panel_cells_handles_non_positive_unit_and_out_of_range_column() {
+        let rect = RectBox::new(-100.0, 100.0, -60.0, 140.0);
+        assert!(panel_cells(4, rect, 0.0, 50.0, 2.0, 1.0, false, 0.0, 0.0).is_empty());
+        assert!(panel_cells(4, rect, 8.0, 50.0, 2.0, 1.0, false, 0.0, 0.0).is_empty());
+        assert_eq!(
+            panel_cells(4, rect, 400.0, 50.0, 2.0, 1.0, false, 0.0, 0.0).len(),
+            4
+        );
+        let far_right = RectBox::new(900.0, 100.0, 940.0, 140.0);
+        assert_eq!(
+            panel_cells(4, far_right, 400.0, 50.0, 2.0, 1.0, false, 0.0, 0.0).len(),
+            4
+        );
     }
 }

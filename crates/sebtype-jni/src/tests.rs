@@ -1526,7 +1526,7 @@ fn native_client_registration_and_http_transport_have_zero_leaks() {
     assert_eq!(check_tls, 4);
     MOCK.with(|m| assert_eq!(m.borrow().live_locals, before_locals));
 
-    // 4. Java exception inside CallObjectMethodA -> bails out cleanly without further throwing JNI calls
+    // 4. Java exception inside CallObjectMethodA -> clears exception and returns Unreachable
     MOCK.with(|m| {
         m.borrow_mut().fail_call_object_method = true;
     });
@@ -1536,10 +1536,23 @@ fn native_client_registration_and_http_transport_have_zero_leaks() {
     assert_eq!(check_exc, 2); // Unreachable
     MOCK.with(|m| {
         let mut st = m.borrow_mut();
-        assert!(st.pending_exception);
+        assert!(!st.pending_exception);
         assert_eq!(st.live_locals, before_locals);
-        st.pending_exception = false;
         st.fail_call_object_method = false;
+    });
+
+    // 4b. Pre-existing pending exception -> cleared before returning Unreachable
+    MOCK.with(|m| {
+        m.borrow_mut().pending_exception = true;
+    });
+    let check_stale = unsafe {
+        Java_dev_sebb_sebtype_core_NativeClient_syncCheck(&mut env, ptr::null_mut(), transport)
+    };
+    assert_eq!(check_stale, 2); // Unreachable
+    MOCK.with(|m| {
+        let st = m.borrow();
+        assert!(!st.pending_exception);
+        assert_eq!(st.live_locals, before_locals);
     });
 
     // 5. Exercise pure client JNI methods (normalizeServer, jaPosOf, updateNewerAndroid, updateParseReleasesPage)

@@ -349,24 +349,33 @@ pub fn search_direct(item_keys: &[Vec<String>], query: &str) -> Vec<usize> {
 pub fn decode_packed_keys(bytes: &[u8]) -> Option<Vec<Vec<String>>> {
     let mut pos = 0usize;
     let read_u32 = |pos: &mut usize| -> Option<u32> {
-        let s = bytes.get(*pos..*pos + 4)?;
-        *pos += 4;
+        let end = pos.checked_add(4)?;
+        let s = bytes.get(*pos..end)?;
+        *pos = end;
         Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
     };
     let read_u16 = |pos: &mut usize| -> Option<u16> {
-        let s = bytes.get(*pos..*pos + 2)?;
-        *pos += 2;
+        let end = pos.checked_add(2)?;
+        let s = bytes.get(*pos..end)?;
+        *pos = end;
         Some(u16::from_le_bytes([s[0], s[1]]))
     };
     let item_count = read_u32(&mut pos)? as usize;
+    if item_count > (bytes.len() - pos) / 2 {
+        return None;
+    }
     let mut items = Vec::with_capacity(item_count);
     for _ in 0..item_count {
         let key_count = read_u16(&mut pos)? as usize;
+        if key_count > (bytes.len() - pos) / 2 {
+            return None;
+        }
         let mut keys = Vec::with_capacity(key_count);
         for _ in 0..key_count {
             let len = read_u16(&mut pos)? as usize;
-            let raw = bytes.get(pos..pos + len)?;
-            pos += len;
+            let end = pos.checked_add(len)?;
+            let raw = bytes.get(pos..end)?;
+            pos = end;
             let s = std::str::from_utf8(raw).ok()?;
             keys.push(s.to_owned());
         }
@@ -516,5 +525,41 @@ mod tests {
         assert_eq!(parse_recents(&capped), vec!["d", "a", "b"]);
         assert_eq!(resolve_tone("👍", Some("👍🏽")), "👍🏽");
         assert_eq!(resolve_tone("👍", None), "👍");
+    }
+
+    #[test]
+    fn decode_packed_keys_rejects_truncated_and_oversized_counts() {
+        // Valid buffer: 1 item, 1 key "hi".
+        let mut valid = Vec::new();
+        valid.extend_from_slice(&1u32.to_le_bytes());
+        valid.extend_from_slice(&1u16.to_le_bytes());
+        valid.extend_from_slice(&2u16.to_le_bytes());
+        valid.extend_from_slice(b"hi");
+        assert_eq!(decode_packed_keys(&valid), Some(vec![vec!["hi".into()]]));
+
+        // Empty and truncated headers.
+        assert_eq!(decode_packed_keys(&[]), None);
+        assert_eq!(decode_packed_keys(&[1, 0, 0]), None);
+
+        // Oversized item_count (must fail before Vec::with_capacity).
+        assert_eq!(decode_packed_keys(&u32::MAX.to_le_bytes()), None);
+        let mut too_many_items = Vec::new();
+        too_many_items.extend_from_slice(&2u32.to_le_bytes());
+        too_many_items.extend_from_slice(&0u16.to_le_bytes());
+        assert_eq!(decode_packed_keys(&too_many_items), None);
+
+        // Oversized key_count (must fail before Vec::with_capacity).
+        let mut too_many_keys = Vec::new();
+        too_many_keys.extend_from_slice(&1u32.to_le_bytes());
+        too_many_keys.extend_from_slice(&u16::MAX.to_le_bytes());
+        assert_eq!(decode_packed_keys(&too_many_keys), None);
+
+        // Truncated key payload.
+        let mut truncated_key = Vec::new();
+        truncated_key.extend_from_slice(&1u32.to_le_bytes());
+        truncated_key.extend_from_slice(&1u16.to_le_bytes());
+        truncated_key.extend_from_slice(&10u16.to_le_bytes());
+        truncated_key.extend_from_slice(b"hi");
+        assert_eq!(decode_packed_keys(&truncated_key), None);
     }
 }

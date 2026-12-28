@@ -1,7 +1,7 @@
 //! Reads and writes AOSP LatinIME static binary dictionaries (format 202, `main_xx.dict` / `en_US.dict`).
 //! Ported node-for-node from `data/en-dict/v202.py`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 
 pub const MAGIC: [u8; 4] = [0x9B, 0xC1, 0x3A, 0xFE];
@@ -139,8 +139,12 @@ pub fn decode(data: &[u8]) -> Result<DecodedDict, String> {
     let body = &data[header_size..];
     let mut words: BTreeMap<String, WordEntry> = BTreeMap::new();
     let mut stack: Vec<(usize, String)> = vec![(0, String::new())];
+    let mut visited: HashSet<usize> = HashSet::new();
 
     while let Some((mut p, prefix)) = stack.pop() {
+        if !visited.insert(p) {
+            return Err(format!("v202: duplicate node array offset {p}"));
+        }
         let b0 = *body
             .get(p)
             .ok_or_else(|| format!("v202: EOF reading node count at {p}"))?;
@@ -183,14 +187,24 @@ pub fn decode(data: &[u8]) -> Result<DecodedDict, String> {
             let off_size = (flags >> 6) as usize;
             if off_size != 0 {
                 let rel = read_be_uint(body, p, off_size)?;
-                stack.push((p + rel, word.clone()));
-                p += off_size;
+                if rel == 0 {
+                    return Err(format!("v202: non-positive child offset at {p}"));
+                }
+                let child = p
+                    .checked_add(rel)
+                    .ok_or_else(|| format!("v202: child offset overflow at {p}"))?;
+                stack.push((child, word.clone()));
+                p = p
+                    .checked_add(off_size)
+                    .ok_or_else(|| format!("v202: offset overflow at {p}"))?;
             }
 
             let mut shortcuts = Vec::new();
             if (flags & F_SHORTCUT) != 0 {
                 let sc_size = read_be_uint(body, p, 2)?;
-                let end = p + sc_size;
+                let end = p
+                    .checked_add(sc_size)
+                    .ok_or_else(|| format!("v202: shortcut size overflow at {p}"))?;
                 p += 2;
                 while p < end {
                     let sflags = *body
@@ -541,4 +555,31 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
         words.len()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header() -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&MAGIC);
+        buf.extend_from_slice(&VERSION.to_be_bytes());
+        buf.extend_from_slice(&[0u8; 2]);
+        buf.extend_from_slice(&12u32.to_be_bytes());
+        buf
+    }
+
+    #[test]
+    fn decode_rejects_zero_child_offset_and_duplicate_offsets() {
+        // Node array at 0 with 1 node ('a'), 1-byte child offset = 0.
+        let mut zero_rel = header();
+        zero_rel.extend_from_slice(&[1, 0x40, b'a', 0x00]);
+        assert!(decode(&zero_rel).is_err());
+
+        // Root array at 0 has two nodes ('a' and 'b') both pointing to child array at offset 7.
+        let mut dup = header();
+        dup.extend_from_slice(&[2, 0x40, b'a', 4, 0x40, b'b', 1, 0]);
+        assert!(decode(&dup).is_err());
+    }
 }

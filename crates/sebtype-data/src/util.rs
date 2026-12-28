@@ -238,8 +238,11 @@ impl StringPool {
 }
 
 fn read_u16_le(data: &[u8], off: usize) -> Result<u16, String> {
+    let end = off
+        .checked_add(2)
+        .ok_or_else(|| format!("offset overflow reading u16 at {off}"))?;
     let s: [u8; 2] = data
-        .get(off..off + 2)
+        .get(off..end)
         .ok_or_else(|| format!("unexpected EOF reading u16 at {off}"))?
         .try_into()
         .unwrap();
@@ -247,8 +250,11 @@ fn read_u16_le(data: &[u8], off: usize) -> Result<u16, String> {
 }
 
 fn read_u32_le(data: &[u8], off: usize) -> Result<u32, String> {
+    let end = off
+        .checked_add(4)
+        .ok_or_else(|| format!("offset overflow reading u32 at {off}"))?;
     let s: [u8; 4] = data
-        .get(off..off + 4)
+        .get(off..end)
         .ok_or_else(|| format!("unexpected EOF reading u32 at {off}"))?
         .try_into()
         .unwrap();
@@ -266,7 +272,7 @@ pub fn zip_read_entry(data: &[u8], target_name: Option<&str>) -> Result<(String,
     for pos in (min_eocd..=data.len() - 22).rev() {
         if &data[pos..pos + 4] == b"PK\x05\x06" {
             let comment_len = read_u16_le(data, pos + 20)? as usize;
-            if pos + 22 + comment_len == data.len() {
+            if pos.checked_add(22).and_then(|v| v.checked_add(comment_len)) == Some(data.len()) {
                 eocd_off = Some(pos);
                 break;
             }
@@ -278,25 +284,41 @@ pub fn zip_read_entry(data: &[u8], target_name: Option<&str>) -> Result<(String,
 
     let mut pos = cd_offset;
     for _ in 0..entry_count {
-        if data.get(pos..pos + 4) != Some(b"PK\x01\x02") {
+        let sig_end = pos
+            .checked_add(4)
+            .ok_or_else(|| format!("ZIP central directory offset overflow at {pos}"))?;
+        if data.get(pos..sig_end) != Some(b"PK\x01\x02") {
             return Err(format!("invalid ZIP central directory signature at {pos}"));
         }
-        let method = read_u16_le(data, pos + 10)?;
-        let expected_crc = read_u32_le(data, pos + 16)?;
-        let comp_size = read_u32_le(data, pos + 20)? as usize;
-        let uncomp_size = read_u32_le(data, pos + 24)? as usize;
-        let name_len = read_u16_le(data, pos + 28)? as usize;
-        let extra_len = read_u16_le(data, pos + 30)? as usize;
-        let comment_len = read_u16_le(data, pos + 32)? as usize;
-        let local_off = read_u32_le(data, pos + 42)? as usize;
+        let method = read_u16_le(data, pos.checked_add(10).ok_or("ZIP offset overflow")?)?;
+        let expected_crc = read_u32_le(data, pos.checked_add(16).ok_or("ZIP offset overflow")?)?;
+        let comp_size =
+            read_u32_le(data, pos.checked_add(20).ok_or("ZIP offset overflow")?)? as usize;
+        let uncomp_size =
+            read_u32_le(data, pos.checked_add(24).ok_or("ZIP offset overflow")?)? as usize;
+        let name_len =
+            read_u16_le(data, pos.checked_add(28).ok_or("ZIP offset overflow")?)? as usize;
+        let extra_len =
+            read_u16_le(data, pos.checked_add(30).ok_or("ZIP offset overflow")?)? as usize;
+        let comment_len =
+            read_u16_le(data, pos.checked_add(32).ok_or("ZIP offset overflow")?)? as usize;
+        let local_off =
+            read_u32_le(data, pos.checked_add(42).ok_or("ZIP offset overflow")?)? as usize;
 
+        let name_start = pos.checked_add(46).ok_or("ZIP entry offset overflow")?;
+        let name_end = name_start
+            .checked_add(name_len)
+            .ok_or("ZIP entry name offset overflow")?;
         let name_bytes = data
-            .get(pos + 46..pos + 46 + name_len)
+            .get(name_start..name_end)
             .ok_or_else(|| "ZIP entry name out of bounds".to_string())?;
         let name = std::str::from_utf8(name_bytes)
             .map_err(|e| format!("ZIP entry name invalid UTF-8: {e}"))?
             .to_string();
-        pos += 46 + name_len + extra_len + comment_len;
+        pos = name_end
+            .checked_add(extra_len)
+            .and_then(|v| v.checked_add(comment_len))
+            .ok_or("ZIP entry advance overflow")?;
 
         let matched = match target_name {
             Some(want) => name == want,
@@ -306,22 +328,47 @@ pub fn zip_read_entry(data: &[u8], target_name: Option<&str>) -> Result<(String,
             continue;
         }
 
-        if data.get(local_off..local_off + 4) != Some(b"PK\x03\x04") {
+        let local_sig_end = local_off
+            .checked_add(4)
+            .ok_or_else(|| format!("ZIP local header offset overflow at {local_off}"))?;
+        if data.get(local_off..local_sig_end) != Some(b"PK\x03\x04") {
             return Err(format!("invalid ZIP local header signature at {local_off}"));
         }
-        let local_name_len = read_u16_le(data, local_off + 26)? as usize;
-        let local_extra_len = read_u16_le(data, local_off + 28)? as usize;
-        let data_start = local_off + 30 + local_name_len + local_extra_len;
+        let local_name_len = read_u16_le(
+            data,
+            local_off
+                .checked_add(26)
+                .ok_or("ZIP local offset overflow")?,
+        )? as usize;
+        let local_extra_len = read_u16_le(
+            data,
+            local_off
+                .checked_add(28)
+                .ok_or("ZIP local offset overflow")?,
+        )? as usize;
+        let data_start = local_off
+            .checked_add(30)
+            .and_then(|v| v.checked_add(local_name_len))
+            .and_then(|v| v.checked_add(local_extra_len))
+            .ok_or_else(|| format!("ZIP data offset overflow for {name}"))?;
+        let data_end = data_start
+            .checked_add(comp_size)
+            .ok_or_else(|| format!("ZIP compressed data size overflow for {name}"))?;
         let comp_slice = data
-            .get(data_start..data_start + comp_size)
+            .get(data_start..data_end)
             .ok_or_else(|| format!("ZIP compressed data out of bounds for {name}"))?;
 
         let out = match method {
             0 => comp_slice.to_vec(),
             8 => {
-                let mut dec = DeflateDecoder::new(comp_slice);
-                let mut buf = Vec::with_capacity(uncomp_size);
-                dec.read_to_end(&mut buf)
+                let dec = DeflateDecoder::new(comp_slice);
+                let cap = uncomp_size
+                    .min(comp_slice.len().saturating_mul(4))
+                    .min(16 * 1024 * 1024);
+                let mut buf = Vec::with_capacity(cap);
+                let limit = (uncomp_size as u64).saturating_add(1);
+                dec.take(limit)
+                    .read_to_end(&mut buf)
                     .map_err(|e| format!("ZIP deflate error for {name}: {e}"))?;
                 buf
             }
@@ -589,4 +636,73 @@ pub fn pack_conv_section(
     }
     sec.extend_from_slice(&pool);
     sec
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::write::DeflateEncoder;
+    use flate2::Compression;
+    use std::io::Write;
+
+    #[test]
+    fn zip_read_entry_rejects_oversized_deflate_payload() {
+        let payload = vec![b'a'; 1024];
+        let mut enc = DeflateEncoder::new(Vec::new(), Compression::fast());
+        enc.write_all(&payload).unwrap();
+        let comp = enc.finish().unwrap();
+        let crc = crc32(&payload);
+        let name = b"bomb.txt";
+        // Claim uncompressed size is only 16 bytes even though deflate expands to 1024 bytes.
+        let fake_uncomp = 16u32;
+
+        let mut zip = Vec::new();
+        // Local file header
+        zip.extend_from_slice(b"PK\x03\x04");
+        zip.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        zip.extend_from_slice(&0u16.to_le_bytes()); // flags
+        zip.extend_from_slice(&8u16.to_le_bytes()); // deflate
+        zip.extend_from_slice(&0u32.to_le_bytes()); // mod time/date
+        zip.extend_from_slice(&crc.to_le_bytes());
+        zip.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+        zip.extend_from_slice(&fake_uncomp.to_le_bytes());
+        zip.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        zip.extend_from_slice(name);
+        zip.extend_from_slice(&comp);
+
+        let cd_off = zip.len() as u32;
+        // Central directory header
+        zip.extend_from_slice(b"PK\x01\x02");
+        zip.extend_from_slice(&20u16.to_le_bytes()); // version made by
+        zip.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        zip.extend_from_slice(&0u16.to_le_bytes()); // flags
+        zip.extend_from_slice(&8u16.to_le_bytes()); // deflate
+        zip.extend_from_slice(&0u32.to_le_bytes()); // mod time/date
+        zip.extend_from_slice(&crc.to_le_bytes());
+        zip.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+        zip.extend_from_slice(&fake_uncomp.to_le_bytes());
+        zip.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        zip.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        zip.extend_from_slice(&0u16.to_le_bytes()); // disk number
+        zip.extend_from_slice(&0u16.to_le_bytes()); // internal attr
+        zip.extend_from_slice(&0u32.to_le_bytes()); // external attr
+        zip.extend_from_slice(&0u32.to_le_bytes()); // local header offset
+        zip.extend_from_slice(name);
+
+        let cd_size = (zip.len() as u32) - cd_off;
+        // End of central directory
+        zip.extend_from_slice(b"PK\x05\x06");
+        zip.extend_from_slice(&0u16.to_le_bytes()); // disk
+        zip.extend_from_slice(&0u16.to_le_bytes()); // cd disk
+        zip.extend_from_slice(&1u16.to_le_bytes()); // entries on disk
+        zip.extend_from_slice(&1u16.to_le_bytes()); // total entries
+        zip.extend_from_slice(&cd_size.to_le_bytes());
+        zip.extend_from_slice(&cd_off.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes()); // comment len
+
+        let err = zip_read_entry(&zip, Some("bomb.txt")).unwrap_err();
+        assert!(err.contains("size mismatch"), "unexpected error: {err}");
+    }
 }
