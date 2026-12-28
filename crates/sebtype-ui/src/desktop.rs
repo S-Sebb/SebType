@@ -4,18 +4,6 @@
 
 use rune::{WindowHandle, WindowOptions};
 
-/// Returns `true` when the desktop host should create an opaque borderless window
-/// (`transparent(false)`) instead of a transparent frameless window (`transparent(true)`).
-///
-/// Why this matters on Windows (#471, Phase 0 §2.2):
-/// - Opaque Windows main windows open on Rune's `CpuPainter` (`CpuFirst::Auto`), detect
-///   software-only DXGI adapters (WARP / RDP / GPU-less VMs), and stay permanently on GDI
-///   `CpuPainter`.
-/// - Transparent Windows main windows skip `CpuPainter` and require DX12 + DirectComposition,
-///   which on GPU-less RDP or local VM sessions can hit `d3d10warp.dll` issues or fail without a
-///   hardware GPU.
-/// - `SEBTYPE_SOFTWARE_CHROME=1` (or `true`) forces opaque chrome for testing; `=0` forces
-///   transparent chrome.
 pub(crate) fn prefer_opaque_chrome_override(val: Option<&str>) -> Option<bool> {
     let v = val?.trim();
     if v == "1" || v.eq_ignore_ascii_case("true") {
@@ -33,6 +21,18 @@ pub(crate) fn is_tier2_or_higher(tier: u32) -> bool {
     tier >= 2
 }
 
+/// Returns `true` when the desktop host should create an opaque borderless window
+/// (`transparent(false)`) instead of a transparent frameless window (`transparent(true)`).
+///
+/// Why this matters on Windows (#471, Phase 0 §2.2):
+/// - Opaque Windows main windows open on Rune's `CpuPainter` (`CpuFirst::Auto`), detect
+///   software-only DXGI adapters (WARP / RDP / GPU-less VMs), and stay permanently on GDI
+///   `CpuPainter`.
+/// - Transparent Windows main windows skip `CpuPainter` and require DX12 + DirectComposition,
+///   which on GPU-less RDP or local VM sessions can hit `d3d10warp.dll` issues or fail without a
+///   hardware GPU.
+/// - `SEBTYPE_SOFTWARE_CHROME=1` (or `true`) forces opaque chrome for testing; `=0` forces
+///   transparent chrome.
 pub fn prefer_opaque_chrome() -> bool {
     if let Some(forced) =
         prefer_opaque_chrome_override(std::env::var("SEBTYPE_SOFTWARE_CHROME").ok().as_deref())
@@ -346,21 +346,24 @@ fn has_windows_hardware_dxgi_adapter() -> bool {
                         &IID_ID3D12_DEVICE,
                         &mut raw_device,
                     ) >= 0
+                        && let Some(device) = ComObject::from_raw(raw_device)
                     {
-                        if let Some(device) = ComObject::from_raw(raw_device) {
-                            let check_feature_support: CheckFeatureSupportFn =
-                                std::mem::transmute(device.vtable_slot(13));
-                            let mut opts: D3D12FeatureDataD3D12Options = std::mem::zeroed();
-                            let hr = check_feature_support(
-                                device.as_ptr(),
-                                D3D12_FEATURE_D3D12_OPTIONS,
-                                (&raw mut opts).cast(),
-                                std::mem::size_of::<D3D12FeatureDataD3D12Options>() as u32,
-                            );
-                            drop(device);
-                            if hr >= 0 && is_tier2_or_higher(opts.resource_binding_tier) {
-                                return true;
-                            }
+                        let check_feature_support: CheckFeatureSupportFn =
+                            std::mem::transmute(device.vtable_slot(13));
+                        let mut opts: D3D12FeatureDataD3D12Options = std::mem::zeroed();
+                        let hr = check_feature_support(
+                            device.as_ptr(),
+                            D3D12_FEATURE_D3D12_OPTIONS,
+                            (&raw mut opts).cast(),
+                            std::mem::size_of::<D3D12FeatureDataD3D12Options>() as u32,
+                        );
+                        drop(device);
+                        if hr >= 0 && is_tier2_or_higher(opts.resource_binding_tier) {
+                            drop(adapter);
+                            drop(factory);
+                            // Keep `d3d12.dll` loaded so Rune avoids a redundant unload/reload.
+                            std::mem::forget(d3d12_module);
+                            return true;
                         }
                     }
                 }

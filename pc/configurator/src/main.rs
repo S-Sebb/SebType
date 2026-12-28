@@ -914,12 +914,16 @@ struct Controller {
 
 /// Returns `true` when a `GpuSurfaceGiveUp` failure should re-exec this binary with
 /// `SEBTYPE_SOFTWARE_CHROME=1` so Rune opens on GDI `CpuPainter`.
+///
+/// Restricted to Windows: on Linux `--setup --upgrade`, waiting on a re-exec'd child risks
+/// spawning a second concurrent `pkexec` installer.
 pub(crate) fn should_retry_software_chrome(
+    is_windows: bool,
     opaque_chrome: bool,
     software_chrome_env: Option<&str>,
     already_retried: Option<&str>,
 ) -> bool {
-    if opaque_chrome {
+    if !is_windows || opaque_chrome {
         return false;
     }
     if already_retried.is_some_and(|v| v.trim() == "1") {
@@ -969,7 +973,12 @@ impl GpuGiveUpWatcher {
 pub(crate) fn handle_gpu_giveup(opaque_chrome: bool, msg: &str) -> ! {
     let sw_env = std::env::var("SEBTYPE_SOFTWARE_CHROME").ok();
     let retried = std::env::var("SEBTYPE_SOFTWARE_FALLBACK_RETRIED").ok();
-    if should_retry_software_chrome(opaque_chrome, sw_env.as_deref(), retried.as_deref()) {
+    if should_retry_software_chrome(
+        cfg!(windows),
+        opaque_chrome,
+        sw_env.as_deref(),
+        retried.as_deref(),
+    ) {
         if let Ok(exe) = std::env::current_exe() {
             let status = std::process::Command::new(exe)
                 .args(std::env::args_os().skip(1))
@@ -1871,25 +1880,54 @@ mod tests {
 
     #[test]
     fn gpu_giveup_software_chrome_retry_decision() {
-        assert!(super::should_retry_software_chrome(false, None, None));
-        assert!(super::should_retry_software_chrome(false, Some(""), None));
-        assert!(!super::should_retry_software_chrome(true, None, None));
-        assert!(!super::should_retry_software_chrome(false, Some("0"), None));
+        // Windows retries once when transparent chrome was used and retry is not disabled.
+        assert!(super::should_retry_software_chrome(true, false, None, None));
+        assert!(super::should_retry_software_chrome(
+            true,
+            false,
+            Some(""),
+            None
+        ));
+        assert!(!super::should_retry_software_chrome(true, true, None, None));
         assert!(!super::should_retry_software_chrome(
+            true,
+            false,
+            Some("0"),
+            None
+        ));
+        assert!(!super::should_retry_software_chrome(
+            true,
             false,
             Some("false"),
             None
         ));
         assert!(!super::should_retry_software_chrome(
+            true,
             false,
             Some(" FALSE "),
             None
         ));
-        assert!(!super::should_retry_software_chrome(false, None, Some("1")));
         assert!(!super::should_retry_software_chrome(
+            true,
+            false,
+            None,
+            Some("1")
+        ));
+        assert!(!super::should_retry_software_chrome(
+            true,
             false,
             None,
             Some(" 1 ")
+        ));
+        // Non-Windows platforms never re-exec (avoids double-pkexec on Linux `--setup --upgrade`).
+        assert!(!super::should_retry_software_chrome(
+            false, false, None, None
+        ));
+        assert!(!super::should_retry_software_chrome(
+            false,
+            false,
+            Some(""),
+            None
         ));
     }
 }
