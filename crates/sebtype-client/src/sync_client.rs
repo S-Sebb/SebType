@@ -342,8 +342,10 @@ pub fn check<T: HttpTransport>(client: &Client<T>) -> Check {
         Ok(_) => Check::Connected,
         Err(ClientError::Login) => Check::LoginFailed,
         Err(ClientError::Tls(_)) => Check::Tls,
+        Err(ClientError::Http(429 | 503) | ClientError::Network(_) | ClientError::Io(_)) => {
+            Check::Unreachable
+        }
         Err(ClientError::Http(_) | ClientError::NotSebType) => Check::NotSebType,
-        Err(ClientError::Network(_) | ClientError::Io(_)) => Check::Unreachable,
     }
 }
 
@@ -1735,6 +1737,20 @@ mod tests {
                 body: Vec::new(),
             })))),
             Check::LoginFailed
+        );
+        assert_eq!(
+            check(&Client::with_transport(FixedTransport(Ok(HttpResponse {
+                status: 429,
+                body: Vec::new(),
+            })))),
+            Check::Unreachable
+        );
+        assert_eq!(
+            check(&Client::with_transport(FixedTransport(Ok(HttpResponse {
+                status: 503,
+                body: Vec::new(),
+            })))),
+            Check::Unreachable
         );
         assert_eq!(
             check(&Client::with_transport(FixedTransport(Ok(HttpResponse {

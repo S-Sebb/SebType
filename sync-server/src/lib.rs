@@ -398,8 +398,8 @@ pub fn del_user(data: &Path, name: &str) -> Result<(), String> {
     let _lock = lock_users_file(data).map_err(|e| e.to_string())?;
     let mut users = load_users(data).map_err(|e| e.to_string())?;
     users.remove(name);
-    // Revoke credentials before deleting user directories so the user cannot write new data
-    // during removal and a partial directory-removal failure never leaves the account active.
+    // Remove credentials before deleting user directories so new logins fail to authenticate
+    // immediately and a partial directory-removal failure never leaves the account active.
     save_users(data, &users).map_err(|e| e.to_string())?;
     for kind in ["files", "crashes"] {
         let dir = data.join(kind).join(name);
@@ -472,9 +472,12 @@ struct ConnTracker {
     per_ip: HashMap<IpAddr, usize>,
 }
 
+type AuthBucketKey = (IpAddr, String);
+
 struct AuthLimiter {
-    cooldown_until: HashMap<IpAddr, Instant>,
+    cooldown_until: HashMap<AuthBucketKey, Instant>,
     active_sleeps: usize,
+    active_verifications: usize,
 }
 
 struct ServerState {
@@ -491,6 +494,9 @@ struct ServerState {
 
 impl ServerState {
     fn new(opts: ServerOptions) -> Arc<Self> {
+        // Pre-initialize the dummy scrypt hash at startup so the first unknown username
+        // does not pay 2x scrypt latency.
+        let _ = dummy_password_hash();
         let header_read_timeout = if opts.header_read_timeout.is_zero() {
             DEFAULT_HEADER_READ_TIMEOUT
         } else {
@@ -510,6 +516,7 @@ impl ServerState {
             auth_limiter: Mutex::new(AuthLimiter {
                 cooldown_until: HashMap::new(),
                 active_sleeps: 0,
+                active_verifications: 0,
             }),
             stop: AtomicBool::new(false),
         })
@@ -522,22 +529,29 @@ impl ServerState {
     fn max_auth_sleeps(&self) -> usize {
         (self.max_connections / 4).max(1)
     }
+
+    fn max_auth_verifications(&self) -> usize {
+        (self.max_connections / 8).clamp(2, 8)
+    }
 }
 
 struct ConnPermit {
     state: Arc<ServerState>,
-    peer_ip: Option<IpAddr>,
+    tracked_ip: Option<IpAddr>,
 }
 
 impl ConnPermit {
     fn try_acquire(state: &Arc<ServerState>, peer_ip: Option<IpAddr>) -> Option<Self> {
         let max_total = state.max_connections.max(1);
         let max_per_ip = state.max_connections_per_ip();
+        // Exempt loopback peers (e.g. local Caddy/nginx reverse proxies) from the per-IP cap
+        // so proxied deployments can still use all `max_connections`.
+        let tracked_ip = peer_ip.filter(|ip| !ip.is_loopback());
         let mut tracker = state.connections.lock().unwrap_or_else(|e| e.into_inner());
         if tracker.total >= max_total {
             return None;
         }
-        if let Some(ip) = peer_ip {
+        if let Some(ip) = tracked_ip {
             let count = tracker.per_ip.get(&ip).copied().unwrap_or(0);
             if count >= max_per_ip {
                 return None;
@@ -547,7 +561,7 @@ impl ConnPermit {
         tracker.total += 1;
         Some(Self {
             state: Arc::clone(state),
-            peer_ip,
+            tracked_ip,
         })
     }
 }
@@ -560,7 +574,7 @@ impl Drop for ConnPermit {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         tracker.total = tracker.total.saturating_sub(1);
-        if let Some(ip) = self.peer_ip {
+        if let Some(ip) = self.tracked_ip {
             if let Some(count) = tracker.per_ip.get_mut(&ip) {
                 if *count <= 1 {
                     tracker.per_ip.remove(&ip);
@@ -578,6 +592,26 @@ enum AuthFailOutcome {
     RateLimited { retry_after_secs: u64 },
 }
 
+enum AuthPrecheck<'a> {
+    Proceed(AuthVerifyGuard<'a>),
+    RateLimited { retry_after_secs: u64 },
+}
+
+struct AuthVerifyGuard<'a> {
+    state: &'a ServerState,
+}
+
+impl Drop for AuthVerifyGuard<'_> {
+    fn drop(&mut self) {
+        let mut limiter = self
+            .state
+            .auth_limiter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        limiter.active_verifications = limiter.active_verifications.saturating_sub(1);
+    }
+}
+
 struct AuthSleepGuard<'a> {
     state: &'a ServerState,
 }
@@ -593,10 +627,58 @@ impl Drop for AuthSleepGuard<'_> {
     }
 }
 
-fn begin_auth_failure(
-    state: &ServerState,
+fn prune_cooldown_entries(cooldown_until: &mut HashMap<AuthBucketKey, Instant>, now: Instant) {
+    if cooldown_until.len() < MAX_AUTH_COOLDOWN_ENTRIES {
+        return;
+    }
+    cooldown_until.retain(|_, &mut until| until > now);
+    if cooldown_until.len() >= MAX_AUTH_COOLDOWN_ENTRIES {
+        let mut entries: Vec<(AuthBucketKey, Instant)> = cooldown_until
+            .iter()
+            .map(|(k, &v)| (k.clone(), v))
+            .collect();
+        entries.sort_unstable_by_key(|(_, until)| *until);
+        let evict_count = entries.len() / 2;
+        for (key, _) in entries.into_iter().take(evict_count) {
+            cooldown_until.remove(&key);
+        }
+    }
+}
+
+fn begin_auth_verification<'a>(
+    state: &'a ServerState,
     peer_ip: Option<IpAddr>,
-) -> (AuthFailOutcome, Option<AuthSleepGuard<'_>>) {
+    bucket: &str,
+) -> AuthPrecheck<'a> {
+    let now = Instant::now();
+    let delay = state.auth_fail_delay;
+    let mut limiter = state.auth_limiter.lock().unwrap_or_else(|e| e.into_inner());
+    if !delay.is_zero() {
+        if let Some(ip) = peer_ip {
+            let key = (ip, bucket.to_string());
+            if let Some(&until) = limiter.cooldown_until.get(&key) {
+                if until > now {
+                    return AuthPrecheck::RateLimited {
+                        retry_after_secs: delay.as_secs().max(1),
+                    };
+                }
+            }
+        }
+    }
+    if limiter.active_verifications >= state.max_auth_verifications() {
+        return AuthPrecheck::RateLimited {
+            retry_after_secs: 1,
+        };
+    }
+    limiter.active_verifications += 1;
+    AuthPrecheck::Proceed(AuthVerifyGuard { state })
+}
+
+fn record_auth_failure<'a>(
+    state: &'a ServerState,
+    peer_ip: Option<IpAddr>,
+    bucket: &str,
+) -> (AuthFailOutcome, Option<AuthSleepGuard<'a>>) {
     if state.auth_fail_delay.is_zero() {
         return (AuthFailOutcome::Immediate401, None);
     }
@@ -606,20 +688,15 @@ fn begin_auth_failure(
     let now = Instant::now();
     let delay = state.auth_fail_delay;
     let retry_after_secs = delay.as_secs().max(1);
+    let key = (ip, bucket.to_string());
     let mut limiter = state.auth_limiter.lock().unwrap_or_else(|e| e.into_inner());
-    if limiter.cooldown_until.len() >= MAX_AUTH_COOLDOWN_ENTRIES {
-        limiter.cooldown_until.retain(|_, &mut until| until > now);
-        if limiter.cooldown_until.len() >= MAX_AUTH_COOLDOWN_ENTRIES {
-            limiter.cooldown_until.clear();
-        }
-    }
-    if let Some(&until) = limiter.cooldown_until.get(&ip) {
+    if let Some(&until) = limiter.cooldown_until.get(&key) {
         if until > now {
-            limiter.cooldown_until.insert(ip, now + delay);
             return (AuthFailOutcome::RateLimited { retry_after_secs }, None);
         }
     }
-    limiter.cooldown_until.insert(ip, now + delay);
+    prune_cooldown_entries(&mut limiter.cooldown_until, now);
+    limiter.cooldown_until.insert(key, now + delay);
     if limiter.active_sleeps >= state.max_auth_sleeps() {
         return (AuthFailOutcome::RateLimited { retry_after_secs }, None);
     }
@@ -627,13 +704,13 @@ fn begin_auth_failure(
     (AuthFailOutcome::Delay, Some(AuthSleepGuard { state }))
 }
 
-fn clear_auth_failure(state: &ServerState, peer_ip: Option<IpAddr>) {
+fn clear_auth_failure(state: &ServerState, peer_ip: Option<IpAddr>, bucket: &str) {
     if state.auth_fail_delay.is_zero() {
         return;
     }
     if let Some(ip) = peer_ip {
         let mut limiter = state.auth_limiter.lock().unwrap_or_else(|e| e.into_inner());
-        limiter.cooldown_until.remove(&ip);
+        limiter.cooldown_until.remove(&(ip, bucket.to_string()));
     }
 }
 
@@ -755,34 +832,98 @@ fn accept_loop(listener: TcpListener, state: Arc<ServerState>) {
     }
 }
 
-trait HttpStream: Read + Write {
-    fn set_read_timeout(&self, timeout: Option<Duration>);
+struct DeadlineTcpStream {
+    inner: TcpStream,
+    read_deadline: Option<Instant>,
 }
 
-impl HttpStream for TcpStream {
-    fn set_read_timeout(&self, timeout: Option<Duration>) {
-        let _ = TcpStream::set_read_timeout(self, timeout);
+impl DeadlineTcpStream {
+    fn new(inner: TcpStream, read_deadline: Option<Instant>) -> Self {
+        Self {
+            inner,
+            read_deadline,
+        }
+    }
+
+    fn set_read_deadline(&mut self, deadline: Option<Instant>, fallback_timeout: Option<Duration>) {
+        self.read_deadline = deadline;
+        if let Some(dl) = deadline {
+            if let Some(left) = dl.checked_duration_since(Instant::now()) {
+                if !left.is_zero() {
+                    let _ = self
+                        .inner
+                        .set_read_timeout(Some(left.max(Duration::from_millis(1))));
+                }
+            }
+        } else {
+            let _ = self.inner.set_read_timeout(fallback_timeout);
+        }
     }
 }
 
-impl HttpStream for rustls::StreamOwned<rustls::ServerConnection, TcpStream> {
-    fn set_read_timeout(&self, timeout: Option<Duration>) {
-        let _ = self.sock.set_read_timeout(timeout);
+impl Read for DeadlineTcpStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(deadline) = self.read_deadline {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "read deadline exceeded",
+                ));
+            };
+            if left.is_zero() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "read deadline exceeded",
+                ));
+            }
+            let _ = self
+                .inner
+                .set_read_timeout(Some(left.max(Duration::from_millis(1))));
+        }
+        self.inner.read(buf)
+    }
+}
+
+impl Write for DeadlineTcpStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+trait HttpStream: Read + Write {
+    fn set_read_deadline(&mut self, deadline: Option<Instant>, fallback_timeout: Option<Duration>);
+}
+
+impl HttpStream for DeadlineTcpStream {
+    fn set_read_deadline(&mut self, deadline: Option<Instant>, fallback_timeout: Option<Duration>) {
+        DeadlineTcpStream::set_read_deadline(self, deadline, fallback_timeout);
+    }
+}
+
+impl HttpStream for rustls::StreamOwned<rustls::ServerConnection, DeadlineTcpStream> {
+    fn set_read_deadline(&mut self, deadline: Option<Instant>, fallback_timeout: Option<Duration>) {
+        self.sock.set_read_deadline(deadline, fallback_timeout);
     }
 }
 
 fn handle_tcp_connection(stream: TcpStream, peer_ip: Option<IpAddr>, state: &ServerState) {
+    let initial_deadline = Some(Instant::now() + state.header_read_timeout);
+    let deadline_stream = DeadlineTcpStream::new(stream, initial_deadline);
     if let Some(tls_config) = &state.tls {
         let Ok(conn) = rustls::ServerConnection::new(Arc::clone(tls_config)) else {
             return;
         };
-        let mut tls_stream = rustls::StreamOwned::new(conn, stream);
+        let mut tls_stream = rustls::StreamOwned::new(conn, deadline_stream);
         let _ = serve_http_stream(&mut tls_stream, peer_ip, state);
-        let _ = tls_stream.sock.shutdown(std::net::Shutdown::Write);
+        let _ = tls_stream.sock.inner.shutdown(std::net::Shutdown::Write);
     } else {
-        let mut plain = stream;
+        let mut plain = deadline_stream;
         let _ = serve_http_stream(&mut plain, peer_ip, state);
-        let _ = plain.shutdown(std::net::Shutdown::Write);
+        let _ = plain.inner.shutdown(std::net::Shutdown::Write);
     }
 }
 
@@ -903,12 +1044,16 @@ fn dummy_password_hash() -> &'static str {
     })
 }
 
-fn authenticate(auth_header: Option<&str>, data: &Path) -> Option<String> {
+fn parse_basic_auth(auth_header: Option<&str>) -> Option<(String, String)> {
     let header = auth_header?;
     let b64 = header.strip_prefix("Basic ")?;
     let decoded = base64_decode(b64.trim())?;
     let text = String::from_utf8(decoded).ok()?;
     let (name, password) = text.split_once(':')?;
+    Some((name.to_string(), password.to_string()))
+}
+
+fn verify_credentials(name: &str, password: &str, data: &Path) -> Option<String> {
     let users = load_users(data).ok()?;
     match users.get(name) {
         Some(stored) => check_password(password, stored).then(|| name.to_string()),
@@ -917,6 +1062,12 @@ fn authenticate(auth_header: Option<&str>, data: &Path) -> Option<String> {
             None
         }
     }
+}
+
+#[cfg(test)]
+fn authenticate(auth_header: Option<&str>, data: &Path) -> Option<String> {
+    let (name, password) = parse_basic_auth(auth_header)?;
+    verify_credentials(&name, &password, data)
 }
 
 fn parse_file_target(path: &str) -> Option<(&str, &str)> {
@@ -954,6 +1105,17 @@ fn log_request(state: &ServerState, method: &str, path: &str, code: u16) {
     }
 }
 
+fn is_disconnect_or_timeout(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::WouldBlock
+            | io::ErrorKind::TimedOut
+            | io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+    )
+}
+
 fn serve_http_stream<S: HttpStream>(
     stream: &mut S,
     peer_ip: Option<IpAddr>,
@@ -961,25 +1123,28 @@ fn serve_http_stream<S: HttpStream>(
 ) -> io::Result<()> {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
+    let mut request_idx: usize = 0;
     loop {
-        let header_timeout = state.header_read_timeout;
-        let header_deadline = Instant::now() + header_timeout;
-        (*reader.get_ref()).set_read_timeout(Some(header_timeout));
+        if request_idx > 0 {
+            // Idle keep-alive: wait up to BODY_IO_TIMEOUT for the first byte of the next request,
+            // then enforce header_read_timeout for the rest of the request line and headers.
+            (*reader.get_mut()).set_read_deadline(None, Some(BODY_IO_TIMEOUT));
+            match reader.fill_buf() {
+                Ok([]) => return Ok(()),
+                Ok(_) => {}
+                Err(e) if is_disconnect_or_timeout(&e) => return Ok(()),
+                Err(_) => return Ok(()),
+            }
+            (*reader.get_mut())
+                .set_read_deadline(Some(Instant::now() + state.header_read_timeout), None);
+        }
+        request_idx = request_idx.saturating_add(1);
+
         let mut remaining = MAX_HEADER_BYTES;
         let n = match read_line_limited(&mut reader, &mut line, &mut remaining) {
             Ok(0) => return Ok(()),
             Ok(n) => n,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::UnexpectedEof
-                        | io::ErrorKind::ConnectionReset
-                ) =>
-            {
-                return Ok(());
-            }
+            Err(e) if is_disconnect_or_timeout(&e) => return Ok(()),
             Err(_) => {
                 let _ = write_reply(
                     reader.get_mut(),
@@ -1020,27 +1185,10 @@ fn serve_http_stream<S: HttpStream>(
         let mut header_count = 0usize;
 
         loop {
-            let Some(left) = header_deadline.checked_duration_since(Instant::now()) else {
-                return Ok(());
-            };
-            if left.is_zero() {
-                return Ok(());
-            }
-            (*reader.get_ref()).set_read_timeout(Some(left.max(Duration::from_millis(1))));
             let n = match read_line_limited(&mut reader, &mut line, &mut remaining) {
                 Ok(0) => return Ok(()),
                 Ok(n) => n,
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock
-                            | io::ErrorKind::TimedOut
-                            | io::ErrorKind::UnexpectedEof
-                            | io::ErrorKind::ConnectionReset
-                    ) =>
-                {
-                    return Ok(());
-                }
+                Err(e) if is_disconnect_or_timeout(&e) => return Ok(()),
                 Err(_) => {
                     let _ = write_reply(
                         reader.get_mut(),
@@ -1111,10 +1259,41 @@ fn serve_http_stream<S: HttpStream>(
             close = true;
         }
 
-        let Some(user) = authenticate(authorization.as_deref(), &state.data) else {
+        let parsed_auth = parse_basic_auth(authorization.as_deref());
+        let auth_bucket = match &parsed_auth {
+            Some((name, _)) if is_valid_name(name) => name.clone(),
+            _ => String::new(),
+        };
+
+        let user = match parsed_auth {
+            Some((name, password)) => match begin_auth_verification(state, peer_ip, &auth_bucket) {
+                AuthPrecheck::RateLimited { retry_after_secs } => {
+                    close = true;
+                    let retry_after = retry_after_secs.to_string();
+                    log_request(state, &method, &path, 429);
+                    write_reply_with_headers(
+                        reader.get_mut(),
+                        429,
+                        b"too many failed logins\n",
+                        "text/plain; charset=utf-8",
+                        close,
+                        &[("Retry-After", &retry_after)],
+                    )?;
+                    return Ok(());
+                }
+                AuthPrecheck::Proceed(verify_guard) => {
+                    let verified = verify_credentials(&name, &password, &state.data);
+                    drop(verify_guard);
+                    verified
+                }
+            },
+            None => None,
+        };
+
+        let Some(user) = user else {
             // Close the connection so any unread request body cannot desynchronize the stream.
             close = true;
-            let (outcome, sleep_guard) = begin_auth_failure(state, peer_ip);
+            let (outcome, sleep_guard) = record_auth_failure(state, peer_ip, &auth_bucket);
             match outcome {
                 AuthFailOutcome::Delay => {
                     thread::sleep(state.auth_fail_delay);
@@ -1153,7 +1332,7 @@ fn serve_http_stream<S: HttpStream>(
             }
             return Ok(());
         };
-        clear_auth_failure(state, peer_ip);
+        clear_auth_failure(state, peer_ip, &auth_bucket);
 
         let files_root = state.data.join("files").join(&user);
 
@@ -1288,7 +1467,7 @@ fn serve_http_stream<S: HttpStream>(
                     return Ok(());
                 };
 
-                (*reader.get_ref()).set_read_timeout(Some(BODY_IO_TIMEOUT));
+                (*reader.get_mut()).set_read_deadline(None, Some(BODY_IO_TIMEOUT));
                 if expect_continue {
                     reader
                         .get_mut()
@@ -1902,20 +2081,62 @@ mod tests {
     }
 
     #[test]
-    fn per_ip_connection_cap_limits_single_ip_before_global_cap() {
+    fn connection_cap_exempts_loopback_and_caps_non_loopback_per_ip() {
         let data = temp_dir("per-ip-cap");
         add_user(&data, "alice", "made-up-pass").unwrap();
         let mut opts = ServerOptions::new(data.clone());
         opts.port = 0;
         opts.auth_fail_delay = Duration::ZERO;
         opts.quiet = true;
-        // Global cap 4 -> per-IP cap 2.
+        // Global cap 4 -> non-loopback per-IP cap 2.
         opts.max_connections = 4;
-        let server = ServerHandle::start(opts).unwrap();
 
+        // Direct ConnPermit checks for loopback vs non-loopback peers.
+        let state = ServerState::new(opts.clone());
+        let loopback = Some(IpAddr::from([127, 0, 0, 1]));
+        let remote_a = Some(IpAddr::from([198, 51, 100, 1]));
+        let remote_b = Some(IpAddr::from([198, 51, 100, 2]));
+
+        // Loopback is exempt from the per-IP cap and can use all 4 global slots.
+        let lp1 = ConnPermit::try_acquire(&state, loopback).expect("loopback slot 1");
+        let lp2 = ConnPermit::try_acquire(&state, loopback).expect("loopback slot 2");
+        let lp3 = ConnPermit::try_acquire(&state, loopback).expect("loopback slot 3");
+        let lp4 = ConnPermit::try_acquire(&state, loopback).expect("loopback slot 4");
+        assert!(ConnPermit::try_acquire(&state, loopback).is_none());
+        drop((lp1, lp2, lp3, lp4));
+
+        // Non-loopback IP is capped at max_connections / 2 = 2 while another IP can still connect.
+        let ra1 = ConnPermit::try_acquire(&state, remote_a).expect("remote_a slot 1");
+        let ra2 = ConnPermit::try_acquire(&state, remote_a).expect("remote_a slot 2");
+        assert!(
+            ConnPermit::try_acquire(&state, remote_a).is_none(),
+            "remote_a should hit per-IP cap (2)"
+        );
+        let rb1 = ConnPermit::try_acquire(&state, remote_b).expect("remote_b slot 1");
+        let rb2 = ConnPermit::try_acquire(&state, remote_b).expect("remote_b slot 2");
+        assert!(ConnPermit::try_acquire(&state, remote_b).is_none());
+        drop(ra1);
+        let ra3 = ConnPermit::try_acquire(&state, remote_a)
+            .expect("remote_a recovers after releasing one slot");
+        drop((ra2, ra3, rb1, rb2));
+
+        // Live loopback server test: holding 2 idle connections still allows a 3rd request
+        // (loopback is not halved to 2), while holding all 4 triggers 503.
+        let server = ServerHandle::start(opts).unwrap();
         let held1 = TcpStream::connect(server.addr()).unwrap();
         let held2 = TcpStream::connect(server.addr()).unwrap();
+        let (code, _) = raw_http(
+            server.addr(),
+            "GET",
+            "/v1/files",
+            None,
+            "alice",
+            "made-up-pass",
+        );
+        assert_eq!(code, 200, "loopback should not be capped at 2");
 
+        let held3 = TcpStream::connect(server.addr()).unwrap();
+        let held4 = TcpStream::connect(server.addr()).unwrap();
         let mut got_503 = false;
         for _ in 0..30 {
             let (code, _) = raw_http(
@@ -1932,28 +2153,9 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(20));
         }
-        assert!(got_503, "expected 503 once per-IP cap (2) is saturated");
+        assert!(got_503, "expected 503 once global cap (4) is saturated");
 
-        drop(held1);
-        let mut recovered = false;
-        for _ in 0..30 {
-            let (code, _) = raw_http(
-                server.addr(),
-                "GET",
-                "/v1/files",
-                None,
-                "alice",
-                "made-up-pass",
-            );
-            if code == 200 {
-                recovered = true;
-                break;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-        assert!(recovered, "server did not recover after releasing one slot");
-
-        drop(held2);
+        drop((held1, held2, held3, held4));
         server.shutdown();
         let _ = fs::remove_dir_all(&data);
     }
@@ -1981,10 +2183,89 @@ mod tests {
         let mut buf = Vec::new();
         let read_res = stream.read_to_end(&mut buf);
         let elapsed = started.elapsed();
-        assert!(read_res.is_ok(), "server did not close stalled header conn");
+        assert!(
+            read_res.is_ok()
+                || read_res.as_ref().is_err_and(|e| matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+                )),
+            "server did not close stalled header conn: {read_res:?}"
+        );
         assert!(
             elapsed < Duration::from_secs(2),
             "header timeout took too long: {elapsed:?}"
+        );
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn trickled_request_line_and_header_close_at_header_deadline() {
+        let data = temp_dir("slowloris-trickle");
+        add_user(&data, "alice", "made-up-pass").unwrap();
+        let mut opts = ServerOptions::new(data.clone());
+        opts.port = 0;
+        opts.auth_fail_delay = Duration::ZERO;
+        opts.header_read_timeout = Duration::from_millis(250);
+        opts.quiet = true;
+        let server = ServerHandle::start(opts).unwrap();
+
+        // Send `prefix` up front, then trickle `trickle` 1 byte every ~45ms and assert the server
+        // closes the connection near the 250ms deadline rather than letting the trickle finish.
+        let run_trickle = |label: &str, prefix: &[u8], trickle: &[u8]| {
+            let mut stream = TcpStream::connect(server.addr()).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_millis(45)))
+                .unwrap();
+            let started = Instant::now();
+            if !prefix.is_empty() {
+                stream.write_all(prefix).unwrap();
+                stream.flush().unwrap();
+            }
+            let mut sent = 0usize;
+            let mut scratch = [0u8; 64];
+            for &byte in trickle {
+                if stream.write_all(&[byte]).is_err() {
+                    break;
+                }
+                let _ = stream.flush();
+                sent += 1;
+                match stream.read(&mut scratch) {
+                    Ok(0) => break,
+                    Ok(_) => break,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) => {}
+                    Err(_) => break,
+                }
+            }
+            let elapsed = started.elapsed();
+            assert!(
+                sent < trickle.len(),
+                "{label}: server failed to cut off trickled bytes (sent {sent}/{})",
+                trickle.len()
+            );
+            assert!(
+                elapsed < Duration::from_millis(1500),
+                "{label}: server took too long to close trickled connection: {elapsed:?}"
+            );
+        };
+
+        // 1) Trickled request line (40 bytes * 45ms = 1.8s > 250ms deadline).
+        run_trickle(
+            "trickled request line",
+            b"",
+            b"GET /v1/files/dev-a/rime_ice.userdb.txt HTTP/1.1\r\n",
+        );
+
+        // 2) Complete request line followed by a trickled header line.
+        run_trickle(
+            "trickled header line",
+            b"GET /v1/files HTTP/1.1\r\n",
+            b"X-Slow-Header: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n\r\n",
         );
 
         server.shutdown();
@@ -2034,9 +2315,119 @@ mod tests {
             "burst peers should not serialize auth_fail_delay sleeps: {elapsed:?}"
         );
 
-        // Valid credentials from the same IP still succeed immediately.
+        // After the 401 thread finishes its delay, valid credentials succeed again.
         let (ok_code, _) = raw_http(addr, "GET", "/v1/files", None, "alice", "made-up-pass");
         assert_eq!(ok_code, 200);
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn auth_cooldown_blocks_valid_login_per_user_and_bounds_scrypt() {
+        let data = temp_dir("auth-cooldown");
+        add_user(&data, "alice", "made-up-pass").unwrap();
+        add_user(&data, "bob", "other-good-pass").unwrap();
+        let mut opts = ServerOptions::new(data.clone());
+        opts.port = 0;
+        opts.auth_fail_delay = Duration::from_millis(500);
+        opts.quiet = true;
+        let server = ServerHandle::start(opts).unwrap();
+        let addr = server.addr();
+
+        // Trigger a failed login for alice in the background.
+        let fail_handle =
+            thread::spawn(move || raw_http(addr, "GET", "/v1/files", None, "alice", "wrong").0);
+
+        // Wait deterministically until alice's cooldown is recorded in AuthLimiter.
+        let alice_key = (IpAddr::from([127, 0, 0, 1]), "alice".to_string());
+        let mut cooldown_until = None;
+        for _ in 0..400 {
+            let until = server
+                .state
+                .auth_limiter
+                .lock()
+                .unwrap()
+                .cooldown_until
+                .get(&alice_key)
+                .copied();
+            if until.is_some() {
+                cooldown_until = until;
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let until = cooldown_until.expect("alice cooldown was not recorded");
+
+        // (a) A valid login for alice sent during cooldown is rejected with 429 before scrypt.
+        let (during_code, _) = raw_http(addr, "GET", "/v1/files", None, "alice", "made-up-pass");
+        assert_eq!(
+            during_code, 429,
+            "valid login during cooldown must return 429"
+        );
+
+        // (b) A second user (bob) behind the same IP is not locked out by alice's failure.
+        let (bob_code, _) = raw_http(addr, "GET", "/v1/files", None, "bob", "other-good-pass");
+        assert_eq!(
+            bob_code, 200,
+            "bob behind 127.0.0.1 must not be blocked by alice's cooldown"
+        );
+
+        assert_eq!(fail_handle.join().unwrap(), 401);
+
+        // Once auth_fail_delay elapses, alice's valid login succeeds with 200.
+        if let Some(left) = until.checked_duration_since(Instant::now()) {
+            thread::sleep(left + Duration::from_millis(20));
+        }
+        let (after_code, _) = raw_http(addr, "GET", "/v1/files", None, "alice", "made-up-pass");
+        assert_eq!(after_code, 200, "alice login should succeed after cooldown");
+
+        // (c) Concurrent scrypt verifications are strictly bounded by max_auth_verifications().
+        let mut cap_opts = ServerOptions::new(data.clone());
+        cap_opts.max_connections = 16; // max_auth_verifications = (16 / 8).clamp(2, 8) = 2
+        let cap_state = ServerState::new(cap_opts);
+        let ip = Some(IpAddr::from([198, 51, 100, 9]));
+        let g1 = match begin_auth_verification(&cap_state, ip, "u1") {
+            AuthPrecheck::Proceed(g) => g,
+            AuthPrecheck::RateLimited { .. } => panic!("slot 1 should proceed"),
+        };
+        let g2 = match begin_auth_verification(&cap_state, ip, "u2") {
+            AuthPrecheck::Proceed(g) => g,
+            AuthPrecheck::RateLimited { .. } => panic!("slot 2 should proceed"),
+        };
+        assert!(matches!(
+            begin_auth_verification(&cap_state, ip, "u3"),
+            AuthPrecheck::RateLimited {
+                retry_after_secs: 1
+            }
+        ));
+        drop(g1);
+        assert!(matches!(
+            begin_auth_verification(&cap_state, ip, "u3"),
+            AuthPrecheck::Proceed(_)
+        ));
+        drop(g2);
+
+        // Cooldown map eviction removes the oldest half rather than clearing active cooldowns.
+        let now = Instant::now();
+        let mut map = HashMap::new();
+        for i in 0..MAX_AUTH_COOLDOWN_ENTRIES {
+            let key = (IpAddr::from([198, 51, 100, 1]), format!("u{i}"));
+            map.insert(key, now + Duration::from_secs(10 + i as u64));
+        }
+        prune_cooldown_entries(&mut map, now);
+        assert_eq!(map.len(), MAX_AUTH_COOLDOWN_ENTRIES / 2);
+        assert!(
+            !map.contains_key(&(IpAddr::from([198, 51, 100, 1]), "u0".to_string())),
+            "oldest entry should be evicted"
+        );
+        assert!(
+            map.contains_key(&(
+                IpAddr::from([198, 51, 100, 1]),
+                format!("u{}", MAX_AUTH_COOLDOWN_ENTRIES - 1)
+            )),
+            "newest entry should be retained"
+        );
 
         server.shutdown();
         let _ = fs::remove_dir_all(&data);

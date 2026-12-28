@@ -55,8 +55,9 @@ impl Default for Candidates {
 }
 
 /// Writes `data` unless the file already holds it; returns `true` when it wrote.
-/// Writes through a unique temporary file renamed over `path`, so concurrent or interrupted writes
-/// leave the old file whole and never leave stale temp files on error.
+/// Writes atomically through a unique temporary file (created with owner-only `0600` permissions
+/// on Unix) renamed over `path`, so concurrent or interrupted writes leave the old file whole
+/// and never leave stale temp files on error.
 pub fn write_file(path: &Path, data: impl AsRef<[u8]>) -> io::Result<bool> {
     let data = data.as_ref();
     if fs::read(path).ok().as_deref() == Some(data) {
