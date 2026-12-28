@@ -1345,6 +1345,15 @@ fn delete_task(name: &str) {
         .status();
 }
 
+const SEBTYPE_TIP_CLSIDS: [&str; 4] = [WIN_CLSID, WIN_EN_CLSID, WIN_WEASEL_CLSID, WIN_MOZC_CLSID];
+
+fn should_prune_tip_key(sub: &str, saved_tip_keys: &[String]) -> bool {
+    SEBTYPE_TIP_CLSIDS
+        .iter()
+        .any(|c| c.eq_ignore_ascii_case(sub))
+        && !saved_tip_keys.iter().any(|k| k.eq_ignore_ascii_case(sub))
+}
+
 /// Exit codes: 0 = ok, 2 = kept unsynced words, 10 = ok + warned, 12 = kept + warned.
 fn run_user_undo(unsent: bool) -> Result<i32, String> {
     let paths = UserPaths::resolve().map_err(|e| e.to_string())?;
@@ -1364,14 +1373,15 @@ fn run_user_undo(unsent: bool) -> Result<i32, String> {
     );
     let kept = cleanup_removed_languages(&paths, &state, &state.chosen, &[], unsent)?;
 
-    // Import backed-up registry keys and prune any TIP subkeys not present before SebType
+    // Import backed-up registry keys and prune only SebType's own TIP subkeys when absent from
+    // state.tip_keys, preserving any third-party IMEs installed after SebType.
     for f in &state.reg_backups {
         import_reg_key(f);
     }
     for sub in win32::reg_enum_subkeys(HKEY_CURRENT_USER, r"Software\Microsoft\CTF\TIP")
         .map_err(|e| e.to_string())?
     {
-        if !state.tip_keys.iter().any(|k| k.eq_ignore_ascii_case(&sub)) {
+        if should_prune_tip_key(&sub, &state.tip_keys) {
             win32::reg_delete_tree(
                 HKEY_CURRENT_USER,
                 &format!(r"Software\Microsoft\CTF\TIP\{sub}"),
@@ -1555,5 +1565,24 @@ pub fn run_cli(args: &[String]) -> i32 {
             eprintln!("error: {e}");
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undo_prunes_only_sebtype_tip_clsids_absent_from_saved_state() {
+        let third_party = "{11111111-2222-3333-4444-555555555555}";
+        let saved = vec![WIN_MOZC_CLSID.to_ascii_lowercase()];
+        assert!(should_prune_tip_key(WIN_CLSID, &saved));
+        assert!(should_prune_tip_key(
+            &WIN_EN_CLSID.to_ascii_lowercase(),
+            &saved
+        ));
+        assert!(should_prune_tip_key(WIN_WEASEL_CLSID, &saved));
+        assert!(!should_prune_tip_key(WIN_MOZC_CLSID, &saved));
+        assert!(!should_prune_tip_key(third_party, &saved));
     }
 }

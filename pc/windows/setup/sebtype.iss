@@ -804,18 +804,32 @@ begin
 end;
 
 // The text service an app has loaded can't be deleted, which the uninstaller would report as not removed: it
-// moves out to %TEMP% where the app keeps it, and an unloaded copy takes its place for the uninstaller to
-// unregister and delete. Where no app has it, the moved one is deleted at once.
+// moves out to %TEMP% (or a same-volume sibling *.old name if %TEMP% is on another drive) where the app keeps
+// it, and an unloaded copy takes its place for the uninstaller to unregister and delete. Where no app has it,
+// the moved one is deleted at once.
 procedure MoveOutLoaded(Path, Tag: String);
 var
-  Old: String;
+  Old, Tick: String;
+  N: Integer;
 begin
+  if not FileExists(Path) then
+    Exit;
   Old := ExpandConstant('{%TEMP}\SebType-') + GetDateTimeString('yyyymmddhhnnss', #0, #0) + '-' + Tag + ExtractFileName(Path);
-  if FileExists(Path) and RenameFile(Path, Old) then begin
-    if not FileCopy(Old, Path, False) then
-      Log('could not copy back ' + Path);
-    DeleteFile(Old);
+  if not RenameFile(Path, Old) then begin
+    Tick := IntToStr(GetTickCount);
+    N := 0;
+    repeat
+      N := N + 1;
+      Old := Path + '.' + Tick + '-' + IntToStr(N) + '.old';
+    until not FileExists(Old) or DeleteFile(Old);
+    if not RenameFile(Path, Old) then begin
+      Log('could not move out loaded ' + Path);
+      Exit;
+    end;
   end;
+  if not FileCopy(Old, Path, False) then
+    Log('could not copy back ' + Path);
+  DeleteFile(Old);
 end;
 
 // What else runs from {app}, for every user: the Configurator, a scheduled --sync or

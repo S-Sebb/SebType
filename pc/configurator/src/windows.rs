@@ -125,23 +125,32 @@ pub fn langs() -> io::Result<Vec<(String, bool)>> {
     Ok(crate::setup_common::win_langs_from_list(&language_list()?))
 }
 
-/// Windows' language list as given: each language tag with its input methods, comma-separated.
-fn write_language_list(list: &[(String, String)]) -> io::Result<()> {
+fn ps_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+fn language_list_script(list: &[(String, String)]) -> String {
     let mut lines = vec!["$l = New-WinUserLanguageList en-US; $l.Clear()".to_string()];
     for (tag, tips) in list {
         lines.push(format!(
-            "$x = New-Object Microsoft.InternationalSettings.Commands.WinUserLanguage '{tag}'"
+            "$x = New-Object Microsoft.InternationalSettings.Commands.WinUserLanguage {}",
+            ps_single_quote(tag)
         ));
         if !tips.is_empty() {
             lines.push("$x.InputMethodTips.Clear()".into());
             for tip in tips.split(',') {
-                lines.push(format!("$x.InputMethodTips.Add('{tip}')"));
+                lines.push(format!("$x.InputMethodTips.Add({})", ps_single_quote(tip)));
             }
         }
         lines.push("$l.Add($x)".into());
     }
     lines.push("Set-WinUserLanguageList $l -Force".into());
-    powershell(&lines.join("; ")).map(|_| ())
+    lines.join("; ")
+}
+
+/// Windows' language list as given: each language tag with its input methods, comma-separated.
+fn write_language_list(list: &[(String, String)]) -> io::Result<()> {
+    powershell(&language_list_script(list)).map(|_| ())
 }
 
 pub fn set_langs(langs: &[(String, bool)]) -> io::Result<Vec<(String, bool)>> {
@@ -397,12 +406,13 @@ pub fn forget_rime() -> io::Result<usize> {
         let bridge = rime::bridge_snapshots(&sync_bridge_dir())?;
         let snaps = rime::store_synced_snapshots(&dir)?;
         let n = rime::store_learned(&dir)?.len() + bridge.len();
-        forget("zh")?;
-        // Record on-disk snapshot watermarks under words_locked before removing snapshots so a
-        // snapshot written since the server last loaded (or in sync-bridge) is never resurrected.
+        // Validate and record on-disk snapshot watermarks under words_locked BEFORE calling
+        // destructive /forget:zh so an unreadable snapshot or write failure aborts safely and
+        // ZhStore::forget() merges these watermarks (mirroring mozc::forget_with).
         let mut all_snaps = snaps.clone();
         all_snaps.extend(bridge.iter().cloned());
         rime::record_snapshot_watermarks(&dir, &all_snaps)?;
+        forget("zh")?;
         for p in &snaps {
             rime::remove_if_present(p)?;
         }
@@ -419,10 +429,13 @@ pub fn forget_wubi() -> io::Result<usize> {
         let bridge = rime::wubi_bridge_snapshots(&sync_bridge_dir())?;
         let snaps = rime::wubi_store_synced_snapshots(&dir)?;
         let n = rime::wubi_store_learned(&dir)?.len() + bridge.len();
-        forget("wb")?;
+        // Validate and record on-disk snapshot watermarks under words_locked BEFORE calling
+        // destructive /forget:wb so an unreadable snapshot or write failure aborts safely and
+        // WubiStore::forget() merges these watermarks (mirroring mozc::forget_with).
         let mut all_snaps = snaps.clone();
         all_snaps.extend(bridge.iter().cloned());
         rime::record_snapshot_watermarks(&dir, &all_snaps)?;
+        forget("wb")?;
         for p in &snaps {
             rime::remove_if_present(p)?;
         }
@@ -1143,5 +1156,18 @@ mod tests {
         assert!(!c.vertical);
         assert!(!c.picnic);
         assert_eq!(c.font_size, 12);
+    }
+
+    #[test]
+    fn language_list_script_escapes_single_quotes() {
+        let script = language_list_script(&[(
+            "en-US';calc;'".to_string(),
+            "0409:00000409,tip'with'quotes".to_string(),
+        )]);
+        assert!(script.contains(
+            "New-Object Microsoft.InternationalSettings.Commands.WinUserLanguage 'en-US'';calc;'''"
+        ));
+        assert!(script.contains("$x.InputMethodTips.Add('0409:00000409')"));
+        assert!(script.contains("$x.InputMethodTips.Add('tip''with''quotes')"));
     }
 }
