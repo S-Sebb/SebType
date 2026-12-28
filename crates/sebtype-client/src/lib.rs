@@ -55,19 +55,14 @@ impl Default for Candidates {
 }
 
 /// Writes `data` unless the file already holds it; returns `true` when it wrote.
-/// Writes through a temporary file renamed over `path`, so an interrupted write leaves the old file whole.
+/// Writes through a unique temporary file renamed over `path`, so concurrent or interrupted writes
+/// leave the old file whole and never leave stale temp files on error.
 pub fn write_file(path: &Path, data: impl AsRef<[u8]>) -> io::Result<bool> {
     let data = data.as_ref();
     if fs::read(path).ok().as_deref() == Some(data) {
         return Ok(false);
     }
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".sebtype-tmp");
-    fs::write(&tmp, data)?;
-    fs::rename(&tmp, path)?;
+    sync_client::write_file_atomic(path, data)?;
     Ok(true)
 }
 
@@ -112,4 +107,43 @@ pub fn base64_encode(input: &[u8]) -> String {
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn write_file_skips_unchanged_and_cleans_up_temp_on_error() {
+        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "sebtype-client-write-file-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let target = root.join("conf.ini");
+        assert!(write_file(&target, b"v1").unwrap());
+        assert_eq!(fs::read(&target).unwrap(), b"v1");
+        assert!(!write_file(&target, b"v1").unwrap());
+        assert!(write_file(&target, b"v2").unwrap());
+        assert_eq!(fs::read(&target).unwrap(), b"v2");
+
+        // Attempting to rename over an existing directory fails and must not leak a temp file.
+        let dir_target = root.join("as-dir");
+        fs::create_dir_all(&dir_target).unwrap();
+        assert!(write_file(&dir_target, b"data").is_err());
+        let left: Vec<String> = fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(left.is_empty(), "leaked temp files: {left:?}");
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

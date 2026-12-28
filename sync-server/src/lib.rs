@@ -7,17 +7,17 @@ use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs,
     io::{self, BufRead, BufReader, Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
+    net::{IpAddr, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex, OnceLock,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub const MOZC_FILE: &str = "mozc_dictionary.txt";
@@ -39,6 +39,10 @@ const SCRYPT_DKLEN: usize = 32;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HEADERS: usize = 128;
 pub const DEFAULT_MAX_CONNECTIONS: usize = 64;
+pub const DEFAULT_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const BODY_IO_TIMEOUT: Duration = Duration::from_secs(60);
+const UPLOAD_BUF_SIZE: usize = 64 * 1024;
+const MAX_AUTH_COOLDOWN_ENTRIES: usize = 4096;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -258,7 +262,29 @@ pub fn load_users(data: &Path) -> io::Result<BTreeMap<String, String>> {
     }
 }
 
-fn write_atomic_private(dir: &Path, prefix: &str, target: &Path, body: &[u8]) -> io::Result<()> {
+struct TempFileGuard {
+    path: Option<PathBuf>,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn create_private_temp(dir: &Path, prefix: &str) -> io::Result<(PathBuf, fs::File)> {
     fs::create_dir_all(dir)?;
     let pid = std::process::id();
     for _ in 0..64 {
@@ -269,19 +295,7 @@ fn write_atomic_private(dir: &Path, prefix: &str, target: &Path, body: &[u8]) ->
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
         match opts.open(&tmp) {
-            Ok(mut file) => {
-                let res = file.write_all(body).and_then(|()| file.sync_all());
-                drop(file);
-                if let Err(e) = res {
-                    let _ = fs::remove_file(&tmp);
-                    return Err(e);
-                }
-                if let Err(e) = fs::rename(&tmp, target) {
-                    let _ = fs::remove_file(&tmp);
-                    return Err(e);
-                }
-                return Ok(());
-            }
+            Ok(file) => return Ok((tmp, file)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
@@ -290,6 +304,71 @@ fn write_atomic_private(dir: &Path, prefix: &str, target: &Path, body: &[u8]) ->
         io::ErrorKind::AlreadyExists,
         "could not create temporary file",
     ))
+}
+
+fn write_atomic_private(dir: &Path, prefix: &str, target: &Path, body: &[u8]) -> io::Result<()> {
+    let (tmp, file) = create_private_temp(dir, prefix)?;
+    let mut guard = TempFileGuard::new(tmp.clone());
+    // Declare `file` after `guard` so on any early error `file` closes before `guard` unlinks
+    // `tmp` (required on Windows, where open files cannot be deleted).
+    let mut file = file;
+    file.write_all(body)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&tmp, target)?;
+    guard.disarm();
+    Ok(())
+}
+
+enum StreamUploadError {
+    ClientRead,
+    Storage,
+}
+
+fn stream_atomic_private<R: Read>(
+    dir: &Path,
+    prefix: &str,
+    target: &Path,
+    reader: R,
+    expected_len: u64,
+) -> Result<(), StreamUploadError> {
+    let (tmp, file) = create_private_temp(dir, prefix).map_err(|_| StreamUploadError::Storage)?;
+    let mut guard = TempFileGuard::new(tmp.clone());
+    let mut file = file;
+    let mut limited = reader.take(expected_len);
+    let mut buf = vec![0u8; UPLOAD_BUF_SIZE];
+    let mut received: u64 = 0;
+    loop {
+        let n = match limited.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(StreamUploadError::ClientRead),
+        };
+        file.write_all(&buf[..n])
+            .map_err(|_| StreamUploadError::Storage)?;
+        received += n as u64;
+    }
+    if received != expected_len {
+        return Err(StreamUploadError::ClientRead);
+    }
+    file.sync_all().map_err(|_| StreamUploadError::Storage)?;
+    drop(file);
+    fs::rename(&tmp, target).map_err(|_| StreamUploadError::Storage)?;
+    guard.disarm();
+    Ok(())
+}
+
+fn lock_users_file(data: &Path) -> io::Result<fs::File> {
+    fs::create_dir_all(data)?;
+    let lock_path = data.join(".users.lock");
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true).write(true).create(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let file = opts.open(&lock_path)?;
+    file.lock()?;
+    Ok(file)
 }
 
 pub fn save_users(data: &Path, users: &BTreeMap<String, String>) -> io::Result<()> {
@@ -305,8 +384,9 @@ pub fn add_user(data: &Path, name: &str, password: &str) -> Result<(), String> {
     if password.chars().count() < 8 {
         return Err("the password needs at least 8 characters".into());
     }
-    let mut users = load_users(data).map_err(|e| e.to_string())?;
     let hash = hash_password(password).map_err(|e| e.to_string())?;
+    let _lock = lock_users_file(data).map_err(|e| e.to_string())?;
+    let mut users = load_users(data).map_err(|e| e.to_string())?;
     users.insert(name.to_string(), hash);
     save_users(data, &users).map_err(|e| e.to_string())
 }
@@ -315,8 +395,12 @@ pub fn del_user(data: &Path, name: &str) -> Result<(), String> {
     if !is_valid_name(name) {
         return Err("a name is letters, digits, '.', '_' and '-', at most 64".into());
     }
+    let _lock = lock_users_file(data).map_err(|e| e.to_string())?;
     let mut users = load_users(data).map_err(|e| e.to_string())?;
     users.remove(name);
+    // Revoke credentials before deleting user directories so the user cannot write new data
+    // during removal and a partial directory-removal failure never leaves the account active.
+    save_users(data, &users).map_err(|e| e.to_string())?;
     for kind in ["files", "crashes"] {
         let dir = data.join(kind).join(name);
         if let Err(e) = fs::remove_dir_all(&dir) {
@@ -325,7 +409,7 @@ pub fn del_user(data: &Path, name: &str) -> Result<(), String> {
             }
         }
     }
-    save_users(data, &users).map_err(|e| e.to_string())
+    Ok(())
 }
 
 // --- TLS ---
@@ -363,6 +447,7 @@ pub struct ServerOptions {
     pub port: u16,
     pub tls: Option<Arc<rustls::ServerConfig>>,
     pub auth_fail_delay: Duration,
+    pub header_read_timeout: Duration,
     pub quiet: bool,
     pub max_connections: usize,
 }
@@ -375,54 +460,180 @@ impl ServerOptions {
             port: 8740,
             tls: None,
             auth_fail_delay: Duration::from_secs(1),
+            header_read_timeout: DEFAULT_HEADER_READ_TIMEOUT,
             quiet: false,
             max_connections: DEFAULT_MAX_CONNECTIONS,
         }
     }
 }
 
+struct ConnTracker {
+    total: usize,
+    per_ip: HashMap<IpAddr, usize>,
+}
+
+struct AuthLimiter {
+    cooldown_until: HashMap<IpAddr, Instant>,
+    active_sleeps: usize,
+}
+
 struct ServerState {
     data: PathBuf,
     tls: Option<Arc<rustls::ServerConfig>>,
     auth_fail_delay: Duration,
+    header_read_timeout: Duration,
     quiet: bool,
     max_connections: usize,
-    active_connections: AtomicUsize,
+    connections: Mutex<ConnTracker>,
+    auth_limiter: Mutex<AuthLimiter>,
     stop: AtomicBool,
+}
+
+impl ServerState {
+    fn new(opts: ServerOptions) -> Arc<Self> {
+        let header_read_timeout = if opts.header_read_timeout.is_zero() {
+            DEFAULT_HEADER_READ_TIMEOUT
+        } else {
+            opts.header_read_timeout
+        };
+        Arc::new(Self {
+            data: opts.data,
+            tls: opts.tls,
+            auth_fail_delay: opts.auth_fail_delay,
+            header_read_timeout,
+            quiet: opts.quiet,
+            max_connections: opts.max_connections.max(1),
+            connections: Mutex::new(ConnTracker {
+                total: 0,
+                per_ip: HashMap::new(),
+            }),
+            auth_limiter: Mutex::new(AuthLimiter {
+                cooldown_until: HashMap::new(),
+                active_sleeps: 0,
+            }),
+            stop: AtomicBool::new(false),
+        })
+    }
+
+    fn max_connections_per_ip(&self) -> usize {
+        (self.max_connections / 2).max(1)
+    }
+
+    fn max_auth_sleeps(&self) -> usize {
+        (self.max_connections / 4).max(1)
+    }
 }
 
 struct ConnPermit {
     state: Arc<ServerState>,
+    peer_ip: Option<IpAddr>,
 }
 
 impl ConnPermit {
-    fn try_acquire(state: &Arc<ServerState>) -> Option<Self> {
-        let max = state.max_connections.max(1);
-        let mut cur = state.active_connections.load(Ordering::Acquire);
-        loop {
-            if cur >= max {
+    fn try_acquire(state: &Arc<ServerState>, peer_ip: Option<IpAddr>) -> Option<Self> {
+        let max_total = state.max_connections.max(1);
+        let max_per_ip = state.max_connections_per_ip();
+        let mut tracker = state.connections.lock().unwrap_or_else(|e| e.into_inner());
+        if tracker.total >= max_total {
+            return None;
+        }
+        if let Some(ip) = peer_ip {
+            let count = tracker.per_ip.get(&ip).copied().unwrap_or(0);
+            if count >= max_per_ip {
                 return None;
             }
-            match state.active_connections.compare_exchange_weak(
-                cur,
-                cur + 1,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => {
-                    return Some(Self {
-                        state: Arc::clone(state),
-                    })
-                }
-                Err(actual) => cur = actual,
-            }
+            tracker.per_ip.insert(ip, count + 1);
         }
+        tracker.total += 1;
+        Some(Self {
+            state: Arc::clone(state),
+            peer_ip,
+        })
     }
 }
 
 impl Drop for ConnPermit {
     fn drop(&mut self) {
-        self.state.active_connections.fetch_sub(1, Ordering::AcqRel);
+        let mut tracker = self
+            .state
+            .connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        tracker.total = tracker.total.saturating_sub(1);
+        if let Some(ip) = self.peer_ip {
+            if let Some(count) = tracker.per_ip.get_mut(&ip) {
+                if *count <= 1 {
+                    tracker.per_ip.remove(&ip);
+                } else {
+                    *count -= 1;
+                }
+            }
+        }
+    }
+}
+
+enum AuthFailOutcome {
+    Delay,
+    Immediate401,
+    RateLimited { retry_after_secs: u64 },
+}
+
+struct AuthSleepGuard<'a> {
+    state: &'a ServerState,
+}
+
+impl Drop for AuthSleepGuard<'_> {
+    fn drop(&mut self) {
+        let mut limiter = self
+            .state
+            .auth_limiter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        limiter.active_sleeps = limiter.active_sleeps.saturating_sub(1);
+    }
+}
+
+fn begin_auth_failure(
+    state: &ServerState,
+    peer_ip: Option<IpAddr>,
+) -> (AuthFailOutcome, Option<AuthSleepGuard<'_>>) {
+    if state.auth_fail_delay.is_zero() {
+        return (AuthFailOutcome::Immediate401, None);
+    }
+    let Some(ip) = peer_ip else {
+        return (AuthFailOutcome::Immediate401, None);
+    };
+    let now = Instant::now();
+    let delay = state.auth_fail_delay;
+    let retry_after_secs = delay.as_secs().max(1);
+    let mut limiter = state.auth_limiter.lock().unwrap_or_else(|e| e.into_inner());
+    if limiter.cooldown_until.len() >= MAX_AUTH_COOLDOWN_ENTRIES {
+        limiter.cooldown_until.retain(|_, &mut until| until > now);
+        if limiter.cooldown_until.len() >= MAX_AUTH_COOLDOWN_ENTRIES {
+            limiter.cooldown_until.clear();
+        }
+    }
+    if let Some(&until) = limiter.cooldown_until.get(&ip) {
+        if until > now {
+            limiter.cooldown_until.insert(ip, now + delay);
+            return (AuthFailOutcome::RateLimited { retry_after_secs }, None);
+        }
+    }
+    limiter.cooldown_until.insert(ip, now + delay);
+    if limiter.active_sleeps >= state.max_auth_sleeps() {
+        return (AuthFailOutcome::RateLimited { retry_after_secs }, None);
+    }
+    limiter.active_sleeps += 1;
+    (AuthFailOutcome::Delay, Some(AuthSleepGuard { state }))
+}
+
+fn clear_auth_failure(state: &ServerState, peer_ip: Option<IpAddr>) {
+    if state.auth_fail_delay.is_zero() {
+        return;
+    }
+    if let Some(ip) = peer_ip {
+        let mut limiter = state.auth_limiter.lock().unwrap_or_else(|e| e.into_inner());
+        limiter.cooldown_until.remove(&ip);
     }
 }
 
@@ -439,15 +650,7 @@ impl ServerHandle {
         let listener = TcpListener::bind((opts.host.as_str(), opts.port))?;
         let addr = listener.local_addr()?;
         let scheme = if opts.tls.is_some() { "https" } else { "http" };
-        let state = Arc::new(ServerState {
-            data: opts.data,
-            tls: opts.tls,
-            auth_fail_delay: opts.auth_fail_delay,
-            quiet: opts.quiet,
-            max_connections: opts.max_connections.max(1),
-            active_connections: AtomicUsize::new(0),
-            stop: AtomicBool::new(false),
-        });
+        let state = ServerState::new(opts);
         let accept_state = Arc::clone(&state);
         let join = thread::spawn(move || accept_loop(listener, accept_state));
         Ok(Self {
@@ -509,15 +712,7 @@ pub fn serve_blocking(opts: ServerOptions) -> io::Result<()> {
         opts.data.display()
     );
     let _ = io::stdout().flush();
-    let state = Arc::new(ServerState {
-        data: opts.data,
-        tls: opts.tls,
-        auth_fail_delay: opts.auth_fail_delay,
-        quiet: opts.quiet,
-        max_connections: opts.max_connections.max(1),
-        active_connections: AtomicUsize::new(0),
-        stop: AtomicBool::new(false),
-    });
+    let state = ServerState::new(opts);
     accept_loop(listener, state);
     Ok(())
 }
@@ -530,7 +725,8 @@ fn accept_loop(listener: TcpListener, state: Arc<ServerState>) {
         let Ok(mut stream) = incoming else {
             continue;
         };
-        let Some(permit) = ConnPermit::try_acquire(&state) else {
+        let peer_ip = stream.peer_addr().ok().map(|addr| addr.ip());
+        let Some(permit) = ConnPermit::try_acquire(&state, peer_ip) else {
             if state.tls.is_none() {
                 let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
                 let _ = write_reply(
@@ -544,12 +740,12 @@ fn accept_loop(listener: TcpListener, state: Arc<ServerState>) {
             }
             continue;
         };
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
+        let _ = stream.set_read_timeout(Some(state.header_read_timeout));
+        let _ = stream.set_write_timeout(Some(BODY_IO_TIMEOUT));
         if thread::Builder::new()
             .spawn(move || {
                 let _permit = permit;
-                handle_tcp_connection(stream, &_permit.state);
+                handle_tcp_connection(stream, peer_ip, &_permit.state);
             })
             .is_err()
             && !state.quiet
@@ -559,17 +755,33 @@ fn accept_loop(listener: TcpListener, state: Arc<ServerState>) {
     }
 }
 
-fn handle_tcp_connection(stream: TcpStream, state: &ServerState) {
+trait HttpStream: Read + Write {
+    fn set_read_timeout(&self, timeout: Option<Duration>);
+}
+
+impl HttpStream for TcpStream {
+    fn set_read_timeout(&self, timeout: Option<Duration>) {
+        let _ = TcpStream::set_read_timeout(self, timeout);
+    }
+}
+
+impl HttpStream for rustls::StreamOwned<rustls::ServerConnection, TcpStream> {
+    fn set_read_timeout(&self, timeout: Option<Duration>) {
+        let _ = self.sock.set_read_timeout(timeout);
+    }
+}
+
+fn handle_tcp_connection(stream: TcpStream, peer_ip: Option<IpAddr>, state: &ServerState) {
     if let Some(tls_config) = &state.tls {
         let Ok(conn) = rustls::ServerConnection::new(Arc::clone(tls_config)) else {
             return;
         };
         let mut tls_stream = rustls::StreamOwned::new(conn, stream);
-        let _ = serve_http_stream(&mut tls_stream, state);
+        let _ = serve_http_stream(&mut tls_stream, peer_ip, state);
         let _ = tls_stream.sock.shutdown(std::net::Shutdown::Write);
     } else {
         let mut plain = stream;
-        let _ = serve_http_stream(&mut plain, state);
+        let _ = serve_http_stream(&mut plain, peer_ip, state);
         let _ = plain.shutdown(std::net::Shutdown::Write);
     }
 }
@@ -629,6 +841,7 @@ fn reason_phrase(code: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         413 => "Payload Too Large",
+        429 => "Too Many Requests",
         500 => "Internal Server Error",
         503 => "Service Unavailable",
         _ => "Error",
@@ -642,6 +855,17 @@ fn write_reply<W: Write>(
     content_type: &str,
     close: bool,
 ) -> io::Result<()> {
+    write_reply_with_headers(writer, code, body, content_type, close, &[])
+}
+
+fn write_reply_with_headers<W: Write>(
+    writer: &mut W,
+    code: u16,
+    body: &[u8],
+    content_type: &str,
+    close: bool,
+    extra_headers: &[(&str, &str)],
+) -> io::Result<()> {
     write!(
         writer,
         "HTTP/1.1 {code} {}\r\nServer: sebtype-sync\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n",
@@ -654,6 +878,9 @@ fn write_reply<W: Write>(
             "WWW-Authenticate: Basic realm=\"sebtype-sync\", charset=\"UTF-8\"\r\n"
         )?;
     }
+    for (name, value) in extra_headers {
+        write!(writer, "{name}: {value}\r\n")?;
+    }
     if close {
         write!(writer, "Connection: close\r\n")?;
     }
@@ -664,6 +891,18 @@ fn write_reply<W: Write>(
     writer.flush()
 }
 
+fn dummy_password_hash() -> &'static str {
+    static DUMMY_HASH: OnceLock<String> = OnceLock::new();
+    DUMMY_HASH.get_or_init(|| {
+        hash_password("sebtype-sync-dummy-password").unwrap_or_else(|_| {
+            format!(
+                "scrypt${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}$00112233445566778899aabbccddeeff${}",
+                "00".repeat(SCRYPT_DKLEN)
+            )
+        })
+    })
+}
+
 fn authenticate(auth_header: Option<&str>, data: &Path) -> Option<String> {
     let header = auth_header?;
     let b64 = header.strip_prefix("Basic ")?;
@@ -671,8 +910,13 @@ fn authenticate(auth_header: Option<&str>, data: &Path) -> Option<String> {
     let text = String::from_utf8(decoded).ok()?;
     let (name, password) = text.split_once(':')?;
     let users = load_users(data).ok()?;
-    let stored = users.get(name)?;
-    check_password(password, stored).then(|| name.to_string())
+    match users.get(name) {
+        Some(stored) => check_password(password, stored).then(|| name.to_string()),
+        None => {
+            let _ = check_password(password, dummy_password_hash());
+            None
+        }
+    }
 }
 
 fn parse_file_target(path: &str) -> Option<(&str, &str)> {
@@ -710,10 +954,17 @@ fn log_request(state: &ServerState, method: &str, path: &str, code: u16) {
     }
 }
 
-fn serve_http_stream<S: Read + Write>(stream: &mut S, state: &ServerState) -> io::Result<()> {
+fn serve_http_stream<S: HttpStream>(
+    stream: &mut S,
+    peer_ip: Option<IpAddr>,
+    state: &ServerState,
+) -> io::Result<()> {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     loop {
+        let header_timeout = state.header_read_timeout;
+        let header_deadline = Instant::now() + header_timeout;
+        (*reader.get_ref()).set_read_timeout(Some(header_timeout));
         let mut remaining = MAX_HEADER_BYTES;
         let n = match read_line_limited(&mut reader, &mut line, &mut remaining) {
             Ok(0) => return Ok(()),
@@ -769,7 +1020,38 @@ fn serve_http_stream<S: Read + Write>(stream: &mut S, state: &ServerState) -> io
         let mut header_count = 0usize;
 
         loop {
-            let n = read_line_limited(&mut reader, &mut line, &mut remaining)?;
+            let Some(left) = header_deadline.checked_duration_since(Instant::now()) else {
+                return Ok(());
+            };
+            if left.is_zero() {
+                return Ok(());
+            }
+            (*reader.get_ref()).set_read_timeout(Some(left.max(Duration::from_millis(1))));
+            let n = match read_line_limited(&mut reader, &mut line, &mut remaining) {
+                Ok(0) => return Ok(()),
+                Ok(n) => n,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::UnexpectedEof
+                            | io::ErrorKind::ConnectionReset
+                    ) =>
+                {
+                    return Ok(());
+                }
+                Err(_) => {
+                    let _ = write_reply(
+                        reader.get_mut(),
+                        400,
+                        b"bad request\n",
+                        "text/plain; charset=utf-8",
+                        true,
+                    );
+                    return Ok(());
+                }
+            };
             if n == 0 {
                 return Ok(());
             }
@@ -830,21 +1112,48 @@ fn serve_http_stream<S: Read + Write>(stream: &mut S, state: &ServerState) -> io
         }
 
         let Some(user) = authenticate(authorization.as_deref(), &state.data) else {
-            if !state.auth_fail_delay.is_zero() {
-                thread::sleep(state.auth_fail_delay);
-            }
             // Close the connection so any unread request body cannot desynchronize the stream.
             close = true;
-            log_request(state, &method, &path, 401);
-            write_reply(
-                reader.get_mut(),
-                401,
-                b"login needed\n",
-                "text/plain; charset=utf-8",
-                close,
-            )?;
+            let (outcome, sleep_guard) = begin_auth_failure(state, peer_ip);
+            match outcome {
+                AuthFailOutcome::Delay => {
+                    thread::sleep(state.auth_fail_delay);
+                    drop(sleep_guard);
+                    log_request(state, &method, &path, 401);
+                    write_reply(
+                        reader.get_mut(),
+                        401,
+                        b"login needed\n",
+                        "text/plain; charset=utf-8",
+                        close,
+                    )?;
+                }
+                AuthFailOutcome::Immediate401 => {
+                    log_request(state, &method, &path, 401);
+                    write_reply(
+                        reader.get_mut(),
+                        401,
+                        b"login needed\n",
+                        "text/plain; charset=utf-8",
+                        close,
+                    )?;
+                }
+                AuthFailOutcome::RateLimited { retry_after_secs } => {
+                    let retry_after = retry_after_secs.to_string();
+                    log_request(state, &method, &path, 429);
+                    write_reply_with_headers(
+                        reader.get_mut(),
+                        429,
+                        b"too many failed logins\n",
+                        "text/plain; charset=utf-8",
+                        close,
+                        &[("Retry-After", &retry_after)],
+                    )?;
+                }
+            }
             return Ok(());
         };
+        clear_auth_failure(state, peer_ip);
 
         let files_root = state.data.join("files").join(&user);
 
@@ -979,6 +1288,7 @@ fn serve_http_stream<S: Read + Write>(stream: &mut S, state: &ServerState) -> io
                     return Ok(());
                 };
 
+                (*reader.get_ref()).set_read_timeout(Some(BODY_IO_TIMEOUT));
                 if expect_continue {
                     reader
                         .get_mut()
@@ -986,23 +1296,23 @@ fn serve_http_stream<S: Read + Write>(stream: &mut S, state: &ServerState) -> io
                     reader.get_mut().flush()?;
                 }
 
-                let mut body = vec![0u8; length];
-                if reader.read_exact(&mut body).is_err() {
-                    return Ok(());
-                }
-
                 let dest = folder.join(&name);
-                if write_atomic_private(&folder, ".upload-", &dest, &body).is_err() {
-                    close = true;
-                    log_request(state, &method, &path, 500);
-                    write_reply(
-                        reader.get_mut(),
-                        500,
-                        b"storage error\n",
-                        "text/plain; charset=utf-8",
-                        close,
-                    )?;
-                    return Ok(());
+                match stream_atomic_private(&folder, ".upload-", &dest, &mut reader, length as u64)
+                {
+                    Ok(()) => {}
+                    Err(StreamUploadError::ClientRead) => return Ok(()),
+                    Err(StreamUploadError::Storage) => {
+                        close = true;
+                        log_request(state, &method, &path, 500);
+                        write_reply(
+                            reader.get_mut(),
+                            500,
+                            b"storage error\n",
+                            "text/plain; charset=utf-8",
+                            close,
+                        )?;
+                        return Ok(());
+                    }
                 }
                 log_request(state, &method, &path, 204);
                 write_reply(
@@ -1567,6 +1877,277 @@ mod tests {
         );
         assert!(resp_str.contains("Connection: close\r\n"));
         server.shutdown();
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn unknown_user_rejected_with_dummy_scrypt_hash() {
+        let data = temp_dir("unknown-user");
+        add_user(&data, "alice", "made-up-pass").unwrap();
+        assert!(dummy_password_hash().starts_with("scrypt$16384$8$1$"));
+
+        for password in ["wrong-pass", "sebtype-sync-dummy-password"] {
+            let auth = format!(
+                "Basic {}",
+                base64_encode(format!("nobody:{password}").as_bytes())
+            );
+            assert_eq!(authenticate(Some(&auth), &data), None);
+        }
+        let ok_auth = format!("Basic {}", base64_encode(b"alice:made-up-pass"));
+        assert_eq!(
+            authenticate(Some(&ok_auth), &data).as_deref(),
+            Some("alice")
+        );
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn per_ip_connection_cap_limits_single_ip_before_global_cap() {
+        let data = temp_dir("per-ip-cap");
+        add_user(&data, "alice", "made-up-pass").unwrap();
+        let mut opts = ServerOptions::new(data.clone());
+        opts.port = 0;
+        opts.auth_fail_delay = Duration::ZERO;
+        opts.quiet = true;
+        // Global cap 4 -> per-IP cap 2.
+        opts.max_connections = 4;
+        let server = ServerHandle::start(opts).unwrap();
+
+        let held1 = TcpStream::connect(server.addr()).unwrap();
+        let held2 = TcpStream::connect(server.addr()).unwrap();
+
+        let mut got_503 = false;
+        for _ in 0..30 {
+            let (code, _) = raw_http(
+                server.addr(),
+                "GET",
+                "/v1/files",
+                None,
+                "alice",
+                "made-up-pass",
+            );
+            if code == 503 {
+                got_503 = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(got_503, "expected 503 once per-IP cap (2) is saturated");
+
+        drop(held1);
+        let mut recovered = false;
+        for _ in 0..30 {
+            let (code, _) = raw_http(
+                server.addr(),
+                "GET",
+                "/v1/files",
+                None,
+                "alice",
+                "made-up-pass",
+            );
+            if code == 200 {
+                recovered = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(recovered, "server did not recover after releasing one slot");
+
+        drop(held2);
+        server.shutdown();
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn slow_header_connection_times_out_quickly() {
+        let data = temp_dir("header-timeout");
+        add_user(&data, "alice", "made-up-pass").unwrap();
+        let mut opts = ServerOptions::new(data.clone());
+        opts.port = 0;
+        opts.auth_fail_delay = Duration::ZERO;
+        opts.header_read_timeout = Duration::from_millis(120);
+        opts.quiet = true;
+        let server = ServerHandle::start(opts).unwrap();
+
+        let mut stream = TcpStream::connect(server.addr()).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let started = Instant::now();
+        stream
+            .write_all(b"GET /v1/files HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            .unwrap();
+        stream.flush().unwrap();
+        let mut buf = Vec::new();
+        let read_res = stream.read_to_end(&mut buf);
+        let elapsed = started.elapsed();
+        assert!(read_res.is_ok(), "server did not close stalled header conn");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "header timeout took too long: {elapsed:?}"
+        );
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn auth_failure_burst_rate_limits_without_blocking_workers() {
+        let data = temp_dir("auth-burst");
+        add_user(&data, "alice", "made-up-pass").unwrap();
+        let mut opts = ServerOptions::new(data.clone());
+        opts.port = 0;
+        opts.auth_fail_delay = Duration::from_millis(500);
+        opts.quiet = true;
+        let server = ServerHandle::start(opts).unwrap();
+        let addr = server.addr();
+
+        let n = 6;
+        let barrier = Arc::new(std::sync::Barrier::new(n));
+        let started = Instant::now();
+        let handles: Vec<_> = (0..n)
+            .map(|_| {
+                let b = Arc::clone(&barrier);
+                thread::spawn(move || {
+                    b.wait();
+                    raw_http(addr, "GET", "/v1/files", None, "alice", "wrong-pass").0
+                })
+            })
+            .collect();
+        let codes: Vec<u16> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let elapsed = started.elapsed();
+
+        let count_401 = codes.iter().filter(|&&c| c == 401).count();
+        let count_429 = codes.iter().filter(|&&c| c == 429).count();
+        assert_eq!(count_401, 1, "expected exactly one 401 sleeper: {codes:?}");
+        assert_eq!(
+            count_429,
+            n - 1,
+            "expected burst peers to return 429 promptly: {codes:?}"
+        );
+        assert!(
+            elapsed >= Duration::from_millis(450),
+            "single 401 should still honor auth_fail_delay: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_millis(2000),
+            "burst peers should not serialize auth_fail_delay sleeps: {elapsed:?}"
+        );
+
+        // Valid credentials from the same IP still succeed immediately.
+        let (ok_code, _) = raw_http(addr, "GET", "/v1/files", None, "alice", "made-up-pass");
+        assert_eq!(ok_code, 200);
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn put_streams_multi_chunk_body_and_cleans_up_on_short_read() {
+        let data = temp_dir("stream-put");
+        let server = start_test_server(&data);
+        let addr = server.addr();
+
+        // Multi-chunk body (> 3x 64 KiB upload buffer).
+        let big: Vec<u8> = (0..(200 * 1024)).map(|i| (i % 251) as u8).collect();
+        let (code, _) = raw_http(
+            addr,
+            "PUT",
+            "/v1/files/dev-a/rime_ice.userdb.txt",
+            Some(&big),
+            "alice",
+            "made-up-pass",
+        );
+        assert_eq!(code, 204);
+        let dest = data.join("files/alice/dev-a/rime_ice.userdb.txt");
+        assert_eq!(fs::read(&dest).unwrap(), big);
+
+        // Truncated PUT must not overwrite dest or leak .upload-*.tmp files.
+        let auth = base64_encode(b"alice:made-up-pass");
+        let mut stream = TcpStream::connect(addr).unwrap();
+        let req = format!(
+            "PUT /v1/files/dev-a/rime_ice.userdb.txt HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Basic {auth}\r\nContent-Length: 100000\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(req.as_bytes()).unwrap();
+        stream.write_all(&[b'x'; 128]).unwrap();
+        stream.flush().unwrap();
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        let mut resp = Vec::new();
+        let _ = stream.read_to_end(&mut resp);
+        drop(stream);
+
+        // Wait briefly for the worker to finish cleanup before checking the folder.
+        let dev_dir = data.join("files/alice/dev-a");
+        let mut entries = Vec::new();
+        for _ in 0..20 {
+            entries = fs::read_dir(&dev_dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            if entries.len() == 1 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(entries, vec!["rime_ice.userdb.txt"]);
+        assert_eq!(fs::read(&dest).unwrap(), big);
+
+        // 0-byte PUT succeeds cleanly.
+        let (code, _) = raw_http(
+            addr,
+            "PUT",
+            "/v1/files/dev-a/rime_ice.userdb.txt",
+            Some(b""),
+            "alice",
+            "made-up-pass",
+        );
+        assert_eq!(code, 204);
+        assert_eq!(fs::read(&dest).unwrap(), b"");
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn concurrent_add_user_preserves_all_entries_and_del_user_cleans_up() {
+        let data = temp_dir("users-lock");
+        let n = 6;
+        let barrier = Arc::new(std::sync::Barrier::new(n));
+        let handles: Vec<_> = (0..n)
+            .map(|i| {
+                let d = data.clone();
+                let b = Arc::clone(&barrier);
+                thread::spawn(move || {
+                    b.wait();
+                    add_user(&d, &format!("user{i}"), "password123").unwrap();
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert!(data.join(".users.lock").is_file());
+        let users = load_users(&data).unwrap();
+        assert_eq!(users.len(), n);
+        for i in 0..n {
+            assert!(users.contains_key(&format!("user{i}")));
+        }
+
+        fs::create_dir_all(data.join("files/user0/dev")).unwrap();
+        fs::write(data.join("files/user0/dev/a.userdb.txt"), b"x").unwrap();
+        fs::create_dir_all(data.join("crashes/user0")).unwrap();
+        fs::write(
+            data.join("crashes/user0/crash-20261111-202304-0a1b2c.txt"),
+            b"y",
+        )
+        .unwrap();
+        del_user(&data, "user0").unwrap();
+        let users_after = load_users(&data).unwrap();
+        assert!(!users_after.contains_key("user0"));
+        assert_eq!(users_after.len(), n - 1);
+        assert!(!data.join("files/user0").exists());
+        assert!(!data.join("crashes/user0").exists());
+
         let _ = fs::remove_dir_all(&data);
     }
 }
