@@ -1950,10 +1950,41 @@ impl CandidateWindow {
         w_param: WPARAM,
         l_param: LPARAM,
     ) -> LRESULT {
-        let self_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const CandidateWindow;
+        struct ServiceRefGuard(*const TextService);
+        impl ServiceRefGuard {
+            unsafe fn acquire(svc: *const TextService) -> Self {
+                (*svc).add_ref();
+                Self(svc)
+            }
+            unsafe fn get(&self) -> &TextService {
+                &*self.0
+            }
+        }
+        impl Drop for ServiceRefGuard {
+            fn drop(&mut self) {
+                // SAFETY: Matches the `add_ref()` taken in `ServiceRefGuard::acquire`.
+                unsafe { (*self.0).release() };
+            }
+        }
+
+        // SAFETY: `GWLP_USERDATA` is always populated from a live `Rc<CandidateWindow>` owned
+        // by `TextService`, and cleared before `DestroyWindow`, in `WM_NCDESTROY`, and in `Drop`.
+        let clone_this = || -> Option<Rc<CandidateWindow>> {
+            let raw = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const CandidateWindow;
+            if raw.is_null() {
+                None
+            } else {
+                Rc::increment_strong_count(raw);
+                Some(Rc::from_raw(raw))
+            }
+        };
+
         match msg {
             WM_MOUSEACTIVATE => return MA_NOACTIVATE,
             WM_NCDESTROY => {
+                // Do not increment the Rc here: `WM_NCDESTROY` can run while `Drop` is tearing
+                // down the final owner. Just detach `hwnd` and clear `GWLP_USERDATA`.
+                let self_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const CandidateWindow;
                 if !self_ptr.is_null() {
                     let mut g = (*self_ptr).inner.borrow_mut();
                     if g.hwnd == hwnd {
@@ -1967,21 +1998,27 @@ impl CandidateWindow {
                 return DefWindowProcW(hwnd, msg, w_param, l_param);
             }
             WM_DPICHANGED => {
-                if !self_ptr.is_null() {
+                if let Some(this) = clone_this() {
                     let _screen = ScreenPixels::enter();
-                    (*self_ptr).rescale((w_param & 0xffff) as UINT);
+                    this.rescale((w_param & 0xffff) as UINT);
                 }
                 return 0;
             }
             WM_TIMER => {
-                if !self_ptr.is_null() && w_param == K_NOTICE_TIMER {
-                    (*self_ptr).hide();
+                if w_param == K_NOTICE_TIMER {
+                    if let Some(this) = clone_this() {
+                        let _svc = ServiceRefGuard::acquire(this.service);
+                        this.hide();
+                    }
                 }
                 return 0;
             }
             WM_LBUTTONUP => {
-                if !self_ptr.is_null() {
-                    let this = &*self_ptr;
+                if let Some(this) = clone_this() {
+                    let svc = ServiceRefGuard::acquire(this.service);
+                    if !svc.get().is_activated() {
+                        return 0;
+                    }
                     let x = (l_param as u16 as i16) as f32;
                     let y = ((l_param >> 16) as u16 as i16) as f32;
                     let (at, active, global_cur, page_start) = {
@@ -1998,17 +2035,17 @@ impl CandidateWindow {
                             this.enter_expanded();
                         } else {
                             this.collapse(false);
-                            this.service().collapse_expanded(global_cur);
+                            svc.get().collapse_expanded(global_cur);
                         }
                     } else if active {
                         if at >= 0 {
                             this.collapse(false);
-                            this.service().select_at(page_start + at);
+                            svc.get().select_at(page_start + at);
                         } else if at == HIT_PREV || at == HIT_NEXT {
                             this.page(at == HIT_NEXT);
                         }
                     } else if at >= 0 {
-                        this.service().select(at);
+                        svc.get().select(at);
                     } else if at == HIT_PREV || at == HIT_NEXT {
                         this.page(at == HIT_NEXT);
                     }
@@ -2016,8 +2053,8 @@ impl CandidateWindow {
                 return 0;
             }
             WM_MOUSEWHEEL => {
-                if !self_ptr.is_null() {
-                    let this = &*self_ptr;
+                if let Some(this) = clone_this() {
+                    let svc = ServiceRefGuard::acquire(this.service);
                     let delta = ((w_param >> 16) as u16 as i16) as i32;
                     let mut steps = Vec::new();
                     {
@@ -2030,6 +2067,9 @@ impl CandidateWindow {
                         }
                     }
                     for next in steps {
+                        if !svc.get().is_activated() {
+                            break;
+                        }
                         this.page(next);
                     }
                 }
