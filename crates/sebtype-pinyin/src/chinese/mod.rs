@@ -20,7 +20,8 @@ use sebtype_core::{
 };
 
 use self::types::{
-    commits_first, digit_of, keep_rime_first, picks, Item, Shared, SharedState, WorkerConfig,
+    commits_first, digit_of, digit_slot, keep_rime_first, picks, Item, Shared, SharedState,
+    WorkerConfig,
 };
 use self::worker::worker_loop;
 
@@ -189,15 +190,14 @@ impl Engine for Chinese {
         let plain =
             !k.release && (k.mods & (modifier::CTRL | modifier::ALT | modifier::SUPER)) == 0;
         let nine_key = self.keys == Keys::NineKey;
-        let composing_before = self
-            .rime
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .composing();
+        let (composing_before, page_size_before) = {
+            let mut rime = self.rime.lock().unwrap_or_else(|e| e.into_inner());
+            (rime.composing(), rime.page_size().max(1))
+        };
         if plain
             && composing_before
             && (self.shown_rev != self.rev || !self.model_shown)
-            && picks(k.sym, nine_key)
+            && picks(k.sym, nine_key, page_size_before)
         {
             self.catch_up(c"SebType space");
         }
@@ -220,8 +220,8 @@ impl Engine for Chinese {
                 return true;
             }
             if !nine_key {
-                if let Some(d) = digit_of(k.sym).filter(|&d| d > 0) {
-                    let digit = (d - 1) as i32;
+                if let Some(d) = digit_of(k.sym) {
+                    let digit = digit_slot(d);
                     if digit < size {
                         if ((start + digit) as usize) < self.shown.len() {
                             self.pick(start + digit);

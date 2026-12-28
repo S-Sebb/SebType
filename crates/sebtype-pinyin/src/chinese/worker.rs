@@ -269,8 +269,7 @@ pub(super) fn worker_loop(
             for it in &mut items {
                 if it.rime.is_none()
                     && whole_input(&it.simplified, learn_syls.len())
-                    && (canon_syls.is_empty()
-                        || readings.spell(&it.simplified, &canon_syls, job.fuzzy_mask))
+                    && readings.spell(&it.simplified, learn_syls, job.fuzzy_mask)
                 {
                     it.code = code.clone();
                 }

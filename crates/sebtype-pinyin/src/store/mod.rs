@@ -576,9 +576,8 @@ impl UserStore {
                 let take = self.own.get(&key).is_none_or(|cur| {
                     e.last_time > cur.last_time
                         || (e.last_time == cur.last_time
-                            && !cur.deleted
-                            && !e.deleted
-                            && e.commits > cur.commits)
+                            && ((e.deleted && !cur.deleted)
+                                || (!cur.deleted && !e.deleted && e.commits > cur.commits)))
                 });
                 if take {
                     merged_codes.insert(e.code.clone());

@@ -59,7 +59,11 @@ impl PinyinLattice {
         let Some(dict) = self.dict() else {
             return res;
         };
-        if active_input.is_empty() || !active_input.is_ascii() || max_candidates <= 0 {
+        if active_input.is_empty()
+            || active_input.len() > u16::MAX as usize
+            || !active_input.is_ascii()
+            || max_candidates <= 0
+        {
             return res;
         }
         let max_cands = max_candidates as usize;
