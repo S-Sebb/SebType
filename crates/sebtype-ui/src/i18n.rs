@@ -517,22 +517,22 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
     ("Step {} of {}", "第 {} 步，共 {} 步", "ステップ {} / {}"),
     (
         "Hi! Let's set up SebType",
-        "你好！来装 SebType 吧",
+        "欢迎安装 SebType",
         "こんにちは！SebType をはじめよう",
     ),
     (
         "SebType types Chinese, Japanese and English on this PC, just like on your phone.",
-        "SebType 让这台电脑像你的手机一样输入中文、日本語和英文。",
+        "SebType 让你在电脑上像在手机上一样流畅输入中文、日语和英文。",
         "SebType で、この PC でもスマホと同じように中国語・日本語・英語を入力できます。",
     ),
     (
         "This installs Chinese (Pinyin and Wubi 86), Japanese, and the SebType Configurator.",
-        "它会装好中文（拼音与五笔86）、日本語和 SebType 设置。",
+        "将为你安装中文（拼音与五笔86）、日语和 SebType 设置。",
         "中国語（ピンイン・五筆86）、日本語、SebType 設定をインストールします。",
     ),
     (
         "Already have SebType? This updates it and keeps every word it has learned.",
-        "已经装过 SebType？这次会更新它，并保留它学会的每一个词。",
+        "如果已经安装过 SebType，这次会直接更新并保留已学习的词库。",
         "SebType をもうお使いですか？アップデートしても、覚えた言葉はそのまま残ります。",
     ),
     ("Install", "安装", "インストール"),
@@ -558,12 +558,12 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
     ),
     (
         "Approve the administrator prompt when asked. The words SebType has learned stay.",
-        "请在提示时批准管理员授权。SebType 学会的词都会保留。",
+        "请在提示时批准管理员授权。已学习的词库都会保留。",
         "管理者認証が表示されたら許可してください。SebType が覚えた言葉はそのまま残ります。",
     ),
     (
         "Configuring SebType, Chinese, Japanese, and SebType Configurator…",
-        "正在配置 SebType、中文、日本語和 SebType 设置…",
+        "正在配置 SebType、中文、日语和 SebType 设置…",
         "SebType、中国語、日本語、SebType 設定を構成しています…",
     ),
     ("Retry", "重试", "やり直す"),
@@ -577,7 +577,7 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
     ("Sign in & continue", "登录并继续", "サインインして続行"),
     (
         "SebType is ready!",
-        "SebType 装好啦！",
+        "SebType 已准备就绪！",
         "SebType の準備ができました！",
     ),
     (
@@ -587,15 +587,15 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
     ),
     (
         "Tap for quick English in 中文 or 日本語",
-        "在中文或日本語里轻按一下临时输入英文",
+        "在中文或日语模式下轻按一下，临时输入英文",
         "中国語や日本語で軽く押すと一時的に英語入力",
     ),
     ("Switch 简 ↔ 繁", "切换简 ↔ 繁", "簡体 ↔ 繁体 を切り替え"),
     ("Switch あ ↔ ア", "切换 あ ↔ ア", "あ ↔ ア を切り替え"),
-    ("Almost ready", "快好啦", "あと少しです"),
+    ("Almost ready", "即将就绪", "あと少しです"),
     (
         "Still to do, so SebType types in every app:",
-        "还差这些，SebType 就能在所有应用里打字：",
+        "完成以下步骤后，即可在所有应用中使用 SebType：",
         "SebType をどのアプリでも使うには、あと次の操作が必要です：",
     ),
     (
@@ -631,7 +631,7 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
     ),
     (
         "SebType is missing from Windows' input methods for 中文 or 日本語",
-        "Windows 的中文或日本語输入法里缺少 SebType",
+        "Windows 的中文或日语输入法中缺少 SebType",
         "Windows の中文または日本語の入力方式に SebType がありません",
     ),
     ("Turn on", "开启", "オンにする"),
@@ -1043,7 +1043,7 @@ impl Strs {
                 } else {
                     self.tr(
                         "SebType is missing from Windows' input methods for 中文 or 日本語",
-                        "Windows 的中文或日本語输入法里缺少 SebType",
+                        "Windows 的中文或日语输入法中缺少 SebType",
                         "Windows の中文または日本語の入力方式に SebType がありません",
                     )
                     .into()

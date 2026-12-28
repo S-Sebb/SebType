@@ -121,7 +121,7 @@ fn welcome_step(state: &UiState, t: &Strs, plain: bool) -> El {
             heading_text(
                 t.tr(
                     "Hi! Let's set up SebType",
-                    "你好！来装 SebType 吧",
+                    "欢迎安装 SebType",
                     "こんにちは！SebType をはじめよう",
                 ),
                 state.locale,
@@ -135,7 +135,7 @@ fn welcome_step(state: &UiState, t: &Strs, plain: bool) -> El {
         .child(
             text(t.tr(
                 "SebType types Chinese, Japanese and English on this PC, just like on your phone.",
-                "SebType 让这台电脑像你的手机一样输入中文、日本語和英文。",
+                "SebType 让你在电脑上像在手机上一样流畅输入中文、日语和英文。",
                 "SebType で、この PC でもスマホと同じように中国語・日本語・英語を入力できます。",
             ))
             .font(typo::body())
@@ -146,7 +146,7 @@ fn welcome_step(state: &UiState, t: &Strs, plain: bool) -> El {
         .child(
             text(t.tr(
                 "This installs Chinese (Pinyin and Wubi 86), Japanese, and the SebType Configurator.",
-                "它会装好中文（拼音与五笔86）、日本語和 SebType 设置。",
+                "将为你安装中文（拼音与五笔86）、日语和 SebType 设置。",
                 "中国語（ピンイン・五筆86）、日本語、SebType 設定をインストールします。",
             ))
             .font(typo::body())
@@ -158,7 +158,7 @@ fn welcome_step(state: &UiState, t: &Strs, plain: bool) -> El {
         .child(
             text(t.tr(
                 "Already have SebType? This updates it and keeps every word it has learned.",
-                "已经装过 SebType？这次会更新它，并保留它学会的每一个词。",
+                "如果已经安装过 SebType，这次会直接更新并保留已学习的词库。",
                 "SebType をもうお使いですか？アップデートしても、覚えた言葉はそのまま残ります。",
             ))
             .font(typo::status())
@@ -230,13 +230,13 @@ fn installing_step(state: &UiState, t: &Strs, plain: bool) -> El {
         let detail = if phase == InstallPhase::Packages {
             t.tr(
                 "Approve the administrator prompt when asked. The words SebType has learned stay.",
-                "请在提示时批准管理员授权。SebType 学会的词都会保留。",
+                "请在提示时批准管理员授权。已学习的词库都会保留。",
                 "管理者認証が表示されたら許可してください。SebType が覚えた言葉はそのまま残ります。",
             )
         } else {
             t.tr(
                 "Configuring SebType, Chinese, Japanese, and SebType Configurator…",
-                "正在配置 SebType、中文、日本語和 SebType 设置…",
+                "正在配置 SebType、中文、日语和 SebType 设置…",
                 "SebType、中国語、日本語、SebType 設定を構成しています…",
             )
         };
@@ -786,13 +786,13 @@ fn ready_step(state: &UiState, t: &Strs, plain: bool, mobile: bool) -> El {
     let title = if state.setup.ready {
         t.tr(
             "SebType is ready!",
-            "SebType 装好啦！",
+            "SebType 已准备就绪！",
             "SebType の準備ができました！",
         )
     } else if state.setup.ready_checks.is_empty() {
         t.tr("Checking…", "正在检查…", "確認しています…")
     } else {
-        t.tr("Almost ready", "快好啦", "あと少しです")
+        t.tr("Almost ready", "即将就绪", "あと少しです")
     };
 
     let mut body = col()
@@ -804,7 +804,7 @@ fn ready_step(state: &UiState, t: &Strs, plain: bool, mobile: bool) -> El {
         body = body.child(
             text(t.tr(
                 "Still to do, so SebType types in every app:",
-                "还差这些，SebType 就能在所有应用里打字：",
+                "完成以下步骤后，即可在所有应用中使用 SebType：",
                 "SebType をどのアプリでも使うには、あと次の操作が必要です：",
             ))
             .font(typo::status())
@@ -851,7 +851,7 @@ fn ready_step(state: &UiState, t: &Strs, plain: bool, mobile: bool) -> El {
                 "Shift",
                 t.tr(
                     "Tap for quick English in 中文 or 日本語",
-                    "在中文或日本語里轻按一下临时输入英文",
+                    "在中文或日语模式下轻按一下，临时输入英文",
                     "中国語や日本語で軽く押すと一時的に英語入力",
                 ),
                 plain,
