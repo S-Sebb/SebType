@@ -421,6 +421,77 @@ impl TextService {
         }
     }
 
+    unsafe fn write_inline_preedit(
+        &self,
+        ec: DWORD,
+        context: *mut ITfContext,
+        range: *mut ITfRange,
+    ) {
+        let preedit = self.reply_preedit_clone();
+        let mut text = String::new();
+        for seg in &preedit.segments {
+            text.push_str(&seg.text);
+        }
+        let text16 = to_wide_units(&text);
+        let ptr_text = if text16.is_empty() {
+            [0u16; 1].as_ptr()
+        } else {
+            text16.as_ptr()
+        };
+        ITfRange::set_text(range, ec, TF_ST_CORRECTION, ptr_text, text16.len() as LONG);
+
+        let mut attrs: *mut ITfProperty = ptr::null_mut();
+        if succeeded(ITfContext::get_property(
+            context,
+            &GUID_PROP_ATTRIBUTE,
+            &mut attrs,
+        )) && !attrs.is_null()
+        {
+            ITfProperty::clear(attrs, ec, range);
+            let mut at = 0usize;
+            for seg in &preedit.segments {
+                let mut part: *mut ITfRange = ptr::null_mut();
+                let mut moved: LONG = 0;
+                if succeeded(ITfRange::clone_range(range, &mut part)) && !part.is_null() {
+                    ITfRange::collapse(part, ec, TF_ANCHOR_START);
+                    ITfRange::shift_end(
+                        part,
+                        ec,
+                        length16(&text, at + seg.text.len()),
+                        &mut moved,
+                        ptr::null(),
+                    );
+                    ITfRange::shift_start(part, ec, length16(&text, at), &mut moved, ptr::null());
+                    let atom = if seg.highlight {
+                        self.attr_target()
+                    } else {
+                        self.attr_input()
+                    };
+                    let v = Variant::i4(atom as i32);
+                    ITfProperty::set_value(attrs, ec, part, &v);
+                    com_release(part);
+                }
+                at += seg.text.len();
+            }
+            com_release(attrs);
+        }
+
+        let mut caret_r: *mut ITfRange = ptr::null_mut();
+        if succeeded(ITfRange::clone_range(range, &mut caret_r)) && !caret_r.is_null() {
+            let mut moved: LONG = 0;
+            ITfRange::collapse(caret_r, ec, TF_ANCHOR_START);
+            let at = if preedit.cursor < 0 {
+                text.len()
+            } else {
+                preedit.cursor as usize
+            };
+            ITfRange::shift_start(caret_r, ec, length16(&text, at), &mut moved, ptr::null());
+            ITfRange::collapse(caret_r, ec, TF_ANCHOR_START);
+            set_selection(ec, context, caret_r);
+            com_release(caret_r);
+        }
+    }
+
     pub(crate) unsafe fn update(
         &self,
         ec: DWORD,
@@ -523,89 +594,15 @@ impl TextService {
                 com_release(insert_raw as *mut IUnknown);
             }
 
+            let was_inline = self.inline_preedit();
             let comp = self.composition_ptr();
             let mut range: *mut ITfRange = ptr::null_mut();
             if !comp.is_null()
                 && succeeded(ITfComposition::get_range(comp, &mut range))
                 && !range.is_null()
             {
-                if self.inline_preedit() {
-                    let preedit = self.reply_preedit_clone();
-                    let mut text = String::new();
-                    for seg in &preedit.segments {
-                        text.push_str(&seg.text);
-                    }
-                    let text16 = to_wide_units(&text);
-                    let ptr_text = if text16.is_empty() {
-                        [0u16; 1].as_ptr()
-                    } else {
-                        text16.as_ptr()
-                    };
-                    ITfRange::set_text(range, ec, TF_ST_CORRECTION, ptr_text, text16.len() as LONG);
-
-                    let mut attrs: *mut ITfProperty = ptr::null_mut();
-                    if succeeded(ITfContext::get_property(
-                        context,
-                        &GUID_PROP_ATTRIBUTE,
-                        &mut attrs,
-                    )) && !attrs.is_null()
-                    {
-                        ITfProperty::clear(attrs, ec, range);
-                        let mut at = 0usize;
-                        for seg in &preedit.segments {
-                            let mut part: *mut ITfRange = ptr::null_mut();
-                            let mut moved: LONG = 0;
-                            if succeeded(ITfRange::clone_range(range, &mut part)) && !part.is_null()
-                            {
-                                ITfRange::collapse(part, ec, TF_ANCHOR_START);
-                                ITfRange::shift_end(
-                                    part,
-                                    ec,
-                                    length16(&text, at + seg.text.len()),
-                                    &mut moved,
-                                    ptr::null(),
-                                );
-                                ITfRange::shift_start(
-                                    part,
-                                    ec,
-                                    length16(&text, at),
-                                    &mut moved,
-                                    ptr::null(),
-                                );
-                                let atom = if seg.highlight {
-                                    self.attr_target()
-                                } else {
-                                    self.attr_input()
-                                };
-                                let v = Variant::i4(atom as i32);
-                                ITfProperty::set_value(attrs, ec, part, &v);
-                                com_release(part);
-                            }
-                            at += seg.text.len();
-                        }
-                        com_release(attrs);
-                    }
-
-                    let mut caret_r: *mut ITfRange = ptr::null_mut();
-                    if succeeded(ITfRange::clone_range(range, &mut caret_r)) && !caret_r.is_null() {
-                        let mut moved: LONG = 0;
-                        ITfRange::collapse(caret_r, ec, TF_ANCHOR_START);
-                        let at = if preedit.cursor < 0 {
-                            text.len()
-                        } else {
-                            preedit.cursor as usize
-                        };
-                        ITfRange::shift_start(
-                            caret_r,
-                            ec,
-                            length16(&text, at),
-                            &mut moved,
-                            ptr::null(),
-                        );
-                        ITfRange::collapse(caret_r, ec, TF_ANCHOR_START);
-                        set_selection(ec, context, caret_r);
-                        com_release(caret_r);
-                    }
+                if was_inline {
+                    self.write_inline_preedit(ec, context, range);
                 }
 
                 let mut start: *mut ITfRange = ptr::null_mut();
@@ -621,7 +618,20 @@ impl TextService {
                 if let Some(win) = self.window_ref() {
                     let reply = self.reply_clone();
                     let caret = self.caret();
-                    win.show(&reply, !self.inline_preedit(), &caret);
+                    win.show(&reply, !was_inline, &caret);
+                }
+                // Entering UI-less mode (`show == 0`) on this keystroke flips `inline_preedit()`
+                // to true; refresh the composition text immediately under the existing edit lock.
+                if !was_inline && self.inline_preedit() {
+                    let comp = self.composition_ptr();
+                    let mut range: *mut ITfRange = ptr::null_mut();
+                    if !comp.is_null()
+                        && succeeded(ITfComposition::get_range(comp, &mut range))
+                        && !range.is_null()
+                    {
+                        self.write_inline_preedit(ec, context, range);
+                        com_release(range);
+                    }
                 }
             }
         }

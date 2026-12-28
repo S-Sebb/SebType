@@ -3,13 +3,20 @@
 
 use sebtype_core::Lang;
 use sebtype_win_tip::ui_element::{
-    conversion_mode_for_icon, resolve_candidate_band, CandidateListSnapshot, TF_CLUIE_ALL,
-    TF_CONVERSIONMODE_ALPHANUMERIC, TF_CONVERSIONMODE_KATAKANA, TF_CONVERSIONMODE_NATIVE,
-    ZBID_DESKTOP,
+    conversion_mode_for_icon, is_latin_icon, resolve_candidate_band, CandidateListSnapshot,
+    TF_CLUIE_ALL, TF_CONVERSIONMODE_ALPHANUMERIC, TF_CONVERSIONMODE_FULLSHAPE,
+    TF_CONVERSIONMODE_KATAKANA, TF_CONVERSIONMODE_NATIVE, ZBID_DESKTOP,
 };
 
 #[test]
 fn conversion_mode_maps_lang_and_icons() {
+    assert!(is_latin_icon("en"));
+    assert!(is_latin_icon("zh-a"));
+    assert!(is_latin_icon("wb-caps"));
+    assert!(!is_latin_icon("zh"));
+    assert!(!is_latin_icon("hira"));
+    assert!(!is_latin_icon("kata"));
+
     assert_eq!(
         conversion_mode_for_icon(Lang::English, "zh"),
         TF_CONVERSIONMODE_ALPHANUMERIC
@@ -32,7 +39,11 @@ fn conversion_mode_maps_lang_and_icons() {
     );
     assert_eq!(
         conversion_mode_for_icon(Lang::Japanese, "kata"),
-        TF_CONVERSIONMODE_NATIVE | TF_CONVERSIONMODE_KATAKANA
+        TF_CONVERSIONMODE_NATIVE | TF_CONVERSIONMODE_KATAKANA | TF_CONVERSIONMODE_FULLSHAPE
+    );
+    assert_eq!(
+        conversion_mode_for_icon(Lang::Japanese, "hira"),
+        TF_CONVERSIONMODE_NATIVE | TF_CONVERSIONMODE_FULLSHAPE
     );
     assert_eq!(
         conversion_mode_for_icon(Lang::Chinese, "zh"),
@@ -40,10 +51,6 @@ fn conversion_mode_maps_lang_and_icons() {
     );
     assert_eq!(
         conversion_mode_for_icon(Lang::Wubi, "wb"),
-        TF_CONVERSIONMODE_NATIVE
-    );
-    assert_eq!(
-        conversion_mode_for_icon(Lang::Japanese, "hira"),
         TF_CONVERSIONMODE_NATIVE
     );
 }

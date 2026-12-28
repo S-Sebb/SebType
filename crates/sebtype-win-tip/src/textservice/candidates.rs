@@ -12,7 +12,7 @@ use crate::win32::{GetKeyState, VK_CAPITAL};
 
 impl TextService {
     pub(super) unsafe fn update_button(&self) {
-        self.update_conversion_mode();
+        self.update_conversion_mode(false);
         let btn = self.button.get();
         if !btn.is_null() {
             (*btn).update();

@@ -106,7 +106,7 @@ impl TextService {
             }
             Err(err) => err,
         };
-        if error == ERROR_TIMEOUT {
+        if error == ERROR_TIMEOUT || self.secure_mode.get() {
             return None;
         }
         // UAC-elevated and AppContainer processes never start the server (it would run elevated

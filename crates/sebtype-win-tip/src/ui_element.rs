@@ -39,13 +39,21 @@ pub const TF_CONVERSIONMODE_EUDC: i32 = 0x0200;
 pub const TF_CONVERSIONMODE_SYMBOL: i32 = 0x0400;
 pub const TF_CONVERSIONMODE_FIXED: i32 = 0x0800;
 
+/// Returns true when the tray icon represents direct Latin/ASCII input mode.
+#[inline]
+pub fn is_latin_icon(icon: &str) -> bool {
+    icon == "en" || icon.ends_with("-a") || icon.ends_with("-caps")
+}
+
 /// Maps SebType's active language and tray icon key to a standard TSF conversion mode value
 /// for `GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION`.
 pub fn conversion_mode_for_icon(lang: Lang, icon: &str) -> i32 {
-    if lang == Lang::English || icon == "en" || icon.ends_with("-a") || icon.ends_with("-caps") {
+    if lang == Lang::English || is_latin_icon(icon) {
         TF_CONVERSIONMODE_ALPHANUMERIC
     } else if icon == "kata" {
-        TF_CONVERSIONMODE_NATIVE | TF_CONVERSIONMODE_KATAKANA
+        TF_CONVERSIONMODE_NATIVE | TF_CONVERSIONMODE_KATAKANA | TF_CONVERSIONMODE_FULLSHAPE
+    } else if icon == "hira" {
+        TF_CONVERSIONMODE_NATIVE | TF_CONVERSIONMODE_FULLSHAPE
     } else {
         TF_CONVERSIONMODE_NATIVE
     }
@@ -195,6 +203,7 @@ pub(crate) mod com_impl {
         Guid, IID_ITF_CANDIDATE_LIST_UI_ELEMENT, IID_ITF_UI_ELEMENT, IID_IUNKNOWN,
         K_CANDIDATE_UI_ELEMENT_GUID,
     };
+    use crate::textservice::TextService;
     use crate::win32::*;
 
     /// Refcounted COM object implementing `ITfUIElement` and `ITfCandidateListUIElement`.
@@ -202,6 +211,7 @@ pub(crate) mod com_impl {
     pub struct CandidateUiElement {
         vtbl: *const ITfCandidateListUIElementVtbl,
         refs: AtomicI32,
+        service: Cell<*const TextService>,
         doc_mgr: Cell<*mut ITfDocumentMgr>,
         shown: Cell<bool>,
         snapshot: RefCell<CandidateListSnapshot>,
@@ -231,15 +241,20 @@ pub(crate) mod com_impl {
         };
 
     impl CandidateUiElement {
-        pub fn new_com() -> *mut Self {
+        pub fn new_com(service: *const TextService) -> *mut Self {
             DLL_REFS.fetch_add(1, Ordering::SeqCst);
             Box::into_raw(Box::new(Self {
                 vtbl: &CANDIDATE_UI_ELEMENT_VTBL,
                 refs: AtomicI32::new(1),
+                service: Cell::new(service),
                 doc_mgr: Cell::new(ptr::null_mut()),
-                shown: Cell::new(false),
+                shown: Cell::new(true),
                 snapshot: RefCell::new(CandidateListSnapshot::new()),
             }))
+        }
+
+        pub fn detach_service(&self) {
+            self.service.set(ptr::null());
         }
 
         unsafe fn from_ptr<'a>(this: *mut c_void) -> &'a Self {
@@ -274,6 +289,10 @@ pub(crate) mod com_impl {
 
         pub fn set_shown(&self, shown: bool) {
             self.shown.set(shown);
+        }
+
+        pub fn is_shown(&self) -> bool {
+            self.shown.get()
         }
 
         pub unsafe fn clear(&self) {
@@ -342,7 +361,13 @@ pub(crate) mod com_impl {
     }
 
     unsafe extern "system" fn ui_show(this: *mut c_void, show: BOOL) -> HRESULT {
-        CandidateUiElement::from_ptr(this).shown.set(show != 0);
+        let elem = CandidateUiElement::from_ptr(this);
+        let visible = show != 0;
+        elem.shown.set(visible);
+        let svc = elem.service.get();
+        if !svc.is_null() {
+            (*svc).on_ui_element_show_changed(visible);
+        }
         S_OK
     }
 

@@ -131,7 +131,11 @@ pub struct TextService {
     ui_element: Cell<*mut CandidateUiElement>,
     ui_element_id: Cell<DWORD>,
     ui_element_active: Cell<bool>,
-    ui_element_shown: Cell<bool>,
+    ui_session_gen: Cell<u64>,
+    ui_callback_depth: Cell<u32>,
+    window_pending_drop: Cell<*mut CandidateWindow>,
+    pub(super) secure_mode: Cell<bool>,
+    last_conversion_mode: Cell<Option<i32>>,
     pub(super) server_started: Cell<u64>,
     pub(super) held: RefCell<Vec<Held>>,
     pub(super) replayed: RefCell<Vec<Held>>,
@@ -199,7 +203,11 @@ impl TextService {
             ui_element: Cell::new(ptr::null_mut()),
             ui_element_id: Cell::new(0),
             ui_element_active: Cell::new(false),
-            ui_element_shown: Cell::new(false),
+            ui_session_gen: Cell::new(0),
+            ui_callback_depth: Cell::new(0),
+            window_pending_drop: Cell::new(ptr::null_mut()),
+            secure_mode: Cell::new(false),
+            last_conversion_mode: Cell::new(None),
             server_started: Cell::new(0),
             held: RefCell::new(Vec::new()),
             replayed: RefCell::new(Vec::new()),
@@ -245,6 +253,7 @@ impl TextService {
             }
             let elem = self.ui_element.replace(ptr::null_mut());
             if !elem.is_null() {
+                (*elem).detach_service();
                 (*elem).clear();
                 (*elem).release();
             }
@@ -260,6 +269,10 @@ impl TextService {
             let win = self.window.replace(ptr::null_mut());
             if !win.is_null() {
                 drop(Box::from_raw(win));
+            }
+            let pending = self.window_pending_drop.replace(ptr::null_mut());
+            if !pending.is_null() {
+                drop(Box::from_raw(pending));
             }
             drop(Box::from_raw(self as *const Self as *mut Self));
             DLL_REFS.fetch_sub(1, Ordering::SeqCst);
@@ -352,8 +365,18 @@ impl TextService {
         (notice, icon)
     }
 
+    pub(crate) fn ui_element_hidden(&self) -> bool {
+        if !self.ui_element_active.get() {
+            return false;
+        }
+        let elem = self.ui_element.get();
+        !elem.is_null() && unsafe { !(*elem).is_shown() }
+    }
+
     pub(crate) fn inline_preedit(&self) -> bool {
-        self.reply.borrow().lang == Lang::Japanese || !self.pinyin_row.get()
+        self.reply.borrow().lang == Lang::Japanese
+            || !self.pinyin_row.get()
+            || self.ui_element_hidden()
     }
 
     pub(crate) fn client_id(&self) -> DWORD {
@@ -431,6 +454,7 @@ impl TextService {
         &self,
         thread_mgr: *mut ITfThreadMgr,
         client_id: DWORD,
+        flags: DWORD,
     ) -> HRESULT {
         if thread_mgr.is_null() {
             return E_INVALIDARG;
@@ -438,6 +462,8 @@ impl TextService {
         if !self.thread_mgr.get().is_null() {
             self.deactivate();
         }
+        self.secure_mode.set((flags & TF_TMAE_SECUREMODE) != 0);
+        self.last_conversion_mode.set(None);
         self.thread_mgr.set(thread_mgr);
         IUnknown::add_ref(thread_mgr as *mut c_void);
         ACTIVE_SERVICES.fetch_add(1, Ordering::SeqCst);
@@ -627,13 +653,23 @@ impl TextService {
         self.end_ui_element();
         let elem = self.ui_element.replace(ptr::null_mut());
         if !elem.is_null() {
+            (*elem).detach_service();
             (*elem).clear();
             (*elem).release();
         }
         let win = self.window.replace(ptr::null_mut());
         if !win.is_null() {
-            drop(Box::from_raw(win));
+            if self.ui_callback_depth.get() > 0 {
+                let prev = self.window_pending_drop.replace(win);
+                if !prev.is_null() {
+                    drop(Box::from_raw(prev));
+                }
+            } else {
+                drop(Box::from_raw(win));
+            }
         }
+        self.last_conversion_mode.set(None);
+        self.secure_mode.set(false);
         self.end_replay();
         self.held.borrow_mut().clear();
         self.settling.set(false);
@@ -727,12 +763,24 @@ impl TextService {
             ITfCompartment::set_value(open, self.client_id.get(), &v);
             com_release(open);
         }
-        self.update_conversion_mode();
+        self.update_conversion_mode(true);
     }
 
-    pub(super) unsafe fn update_conversion_mode(&self) {
+    pub(super) unsafe fn update_conversion_mode(&self, force: bool) {
         let tm = self.thread_mgr.get();
         if tm.is_null() {
+            return;
+        }
+        let mode = {
+            let r = self.reply.borrow();
+            let eff_lang = if r.lang == Lang::English && self.lang.get() != Lang::English {
+                self.lang.get()
+            } else {
+                r.lang
+            };
+            conversion_mode_for_icon(eff_lang, &r.icon)
+        };
+        if !force && self.last_conversion_mode.get() == Some(mode) {
             return;
         }
         let comp = get_compartment(
@@ -740,37 +788,46 @@ impl TextService {
             &GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
         );
         if !comp.is_null() {
-            let mode = {
-                let r = self.reply.borrow();
-                let eff_lang = if r.lang == Lang::English && self.lang.get() != Lang::English {
-                    self.lang.get()
-                } else {
-                    r.lang
-                };
-                conversion_mode_for_icon(eff_lang, &r.icon)
-            };
             let v = Variant::i4(mode);
-            ITfCompartment::set_value(comp, self.client_id.get(), &v);
+            if succeeded(ITfCompartment::set_value(comp, self.client_id.get(), &v)) {
+                self.last_conversion_mode.set(Some(mode));
+            }
             com_release(comp);
+        }
+    }
+
+    /// Updates the live candidate window when the TSF host calls `ITfUIElement::Show`.
+    pub(crate) unsafe fn on_ui_element_show_changed(&self, visible: bool) {
+        if self.leaving.get() || self.thread_mgr.get().is_null() {
+            return;
+        }
+        if let Some(win) = self.window_ref() {
+            if !visible {
+                win.hide_visual();
+            } else if self.ui_element_active.get() {
+                let reply = self.reply_clone();
+                let caret = self.caret();
+                win.show_visual_only(&reply, !self.inline_preedit(), &caret);
+            }
         }
     }
 
     /// Updates the TSF `ITfCandidateListUIElement` snapshot and notifies `ITfUIElementMgr`.
     /// Returns `true` if SebType should render its own `CandidateWindow`, or `false` if the
-    /// host took over rendering (UI-less mode).
-    pub(crate) unsafe fn update_ui_element(&self, reply: &Reply) -> bool {
-        if reply.page.items.is_empty() {
+    /// host took over rendering (UI-less mode) or the service deactivated reentrantly.
+    pub(crate) unsafe fn update_ui_element_items(&self, items: Vec<String>, cursor: i32) -> bool {
+        if items.is_empty() {
             self.end_ui_element();
-            return true;
+            return !self.leaving.get() && !self.thread_mgr.get().is_null();
         }
         let tm = self.thread_mgr.get();
-        if tm.is_null() {
-            return true;
+        if self.leaving.get() || tm.is_null() {
+            return false;
         }
 
         let mut elem = self.ui_element.get();
         if elem.is_null() {
-            elem = CandidateUiElement::new_com();
+            elem = CandidateUiElement::new_com(self as *const Self);
             self.ui_element.set(elem);
         }
 
@@ -778,8 +835,7 @@ impl TextService {
         if failed(ITfThreadMgr::get_focus(tm, &mut focused)) {
             focused = ptr::null_mut();
         }
-        let items: Vec<String> = reply.page.items.iter().map(|c| c.text.clone()).collect();
-        (*elem).update(items, reply.page.cursor, focused);
+        (*elem).update(items, cursor, focused);
         com_release(focused);
 
         let mut mgr_raw: *mut c_void = ptr::null_mut();
@@ -789,22 +845,57 @@ impl TextService {
             &mut mgr_raw,
         )) || mgr_raw.is_null()
         {
-            return true;
+            return !self.leaving.get() && !self.thread_mgr.get().is_null();
         }
         let mgr = mgr_raw as *mut ITfUIElementMgr;
+
+        // Guard both `TextService` and `CandidateUiElement` across reentrant host callbacks.
+        struct UiCallbackGuard<'a> {
+            svc: &'a TextService,
+            elem: *mut CandidateUiElement,
+        }
+        impl Drop for UiCallbackGuard<'_> {
+            fn drop(&mut self) {
+                // SAFETY: Releases deferred window destruction (when unwinding to depth 0),
+                // then the extra `CandidateUiElement` ref, and finally the `TextService` ref last.
+                unsafe {
+                    let depth = self.svc.ui_callback_depth.get().saturating_sub(1);
+                    self.svc.ui_callback_depth.set(depth);
+                    if depth == 0 {
+                        let pending = self.svc.window_pending_drop.replace(ptr::null_mut());
+                        if !pending.is_null() {
+                            drop(Box::from_raw(pending));
+                        }
+                    }
+                    if !self.elem.is_null() {
+                        (*self.elem).release();
+                    }
+                    self.svc.release();
+                }
+            }
+        }
+
+        self.add_ref();
+        self.ui_callback_depth.set(self.ui_callback_depth.get() + 1);
+        (*elem).add_ref();
+        let _guard = UiCallbackGuard { svc: self, elem };
+
+        let gen = self.ui_session_gen.get();
         let show_self = if !self.ui_element_active.get() {
             let mut show: BOOL = 1;
             let mut id: DWORD = 0;
-            if succeeded(ITfUIElementMgr::begin_ui_element(
-                mgr,
-                elem as *mut c_void,
-                &mut show,
-                &mut id,
-            )) {
+            let hr =
+                ITfUIElementMgr::begin_ui_element(mgr, elem as *mut c_void, &mut show, &mut id);
+            if self.leaving.get() || self.thread_mgr.get() != tm || self.ui_session_gen.get() != gen
+            {
+                if succeeded(hr) {
+                    ITfUIElementMgr::end_ui_element(mgr, id);
+                }
+                false
+            } else if succeeded(hr) {
                 self.ui_element_id.set(id);
                 self.ui_element_active.set(true);
                 let visible = show != 0;
-                self.ui_element_shown.set(visible);
                 (*elem).set_shown(visible);
                 visible
             } else {
@@ -812,7 +903,12 @@ impl TextService {
             }
         } else {
             ITfUIElementMgr::update_ui_element(mgr, self.ui_element_id.get());
-            self.ui_element_shown.get()
+            if self.leaving.get() || self.thread_mgr.get() != tm || self.ui_session_gen.get() != gen
+            {
+                false
+            } else {
+                (*elem).is_shown()
+            }
         };
         com_release(mgr);
         show_self
@@ -820,9 +916,14 @@ impl TextService {
 
     /// Ends the active `ITfUIElementMgr` session, if any, and clears the snapshot.
     pub(crate) unsafe fn end_ui_element(&self) {
+        self.ui_session_gen
+            .set(self.ui_session_gen.get().wrapping_add(1));
         let was_active = self.ui_element_active.replace(false);
         let id = self.ui_element_id.replace(0);
-        self.ui_element_shown.set(false);
+        let elem = self.ui_element.get();
+        if !elem.is_null() {
+            (*elem).clear();
+        }
         if was_active {
             let tm = self.thread_mgr.get();
             if !tm.is_null() {
@@ -834,14 +935,21 @@ impl TextService {
                 )) && !mgr_raw.is_null()
                 {
                     let mgr = mgr_raw as *mut ITfUIElementMgr;
+                    self.add_ref();
+                    self.ui_callback_depth.set(self.ui_callback_depth.get() + 1);
                     ITfUIElementMgr::end_ui_element(mgr, id);
                     com_release(mgr);
+                    let depth = self.ui_callback_depth.get().saturating_sub(1);
+                    self.ui_callback_depth.set(depth);
+                    if depth == 0 {
+                        let pending = self.window_pending_drop.replace(ptr::null_mut());
+                        if !pending.is_null() {
+                            drop(Box::from_raw(pending));
+                        }
+                    }
+                    self.release();
                 }
             }
-        }
-        let elem = self.ui_element.get();
-        if !elem.is_null() {
-            (*elem).clear();
         }
     }
 

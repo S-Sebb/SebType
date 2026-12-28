@@ -13,6 +13,7 @@ use sebtype_win_server::protocol::{DrawQueue, Op, Request};
 use super::{Held, InputField, Tested, TextService, K_MAX_SURROUNDING_UNITS};
 use crate::com::{com_release, ITfContext, IUnknown};
 use crate::dll::dll_instance;
+use crate::ui_element::is_latin_icon;
 use crate::win32::*;
 
 const K_REPLAY_NEXT: UINT = WM_APP;
@@ -141,10 +142,6 @@ fn any_mouse_or_win_held(state: &[u8; 256]) -> bool {
         }
     }
     false
-}
-
-fn is_latin_icon(icon: &str) -> bool {
-    icon == "en" || icon.ends_with("-a") || icon.ends_with("-caps")
 }
 
 impl TextService {

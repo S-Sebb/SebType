@@ -291,7 +291,7 @@ unsafe extern "system" fn ts_activate(
     tm: *mut ITfThreadMgr,
     tid: DWORD,
 ) -> HRESULT {
-    TextService::from_slot(this, 0).activate_ex(tm, tid)
+    TextService::from_slot(this, 0).activate_ex(tm, tid, 0)
 }
 
 unsafe extern "system" fn ts_deactivate(this: *mut c_void) -> HRESULT {
@@ -302,9 +302,9 @@ unsafe extern "system" fn ts_activate_ex(
     this: *mut c_void,
     tm: *mut ITfThreadMgr,
     tid: DWORD,
-    _flags: DWORD,
+    flags: DWORD,
 ) -> HRESULT {
-    TextService::from_slot(this, 0).activate_ex(tm, tid)
+    TextService::from_slot(this, 0).activate_ex(tm, tid, flags)
 }
 
 // Slot 1: ITfThreadMgrEventSink
