@@ -10,9 +10,9 @@ use crate::guids::*;
 use crate::reg_util::*;
 use crate::resource::IDI_EN;
 use crate::tray_util::{
-    build_english_tray_menu,
+    build_english_tray_menu, english_mode_label,
     win::{
-        can_launch_configurator, launch_configurator, populate_tf_menu,
+        can_launch_configurator, current_tray_locale, launch_configurator, populate_tf_menu,
         query_enabled_sebtype_profiles, show_tray_popup_menu,
     },
     TrayMenuEntry, MENU_ID_OPEN_CONFIGURATOR, MENU_ID_SWITCH_CHINESE, MENU_ID_SWITCH_JAPANESE,
@@ -161,7 +161,13 @@ impl EnglishLangBarButton {
 
     fn menu_entries() -> Vec<TrayMenuEntry> {
         let (has_zh, has_wb, has_ja) = query_enabled_sebtype_profiles();
-        build_english_tray_menu(has_zh, has_wb, has_ja, can_launch_configurator())
+        build_english_tray_menu(
+            has_zh,
+            has_wb,
+            has_ja,
+            can_launch_configurator(),
+            current_tray_locale(),
+        )
     }
 
     fn handle_command(id: UINT) {
@@ -201,7 +207,10 @@ unsafe extern "system" fn en_btn_get_info(
     (*info).guid_item = K_LBI_INPUT_MODE;
     (*info).dw_style = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_BTN_MENU | TF_LBI_STYLE_SHOWNINTRAY;
     (*info).ul_sort = 0;
-    copy_wide_trunc(&mut (*info).sz_description, "English");
+    copy_wide_trunc(
+        &mut (*info).sz_description,
+        english_mode_label(current_tray_locale()),
+    );
     S_OK
 }
 unsafe extern "system" fn en_btn_get_status(_this: *mut c_void, status: *mut DWORD) -> HRESULT {
@@ -218,7 +227,7 @@ unsafe extern "system" fn en_btn_get_tooltip(_this: *mut c_void, out: *mut BSTR)
     if out.is_null() {
         return E_INVALIDARG;
     }
-    let w = to_wide_str("English");
+    let w = to_wide_str(english_mode_label(current_tray_locale()));
     *out = SysAllocString(w.as_ptr());
     if (*out).is_null() {
         E_OUTOFMEMORY
