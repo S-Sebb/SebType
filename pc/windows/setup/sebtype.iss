@@ -654,6 +654,7 @@ begin
   try
     if ExecAsOriginalUser(ExpandConstant('{app}\sebtype-configurator.exe'), Params, '', SW_SHOWNORMAL, ewNoWait, Code) then
     begin
+      Log('Parameters: ' + Params);
       if hEvent <> 0 then
       begin
         StartTick := GetTickCount;

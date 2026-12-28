@@ -1649,7 +1649,7 @@ namespace SebTypeSetupTest {
           Save-MachineLog setup-upgrade
           if ($p.ExitCode) { throw "Setup exited with $($p.ExitCode)" }
           # The setup wizard Setup starts finds every check passing and ends without a window. Started at all:
-          # Inno logs each [Run] entry's parameters.
+          # LaunchWizardAndWait logs `Parameters: ...` on a successful launch.
           if (-not (Select-String -Quiet -Path "$out\setup-setup-upgrade.log" -Pattern 'Parameters: --setup-after-install .*--upgrade')) {
             throw "Setup's log has no start of the setup wizard with --upgrade"
           }
