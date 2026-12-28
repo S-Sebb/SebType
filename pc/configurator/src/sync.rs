@@ -287,6 +287,9 @@ pub fn run(before_removal: bool) -> Result<Sync, Sync> {
         Ok(None) => return Ok(load()),
         started => started.ok().flatten().unwrap_or_default(),
     };
+    if let Err(e) = crate::migrate_learning() {
+        eprintln!("learning: {e}");
+    }
     let result = sync_with(&s);
     s.status = match result {
         Ok(()) => {

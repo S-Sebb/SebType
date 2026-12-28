@@ -107,7 +107,7 @@ grep -qxF "Almost ready" "$out/left-texts.txt"
 kill "$(pgrep -f "sebtype-configurato[r] --setup ")"'
 # With global IM modules off and XMODIFIERS=@im=sebtype in the session, every check passes: no page at all.
 check fix-im-modules 60 'for f in /etc/profile.d/fcitx5.sh; do
-  [[ -f $f ]] && sudo sed -i -E "s/^([[:space:]]*)(export (GTK|QT)_IM_MODULE)/\1# \2/" "$f"
+  if [[ -f $f ]]; then sudo sed -i -E "s/^([[:space:]]*)(export (GTK|QT)_IM_MODULE)/\1# \2/" "$f"; fi
 done'
 check upgrade-shows-no-wizard 900 'upgrade upgrade
 ! grep -qxF "Almost ready" "$out/upgrade-texts.txt" || { echo "a ready check failed:"; texts; exit 1; }
