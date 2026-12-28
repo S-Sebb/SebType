@@ -44,6 +44,7 @@ pub fn display_scale() -> f32 {
 const OUTLINE: u32 = 0x5B331C;
 const WHITE: u32 = 0xFFFFFF;
 const PLAIN_INK: u32 = 0x1B1B1B;
+const PLAIN_MUTED: u32 = 0x5C5C5C;
 const GREEN: u32 = 0x4F8F5A;
 const PLAIN_GOOD: u32 = 0x0F7B0F;
 const BERRY: u32 = 0xC2506A;
@@ -317,6 +318,32 @@ const TICK: &[&str] = &[
     ".........",
 ];
 
+// --- 11×9 password visibility toggle glyphs (shown at 2× -> 22×18 pt) ---
+
+const EYE: &[&str] = &[
+    "...........",
+    "...ooooo...",
+    ".oo.....oo.",
+    "o...ooo...o",
+    "o...ooo...o",
+    "o...ooo...o",
+    ".oo.....oo.",
+    "...ooooo...",
+    "...........",
+];
+
+const EYE_OFF: &[&str] = &[
+    ".o.........",
+    "..o.oooo...",
+    ".ooo....oo.",
+    "o...o.....o",
+    "o...ooo...o",
+    "o...o.oo..o",
+    ".oo....oo..",
+    "...oooo.o..",
+    ".........o.",
+];
+
 // --- 9×9 pixel radio buttons for Theme selection cards ---
 
 const RADIO_ON: &[&str] = &[
@@ -540,6 +567,12 @@ pub struct ArtBank {
     pub tick_plain: Sprite,
     pub cross_picnic: Sprite,
     pub cross_plain: Sprite,
+    pub eye_picnic: Sprite,
+    pub eye_off_picnic: Sprite,
+    pub eye_plain: Sprite,
+    pub eye_off_plain: Sprite,
+    pub eye_plain_muted: Sprite,
+    pub eye_off_plain_muted: Sprite,
     pub radio_on: Sprite,
     pub radio_off: Sprite,
 }
@@ -579,6 +612,12 @@ impl ArtBank {
             tick_plain: build_sprite(TICK, Some(PLAIN_GOOD)),
             cross_picnic: build_sprite(CLOSE, Some(BERRY)),
             cross_plain: build_sprite(CLOSE, Some(PLAIN_DANGER)),
+            eye_picnic: build_sprite(EYE, Some(OUTLINE)),
+            eye_off_picnic: build_sprite(EYE_OFF, Some(OUTLINE)),
+            eye_plain: build_sprite(EYE, Some(PLAIN_INK)),
+            eye_off_plain: build_sprite(EYE_OFF, Some(PLAIN_INK)),
+            eye_plain_muted: build_sprite(EYE, Some(PLAIN_MUTED)),
+            eye_off_plain_muted: build_sprite(EYE_OFF, Some(PLAIN_MUTED)),
             radio_on: build_sprite(RADIO_ON, None),
             radio_off: build_sprite(RADIO_OFF, None),
         }

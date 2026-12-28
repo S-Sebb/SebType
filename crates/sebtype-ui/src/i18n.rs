@@ -699,6 +699,8 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
         "残っている fcitx5-autostart が SebType と競合します。次のコマンドで削除してください: sudo dnf remove fcitx5-autostart",
     ),
     ("Remove", "移除", "削除"),
+    ("Show password", "显示密码", "パスワードを表示"),
+    ("Hide password", "隐藏密码", "パスワードを隠す"),
 ];
 
 /// Looks up a translation from [`CATALOG`] by exact English key (used for desktop notifications

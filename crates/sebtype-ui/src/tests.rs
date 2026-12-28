@@ -420,3 +420,82 @@ fn configurator_audit_regressions() {
     assert!(rt.state.releases_loading);
     assert!(rt.state.events.contains(&UiEvent::LoadMoreReleases));
 }
+
+#[test]
+fn password_visibility_toggle_preserves_checks_and_respects_disabled() {
+    // Configurator -> Sync & backup login password
+    let mut s = UiState::demo(FormFactor::Desktop, Locale::En, Page::Sync);
+    s.open_sub(SubPage::SyncLogin);
+    s.edit_login_server = TextEdit::new("https://sync.example.com");
+    s.edit_login_user = TextEdit::new("alice");
+    s.edit_login_password = SecretInput::new("hunter2!");
+    s.track_credential_edits();
+    s.login_check = SyncCheck::LoginFailed;
+    let login_gen = s.login_check_gen;
+    s.login_invalid = true;
+
+    let mut rt = headless(s, (980.0, 700.0), 2.0);
+    assert!(!rt.state.edit_login_password.is_revealed());
+    assert!(rt.presented("sync-login-password").is_some());
+    assert!(rt.presented("sync-login-password-toggle").is_some());
+
+    // Hidden -> Revealed preserves login_check, login_check_gen, and login_invalid
+    click(&mut rt, "sync-login-password-toggle");
+    assert!(rt.state.edit_login_password.is_revealed());
+    rt.update(|st, _| st.track_credential_edits());
+    assert_eq!(rt.state.login_check, SyncCheck::LoginFailed);
+    assert_eq!(rt.state.login_check_gen, login_gen);
+    assert!(rt.state.login_invalid);
+
+    // Revealed -> Hidden preserves login_check, login_check_gen, and login_invalid
+    click(&mut rt, "sync-login-password-toggle");
+    assert!(!rt.state.edit_login_password.is_revealed());
+    rt.update(|st, _| st.track_credential_edits());
+    assert_eq!(rt.state.login_check, SyncCheck::LoginFailed);
+    assert_eq!(rt.state.login_check_gen, login_gen);
+    assert!(rt.state.login_invalid);
+
+    // Desktop Setup wizard -> Account sync password
+    let mut ss = UiState::new_setup(FormFactor::Desktop, Locale::En);
+    ss.setup.step = SetupStep::Sync;
+    ss.setup.edit_sync_server = TextEdit::new("https://sync.example.com");
+    ss.setup.edit_sync_user = TextEdit::new("bob");
+    ss.setup.edit_sync_password = SecretInput::new("s3cr3t!");
+    ss.track_credential_edits();
+    ss.setup.sync_check = SyncCheck::LoginFailed;
+    let setup_gen = ss.setup.sync_check_gen;
+
+    let mut srt = headless(ss, (660.0, 650.0), 2.0);
+    assert!(!srt.state.setup.edit_sync_password.is_revealed());
+    assert!(srt.presented("setup-sync-password").is_some());
+    assert!(srt.presented("setup-sync-password-toggle").is_some());
+
+    click(&mut srt, "setup-sync-password-toggle");
+    assert!(srt.state.setup.edit_sync_password.is_revealed());
+    srt.update(|st, _| st.track_credential_edits());
+    assert_eq!(srt.state.setup.sync_check, SyncCheck::LoginFailed);
+    assert_eq!(srt.state.setup.sync_check_gen, setup_gen);
+
+    // Disabled state (sync_busy = true) prevents toggling
+    srt.update(|st, _| st.setup.sync_busy = true);
+    srt.frame(0.1);
+    click(&mut srt, "setup-sync-password-toggle");
+    assert!(srt.state.setup.edit_sync_password.is_revealed());
+
+    // Mobile Setup wizard -> Account sync password toggle target size >= 32px
+    let mut ms = UiState::new_setup(FormFactor::Mobile, Locale::En);
+    ms.langs_ready = true;
+    ms.setup.android_enabled = true;
+    ms.setup.android_chosen = true;
+    ms.setup.android_common_passed = true;
+    ms.setup.step = SetupStep::Sync;
+    ms.setup.edit_sync_password = SecretInput::new("mob-secret");
+    let mut mrt = headless(ms, (412.0, 860.0), 2.0);
+    assert!(!mrt.state.setup.edit_sync_password.is_revealed());
+    let (rect, _) = mrt
+        .presented("setup-sync-password-toggle")
+        .expect("mobile setup toggle");
+    assert!(rect[2] >= 32.0 - 0.5 && rect[3] >= 32.0 - 0.5);
+    click(&mut mrt, "setup-sync-password-toggle");
+    assert!(mrt.state.setup.edit_sync_password.is_revealed());
+}

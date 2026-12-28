@@ -638,11 +638,15 @@ fn sync_step(state: &UiState, t: &Strs, plain: bool) -> El {
             "setup-sync-password",
             t.tr("Password", "密码", "パスワード"),
             "",
+            t.tr("Show password", "显示密码", "パスワードを表示"),
+            t.tr("Hide password", "隐藏密码", "パスワードを隠す"),
             !busy,
             plain,
+            false,
             &state.setup.edit_sync_password,
             |s| &mut s.setup.edit_sync_password,
             |s, _| submit_setup_sync(s),
+            UiState::toggle_setup_password_visibility,
         ));
 
     if state.setup.sync_check != SyncCheck::None {
@@ -1376,11 +1380,15 @@ fn mobile_setup_view(state: &UiState, ctx: &ViewCtx, t: &Strs) -> El {
                     "setup-sync-password",
                     t.tr("Password", "密码", "パスワード"),
                     "",
+                    t.tr("Show password", "显示密码", "パスワードを表示"),
+                    t.tr("Hide password", "隐藏密码", "パスワードを隠す"),
                     !busy,
                     false,
+                    true,
                     &state.setup.edit_sync_password,
                     |s| &mut s.setup.edit_sync_password,
                     |s, _| submit_setup_sync(s),
+                    UiState::toggle_setup_password_visibility,
                 ));
             if state.setup.sync_check != SyncCheck::None {
                 let mut status_row = row().w_full().items_center().gap(8.0);
