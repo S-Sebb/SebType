@@ -342,8 +342,10 @@ pub fn check<T: HttpTransport>(client: &Client<T>) -> Check {
         Ok(_) => Check::Connected,
         Err(ClientError::Login) => Check::LoginFailed,
         Err(ClientError::Tls(_)) => Check::Tls,
+        Err(ClientError::Http(429 | 503) | ClientError::Network(_) | ClientError::Io(_)) => {
+            Check::Unreachable
+        }
         Err(ClientError::Http(_) | ClientError::NotSebType) => Check::NotSebType,
-        Err(ClientError::Network(_) | ClientError::Io(_)) => Check::Unreachable,
     }
 }
 
@@ -369,8 +371,7 @@ pub fn rime_installation(rime_dir: &Path) -> io::Result<(String, PathBuf)> {
         }
         let val = val
             .strip_prefix('"')
-            .unwrap_or(val)
-            .strip_suffix('"')
+            .and_then(|s| s.strip_suffix('"'))
             .unwrap_or(val)
             .trim();
         if key == "installation_id" {
@@ -1739,6 +1740,20 @@ mod tests {
         );
         assert_eq!(
             check(&Client::with_transport(FixedTransport(Ok(HttpResponse {
+                status: 429,
+                body: Vec::new(),
+            })))),
+            Check::Unreachable
+        );
+        assert_eq!(
+            check(&Client::with_transport(FixedTransport(Ok(HttpResponse {
+                status: 503,
+                body: Vec::new(),
+            })))),
+            Check::Unreachable
+        );
+        assert_eq!(
+            check(&Client::with_transport(FixedTransport(Ok(HttpResponse {
                 status: 302,
                 body: Vec::new(),
             })))),
@@ -2425,6 +2440,26 @@ mod tests {
             android_push(&c2, "phone-a", &[], &user_dir, &ja_dir, &mozc_dir, &[]).unwrap_err();
         assert!(matches!(err, ClientError::Http(404)));
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rime_installation_strips_only_matched_quotes() {
+        let root = temp_dir("rime-install-quotes");
+        let cases = [
+            ("installation_id: \"pc-01\"\n", "pc-01"),
+            ("installation_id: pc-02\n", "pc-02"),
+            ("installation_id: \"pc-03\n", "\"pc-03"),
+            ("installation_id: pc-04\"\n", "pc-04\""),
+        ];
+        for (idx, (yaml, expected_id)) in cases.iter().enumerate() {
+            let dir = root.join(format!("case-{idx}"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("installation.yaml"), yaml).unwrap();
+            let (id, sync_dir) = rime_installation(&dir).unwrap();
+            assert_eq!(id, *expected_id, "yaml={yaml:?}");
+            assert_eq!(sync_dir, dir.join("sync"));
+        }
         let _ = fs::remove_dir_all(&root);
     }
 }
