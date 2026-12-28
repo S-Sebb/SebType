@@ -16,15 +16,28 @@ use rune::{WindowHandle, WindowOptions};
 ///   hardware GPU.
 /// - `SEBTYPE_SOFTWARE_CHROME=1` (or `true`) forces opaque chrome for testing; `=0` forces
 ///   transparent chrome.
+pub(crate) fn prefer_opaque_chrome_override(val: Option<&str>) -> Option<bool> {
+    let v = val?.trim();
+    if v == "1" || v.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if v == "0" || v.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn is_tier2_or_higher(tier: u32) -> bool {
+    // D3D12_RESOURCE_BINDING_TIER_2 = 2.
+    tier >= 2
+}
+
 pub fn prefer_opaque_chrome() -> bool {
-    if let Ok(val) = std::env::var("SEBTYPE_SOFTWARE_CHROME") {
-        let v = val.trim();
-        if v == "1" || v.eq_ignore_ascii_case("true") {
-            return true;
-        }
-        if v == "0" || v.eq_ignore_ascii_case("false") {
-            return false;
-        }
+    if let Some(forced) =
+        prefer_opaque_chrome_override(std::env::var("SEBTYPE_SOFTWARE_CHROME").ok().as_deref())
+    {
+        return forced;
     }
     #[cfg(windows)]
     {
@@ -173,8 +186,10 @@ mod win32_ffi {
     }
 }
 
-/// Returns `true` if DXGI reports at least one hardware (non-WARP, non-remote) display adapter.
-/// Loads `dxgi.dll` dynamically so GPU-less environments lacking DXGI stay on GDI `CpuPainter`.
+/// Returns `true` if DXGI reports at least one hardware (non-WARP, non-remote) display adapter
+/// that supports D3D12 Resource Binding Tier 2 or higher (matching Rune's `create_tier2_device`).
+/// Loads `dxgi.dll` and `d3d12.dll` dynamically so GPU-less or Tier 1-only environments stay on
+/// GDI `CpuPainter`.
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn has_windows_hardware_dxgi_adapter() -> bool {
@@ -197,8 +212,18 @@ fn has_windows_hardware_dxgi_adapter() -> bool {
         data4: [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87],
     };
 
+    // IID_ID3D12Device = {189819f1-1db6-4b57-be54-1821339b85f7}
+    const IID_ID3D12_DEVICE: Guid = Guid {
+        data1: 0x1898_19f1,
+        data2: 0x1db6,
+        data3: 0x4b57,
+        data4: [0xbe, 0x54, 0x18, 0x21, 0x33, 0x9b, 0x85, 0xf7],
+    };
+
     const DXGI_ADAPTER_FLAG_REMOTE: u32 = 1;
     const DXGI_ADAPTER_FLAG_SOFTWARE: u32 = 2;
+    const D3D_FEATURE_LEVEL_11_0: u32 = 0xb000;
+    const D3D12_FEATURE_D3D12_OPTIONS: u32 = 0;
 
     #[repr(C)]
     struct Luid {
@@ -220,24 +245,65 @@ fn has_windows_hardware_dxgi_adapter() -> bool {
         flags: u32,
     }
 
+    // Mirrors `D3D12_FEATURE_DATA_D3D12_OPTIONS` (15 x 4-byte fields = 60 bytes,
+    // `resource_binding_tier` at field index 4).
+    #[repr(C)]
+    struct D3D12FeatureDataD3D12Options {
+        double_precision_float_shader_ops: i32,
+        output_merger_logic_op: i32,
+        min_precision_support: u32,
+        tiled_resources_tier: u32,
+        resource_binding_tier: u32,
+        ps_specified_stencil_ref_supported: i32,
+        typed_uav_load_additional_formats: i32,
+        rovs_supported: i32,
+        conservative_rasterization_tier: u32,
+        max_gpu_virtual_address_bits_per_resource: u32,
+        standard_swizzle_64kb_supported: i32,
+        cross_node_sharing_tier: u32,
+        cross_adapter_row_major_texture_supported: i32,
+        vp_and_rt_array_index_from_any_shader_feeding_rasterizer_supported_without_gs_emulation:
+            i32,
+        resource_heap_tier: u32,
+    }
+    const _: () = assert!(std::mem::size_of::<D3D12FeatureDataD3D12Options>() == 60);
+
     type CreateDxgiFactory1Fn =
         unsafe extern "system" fn(riid: *const Guid, factory: *mut *mut c_void) -> i32;
     type EnumAdapters1Fn =
         unsafe extern "system" fn(this: *mut c_void, adapter: u32, out: *mut *mut c_void) -> i32;
     type GetDesc1Fn =
         unsafe extern "system" fn(this: *mut c_void, desc: *mut DxgiAdapterDesc1) -> i32;
+    type D3D12CreateDeviceFn = unsafe extern "system" fn(
+        adapter: *mut c_void,
+        minimum_feature_level: u32,
+        riid: *const Guid,
+        device: *mut *mut c_void,
+    ) -> i32;
+    type CheckFeatureSupportFn = unsafe extern "system" fn(
+        this: *mut c_void,
+        feature: u32,
+        feature_support_data: *mut c_void,
+        feature_support_data_size: u32,
+    ) -> i32;
 
-    let Some(module) = LoadedLibrary::load(c"dxgi.dll") else {
+    let Some(dxgi_module) = LoadedLibrary::load(c"dxgi.dll") else {
         return false;
     };
-    let Some(proc) = module.symbol(c"CreateDXGIFactory1") else {
+    let Some(create_factory_proc) = dxgi_module.symbol(c"CreateDXGIFactory1") else {
+        return false;
+    };
+    let Some(d3d12_module) = LoadedLibrary::load(c"d3d12.dll") else {
+        return false;
+    };
+    let Some(create_device_proc) = d3d12_module.symbol(c"D3D12CreateDevice") else {
         return false;
     };
 
     // SAFETY: `CreateDXGIFactory1` has the documented Win32 DXGI signature and returns an owning
-    // `IDXGIFactory1*` wrapped immediately in `ComObject` (released before `module` drops).
+    // `IDXGIFactory1*` wrapped immediately in `ComObject` (released before `dxgi_module` drops).
     let Some(factory) = (unsafe {
-        let create_factory: CreateDxgiFactory1Fn = std::mem::transmute(proc);
+        let create_factory: CreateDxgiFactory1Fn = std::mem::transmute(create_factory_proc);
         let mut raw_factory: *mut c_void = std::ptr::null_mut();
         if create_factory(&IID_IDXGI_FACTORY1, &mut raw_factory) < 0 {
             return false;
@@ -247,9 +313,14 @@ fn has_windows_hardware_dxgi_adapter() -> bool {
         return false;
     };
 
-    // SAFETY: `IDXGIFactory1::EnumAdapters1` is vtable slot 12 and `IDXGIAdapter1::GetDesc1` is
-    // vtable slot 10. Each returned `IDXGIAdapter1*` is wrapped in `ComObject` for RAII release.
+    // SAFETY: `IDXGIFactory1::EnumAdapters1` is vtable slot 12, `IDXGIAdapter1::GetDesc1` is
+    // vtable slot 10, and `ID3D12Device::CheckFeatureSupport` is vtable slot 13 (`IUnknown` 0..2,
+    // `ID3D12Object` 3..6, `GetNodeCount` 7, `CreateCommandQueue` 8, `CreateCommandAllocator` 9,
+    // `CreateGraphicsPipelineState` 10, `CreateComputePipelineState` 11, `CreateCommandList` 12,
+    // `CheckFeatureSupport` 13). Each returned COM pointer is wrapped in `ComObject` and dropped
+    // before the DLL modules unload.
     unsafe {
+        let create_device: D3D12CreateDeviceFn = std::mem::transmute(create_device_proc);
         let enum_adapters1: EnumAdapters1Fn = std::mem::transmute(factory.vtable_slot(12));
         let mut index = 0u32;
         loop {
@@ -268,7 +339,30 @@ fn has_windows_hardware_dxgi_adapter() -> bool {
                 // Microsoft Basic Render Driver uses vendor 0x1414, device 0x008C.
                 let basic_render = desc.vendor_id == 0x1414 && desc.device_id == 0x008C;
                 if !sw_or_remote && !basic_render {
-                    return true;
+                    let mut raw_device: *mut c_void = std::ptr::null_mut();
+                    if create_device(
+                        adapter.as_ptr(),
+                        D3D_FEATURE_LEVEL_11_0,
+                        &IID_ID3D12_DEVICE,
+                        &mut raw_device,
+                    ) >= 0
+                    {
+                        if let Some(device) = ComObject::from_raw(raw_device) {
+                            let check_feature_support: CheckFeatureSupportFn =
+                                std::mem::transmute(device.vtable_slot(13));
+                            let mut opts: D3D12FeatureDataD3D12Options = std::mem::zeroed();
+                            let hr = check_feature_support(
+                                device.as_ptr(),
+                                D3D12_FEATURE_D3D12_OPTIONS,
+                                (&raw mut opts).cast(),
+                                std::mem::size_of::<D3D12FeatureDataD3D12Options>() as u32,
+                            );
+                            drop(device);
+                            if hr >= 0 && is_tier2_or_higher(opts.resource_binding_tier) {
+                                return true;
+                            }
+                        }
+                    }
                 }
             }
             index = index.saturating_add(1);
@@ -333,4 +427,30 @@ pub fn window_options(min_size: (f32, f32), opaque_chrome: bool) -> WindowOption
         .resizable(true)
         .min_size(min_size)
         .windows(|w| w.undecorated_shadow(false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_tier2_or_higher, prefer_opaque_chrome_override};
+
+    #[test]
+    fn resource_binding_tier_requires_tier2_or_higher() {
+        assert!(!is_tier2_or_higher(0));
+        assert!(!is_tier2_or_higher(1));
+        assert!(is_tier2_or_higher(2));
+        assert!(is_tier2_or_higher(3));
+    }
+
+    #[test]
+    fn software_chrome_env_override_precedence() {
+        assert_eq!(prefer_opaque_chrome_override(Some("1")), Some(true));
+        assert_eq!(prefer_opaque_chrome_override(Some(" true ")), Some(true));
+        assert_eq!(prefer_opaque_chrome_override(Some("TRUE")), Some(true));
+        assert_eq!(prefer_opaque_chrome_override(Some("0")), Some(false));
+        assert_eq!(prefer_opaque_chrome_override(Some(" false ")), Some(false));
+        assert_eq!(prefer_opaque_chrome_override(Some("FALSE")), Some(false));
+        assert_eq!(prefer_opaque_chrome_override(Some("")), None);
+        assert_eq!(prefer_opaque_chrome_override(Some("auto")), None);
+        assert_eq!(prefer_opaque_chrome_override(None), None);
+    }
 }

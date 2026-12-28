@@ -912,11 +912,91 @@ struct Controller {
     loc: Locale,
 }
 
+/// Returns `true` when a `GpuSurfaceGiveUp` failure should re-exec this binary with
+/// `SEBTYPE_SOFTWARE_CHROME=1` so Rune opens on GDI `CpuPainter`.
+pub(crate) fn should_retry_software_chrome(
+    opaque_chrome: bool,
+    software_chrome_env: Option<&str>,
+    already_retried: Option<&str>,
+) -> bool {
+    if opaque_chrome {
+        return false;
+    }
+    if already_retried.is_some_and(|v| v.trim() == "1") {
+        return false;
+    }
+    if let Some(v) = software_chrome_env.map(str::trim) {
+        if v == "0" || v.eq_ignore_ascii_case("false") {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) struct GpuGiveUpWatcher {
+    message: Arc<Mutex<Option<String>>>,
+    _guard: sebtype_ui::rune::DiagnosticGuard,
+}
+
+impl GpuGiveUpWatcher {
+    pub(crate) fn install() -> Self {
+        let message = Arc::new(Mutex::new(None::<String>));
+        let sink = Arc::clone(&message);
+        let guard = sebtype_ui::rune::tap_diagnostics(move |diag| {
+            if diag.code() == sebtype_ui::rune::DiagnosticCode::GpuSurfaceGiveUp {
+                let mut slot = sink.lock().unwrap_or_else(|e| e.into_inner());
+                if slot.is_none() {
+                    *slot = Some(diag.message().to_string());
+                }
+            }
+        });
+        Self {
+            message,
+            _guard: guard,
+        }
+    }
+
+    pub(crate) fn take_message(&self) -> Option<String> {
+        self.message
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+}
+
+/// Handles a `GpuSurfaceGiveUp` exit: retries once with `SEBTYPE_SOFTWARE_CHROME=1` when allowed,
+/// otherwise logs the error to stderr and exits with code 1 instead of silently exiting 0.
+pub(crate) fn handle_gpu_giveup(opaque_chrome: bool, msg: &str) -> ! {
+    let sw_env = std::env::var("SEBTYPE_SOFTWARE_CHROME").ok();
+    let retried = std::env::var("SEBTYPE_SOFTWARE_FALLBACK_RETRIED").ok();
+    if should_retry_software_chrome(opaque_chrome, sw_env.as_deref(), retried.as_deref()) {
+        if let Ok(exe) = std::env::current_exe() {
+            let status = std::process::Command::new(exe)
+                .args(std::env::args_os().skip(1))
+                .env("SEBTYPE_SOFTWARE_CHROME", "1")
+                .env("SEBTYPE_SOFTWARE_FALLBACK_RETRIED", "1")
+                .status();
+            match status {
+                Ok(st) => std::process::exit(st.code().unwrap_or(1)),
+                Err(e) => {
+                    eprintln!(
+                        "SebType: GPU surface lost ({msg}); software chrome retry failed: {e}"
+                    );
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+    eprintln!("SebType: GPU surface lost: {msg}");
+    std::process::exit(1);
+}
+
 fn run_configurator() {
     let loc = locale();
     let mirror = Arc::new(Mutex::new(ControllerMirror::from_platform()));
     let mut initial = UiState::new(FormFactor::Desktop, loc);
-    initial.opaque_chrome = sebtype_ui::desktop::prefer_opaque_chrome();
+    let opaque_chrome = sebtype_ui::desktop::prefer_opaque_chrome();
+    initial.opaque_chrome = opaque_chrome;
     initial.version = env!("SEBTYPE_VERSION").into();
     initial.system = platform::SYSTEM.into();
     lock_mirror(&mirror).apply_to_ui(&mut initial);
@@ -953,6 +1033,9 @@ fn run_configurator() {
     let start_page = initial.page;
     let start_has_sync_user = !initial.sync_user.is_empty();
     let update_status = Arc::new(Mutex::new(initial.update_status));
+
+    // Ensure `try_run()` returns cleanly on exit so we can detect `GpuSurfaceGiveUp` and retry.
+    sebtype_ui::rune::orderly_exit();
 
     let (ev_tx, ev_rx) = mpsc::channel::<Vec<UiEvent>>();
     let _ = CONFIGURATOR_EV_TX.set(ev_tx.clone());
@@ -1050,11 +1133,21 @@ fn run_configurator() {
         });
     }
 
-    app.run();
+    let gpu_giveup = GpuGiveUpWatcher::install();
+    let run_res = app.try_run();
+    let giveup_msg = gpu_giveup.take_message();
+    drop(gpu_giveup);
     {
         let (lock, cvar) = &*stop_refresh;
         *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
         cvar.notify_all();
+    }
+    if let Some(msg) = giveup_msg {
+        handle_gpu_giveup(opaque_chrome, &msg);
+    }
+    if let Err(e) = run_res {
+        eprintln!("sebtype-configurator: {e}");
+        std::process::exit(1);
     }
 }
 
@@ -1774,5 +1867,29 @@ mod tests {
         rt.pointer_up(cx, cy);
         rt.frame(1.0 / 60.0);
         assert!(rt.state.events.contains(&UiEvent::CloseWindow));
+    }
+
+    #[test]
+    fn gpu_giveup_software_chrome_retry_decision() {
+        assert!(super::should_retry_software_chrome(false, None, None));
+        assert!(super::should_retry_software_chrome(false, Some(""), None));
+        assert!(!super::should_retry_software_chrome(true, None, None));
+        assert!(!super::should_retry_software_chrome(false, Some("0"), None));
+        assert!(!super::should_retry_software_chrome(
+            false,
+            Some("false"),
+            None
+        ));
+        assert!(!super::should_retry_software_chrome(
+            false,
+            Some(" FALSE "),
+            None
+        ));
+        assert!(!super::should_retry_software_chrome(false, None, Some("1")));
+        assert!(!super::should_retry_software_chrome(
+            false,
+            None,
+            Some(" 1 ")
+        ));
     }
 }

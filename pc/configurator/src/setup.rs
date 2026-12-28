@@ -465,7 +465,8 @@ pub fn run(start: Start, loc: Locale) {
     let _launcher = WizardLauncher::write(&platform::data()).ok();
 
     let mut initial = UiState::new_setup(FormFactor::Desktop, loc);
-    initial.opaque_chrome = sebtype_ui::desktop::prefer_opaque_chrome();
+    let opaque_chrome = sebtype_ui::desktop::prefer_opaque_chrome();
+    initial.opaque_chrome = opaque_chrome;
     initial.setup.step = wizard.step.into();
     initial.setup.install_phase = (&wizard.install_phase).into();
     initial.setup.open_configurator = wizard.open_configurator;
@@ -924,7 +925,10 @@ pub fn run(start: Start, loc: Locale) {
         });
     }
 
+    let gpu_giveup = crate::GpuGiveUpWatcher::install();
     let run_res = app.try_run();
+    let giveup_msg = gpu_giveup.take_message();
+    drop(gpu_giveup);
     {
         let (lock, cvar) = &*stop_ticker;
         *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
@@ -932,6 +936,9 @@ pub fn run(start: Start, loc: Locale) {
     }
     #[cfg(target_os = "linux")]
     drop(_launcher);
+    if let Some(msg) = giveup_msg {
+        crate::handle_gpu_giveup(opaque_chrome, &msg);
+    }
     if let Err(e) = run_res {
         eprintln!("sebtype-configurator --setup: {e}");
         std::process::exit(1);
