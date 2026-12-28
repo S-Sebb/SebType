@@ -410,12 +410,17 @@ fn compare_screens_and_settings_html_generation() {
     fs::write(dir.join("light-en-new.png"), b"png").unwrap();
     let mut failed_screens = HashMap::new();
     failed_screens.insert("dark-caps-new".to_string(), "no Caps lock".to_string());
+    failed_screens.insert(
+        "dark-zh-new".to_string(),
+        "bad <tag> & \"quote\"".to_string(),
+    );
 
     let screens_html = compare_screens::render_html(&dir, &failed_screens);
     assert!(screens_html.contains("Today's keyboard (left) and the new one (right)"));
     assert!(screens_html.contains("<td><img src=\"light-en-today.png\"></td>"));
     assert!(screens_html.contains("<td><img src=\"light-en-new.png\"></td>"));
     assert!(screens_html.contains("<td>not taken: no Caps lock</td>"));
+    assert!(screens_html.contains("<td>not taken: bad &lt;tag&gt; &amp; &quot;quote&quot;</td>"));
     assert!(!screens_html.contains("light-emoji-today.png"));
 
     // compare-settings: sections for each screen + wizard across light/dark
@@ -426,6 +431,7 @@ fn compare_screens_and_settings_html_generation() {
         "home-new-light".to_string(),
         "no 'About' on the screen".to_string(),
     );
+    failed_settings.insert("about-new-dark".to_string(), "<script>&\"x\"".to_string());
 
     let settings_html = compare_settings::render_html(&dir, &failed_settings);
     assert!(settings_html.contains("<h2>home · light</h2>"));
@@ -434,9 +440,51 @@ fn compare_screens_and_settings_html_generation() {
     assert!(
         settings_html.contains("<figcaption>new: not taken: no 'About' on the screen</figcaption>")
     );
+    assert!(settings_html
+        .contains("<figcaption>new: not taken: &lt;script&gt;&amp;&quot;x&quot;</figcaption>"));
     assert!(
         settings_html.contains("<img src=\"wizard-new-dark.png\"><figcaption>new app</figcaption>")
     );
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn check_runner_repeat_requires_all_runs_to_pass() {
+    let dir = temp_dir("repeat-pass");
+    let results = dir.join("results.txt");
+    let times = dir.join("times.txt");
+    let mut runner = CheckRunner::new(
+        results.clone(),
+        times,
+        dir.clone(),
+        vec!["flaky".to_string()],
+        2,
+        None,
+    )
+    .unwrap();
+
+    let mut calls = 0;
+    runner
+        .run_check("flaky-check", &[], None, |_| {
+            calls += 1;
+            if calls == 1 {
+                Ok("first ok".to_string())
+            } else {
+                Err(Error::fail("second failed"))
+            }
+        })
+        .unwrap();
+    assert!(!runner.has_passed("flaky-check"));
+
+    let mut ok_calls = 0;
+    runner
+        .run_check("flaky-ok", &[], None, |_| {
+            ok_calls += 1;
+            Ok(format!("ok {ok_calls}"))
+        })
+        .unwrap();
+    assert!(runner.has_passed("flaky-ok"));
 
     let _ = fs::remove_dir_all(dir);
 }

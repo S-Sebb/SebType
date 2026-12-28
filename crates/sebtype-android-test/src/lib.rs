@@ -22,6 +22,20 @@ Usage:
   sebtype-android-test compare-screens <TODAY_APK> <NEW_APK> <FIELD_APK> <OUTDIR>
   sebtype-android-test compare-settings <OUTDIR> <new=...> [today=...]";
 
+pub(crate) fn escape_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// Dispatches CLI subcommands and returns the process exit code (0 = ok, 1 = failure, 2 = usage error).
 pub fn run_cli(args: &[String]) -> u8 {
     let Some(cmd) = args.first().map(String::as_str) else {
@@ -94,7 +108,8 @@ pub fn run_cli(args: &[String]) -> u8 {
                 return 2;
             }
             match compare_screens::run(&rest[0], &rest[1], &rest[2], Path::new(&rest[3])) {
-                Ok(()) => 0,
+                Ok(true) => 0,
+                Ok(false) => 1,
                 Err(e) => {
                     eprintln!("sebtype-android-test compare-screens: {e}");
                     1

@@ -217,6 +217,59 @@ pub fn extract_ibus_text_owned(val: OwnedValue) -> Option<String> {
     }
 }
 
+struct ChildGuard {
+    child: Option<Child>,
+    conn: Option<Connection>,
+    stop_listener: Option<Arc<AtomicBool>>,
+    listener_handle: Option<thread::JoinHandle<()>>,
+}
+
+impl ChildGuard {
+    fn new(child: Child, conn: Option<Connection>) -> Self {
+        Self {
+            child: Some(child),
+            conn,
+            stop_listener: None,
+            listener_handle: None,
+        }
+    }
+
+    fn as_mut(&mut self) -> &mut Child {
+        self.child.as_mut().expect("child guard still holds child")
+    }
+
+    fn set_listener(&mut self, stop_listener: Arc<AtomicBool>, handle: thread::JoinHandle<()>) {
+        self.stop_listener = Some(stop_listener);
+        self.listener_handle = Some(handle);
+    }
+
+    fn disarm(&mut self) -> (Child, Option<thread::JoinHandle<()>>) {
+        self.conn = None;
+        self.stop_listener = None;
+        let child = self.child.take().expect("child guard still holds child");
+        let handle = self.listener_handle.take();
+        (child, handle)
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop_listener.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(handle) = self.listener_handle.take() {
+            if let Some(conn) = self.conn.take() {
+                let _ = conn.close();
+            }
+            let _ = handle.join();
+        }
+    }
+}
+
 pub struct SebTypeDaemon {
     pub conn: Connection,
     pub child: Child,
@@ -225,6 +278,7 @@ pub struct SebTypeDaemon {
     pub epoch: Instant,
     pub last_update_ns: Arc<AtomicU64>,
     stop_listener: Arc<AtomicBool>,
+    listener_handle: Option<thread::JoinHandle<()>>,
 }
 
 impl SebTypeDaemon {
@@ -242,11 +296,14 @@ impl SebTypeDaemon {
         }
         cmd.stdout(Stdio::from(log_file))
             .stderr(Stdio::from(log_err));
-        let mut child = cmd.spawn().map_err(|e| format!("spawn {exe}: {e}"))?;
+        let mut child_guard = ChildGuard::new(
+            cmd.spawn().map_err(|e| format!("spawn {exe}: {e}"))?,
+            Some(conn.clone()),
+        );
 
         let mut ready = false;
         for _ in 0..150 {
-            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            if let Some(status) = child_guard.as_mut().try_wait().map_err(|e| e.to_string())? {
                 return Err(format!("sebtype-im exited with {status}"));
             }
             if !name_has_owner(&conn, CTRL_BUS) || !name_has_owner(&conn, IBUS_BUS) {
@@ -260,8 +317,6 @@ impl SebTypeDaemon {
             thread::sleep(Duration::from_millis(100));
         }
         if !ready {
-            let _ = child.kill();
-            let _ = child.wait();
             return Err("sebtype-im did not come up on D-Bus".to_string());
         }
 
@@ -283,7 +338,7 @@ impl SebTypeDaemon {
         let typed_bg = Arc::clone(&typed);
         let last_bg = Arc::clone(&last_update_ns);
         let stop_bg = Arc::clone(&stop_listener);
-        thread::spawn(move || {
+        let listener_handle = thread::spawn(move || {
             for msg in iter {
                 if stop_bg.load(Ordering::Relaxed) {
                     break;
@@ -311,10 +366,12 @@ impl SebTypeDaemon {
                 }
             }
         });
+        child_guard.set_listener(Arc::clone(&stop_listener), listener_handle);
 
         ibus_set_capabilities(&conn, &ic_path, capability)?;
         ibus_focus_in(&conn, &ic_path)?;
 
+        let (child, listener_handle) = child_guard.disarm();
         Ok(Self {
             conn,
             child,
@@ -323,6 +380,7 @@ impl SebTypeDaemon {
             epoch,
             last_update_ns,
             stop_listener,
+            listener_handle,
         })
     }
 
@@ -374,29 +432,53 @@ impl SebTypeDaemon {
         Ok(false)
     }
 
+    fn shutdown_listener(&mut self) {
+        self.stop_listener.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.listener_handle.take() {
+            let _ = self.conn.clone().close();
+            let _ = handle.join();
+        }
+    }
+
     pub fn stop(&mut self) {
         self.stop_listener.store(true, Ordering::Relaxed);
-        if control_quit(&self.conn).is_ok() {
-            let end = Instant::now() + Duration::from_secs(15);
-            while Instant::now() < end {
-                if let Ok(Some(_)) = self.child.try_wait() {
-                    return;
+        if self.is_alive() {
+            let mut exited = false;
+            if control_quit(&self.conn).is_ok() {
+                let end = Instant::now() + Duration::from_secs(15);
+                while Instant::now() < end {
+                    if let Ok(Some(_)) = self.child.try_wait() {
+                        exited = true;
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(50));
                 }
-                thread::sleep(Duration::from_millis(50));
+            }
+            if !exited {
+                unsafe {
+                    libc::kill(self.child.id() as libc::pid_t, libc::SIGTERM);
+                }
+                let end = Instant::now() + Duration::from_secs(60);
+                while Instant::now() < end {
+                    if let Ok(Some(_)) = self.child.try_wait() {
+                        exited = true;
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+            }
+            if !exited {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
             }
         }
-        unsafe {
-            libc::kill(self.child.id() as libc::pid_t, libc::SIGTERM);
-        }
-        let end = Instant::now() + Duration::from_secs(60);
-        while Instant::now() < end {
-            if let Ok(Some(_)) = self.child.try_wait() {
-                return;
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.shutdown_listener();
+    }
+}
+
+impl Drop for SebTypeDaemon {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -419,5 +501,30 @@ mod tests {
             .unwrap();
         let val = Value::Structure(st);
         assert_eq!(extract_ibus_text(&val).as_deref(), Some("你好"));
+    }
+
+    #[test]
+    fn child_guard_kills_and_reaps_on_drop() {
+        let child = Command::new("sleep").arg("60").spawn().unwrap();
+        let pid = child.id() as libc::pid_t;
+        let stop = Arc::new(AtomicBool::new(false));
+        let exited = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let exited_bg = Arc::clone(&exited);
+        let handle = thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            exited_bg.store(true, Ordering::Release);
+        });
+        {
+            let mut guard = ChildGuard::new(child, None);
+            guard.set_listener(Arc::clone(&stop), handle);
+        }
+        assert!(stop.load(Ordering::Relaxed));
+        assert!(exited.load(Ordering::Acquire));
+        // After kill + wait, kill(pid, 0) must fail with ESRCH.
+        let rc = unsafe { libc::kill(pid, 0) };
+        assert_eq!(rc, -1);
     }
 }

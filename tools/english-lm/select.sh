@@ -41,9 +41,24 @@ done
 # Each line: checkpoint, gain, next-chat, next-news, next-texts top 3. The bests of the three sets may be
 # different checkpoints', so none may be within the margin of all three: then there is no choice to make here.
 awk -v m=$NEXT_MARGIN '
-  { name[NR] = $1; for (k = 2; k <= 5; k++) v[NR, k] = $k
-    for (k = 3; k <= 5; k++) if (NR == 1 || $k > top[k]) top[k] = $k }
-  END { best = 0
+  function is_num(x) { return x ~ /^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$/ }
+  {
+    if (NF != 5) {
+      print "select.sh: expected 5 fields on line " NR ", got " NF ": " $0 > "/dev/stderr"
+      bad = 1; exit 1
+    }
+    for (k = 2; k <= 5; k++) {
+      if (!is_num($k)) {
+        print "select.sh: non-numeric field " k " on line " NR ": " $0 > "/dev/stderr"
+        bad = 1; exit 1
+      }
+    }
+    name[NR] = $1; for (k = 2; k <= 5; k++) v[NR, k] = $k + 0
+    for (k = 3; k <= 5; k++) if (NR == 1 || v[NR, k] > top[k]) top[k] = v[NR, k]
+  }
+  END {
+    if (bad) exit 1
+    best = 0
     for (i = 1; i <= NR; i++) {
       ok = 1
       for (k = 3; k <= 5; k++) if (v[i, k] < top[k] - m) ok = 0

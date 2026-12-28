@@ -139,6 +139,7 @@ pub fn render_html(outdir: &Path, failed: &HashMap<String, String>) -> String {
             for app in ["today", "new"] {
                 let n = format!("{screen}-{app}-{mode}");
                 if let Some(err) = failed.get(&n) {
+                    let err = crate::escape_html(err);
                     sections.push_str(&format!(
                         "<figure><figcaption>{app}: not taken: {err}</figcaption></figure>"
                     ));

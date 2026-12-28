@@ -27,11 +27,12 @@ apksigner() { "$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)"/apksigner "$@";
 # A release is built unsigned and then signed, as Gradle would: APK Signature Scheme v2 alone (minSdk 24),
 # with an RSA key, so two builds of one commit are the same bytes (#229).
 sign_release() {
+  [[ $1 == *-unsigned.apk ]] || { echo "build: expected *-unsigned.apk to sign, got $1" >&2; exit 1; }
   local apk=${1%-unsigned.apk}.apk
   apksigner sign --ks "$keydir/sebtype-release.jks" --ks-key-alias sebtype --ks-pass "file:$keydir/keystore.password" \
     --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled false --v4-signing-enabled false \
     --out "$apk" "$1" 2>/dev/null
-  rm "$1"
+  [[ $apk != "$1" ]] && rm "$1"
   apksigner verify --print-certs "$apk" 2>/dev/null | grep -q 'CN=SebType' ||
     { echo "build: $apk is not signed with SebType's key" >&2; exit 1; }
   echo "$apk"

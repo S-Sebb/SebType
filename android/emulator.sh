@@ -54,8 +54,9 @@ if [[ ${1:-} == --run ]]; then # under the lock
         # A unit of the user's systemd, not a child of this shell: an emulator in an agent's process
         # tree stops when that agent's session ends, under whoever holds its lock then. No snapshot
         # saved either: it would write the RAM to disk at every stop.
-        systemd-run --user --collect --quiet --unit="$unit" sh -c "exec '$sdk/emulator/emulator' -avd $avd -port $port \
-          -no-window -no-audio -no-snapshot-load -no-snapshot-save -no-boot-anim > $TASK_OUT/emulator-$avd.log 2>&1"
+        systemd-run --user --collect --quiet --unit="$unit" sh -c \
+          'exec "$1/emulator/emulator" -avd "$2" -port "$3" -no-window -no-audio -no-snapshot-load -no-snapshot-save -no-boot-anim > "$4" 2>&1' \
+          sh "$sdk" "$avd" "$port" "$TASK_OUT/emulator-$avd.log"
         systemctl --user show -p InvocationID --value "$unit" > "$started_by_us"
       fi
     fi
@@ -85,7 +86,14 @@ shift
 if [[ -n ${ANDROID_SERIAL:-} ]]; then
   [[ $("$adb" -s "$ANDROID_SERIAL" get-state 2>/dev/null) == device ]] || { echo "$ANDROID_SERIAL not connected" >&2; exit 1; }
   case $ANDROID_SERIAL in
-    emulator-*) lock=$locks/emulator-$("$adb" -s "$ANDROID_SERIAL" emu avd name | head -1 | tr -d '\r').lock ;;
+    emulator-*)
+      if ! avd_out=$("$adb" -s "$ANDROID_SERIAL" emu avd name 2>/dev/null); then
+        echo "failed to determine AVD name for $ANDROID_SERIAL" >&2
+        exit 1
+      fi
+      avd_name=$(printf '%s\n' "$avd_out" | head -1 | tr -d '\r')
+      [[ -n $avd_name ]] || { echo "failed to determine AVD name for $ANDROID_SERIAL" >&2; exit 1; }
+      lock=$locks/emulator-$avd_name.lock ;;
     *) lock=$locks/$(hostname -s).lock ;;
   esac
   export ANDROID_SERIAL

@@ -10,7 +10,7 @@
 set -euo pipefail
 run=$1; shift
 seeds=${*:-0 1 2 3 4 5}
-py="$HOME/scratch/SebType/cache/chinese-lm-venv/bin/python -I -W ignore"
+py=("$HOME/scratch/SebType/cache/chinese-lm-venv/bin/python" -I -W ignore)
 cd "$(dirname "$0")"
 d=$run/data harness=../../android/test/chinese-lm
 
@@ -43,10 +43,10 @@ step() {
 }
 
 step "$d/readings.tsv" common.py "$d/src/rime-frost-schemas.zip" -- \
-  $py common.py readings "$d/src/rime-frost-schemas.zip" "$d/readings.tsv"
+  "${py[@]}" common.py readings "$d/src/rime-frost-schemas.zip" "$d/readings.tsv"
 step "$run/dev/dev-typo.tsv" $harness/make_sets.py common.py "$d/readings.tsv.stamp" "$d/src" -- \
-  $py $harness/make_sets.py "$d/src" "$d/readings.tsv" "$run/dev" --dev
-corpus() { $py corpus.py "$run" && $py overlap.py "$run"; }
+  "${py[@]}" $harness/make_sets.py "$d/src" "$d/readings.tsv" "$run/dev" --dev
+corpus() { "${py[@]}" corpus.py "$run" && "${py[@]}" overlap.py "$run"; }
 # Keep the dev slips and committed curated dev sets in the overlap filter before building the corpus.
 make_dev_slips() {
   local repo target_dir build
@@ -78,7 +78,7 @@ copy_curated_dev() {
 }
 step "$run/dev/dev-chat-daily.tsv" "$harness/dev" -- copy_curated_dev
 step "$d/corpus/wikipedia.txt" corpus.py overlap.py common.py $harness/sets $harness/dev "$run/dev" "$d/src" -- corpus
-step "$d/tokenizer.model" tokenizer.py "$d/corpus/wikipedia.txt.stamp" -- $py tokenizer.py "$run"
+step "$d/tokenizer.model" tokenizer.py "$d/corpus/wikipedia.txt.stamp" -- "${py[@]}" tokenizer.py "$run"
 packed=(pack.py common.py "$d/tokenizer.model.stamp" "$d/corpus/wikipedia.txt.stamp")
-step "$d/dev.0.bin" "${packed[@]}" -- $py pack.py "$run" dev 0
-for s in $seeds; do step "$d/train.$s.bin" "${packed[@]}" -- $py pack.py "$run" train "$s"; done
+step "$d/dev.0.bin" "${packed[@]}" -- "${py[@]}" pack.py "$run" dev 0
+for s in $seeds; do step "$d/train.$s.bin" "${packed[@]}" -- "${py[@]}" pack.py "$run" train "$s"; done

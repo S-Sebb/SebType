@@ -463,10 +463,13 @@ def main() -> None:
     )
     args = ap.parse_args()
 
+    if args.config:
+        cfg_json_path = Path(args.config)
+        if not cfg_json_path.is_file():
+            raise FileNotFoundError(f"Config file not found: {cfg_json_path}")
+    else:
+        cfg_json_path = Path(args.ckpt).with_name("config.json")
     model, cfg = load_checkpoint(args.ckpt, map_location="cpu")
-    cfg_json_path = (
-        Path(args.config) if args.config else Path(args.ckpt).with_name("config.json")
-    )
     if cfg_json_path.is_file():
         cfg_json = json.loads(cfg_json_path.read_text(encoding="utf-8"))
         if "rms_norm_eps" in cfg_json:
