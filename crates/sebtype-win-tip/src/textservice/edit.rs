@@ -109,7 +109,7 @@ impl TextService {
             self.context.set(ptr::null_mut());
             com_release(prev_ctx);
         }
-        if let Some(win) = self.window_ref() {
+        if let Some(win) = self.window_rc() {
             win.hide();
         }
         self.field.set(InputField::Unknown);

@@ -18,6 +18,7 @@ use crate::tray_util::{
     TrayMenuEntry, MENU_ID_OPEN_CONFIGURATOR, MENU_ID_SWITCH_CHINESE, MENU_ID_SWITCH_JAPANESE,
     MENU_ID_SWITCH_WUBI,
 };
+use crate::ui_element::TF_CONVERSIONMODE_ALPHANUMERIC;
 use crate::win32::*;
 
 static EN_DLL_INSTANCE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
@@ -418,7 +419,7 @@ impl EnglishService {
         n as ULONG
     }
 
-    unsafe fn activate_ex(&self, thread_mgr: *mut ITfThreadMgr) -> HRESULT {
+    unsafe fn activate_ex(&self, thread_mgr: *mut ITfThreadMgr, client_id: DWORD) -> HRESULT {
         if thread_mgr.is_null() {
             return E_INVALIDARG;
         }
@@ -441,7 +442,29 @@ impl EnglishService {
             } else {
                 (*btn).release();
             }
-            com_release(items);
+            // SAFETY: Releases the COM interface returned by `query_interface`.
+            unsafe { com_release(items) };
+        }
+        let mut mgr_raw: *mut c_void = ptr::null_mut();
+        if succeeded(IUnknown::query_interface(
+            thread_mgr as *mut c_void,
+            &IID_ITF_COMPARTMENT_MGR,
+            &mut mgr_raw,
+        )) && !mgr_raw.is_null()
+        {
+            let mgr = mgr_raw as *mut ITfCompartmentMgr;
+            let mut conv: *mut ITfCompartment = ptr::null_mut();
+            if succeeded(ITfCompartmentMgr::get_compartment(
+                mgr,
+                &GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
+                &mut conv,
+            )) && !conv.is_null()
+            {
+                let v = Variant::i4(TF_CONVERSIONMODE_ALPHANUMERIC);
+                ITfCompartment::set_value(conv, client_id, &v);
+                com_release(conv);
+            }
+            com_release(mgr);
         }
         S_OK
     }
@@ -501,9 +524,9 @@ unsafe extern "system" fn en_svc_release(this: *mut c_void) -> ULONG {
 unsafe extern "system" fn en_svc_activate(
     this: *mut c_void,
     thread_mgr: *mut ITfThreadMgr,
-    _client_id: DWORD,
+    client_id: DWORD,
 ) -> HRESULT {
-    EnglishService::from_ptr(this).activate_ex(thread_mgr)
+    EnglishService::from_ptr(this).activate_ex(thread_mgr, client_id)
 }
 unsafe extern "system" fn en_svc_deactivate(this: *mut c_void) -> HRESULT {
     EnglishService::from_ptr(this).deactivate()
@@ -511,10 +534,10 @@ unsafe extern "system" fn en_svc_deactivate(this: *mut c_void) -> HRESULT {
 unsafe extern "system" fn en_svc_activate_ex(
     this: *mut c_void,
     thread_mgr: *mut ITfThreadMgr,
-    _client_id: DWORD,
+    client_id: DWORD,
     _flags: DWORD,
 ) -> HRESULT {
-    EnglishService::from_ptr(this).activate_ex(thread_mgr)
+    EnglishService::from_ptr(this).activate_ex(thread_mgr, client_id)
 }
 
 static EN_SVC_VTBL: ITfTextInputProcessorExVtbl = ITfTextInputProcessorExVtbl {
@@ -615,6 +638,8 @@ const K_ENGLISH_CATEGORIES: &[&Guid] = &[
     &GUID_TFCAT_TIP_KEYBOARD,
     &GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
     &GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+    &GUID_TFCAT_TIPCAP_SECUREMODE,
+    &GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
     &GUID_TFCAT_TIPCAP_COMLESS,
 ];
 

@@ -852,3 +852,38 @@ impl ITfInputScope {
         ((*(*this).vtbl).GetInputScopes)(this as *mut c_void, scopes, count)
     }
 }
+
+#[repr(C)]
+pub struct ITfUIElementMgrVtbl {
+    pub base: IUnknownVtbl,
+    pub BeginUIElement:
+        unsafe extern "system" fn(*mut c_void, *mut c_void, *mut BOOL, *mut DWORD) -> HRESULT,
+    pub UpdateUIElement: unsafe extern "system" fn(*mut c_void, DWORD) -> HRESULT,
+    pub EndUIElement: unsafe extern "system" fn(*mut c_void, DWORD) -> HRESULT,
+    pub GetUIElement: unsafe extern "system" fn(*mut c_void, DWORD, *mut *mut c_void) -> HRESULT,
+    pub EnumUIElements: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
+}
+
+#[repr(C)]
+pub struct ITfUIElementMgr {
+    pub vtbl: *const ITfUIElementMgrVtbl,
+}
+
+impl ITfUIElementMgr {
+    pub unsafe fn begin_ui_element(
+        this: *mut Self,
+        element: *mut c_void,
+        show: *mut BOOL,
+        id: *mut DWORD,
+    ) -> HRESULT {
+        ((*(*this).vtbl).BeginUIElement)(this as *mut c_void, element, show, id)
+    }
+
+    pub unsafe fn update_ui_element(this: *mut Self, id: DWORD) -> HRESULT {
+        ((*(*this).vtbl).UpdateUIElement)(this as *mut c_void, id)
+    }
+
+    pub unsafe fn end_ui_element(this: *mut Self, id: DWORD) -> HRESULT {
+        ((*(*this).vtbl).EndUIElement)(this as *mut c_void, id)
+    }
+}

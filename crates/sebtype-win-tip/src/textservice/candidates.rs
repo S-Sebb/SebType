@@ -12,6 +12,7 @@ use crate::win32::{GetKeyState, VK_CAPITAL};
 
 impl TextService {
     pub(super) unsafe fn update_button(&self) {
+        self.update_conversion_mode(false);
         let btn = self.button.get();
         if !btn.is_null() {
             (*btn).update();
@@ -55,7 +56,7 @@ impl TextService {
         if self.list_waiting.get() {
             return;
         }
-        let Some(win) = self.window_ref() else {
+        let Some(win) = self.window_rc() else {
             return;
         };
         let mut q = Request::new(Op::Candidates);

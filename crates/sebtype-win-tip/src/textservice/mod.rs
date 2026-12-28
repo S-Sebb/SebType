@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::ptr;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use sebtype_core::{modifier, not_ready_icon, Lang, MenuItem, Preedit, Readiness};
@@ -14,6 +15,8 @@ use crate::dll::DLL_REFS;
 use crate::edit_session::edit_session_sync;
 use crate::guids::*;
 use crate::langbar::LangBarButton;
+use crate::ui_element::com_impl::CandidateUiElement;
+use crate::ui_element::conversion_mode_for_icon;
 use crate::win32::*;
 
 mod candidates;
@@ -124,8 +127,14 @@ pub struct TextService {
     pinyin_row: Cell<bool>,
     pub(super) caret: Cell<Rect>,
     pub(super) tested: Cell<Tested>,
-    pub(super) window: Cell<*mut CandidateWindow>,
+    pub(super) window: RefCell<Option<Rc<CandidateWindow>>>,
     pub(super) button: Cell<*mut LangBarButton>,
+    ui_element: Cell<*mut CandidateUiElement>,
+    ui_element_id: Cell<DWORD>,
+    ui_element_active: Cell<bool>,
+    ui_session_gen: Cell<u64>,
+    pub(super) secure_mode: Cell<bool>,
+    last_conversion_mode: Cell<Option<i32>>,
     pub(super) server_started: Cell<u64>,
     pub(super) held: RefCell<Vec<Held>>,
     pub(super) replayed: RefCell<Vec<Held>>,
@@ -188,8 +197,14 @@ impl TextService {
             pinyin_row: Cell::new(true),
             caret: Cell::new(Rect::default()),
             tested: Cell::new(Tested::default()),
-            window: Cell::new(ptr::null_mut()),
+            window: RefCell::new(None),
             button: Cell::new(ptr::null_mut()),
+            ui_element: Cell::new(ptr::null_mut()),
+            ui_element_id: Cell::new(0),
+            ui_element_active: Cell::new(false),
+            ui_session_gen: Cell::new(0),
+            secure_mode: Cell::new(false),
+            last_conversion_mode: Cell::new(None),
             server_started: Cell::new(0),
             held: RefCell::new(Vec::new()),
             replayed: RefCell::new(Vec::new()),
@@ -233,6 +248,12 @@ impl TextService {
                 (*btn).detach();
                 (*btn).release();
             }
+            let elem = self.ui_element.replace(ptr::null_mut());
+            if !elem.is_null() {
+                (*elem).detach_service();
+                (*elem).clear();
+                (*elem).release();
+            }
             let tm = self.thread_mgr.replace(ptr::null_mut());
             if !tm.is_null() {
                 com_release(tm);
@@ -242,9 +263,8 @@ impl TextService {
             } else if ACTIVE_SERVICES.load(Ordering::SeqCst) == 0 {
                 close_idle_server_pipes();
             }
-            let win = self.window.replace(ptr::null_mut());
-            if !win.is_null() {
-                drop(Box::from_raw(win));
+            if let Some(win) = self.window.borrow_mut().take() {
+                win.destroy_window();
             }
             drop(Box::from_raw(self as *const Self as *mut Self));
             DLL_REFS.fetch_sub(1, Ordering::SeqCst);
@@ -337,8 +357,18 @@ impl TextService {
         (notice, icon)
     }
 
+    pub(crate) fn ui_element_hidden(&self) -> bool {
+        if !self.ui_element_active.get() {
+            return false;
+        }
+        let elem = self.ui_element.get();
+        !elem.is_null() && unsafe { !(*elem).is_shown() }
+    }
+
     pub(crate) fn inline_preedit(&self) -> bool {
-        self.reply.borrow().lang == Lang::Japanese || !self.pinyin_row.get()
+        self.reply.borrow().lang == Lang::Japanese
+            || !self.pinyin_row.get()
+            || self.ui_element_hidden()
     }
 
     pub(crate) fn client_id(&self) -> DWORD {
@@ -401,13 +431,8 @@ impl TextService {
         *self.committed.borrow_mut() = w;
     }
 
-    pub(crate) unsafe fn window_ref(&self) -> Option<&CandidateWindow> {
-        let p = self.window.get();
-        if p.is_null() {
-            None
-        } else {
-            Some(&*p)
-        }
+    pub(crate) fn window_rc(&self) -> Option<Rc<CandidateWindow>> {
+        self.window.borrow().clone()
     }
 
     // --- Activation & Deactivation ---
@@ -416,6 +441,7 @@ impl TextService {
         &self,
         thread_mgr: *mut ITfThreadMgr,
         client_id: DWORD,
+        flags: DWORD,
     ) -> HRESULT {
         if thread_mgr.is_null() {
             return E_INVALIDARG;
@@ -423,6 +449,8 @@ impl TextService {
         if !self.thread_mgr.get().is_null() {
             self.deactivate();
         }
+        self.secure_mode.set((flags & TF_TMAE_SECUREMODE) != 0);
+        self.last_conversion_mode.set(None);
         self.thread_mgr.set(thread_mgr);
         IUnknown::add_ref(thread_mgr as *mut c_void);
         ACTIVE_SERVICES.fetch_add(1, Ordering::SeqCst);
@@ -495,10 +523,12 @@ impl TextService {
             com_release(cats);
         }
 
-        let win = Box::into_raw(CandidateWindow::new(self as *const Self));
-        let old_win = self.window.replace(win);
-        if !old_win.is_null() {
-            drop(Box::from_raw(old_win));
+        let prev_win = self
+            .window
+            .borrow_mut()
+            .replace(CandidateWindow::new(self as *const Self));
+        if let Some(old_win) = prev_win {
+            old_win.destroy_window();
         }
 
         let btn = LangBarButton::new_com(self as *const Self);
@@ -609,10 +639,19 @@ impl TextService {
 
         self.stop_watching();
         self.stop_refreshing();
-        let win = self.window.replace(ptr::null_mut());
-        if !win.is_null() {
-            drop(Box::from_raw(win));
+        self.end_ui_element();
+        let elem = self.ui_element.replace(ptr::null_mut());
+        if !elem.is_null() {
+            (*elem).detach_service();
+            (*elem).clear();
+            (*elem).release();
         }
+        let win = self.window.borrow_mut().take();
+        if let Some(win) = win {
+            win.destroy_window();
+        }
+        self.last_conversion_mode.set(None);
+        self.secure_mode.set(false);
         self.end_replay();
         self.held.borrow_mut().clear();
         self.settling.set(false);
@@ -706,6 +745,231 @@ impl TextService {
             ITfCompartment::set_value(open, self.client_id.get(), &v);
             com_release(open);
         }
+        self.update_conversion_mode(true);
+    }
+
+    pub(super) unsafe fn update_conversion_mode(&self, force: bool) {
+        let tm = self.thread_mgr.get();
+        if tm.is_null() {
+            return;
+        }
+        let mode = {
+            let r = self.reply.borrow();
+            let eff_lang = if r.lang == Lang::English && self.lang.get() != Lang::English {
+                self.lang.get()
+            } else {
+                r.lang
+            };
+            conversion_mode_for_icon(eff_lang, &r.icon)
+        };
+        if !force && self.last_conversion_mode.get() == Some(mode) {
+            return;
+        }
+        let comp = get_compartment(
+            tm as *mut c_void,
+            &GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
+        );
+        if !comp.is_null() {
+            let v = Variant::i4(mode);
+            if succeeded(ITfCompartment::set_value(comp, self.client_id.get(), &v)) {
+                self.last_conversion_mode.set(Some(mode));
+            }
+            com_release(comp);
+        }
+    }
+
+    /// Updates the live candidate window when the TSF host calls `ITfUIElement::Show`.
+    pub(crate) unsafe fn on_ui_element_show_changed(&self, visible: bool) {
+        if self.leaving.get() || self.thread_mgr.get().is_null() {
+            return;
+        }
+        if let Some(win) = self.window_rc() {
+            if !visible {
+                win.hide_visual();
+            } else if self.ui_element_active.get() {
+                let reply = self.reply_clone();
+                let caret = self.caret();
+                win.show_visual_only(&reply, !self.inline_preedit(), &caret);
+            }
+        }
+    }
+
+    /// Updates the active TSF `ITfCandidateListUIElement` with an empty snapshot so UI-less
+    /// hosts clear stale candidates without ending host visibility ownership.
+    pub(crate) unsafe fn clear_ui_element_items(&self) -> bool {
+        if !self.ui_element_active.get() {
+            return !self.leaving.get() && !self.thread_mgr.get().is_null();
+        }
+        let tm = self.thread_mgr.get();
+        if self.leaving.get() || tm.is_null() {
+            return false;
+        }
+        let elem = self.ui_element.get();
+        if elem.is_null() {
+            return false;
+        }
+        let mut focused: *mut ITfDocumentMgr = ptr::null_mut();
+        if failed(ITfThreadMgr::get_focus(tm, &mut focused)) {
+            focused = ptr::null_mut();
+        }
+        (*elem).update(Vec::new(), -1, focused);
+        com_release(focused);
+
+        let mut mgr_raw: *mut c_void = ptr::null_mut();
+        if failed(IUnknown::query_interface(
+            tm as *mut c_void,
+            &IID_ITF_UI_ELEMENT_MGR,
+            &mut mgr_raw,
+        )) || mgr_raw.is_null()
+        {
+            return (*elem).is_shown();
+        }
+        let mgr = mgr_raw as *mut ITfUIElementMgr;
+        struct Guard<'a> {
+            svc: &'a TextService,
+            elem: *mut CandidateUiElement,
+        }
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                // SAFETY: Releases extra `CandidateUiElement` ref before `TextService` ref.
+                unsafe {
+                    (*self.elem).release();
+                    self.svc.release();
+                }
+            }
+        }
+        self.add_ref();
+        (*elem).add_ref();
+        let _guard = Guard { svc: self, elem };
+        let gen = self.ui_session_gen.get();
+        ITfUIElementMgr::update_ui_element(mgr, self.ui_element_id.get());
+        com_release(mgr);
+        if self.leaving.get() || self.thread_mgr.get() != tm || self.ui_session_gen.get() != gen {
+            false
+        } else {
+            (*elem).is_shown()
+        }
+    }
+
+    /// Updates the TSF `ITfCandidateListUIElement` snapshot and notifies `ITfUIElementMgr`.
+    /// Returns `true` if SebType should render its own `CandidateWindow`, or `false` if the
+    /// host took over rendering (UI-less mode) or the service deactivated reentrantly.
+    pub(crate) unsafe fn update_ui_element_items(&self, items: Vec<String>, cursor: i32) -> bool {
+        if items.is_empty() {
+            return self.clear_ui_element_items();
+        }
+        let tm = self.thread_mgr.get();
+        if self.leaving.get() || tm.is_null() {
+            return false;
+        }
+
+        let mut elem = self.ui_element.get();
+        if elem.is_null() {
+            elem = CandidateUiElement::new_com(self as *const Self);
+            self.ui_element.set(elem);
+        }
+
+        let mut focused: *mut ITfDocumentMgr = ptr::null_mut();
+        if failed(ITfThreadMgr::get_focus(tm, &mut focused)) {
+            focused = ptr::null_mut();
+        }
+        (*elem).update(items, cursor, focused);
+        com_release(focused);
+
+        let mut mgr_raw: *mut c_void = ptr::null_mut();
+        if failed(IUnknown::query_interface(
+            tm as *mut c_void,
+            &IID_ITF_UI_ELEMENT_MGR,
+            &mut mgr_raw,
+        )) || mgr_raw.is_null()
+        {
+            return !self.leaving.get() && !self.thread_mgr.get().is_null();
+        }
+        let mgr = mgr_raw as *mut ITfUIElementMgr;
+
+        // Guard both `TextService` and `CandidateUiElement` across reentrant host callbacks.
+        struct UiCallbackGuard<'a> {
+            svc: &'a TextService,
+            elem: *mut CandidateUiElement,
+        }
+        impl Drop for UiCallbackGuard<'_> {
+            fn drop(&mut self) {
+                // SAFETY: Releases the extra `CandidateUiElement` ref and finally `TextService`.
+                unsafe {
+                    if !self.elem.is_null() {
+                        (*self.elem).release();
+                    }
+                    self.svc.release();
+                }
+            }
+        }
+
+        self.add_ref();
+        (*elem).add_ref();
+        let _guard = UiCallbackGuard { svc: self, elem };
+
+        let gen = self.ui_session_gen.get();
+        let show_self = if !self.ui_element_active.get() {
+            let mut show: BOOL = 1;
+            let mut id: DWORD = 0;
+            let hr =
+                ITfUIElementMgr::begin_ui_element(mgr, elem as *mut c_void, &mut show, &mut id);
+            if self.leaving.get() || self.thread_mgr.get() != tm || self.ui_session_gen.get() != gen
+            {
+                if succeeded(hr) {
+                    ITfUIElementMgr::end_ui_element(mgr, id);
+                }
+                false
+            } else if succeeded(hr) {
+                self.ui_element_id.set(id);
+                self.ui_element_active.set(true);
+                let visible = show != 0;
+                (*elem).set_shown(visible);
+                visible
+            } else {
+                true
+            }
+        } else {
+            ITfUIElementMgr::update_ui_element(mgr, self.ui_element_id.get());
+            if self.leaving.get() || self.thread_mgr.get() != tm || self.ui_session_gen.get() != gen
+            {
+                false
+            } else {
+                (*elem).is_shown()
+            }
+        };
+        com_release(mgr);
+        show_self
+    }
+
+    /// Ends the active `ITfUIElementMgr` session, if any, and clears the snapshot.
+    pub(crate) unsafe fn end_ui_element(&self) {
+        self.ui_session_gen
+            .set(self.ui_session_gen.get().wrapping_add(1));
+        let was_active = self.ui_element_active.replace(false);
+        let id = self.ui_element_id.replace(0);
+        let elem = self.ui_element.get();
+        if !elem.is_null() {
+            (*elem).clear();
+        }
+        if was_active {
+            let tm = self.thread_mgr.get();
+            if !tm.is_null() {
+                let mut mgr_raw: *mut c_void = ptr::null_mut();
+                if succeeded(IUnknown::query_interface(
+                    tm as *mut c_void,
+                    &IID_ITF_UI_ELEMENT_MGR,
+                    &mut mgr_raw,
+                )) && !mgr_raw.is_null()
+                {
+                    let mgr = mgr_raw as *mut ITfUIElementMgr;
+                    self.add_ref();
+                    ITfUIElementMgr::end_ui_element(mgr, id);
+                    com_release(mgr);
+                    self.release();
+                }
+            }
+        }
     }
 
     pub(super) unsafe fn bypassed(&self, context: *mut ITfContext) -> bool {
@@ -734,7 +998,7 @@ impl TextService {
         if self.reply_is_composing() {
             self.drop_undo();
         }
-        if let Some(win) = self.window_ref() {
+        if let Some(win) = self.window_rc() {
             win.hide();
         }
     }
@@ -779,7 +1043,7 @@ impl TextService {
             let commit = self.take_reply_commit();
             self.type_in(to_wide_units(&commit));
         }
-        if let Some(win) = self.window_ref() {
+        if let Some(win) = self.window_rc() {
             win.hide();
         }
         self.update_button();
@@ -887,7 +1151,7 @@ impl TextService {
                 }
             }
             com_release(self.composition.replace(ptr::null_mut()));
-            if let Some(win) = self.window_ref() {
+            if let Some(win) = self.window_rc() {
                 win.hide();
             }
         }

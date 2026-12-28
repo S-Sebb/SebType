@@ -7,6 +7,7 @@
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr;
+use std::rc::Rc;
 
 use sebtype_core::{
     is_modifier, keycap, Candidate, ExpandedGridMetrics, ExpandedGridState, ExpandedKeyKind,
@@ -25,6 +26,7 @@ use crate::dll::dll_instance;
 use crate::guids::*;
 use crate::resource::IDR_PIG;
 use crate::textservice::TextService;
+use crate::ui_element::{resolve_candidate_band, ZBID_DESKTOP};
 use crate::win32::*;
 
 pub const K_WINDOW_CLASS: &str = "SebType.Candidates";
@@ -326,8 +328,79 @@ impl Default for Style {
     }
 }
 
+type GetWindowBandFn = unsafe extern "system" fn(HWND, *mut DWORD) -> BOOL;
+type CreateWindowInBandFn = unsafe extern "system" fn(
+    DWORD,
+    *const u16,
+    *const u16,
+    DWORD,
+    i32,
+    i32,
+    i32,
+    i32,
+    HWND,
+    HMENU,
+    HINSTANCE,
+    *mut c_void,
+    DWORD,
+) -> HWND;
+
+fn load_user32_proc(name: &[u8]) -> *mut c_void {
+    debug_assert!(name.last() == Some(&0));
+    let user32 = to_wide_str("user32.dll");
+    // SAFETY: `user32` is NUL-terminated UTF-16 and `name` is NUL-terminated ASCII.
+    unsafe {
+        let module = GetModuleHandleW(user32.as_ptr());
+        if module.is_null() {
+            ptr::null_mut()
+        } else {
+            GetProcAddress(module, name.as_ptr())
+        }
+    }
+}
+
+fn resolve_target_band_and_root() -> (u32, HWND) {
+    // SAFETY: Queries read-only Win32 focus/foreground/ancestor APIs and dynamically resolves
+    // `GetWindowBand` from `user32.dll`.
+    unsafe {
+        let mut target = GetFocus();
+        if target.is_null() {
+            target = GetForegroundWindow();
+        }
+        if target.is_null() {
+            return (ZBID_DESKTOP, ptr::null_mut());
+        }
+        let root = GetAncestor(target, GA_ROOT);
+        let host_root = if !root.is_null() { root } else { target };
+        let proc = load_user32_proc(b"GetWindowBand\0");
+        if proc.is_null() {
+            return (ZBID_DESKTOP, host_root);
+        }
+        let get_window_band: GetWindowBandFn = std::mem::transmute(proc);
+        let mut band: DWORD = 0;
+        if get_window_band(host_root, &mut band) != 0 {
+            (resolve_candidate_band(band), host_root)
+        } else {
+            (ZBID_DESKTOP, host_root)
+        }
+    }
+}
+
+fn same_ui_thread(hwnd: HWND) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+    // SAFETY: Queries read-only thread IDs for the window and current thread.
+    unsafe {
+        let tid = GetWindowThreadProcessId(hwnd, ptr::null_mut());
+        tid != 0 && tid == GetCurrentThreadId()
+    }
+}
+
 struct Inner {
     hwnd: HWND,
+    owner_hwnd: HWND,
+    band_target: u32,
     style: Style,
     style_loaded: bool,
     layout: CandidateLayout,
@@ -356,6 +429,8 @@ impl Default for Inner {
     fn default() -> Self {
         Self {
             hwnd: ptr::null_mut(),
+            owner_hwnd: ptr::null_mut(),
+            band_target: ZBID_DESKTOP,
             style: Style::default(),
             style_loaded: false,
             layout: CandidateLayout::default(),
@@ -384,12 +459,36 @@ impl Default for Inner {
 
 impl Inner {
     fn ensure_window(&mut self, owner_ptr: *const CandidateWindow) -> bool {
-        if !self.hwnd.is_null() {
+        let (target_band, host_root) = resolve_target_band_and_root();
+        let desired_owner =
+            if target_band > ZBID_DESKTOP && !host_root.is_null() && same_ui_thread(host_root) {
+                host_root
+            } else {
+                ptr::null_mut()
+            };
+        // SAFETY: `IsWindow` safely validates whether a previously created HWND is still alive.
+        let hwnd_alive = !self.hwnd.is_null() && unsafe { IsWindow(self.hwnd) != 0 };
+        if hwnd_alive
+            && self.band_target == target_band
+            && (self.owner_hwnd.is_null() || self.owner_hwnd == desired_owner)
+        {
             return true;
         }
         // SAFETY: Registers the candidate popup class and creates a layered no-activate popup
-        // window whose `GWLP_USERDATA` points to the heap-boxed `CandidateWindow` (cleared in `Drop`).
+        // window whose `GWLP_USERDATA` points to the heap-boxed `CandidateWindow` (cleared before
+        // destruction, in `WM_NCDESTROY`, and in `Drop`).
         unsafe {
+            if !self.hwnd.is_null() {
+                if hwnd_alive {
+                    KillTimer(self.hwnd, K_NOTICE_TIMER);
+                    SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+                    DestroyWindow(self.hwnd);
+                }
+                self.hwnd = ptr::null_mut();
+                self.owner_hwnd = ptr::null_mut();
+                self.band_target = ZBID_DESKTOP;
+                self.discard_device_resources();
+            }
             let wc = WndClassExW {
                 cb_size: std::mem::size_of::<WndClassExW>() as UINT,
                 lpfn_wnd_proc: Some(CandidateWindow::wnd_proc),
@@ -400,23 +499,59 @@ impl Inner {
             };
             RegisterClassExW(&wc);
             let empty_w = [0u16; 1];
-            self.hwnd = CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-                K_WINDOW_CLASS_W.as_ptr(),
-                empty_w.as_ptr(),
-                WS_POPUP,
-                0,
-                0,
-                0,
-                0,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                dll_instance(),
-                ptr::null_mut(),
-            );
+            let ex_style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
+            let mut created_owner: HWND = ptr::null_mut();
+            if target_band > ZBID_DESKTOP {
+                let proc = load_user32_proc(b"CreateWindowInBand\0");
+                if !proc.is_null() {
+                    let create_in_band: CreateWindowInBandFn = std::mem::transmute(proc);
+                    let h = create_in_band(
+                        ex_style,
+                        K_WINDOW_CLASS_W.as_ptr(),
+                        empty_w.as_ptr(),
+                        WS_POPUP,
+                        0,
+                        0,
+                        0,
+                        0,
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                        dll_instance(),
+                        ptr::null_mut(),
+                        target_band,
+                    );
+                    if !h.is_null() {
+                        self.hwnd = h;
+                    }
+                }
+            }
+            if self.hwnd.is_null() {
+                // Keep normal desktop windows unowned; only fall back to owning to `host_root`
+                // for elevated-band hosts on the exact same UI thread when `CreateWindowInBand` fails.
+                let owner = desired_owner;
+                self.hwnd = CreateWindowExW(
+                    ex_style,
+                    K_WINDOW_CLASS_W.as_ptr(),
+                    empty_w.as_ptr(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    owner,
+                    ptr::null_mut(),
+                    dll_instance(),
+                    ptr::null_mut(),
+                );
+                if !self.hwnd.is_null() {
+                    created_owner = owner;
+                }
+            }
             if self.hwnd.is_null() {
                 return false;
             }
+            self.owner_hwnd = created_owner;
+            self.band_target = target_band;
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, owner_ptr as isize);
             true
         }
@@ -1232,11 +1367,29 @@ pub struct CandidateWindow {
 }
 
 impl CandidateWindow {
-    pub fn new(service: *const TextService) -> Box<Self> {
-        Box::new(Self {
+    pub fn new(service: *const TextService) -> Rc<Self> {
+        Rc::new(Self {
             service,
             inner: RefCell::new(Inner::default()),
         })
+    }
+
+    pub(crate) fn destroy_window(&self) {
+        let mut g = self.inner.borrow_mut();
+        // SAFETY: Clears `GWLP_USERDATA`, destroys the popup HWND if alive, and releases device resources.
+        unsafe {
+            if !g.hwnd.is_null() {
+                if IsWindow(g.hwnd) != 0 {
+                    KillTimer(g.hwnd, K_NOTICE_TIMER);
+                    SetWindowLongPtrW(g.hwnd, GWLP_USERDATA, 0);
+                    DestroyWindow(g.hwnd);
+                }
+                g.hwnd = ptr::null_mut();
+                g.owner_hwnd = ptr::null_mut();
+                g.band_target = ZBID_DESKTOP;
+                g.discard_device_resources();
+            }
+        }
     }
 
     unsafe fn service(&self) -> &TextService {
@@ -1266,6 +1419,16 @@ impl CandidateWindow {
 
     pub fn hide(&self) {
         self.hide_window(true);
+        // SAFETY: `self.service` outlives `CandidateWindow` (owned by `TextService`).
+        unsafe { self.service().end_ui_element() };
+    }
+
+    pub(crate) fn hide_visual(&self) {
+        self.hide_window(false);
+    }
+
+    pub(crate) fn show_visual_only(&self, reply: &Reply, preedit_row: bool, caret: &Rect) {
+        self.show_impl(reply, preedit_row, caret, false);
     }
 
     fn hide_window(&self, clear_swallow: bool) {
@@ -1287,10 +1450,42 @@ impl CandidateWindow {
     }
 
     pub fn show(&self, reply: &Reply, preedit_row: bool, caret: &Rect) {
+        self.show_impl(reply, preedit_row, caret, true);
+    }
+
+    fn show_impl(&self, reply: &Reply, preedit_row: bool, caret: &Rect, notify_ui_element: bool) {
         let self_ptr = self as *const Self;
         let mut fetch_expanded: Option<(i32, i32)> = None;
         let mut hide_empty = false;
         let mut show_args: Option<(HWND, i32, i32, i32, i32)> = None;
+
+        // Publish candidates to `ITfUIElementMgr` BEFORE creating native HWND/D2D resources so
+        // UI-less hosts still receive candidates even if native graphics initialization fails.
+        if notify_ui_element {
+            let items: Vec<String> = reply.page.items.iter().map(|c| c.text.clone()).collect();
+            let expanded_active = self.inner.borrow().expanded.active();
+            if !expanded_active {
+                if !items.is_empty() {
+                    // SAFETY: `self.service` outlives `CandidateWindow` (and defers drop during callback).
+                    let show_self = unsafe {
+                        self.service()
+                            .update_ui_element_items(items, reply.page.cursor)
+                    };
+                    if !show_self {
+                        self.hide_window(false);
+                        return;
+                    }
+                } else {
+                    // Clear stale candidates in an active UI-less host without ending host ownership.
+                    // SAFETY: `self.service` outlives active `CandidateWindow` usage.
+                    let show_self = unsafe { self.service().clear_ui_element_items() };
+                    if !show_self {
+                        self.hide_window(false);
+                        return;
+                    }
+                }
+            }
+        }
 
         {
             let _screen = ScreenPixels::enter();
@@ -1392,9 +1587,18 @@ impl CandidateWindow {
         }
         if hide_empty {
             self.hide_window(false);
+            if notify_ui_element {
+                // SAFETY: `self.service` outlives `CandidateWindow` (owned by `TextService`).
+                unsafe { self.service().end_ui_element() };
+            }
             return;
         }
         if let Some((hwnd, x, y, w, h)) = show_args {
+            // SAFETY: Re-check activation in case a reentrant host callback deactivated us.
+            if !unsafe { self.service().is_activated() } {
+                self.hide_window(false);
+                return;
+            }
             let _screen = ScreenPixels::enter();
             // SAFETY: `hwnd` is the valid popup window handle owned by `self`.
             unsafe {
@@ -1411,6 +1615,7 @@ impl CandidateWindow {
     pub fn show_expanded(&self, reply: &Reply, preedit_row: bool, caret: &Rect) {
         let self_ptr = self as *const Self;
         let mut refetch_zero: Option<i32> = None;
+        let mut ui_snapshot: Option<(Vec<String>, i32)> = None;
         let mut show_args: Option<(HWND, i32, i32, i32, i32)> = None;
 
         {
@@ -1499,6 +1704,13 @@ impl CandidateWindow {
                         let cur = g.expanded.apply_metrics(&metrics);
                         g.cursor = cur;
                         g.update_active_row(cur);
+                        let visible_items = g
+                            .expanded_items
+                            .iter()
+                            .take(g.layout.cells.len())
+                            .map(|c| c.text.clone())
+                            .collect();
+                        ui_snapshot = Some((visible_items, cur));
                         show_args = Some(g.place_args(caret, &mon.work));
                     }
                 }
@@ -1509,6 +1721,14 @@ impl CandidateWindow {
             // SAFETY: `self.service` outlives `CandidateWindow` (owned by `TextService`).
             unsafe { self.service().fetch_expanded(0, cnt) };
             return;
+        }
+        if let Some((items, cur)) = ui_snapshot {
+            // SAFETY: `self.service` outlives `CandidateWindow` (and defers drop during callback).
+            let show_self = unsafe { self.service().update_ui_element_items(items, cur) };
+            if !show_self {
+                self.hide_window(false);
+                return;
+            }
         }
         if let Some((hwnd, x, y, w, h)) = show_args {
             let _screen = ScreenPixels::enter();
@@ -1525,22 +1745,44 @@ impl CandidateWindow {
     }
 
     pub fn handle_expanded_key(&self, key: &Key) -> ExpandedKeyResult {
-        let mut g = self.inner.borrow_mut();
-        if !g.expanded.active() && !g.expanded.has_swallowed() {
-            return ExpandedKeyResult::default();
-        }
-        let metrics = g.expanded_metrics();
-        let fallback = g.last_page_size.max(1);
-        let res = g.expanded.handle_key(key, &metrics, fallback);
-        if res.kind == ExpandedKeyKind::Redraw {
-            let cur = g.expanded.cursor();
-            g.cursor = cur;
-            let _screen = ScreenPixels::enter();
-            g.update_active_row(cur);
-            g.draw();
-        } else if res.kind == ExpandedKeyKind::PassThrough && !key.release && !is_modifier(key.sym)
-        {
-            g.collapse_inner(false);
+        let (res, ui_snapshot) = {
+            let mut g = self.inner.borrow_mut();
+            if !g.expanded.active() && !g.expanded.has_swallowed() {
+                return ExpandedKeyResult::default();
+            }
+            let metrics = g.expanded_metrics();
+            let fallback = g.last_page_size.max(1);
+            let res = g.expanded.handle_key(key, &metrics, fallback);
+            let mut snap = None;
+            if res.kind == ExpandedKeyKind::Redraw {
+                let cur = g.expanded.cursor();
+                g.cursor = cur;
+                let items: Vec<String> = g
+                    .expanded_items
+                    .iter()
+                    .take(g.layout.cells.len())
+                    .map(|c| c.text.clone())
+                    .collect();
+                snap = Some((items, cur));
+            } else if res.kind == ExpandedKeyKind::PassThrough
+                && !key.release
+                && !is_modifier(key.sym)
+            {
+                g.collapse_inner(false);
+            }
+            (res, snap)
+        };
+        if let Some((items, cur)) = ui_snapshot {
+            // SAFETY: `self.service` outlives `CandidateWindow` (and defers drop during callback).
+            let show_self = unsafe { self.service().update_ui_element_items(items, cur) };
+            if show_self {
+                let _screen = ScreenPixels::enter();
+                let mut g = self.inner.borrow_mut();
+                g.update_active_row(cur);
+                g.draw();
+            } else {
+                self.hide_window(false);
+            }
         }
         res
     }
@@ -1708,25 +1950,75 @@ impl CandidateWindow {
         w_param: WPARAM,
         l_param: LPARAM,
     ) -> LRESULT {
-        let self_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const CandidateWindow;
+        struct ServiceRefGuard(*const TextService);
+        impl ServiceRefGuard {
+            unsafe fn acquire(svc: *const TextService) -> Self {
+                (*svc).add_ref();
+                Self(svc)
+            }
+            unsafe fn get(&self) -> &TextService {
+                &*self.0
+            }
+        }
+        impl Drop for ServiceRefGuard {
+            fn drop(&mut self) {
+                // SAFETY: Matches the `add_ref()` taken in `ServiceRefGuard::acquire`.
+                unsafe { (*self.0).release() };
+            }
+        }
+
+        // SAFETY: `GWLP_USERDATA` is always populated from a live `Rc<CandidateWindow>` owned
+        // by `TextService`, and cleared before `DestroyWindow`, in `WM_NCDESTROY`, and in `Drop`.
+        let clone_this = || -> Option<Rc<CandidateWindow>> {
+            let raw = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const CandidateWindow;
+            if raw.is_null() {
+                None
+            } else {
+                Rc::increment_strong_count(raw);
+                Some(Rc::from_raw(raw))
+            }
+        };
+
         match msg {
             WM_MOUSEACTIVATE => return MA_NOACTIVATE,
-            WM_DPICHANGED => {
+            WM_NCDESTROY => {
+                // Do not increment the Rc here: `WM_NCDESTROY` can run while `Drop` is tearing
+                // down the final owner. Just detach `hwnd` and clear `GWLP_USERDATA`.
+                let self_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const CandidateWindow;
                 if !self_ptr.is_null() {
+                    let mut g = (*self_ptr).inner.borrow_mut();
+                    if g.hwnd == hwnd {
+                        g.hwnd = ptr::null_mut();
+                        g.owner_hwnd = ptr::null_mut();
+                        g.band_target = ZBID_DESKTOP;
+                        g.discard_device_resources();
+                    }
+                }
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                return DefWindowProcW(hwnd, msg, w_param, l_param);
+            }
+            WM_DPICHANGED => {
+                if let Some(this) = clone_this() {
                     let _screen = ScreenPixels::enter();
-                    (*self_ptr).rescale((w_param & 0xffff) as UINT);
+                    this.rescale((w_param & 0xffff) as UINT);
                 }
                 return 0;
             }
             WM_TIMER => {
-                if !self_ptr.is_null() && w_param == K_NOTICE_TIMER {
-                    (*self_ptr).hide();
+                if w_param == K_NOTICE_TIMER {
+                    if let Some(this) = clone_this() {
+                        let _svc = ServiceRefGuard::acquire(this.service);
+                        this.hide();
+                    }
                 }
                 return 0;
             }
             WM_LBUTTONUP => {
-                if !self_ptr.is_null() {
-                    let this = &*self_ptr;
+                if let Some(this) = clone_this() {
+                    let svc = ServiceRefGuard::acquire(this.service);
+                    if !svc.get().is_activated() {
+                        return 0;
+                    }
                     let x = (l_param as u16 as i16) as f32;
                     let y = ((l_param >> 16) as u16 as i16) as f32;
                     let (at, active, global_cur, page_start) = {
@@ -1743,17 +2035,17 @@ impl CandidateWindow {
                             this.enter_expanded();
                         } else {
                             this.collapse(false);
-                            this.service().collapse_expanded(global_cur);
+                            svc.get().collapse_expanded(global_cur);
                         }
                     } else if active {
                         if at >= 0 {
                             this.collapse(false);
-                            this.service().select_at(page_start + at);
+                            svc.get().select_at(page_start + at);
                         } else if at == HIT_PREV || at == HIT_NEXT {
                             this.page(at == HIT_NEXT);
                         }
                     } else if at >= 0 {
-                        this.service().select(at);
+                        svc.get().select(at);
                     } else if at == HIT_PREV || at == HIT_NEXT {
                         this.page(at == HIT_NEXT);
                     }
@@ -1761,8 +2053,8 @@ impl CandidateWindow {
                 return 0;
             }
             WM_MOUSEWHEEL => {
-                if !self_ptr.is_null() {
-                    let this = &*self_ptr;
+                if let Some(this) = clone_this() {
+                    let svc = ServiceRefGuard::acquire(this.service);
                     let delta = ((w_param >> 16) as u16 as i16) as i32;
                     let mut steps = Vec::new();
                     {
@@ -1775,6 +2067,9 @@ impl CandidateWindow {
                         }
                     }
                     for next in steps {
+                        if !svc.get().is_activated() {
+                            break;
+                        }
                         this.page(next);
                     }
                 }
