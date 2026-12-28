@@ -59,7 +59,7 @@ upgrade() {
   start "$1"; : > "$out/$1-texts.txt"
   while [[ ! -f $out/$1.exit ]] && ! grep -qxF "Almost ready" "$out/$1-texts.txt"; do texts >> "$out/$1-texts.txt"; sleep 0.5; done
   sort -u "$out/$1-texts.txt"
-  for page in "Hi! Let'"'"'s set up SebType" "Common settings" "Account sync" "Step 1 of 5"; do
+  for page in "Install SebType" "Update SebType" "Common settings" "Account sync" "Step 1 of 5"; do
     ! grep -qxF "$page" "$out/$1-texts.txt" || { echo "the upgrade showed \"$page\""; return 1; }
   done
 }
@@ -85,7 +85,7 @@ rm -rf "$out/sync-server"; head -c 18 /dev/urandom | base64 > "$out/password"
 setsid "$server" serve --data "$out/sync-server" --port 8765 > "$out/sync-server.log" 2>&1 < /dev/null &
 for _ in $(seq 30); do (: < /dev/tcp/127.0.0.1/8765) 2>/dev/null && exit 0; sleep 1; done; echo "no sync server"; exit 1'
 check new-account-shows-wizard 900 'start fresh
-shows "Hi! Let'"'"'s set up SebType" 60
+shows "Install SebType" 60
 "$tools_bin" setup-wizard click Install
 shows "Common settings" 600
 texts
@@ -93,7 +93,7 @@ texts
 kill "$(pgrep -f "sebtype-configurato[r] --setup ")"  # [r]: not this shell, whose line has it too'
 # Not finished: the installer again is the whole wizard.
 check half-done-shows-wizard 900 'cat ~/.local/share/sebtype/setup; start half
-shows "Hi! Let'"'"'s set up SebType" 60
+shows "Update SebType" 60
 kill "$(pgrep -f "sebtype-configurato[r] --setup ")"'
 # Setup as 0.3.0 left it once finished: no record of its own (setup.rs, done), Common settings changed and a sync login.
 check finished-0-3-0-setup 120 'rm ~/.local/share/sebtype/setup

@@ -80,7 +80,7 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
     ),
     (
         "Applied · 日本語 takes it from the next time you type",
-        "已应用 · 日本語下次输入时生效",
+        "已应用，日语下次输入时生效",
         "適用しました · 日本語は次の入力から反映されます",
     ),
     (
@@ -95,7 +95,7 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
     ),
     (
         "Saved · 日本語 takes it from the next time you type",
-        "已保存 · 日本語下次输入时生效",
+        "已保存，日语下次输入时生效",
         "保存しました · 日本語は次の入力から反映されます",
     ),
     (
@@ -148,7 +148,7 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
     ),
     (
         "Forget 日本語's typing history?",
-        "忘记日本語的输入历史？",
+        "清除日语的输入历史？",
         "日本語の入力履歴を消去しますか？",
     ),
     (
@@ -163,7 +163,7 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
     ),
     (
         "The words and order 日本語 learned are deleted for good. Your own words stay.",
-        "日本語学到的词和顺序会被删除，无法恢复。你自己的词保留。",
+        "日语学到的词条和词序会被永久清除，自定义词条不受影响。",
         "日本語が学習した単語と順番は削除され、元に戻せません。自分で追加した単語は残ります。",
     ),
     ("Cancel", "取消", "キャンセル"),
@@ -281,7 +281,7 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
     ("Word", "词语", "単語"),
     ("Candidate window", "候选窗", "候補ウィンドウ"),
     ("Candidates per page", "每页候选词", "1 ページの候補数"),
-    ("中文 and 日本語", "中文和日本語", "中文と日本語"),
+    ("中文 and 日本語", "中文和日语", "中文と日本語"),
     ("Layout", "排列", "並び"),
     ("Horizontal", "横排", "横"),
     ("Vertical", "竖排", "縦"),
@@ -309,7 +309,7 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
     ),
     (
         "English letters in 中文 or 日本語",
-        "在中文或日本語里输入英文字母",
+        "在中文或日语中输入英文字母",
         "中文・日本語で英字を入力",
     ),
     (
@@ -320,13 +320,13 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
     ("System style", "系统样式", "システムのスタイル"),
     (
         "The candidate windows of 中文 and 日本語 both use this style.",
-        "中文和日本語的候选窗都使用此样式。",
+        "中文和日语的候选窗都使用此样式。",
         "中文と日本語の候補ウィンドウはどちらもこのスタイルです。",
     ),
     ("Learn from my typing", "从我的输入中学习", "入力から学習"),
     (
         "中文 and 日本語 remember the words you pick and put them first next time",
-        "中文和日本語记住你选过的词，下次排在前面",
+        "中文和日语会记住你的选词习惯，优先排在前面",
         "中文と日本語は選んだ単語を覚えて、次から先に出します",
     ),
     ("Forget learned words", "忘记学到的词", "学習した単語を消去"),
@@ -343,7 +343,7 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
     ("Forget…", "忘记…", "消去…"),
     (
         "Deletes the words 日本語 learned; your own words stay",
-        "删除日本語学到的词；你自己的词保留",
+        "清空日语已学词库，自定义词条会保留",
         "日本語が学習した単語を削除します。自分で追加した単語は残ります",
     ),
     (
@@ -515,63 +515,96 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
     ),
     ("SebType Setup", "SebType 安装向导", "SebType セットアップ"),
     ("Step {} of {}", "第 {} 步，共 {} 步", "ステップ {} / {}"),
+    ("Install SebType", "安装 SebType", "SebType をインストール"),
     (
-        "Hi! Let's set up SebType",
-        "欢迎安装 SebType",
-        "こんにちは！SebType をはじめよう",
+        "Chinese, Japanese, and English input in one place.",
+        "支持中文、日语和英文输入。",
+        "中国語・日本語・英語をまとめて入力できます。",
     ),
     (
-        "SebType types Chinese, Japanese and English on this PC, just like on your phone.",
-        "SebType 让你在电脑上像在手机上一样流畅输入中文、日语和英文。",
-        "SebType で、この PC でもスマホと同じように中国語・日本語・英語を入力できます。",
-    ),
-    (
-        "This installs Chinese (Pinyin and Wubi 86), Japanese, and the SebType Configurator.",
-        "将为你安装中文（拼音与五笔86）、日语和 SebType 设置。",
-        "中国語（ピンイン・五筆86）、日本語、SebType 設定をインストールします。",
-    ),
-    (
-        "Already have SebType? This updates it and keeps every word it has learned.",
-        "如果已经安装过 SebType，这次会直接更新并保留已学习的词库。",
-        "SebType をもうお使いですか？アップデートしても、覚えた言葉はそのまま残ります。",
+        "Installs Chinese (Pinyin and Wubi 86), Japanese, and SebType Configurator.",
+        "包含中文（拼音、五笔 86）、日语、英文输入，以及 SebType 设置。",
+        "中国語（ピンイン・五筆86）、日本語、英語と、SebType 設定をインストールします。",
     ),
     ("Install", "安装", "インストール"),
+    ("Update SebType", "更新 SebType", "SebType をアップデート"),
     (
-        "Setting up SebType",
+        "Updates SebType to the latest version.",
+        "将 SebType 更新到最新版本。",
+        "SebType を最新バージョンに更新します。",
+    ),
+    (
+        "Your settings and learned words stay right where they are.",
+        "原有设置和已学词库都会保留。",
+        "設定や学習した単語はそのまま引き継がれます。",
+    ),
+    ("Update", "更新", "アップデート"),
+    (
+        "Installing SebType",
         "正在安装 SebType",
-        "SebType をセットアップしています",
+        "SebType をインストール中",
     ),
     (
-        "Installing SebType packages…",
-        "正在安装 SebType 软件包…",
-        "SebType パッケージをインストールしています…",
+        "Installing packages…",
+        "正在安装软件包…",
+        "パッケージをインストールしています…",
     ),
     (
-        "Setting up your account…",
-        "正在配置你的账户…",
-        "アカウントを設定しています…",
+        "Finishing setup…",
+        "正在完成配置…",
+        "初期設定を行っています…",
     ),
     (
-        "Installation didn't finish",
+        "Couldn't finish installing",
         "安装未能完成",
-        "インストールが完了しませんでした",
+        "インストールに失敗しました",
     ),
     (
-        "Approve the administrator prompt when asked. The words SebType has learned stay.",
-        "请在提示时批准管理员授权。已学习的词库都会保留。",
-        "管理者認証が表示されたら許可してください。SebType が覚えた言葉はそのまま残ります。",
+        "Approve the administrator prompt when it appears.",
+        "需要管理员权限，请在弹窗中允许。",
+        "管理者パスワードの確認が出たら許可してください。",
     ),
     (
-        "Configuring SebType, Chinese, Japanese, and SebType Configurator…",
-        "正在配置 SebType、中文、日语和 SebType 设置…",
-        "SebType、中国語、日本語、SebType 設定を構成しています…",
+        "Setting up your input methods and SebType Configurator…",
+        "正在配置输入法和 SebType 设置…",
+        "入力環境と SebType 設定を準備しています…",
+    ),
+    (
+        "Updating SebType",
+        "正在更新 SebType",
+        "SebType をアップデート中",
+    ),
+    (
+        "Updating packages…",
+        "正在更新软件包…",
+        "パッケージを更新しています…",
+    ),
+    (
+        "Updating your setup…",
+        "正在更新配置…",
+        "設定を更新しています…",
+    ),
+    (
+        "Couldn't finish updating",
+        "更新未能完成",
+        "アップデートに失敗しました",
+    ),
+    (
+        "Approve the administrator prompt when it appears. Your settings and learned words won't be touched.",
+        "需要管理员权限，请在弹窗中允许。原有设置和词库都会保留。",
+        "管理者パスワードの確認が出たら許可してください。設定や学習した単語はそのまま残ります。",
+    ),
+    (
+        "Updating input methods and SebType Configurator…",
+        "正在更新输入法和 SebType 设置…",
+        "入力環境と SebType 設定を更新しています…",
     ),
     ("Retry", "重试", "やり直す"),
     ("Account sync", "账号同步", "アカウント同期"),
     (
-        "Sync your learned words and dictionaries across devices with your own sync server. You can also set this up later in SebType Configurator.",
-        "通过你自己的同步服务器，在多台设备间同步学到的词和自定义词库。也可以稍后在 SebType 设置里开启。",
-        "自分の同期サーバーを使って、学習した単語やユーザー辞書を端末間で同期できます。あとから SebType 設定で有効にすることもできます。",
+        "Use your own sync server to keep learned words and custom dictionaries in sync across devices. You can also set this up later.",
+        "连接你的同步服务器，在多台设备间同步词库和常用词。也可以先跳过，以后在 SebType 设置里再配。",
+        "自分の同期サーバーをつなぐと、学習した単語や辞書をほかの端末と同期できます。あとから SebType 設定で設定することもできます。",
     ),
     ("Skip", "跳过", "スキップ"),
     ("Sign in & continue", "登录并继续", "サインインして続行"),
@@ -586,53 +619,57 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
         "EN → 中 → あ を切り替え",
     ),
     (
-        "Tap for quick English in 中文 or 日本語",
-        "在中文或日语模式下轻按一下，临时输入英文",
-        "中国語や日本語で軽く押すと一時的に英語入力",
+        "Tap Shift in Chinese or Japanese for quick English",
+        "中文或日语输入时轻按 Shift 临时打英文",
+        "中国語・日本語の入力中に短く押すと英字入力",
     ),
-    ("Switch 简 ↔ 繁", "切换简 ↔ 繁", "簡体 ↔ 繁体 を切り替え"),
-    ("Switch あ ↔ ア", "切换 あ ↔ ア", "あ ↔ ア を切り替え"),
+    ("Switch 简 ↔ 繁", "切换简 ↔ 繁", "簡体字 ↔ 繁体字を切り替え"),
+    (
+        "Switch あ ↔ ア",
+        "切换 あ ↔ ア",
+        "ひらがな ↔ カタカナを切り替え",
+    ),
     ("Almost ready", "即将就绪", "あと少しです"),
     (
-        "Still to do, so SebType types in every app:",
-        "完成以下步骤后，即可在所有应用中使用 SebType：",
-        "SebType をどのアプリでも使うには、あと次の操作が必要です：",
+        "A few quick steps left so SebType works everywhere:",
+        "还有几步，完成后就能在所有应用里使用 SebType：",
+        "すべてのアプリで使うには、あと次の手順が必要です：",
     ),
     (
-        "SebType's input method is on in every app",
-        "SebType 输入法已在所有应用里开启",
-        "SebType の入力方式はすべてのアプリでオンです",
+        "SebType is active in all apps",
+        "SebType 已在所有应用中生效",
+        "すべてのアプリで SebType が有効です",
     ),
     (
-        "SebType's input method isn't on in every app yet",
-        "SebType 输入法还没在所有应用里开启",
-        "SebType の入力方式はまだすべてのアプリでオンになっていません",
+        "SebType isn't active in all apps yet",
+        "SebType 尚未在所有应用中生效",
+        "まだすべてのアプリで有効になっていません",
     ),
     (
-        "Apps start with SebType's settings",
-        "应用启动时已带上 SebType 的设置",
-        "アプリは SebType の設定で起動します",
+        "Apps have SebType's environment settings",
+        "应用环境已就绪",
+        "アプリに環境設定が反映されています",
     ),
     (
-        "Log out and back in once, so apps like Steam and WINE type with SebType too",
-        "注销并重新登录一次，Steam、WINE 等应用也能用 SebType 打字",
-        "一度ログアウトしてログインし直すと、Steam や WINE などのアプリでも SebType で入力できます",
+        "Log out and back in once so Steam, WINE, and other X11 apps pick up SebType",
+        "重新登录一次，Steam、WINE 等应用就能使用 SebType",
+        "一度ログアウトしてログインし直すと、Steam や WINE などでも使えます",
     ),
     ("Turned off: {}", "已停用：{}", "オフにしました：{}"),
     (
-        "\"{0}\" in {1} (line {2}) keeps apps from using SebType",
-        "{1}（第 {2} 行）里的“{0}”会让应用用不了 SebType",
-        "{1}（{2} 行目）の「{0}」があると、アプリで SebType が使えません",
+        "\"{0}\" in {1} (line {2}) conflicts with SebType",
+        "{1}（第 {2} 行）的“{0}”与 SebType 冲突",
+        "{1}（{2} 行目）の「{0}」が競合しています",
     ),
     (
-        "SebType is in Windows' input methods",
-        "SebType 已在 Windows 的输入法里",
-        "SebType は Windows の入力方式に入っています",
+        "SebType is added to Windows input methods",
+        "SebType 已添加到 Windows 输入法",
+        "Windows の入力方式に登録されています",
     ),
     (
-        "SebType is missing from Windows' input methods for 中文 or 日本語",
+        "SebType is missing from Windows' Chinese or Japanese input methods",
         "Windows 的中文或日语输入法中缺少 SebType",
-        "Windows の中文または日本語の入力方式に SebType がありません",
+        "Windows の中国語・日本語の入力方式に SebType が入っていません",
     ),
     ("Turn on", "开启", "オンにする"),
     ("Log out", "注销", "ログアウト"),
@@ -653,11 +690,7 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
         "正在检查服务器和账号…",
         "サーバーとログインを確認中…",
     ),
-    (
-        "Connected. The server and login work",
-        "已连接，服务器和账号都没问题",
-        "接続しました。サーバーとログインは正常です",
-    ),
+    ("Connected and ready to sync", "连接成功", "接続できました"),
     (
         "Can't reach the server. Check the address and your network",
         "无法连接服务器，请检查地址和网络",
@@ -683,9 +716,9 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
     ),
     ("Common settings", "常用设置", "よく使う設定"),
     (
-        "You can change all of these later in SebType Configurator.",
-        "这些都可以稍后在 SebType 设置里更改。",
-        "どれもあとから SebType 設定で変更できます。",
+        "You can change any of these later in SebType Configurator.",
+        "之后随时可以在 SebType 设置里调整。",
+        "あとから SebType 設定でいつでも変更できます。",
     ),
     ("Next", "下一步", "次へ"),
     (
@@ -808,11 +841,9 @@ impl Strs {
                 "正在检查服务器和账号…",
                 "サーバーとログインを確認中…",
             ),
-            SyncCheck::Connected => self.tr(
-                "Connected. The server and login work",
-                "已连接，服务器和账号都没问题",
-                "接続しました。サーバーとログインは正常です",
-            ),
+            SyncCheck::Connected => {
+                self.tr("Connected and ready to sync", "连接成功", "接続できました")
+            }
             SyncCheck::LoginFailed => self.tr(
                 "Wrong username or password",
                 "用户名或密码错误",
@@ -850,7 +881,7 @@ impl Strs {
             Msg::JaNextTime => self
                 .tr(
                     "Applied · 日本語 takes it from the next time you type",
-                    "已应用 · 日本語下次输入时生效",
+                    "已应用，日语下次输入时生效",
                     "適用しました · 日本語は次の入力から反映されます",
                 )
                 .into(),
@@ -885,7 +916,7 @@ impl Strs {
             Msg::SavedJa => self
                 .tr(
                     "Saved · 日本語 takes it from the next time you type",
-                    "已保存 · 日本語下次输入时生效",
+                    "已保存，日语下次输入时生效",
                     "保存しました · 日本語は次の入力から反映されます",
                 )
                 .into(),
@@ -967,16 +998,16 @@ impl Strs {
             ReadyCheckKind::LinuxImRunning => {
                 if check.ok {
                     self.tr(
-                        "SebType's input method is on in every app",
-                        "SebType 输入法已在所有应用里开启",
-                        "SebType の入力方式はすべてのアプリでオンです",
+                        "SebType is active in all apps",
+                        "SebType 已在所有应用中生效",
+                        "すべてのアプリで SebType が有効です",
                     )
                     .into()
                 } else {
                     self.tr(
-                        "SebType's input method isn't on in every app yet",
-                        "SebType 输入法还没在所有应用里开启",
-                        "SebType の入力方式はまだすべてのアプリでオンになっていません",
+                        "SebType isn't active in all apps yet",
+                        "SebType 尚未在所有应用中生效",
+                        "まだすべてのアプリで有効になっていません",
                     )
                     .into()
                 }
@@ -984,16 +1015,16 @@ impl Strs {
             ReadyCheckKind::SessionEnvLogin => {
                 if check.ok {
                     self.tr(
-                        "Apps start with SebType's settings",
-                        "应用启动时已带上 SebType 的设置",
-                        "アプリは SebType の設定で起動します",
+                        "Apps have SebType's environment settings",
+                        "应用环境已就绪",
+                        "アプリに環境設定が反映されています",
                     )
                     .into()
                 } else {
                     self.tr(
-                        "Log out and back in once, so apps like Steam and WINE type with SebType too",
-                        "注销并重新登录一次，Steam、WINE 等应用也能用 SebType 打字",
-                        "一度ログアウトしてログインし直すと、Steam や WINE などのアプリでも SebType で入力できます",
+                        "Log out and back in once so Steam, WINE, and other X11 apps pick up SebType",
+                        "重新登录一次，Steam、WINE 等应用就能使用 SebType",
+                        "一度ログアウトしてログインし直すと、Steam や WINE などでも使えます",
                     )
                     .into()
                 }
@@ -1008,9 +1039,9 @@ impl Strs {
                     )
                 } else {
                     let tpl = self.tr(
-                        "\"{0}\" in {1} (line {2}) keeps apps from using SebType",
-                        "{1}（第 {2} 行）里的“{0}”会让应用用不了 SebType",
-                        "{1}（{2} 行目）の「{0}」があると、アプリで SebType が使えません",
+                        "\"{0}\" in {1} (line {2}) conflicts with SebType",
+                        "{1}（第 {2} 行）的“{0}”与 SebType 冲突",
+                        "{1}（{2} 行目）の「{0}」が競合しています",
                     );
                     tpl.replace("{0}", &check.text)
                         .replace("{1}", &check.file)
@@ -1037,16 +1068,16 @@ impl Strs {
             ReadyCheckKind::WindowsTipMissing => {
                 if check.ok {
                     self.tr(
-                        "SebType is in Windows' input methods",
-                        "SebType 已在 Windows 的输入法里",
-                        "SebType は Windows の入力方式に入っています",
+                        "SebType is added to Windows input methods",
+                        "SebType 已添加到 Windows 输入法",
+                        "Windows の入力方式に登録されています",
                     )
                     .into()
                 } else {
                     self.tr(
-                        "SebType is missing from Windows' input methods for 中文 or 日本語",
+                        "SebType is missing from Windows' Chinese or Japanese input methods",
                         "Windows 的中文或日语输入法中缺少 SebType",
-                        "Windows の中文または日本語の入力方式に SebType がありません",
+                        "Windows の中国語・日本語の入力方式に SebType が入っていません",
                     )
                     .into()
                 }

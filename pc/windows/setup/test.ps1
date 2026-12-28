@@ -1720,7 +1720,7 @@ namespace SebTypeSetupTest {
         Check 'sync-page-connected' {
           Fill-Login $syncUser $syncPassword
           Ui-Click 'Sign in & continue'
-          $null = Ui-Find 'Connected. The server and login work' 60
+          $null = Ui-Find 'Connected and ready to sync' 60
           $null = Wizard-Shot '6-sync-connected'
           # Saving then needs Credential Manager, which this driver's elevated token from Task Scheduler
           # doesn't have (as in -Only sync): the page says why and stays.

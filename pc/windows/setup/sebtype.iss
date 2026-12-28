@@ -69,20 +69,20 @@ Name: "zh"; MessagesFile: "ChineseSimplified.isl"
 Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
 
 [Messages]
-en.WelcomeLabel1=Hi! Let's install SebType
-zh.WelcomeLabel1=欢迎安装 SebType
-ja.WelcomeLabel1=SebType をインストールしましょう
-en.WelcomeLabel2=SebType types Chinese, Japanese and English on this PC, just like on your phone.%n%nIt sets up Chinese (SebType's Pinyin and Wubi 86), Japanese (SebType's Romaji) and the SebType Configurator, and makes Win+Space the one key that switches language.
-zh.WelcomeLabel2=SebType 让你在电脑上像在手机上一样流畅输入中文、日语和英文。%n%n安装程序将为你配置中文（SebType 拼音与五笔86）、日语（SebType 罗马字）以及 SebType 设置，并统一使用 Win+Space 切换输入语言。
-ja.WelcomeLabel2=SebType で、この PC でもスマホと同じように中国語・日本語・英語を入力できます。%n%n中国語（SebType のピンインと五筆86）、日本語（SebType のローマ字）と SebType 設定をインストールし、言語の切り替えを Win+Space ひとつにします。
+en.WelcomeLabel1=Install SebType
+zh.WelcomeLabel1=安装 SebType
+ja.WelcomeLabel1=SebType をインストール
+en.WelcomeLabel2=Chinese, Japanese, and English input in one place.%n%nInstalls Chinese (Pinyin and Wubi 86), Japanese (Romaji), and SebType Configurator, with Win+Space to switch languages.
+zh.WelcomeLabel2=支持中文、日语和英文输入。%n%n将安装中文（拼音、五笔 86）、日语（罗马字）和 SebType 设置，按 Win+Space 切换输入语言。
+ja.WelcomeLabel2=中国語・日本語・英語をまとめて入力できます。%n%n中国語（ピンイン・五筆86）、日本語（ローマ字）、SebType 設定をインストールします。Win+Space で言語を切り替えられます。
 en.WizardSelectTasks=Your languages
 zh.WizardSelectTasks=选择输入语言
 ja.WizardSelectTasks=使う言語
 en.SelectTasksDesc=Pick what you'd like.
-zh.SelectTasksDesc=选择需要安装的语言与选项。
+zh.SelectTasksDesc=勾选你想使用的语言和选项。
 ja.SelectTasksDesc=インストールする言語とオプションを選んでください。
 en.SelectTasksLabel2=SebType sets these up for you. Click Install when you're ready.
-zh.SelectTasksLabel2=SebType 将为你配置以下项目，准备就绪后点击“安装”即可开始。
+zh.SelectTasksLabel2=选好后点击“安装”即可开始。
 ja.SelectTasksLabel2=選んだ項目を SebType がセットアップします。準備ができたら［インストール］をクリックしてください。
 en.WizardInstalling=Installing SebType
 zh.WizardInstalling=正在安装 SebType
@@ -92,16 +92,16 @@ zh.InstallingLabel=安装大约需要一分钟，请稍候。
 ja.InstallingLabel=1 分ほどかかります。しばらくお待ちください。
 ClickFinish=
 en.ConfirmUninstall=Remove SebType from this PC?%n%nThe words SebType has learned on this PC are deleted with it.
-zh.ConfirmUninstall=确定要从这台电脑卸载 SebType 吗？%n%nSebType 在这台电脑上已学习的词库也会一并删除。
+zh.ConfirmUninstall=确定要卸载 SebType 吗？%n%n这台电脑上已学习的词库也会一并清除。
 ja.ConfirmUninstall=この PC から SebType を削除しますか？%n%nこの PC で SebType が学習した語句もあわせて削除されます。
 en.UninstalledAll=SebType was removed. Your keyboard is back to how it was before.
-zh.UninstalledAll=SebType 已卸载，键盘与输入法设置已恢复原状。
+zh.UninstalledAll=SebType 已卸载，原来的输入法设置已恢复。
 ja.UninstalledAll=SebType を削除しました。キーボードは元どおりです。
 en.WizardUninstalling=Removing SebType
 zh.WizardUninstalling=正在卸载 SebType
 ja.WizardUninstalling=SebType を削除しています
 en.UninstallStatusLabel=Bye for now! Removing SebType from this PC.
-zh.UninstallStatusLabel=正在从这台电脑卸载 SebType，请稍候。
+zh.UninstallStatusLabel=正在卸载 SebType，请稍候。
 ja.UninstallStatusLabel=この PC から SebType を削除しています。しばらくお待ちください。
 
 [CustomMessages]
@@ -157,14 +157,14 @@ en.UpdateWelcomeLabel1=Update SebType
 zh.UpdateWelcomeLabel1=更新 SebType
 ja.UpdateWelcomeLabel1=SebType をアップデート
 en.UpdateWelcomeLabel2=This updates SebType on this PC to the latest version.%n%nYour existing settings and learned words will be kept.
-zh.UpdateWelcomeLabel2=将这台电脑上的 SebType 更新到最新版本。%n%n你现有的设置和已学习的词库都会保留。
-ja.UpdateWelcomeLabel2=この PC の SebType を最新バージョンにアップデートします。%n%nこれまでの設定や学習した語句はそのまま残ります。
+zh.UpdateWelcomeLabel2=将 SebType 更新到最新版本。%n%n原有设置和已学词库都会保留。
+ja.UpdateWelcomeLabel2=SebType を最新バージョンに更新します。%n%n設定や学習した単語はそのまま引き継がれます。
 en.UpdateWizardInstalling=Updating SebType
 zh.UpdateWizardInstalling=正在更新 SebType
 ja.UpdateWizardInstalling=SebType をアップデートしています
 en.UpdateInstallingLabel=This takes about a minute. Your existing settings and learned words will be kept.
-zh.UpdateInstallingLabel=大约需要一分钟。你现有的设置和已学习的词库都会保留。
-ja.UpdateInstallingLabel=1 分ほどかかります。これまでの設定や学習した語句はそのまま残ります。
+zh.UpdateInstallingLabel=大约需要一分钟，原有设置和已学词库都会保留。
+ja.UpdateInstallingLabel=1 分ほどかかります。設定や学習した単語はそのまま残ります。
 en.UpdateEngines=Updating the input methods...
 zh.UpdateEngines=正在更新输入法…
 ja.UpdateEngines=入力方式をアップデートしています…

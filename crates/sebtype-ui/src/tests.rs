@@ -534,3 +534,53 @@ fn password_visibility_toggle_preserves_checks_and_respects_disabled() {
     click(&mut mlrt, "sync-login-password-toggle");
     assert!(mlrt.state.edit_login_password.is_revealed());
 }
+
+#[test]
+fn setup_wizard_fresh_install_vs_update_copy() {
+    // Fresh install (installed = false, upgrade = false): no update/learned-words/phone text
+    let mut fresh = UiState::new_setup(FormFactor::Desktop, Locale::En);
+    fresh.setup.step = SetupStep::Welcome;
+    let rt = headless(fresh, (660.0, 650.0), 1.0);
+    let welcome_json = rt.a11y_json();
+    assert!(welcome_json.contains("Install SebType"), "{welcome_json}");
+    assert!(!welcome_json.contains("Update SebType"), "{welcome_json}");
+    assert!(!welcome_json.contains("learned words"), "{welcome_json}");
+    assert!(!welcome_json.contains("phone"), "{welcome_json}");
+
+    let mut fresh_inst = UiState::new_setup(FormFactor::Desktop, Locale::En);
+    fresh_inst.setup.step = SetupStep::Installing;
+    let rt = headless(fresh_inst, (660.0, 650.0), 1.0);
+    let inst_json = rt.a11y_json();
+    assert!(inst_json.contains("Installing SebType"), "{inst_json}");
+    assert!(!inst_json.contains("Updating SebType"), "{inst_json}");
+    assert!(!inst_json.contains("learned words"), "{inst_json}");
+
+    // Update mode (installed = true, upgrade = false): shows Update SebType / Updating SebType
+    let mut upd = UiState::new_setup(FormFactor::Desktop, Locale::En);
+    upd.setup.installed = true;
+    upd.setup.step = SetupStep::Welcome;
+    let rt = headless(upd, (660.0, 650.0), 1.0);
+    let upd_welcome_json = rt.a11y_json();
+    assert!(
+        upd_welcome_json.contains("Update SebType"),
+        "{upd_welcome_json}"
+    );
+    assert!(
+        !upd_welcome_json.contains("Install SebType"),
+        "{upd_welcome_json}"
+    );
+
+    let mut upd_inst = UiState::new_setup(FormFactor::Desktop, Locale::En);
+    upd_inst.setup.installed = true;
+    upd_inst.setup.step = SetupStep::Installing;
+    let rt = headless(upd_inst, (660.0, 650.0), 1.0);
+    let upd_inst_json = rt.a11y_json();
+    assert!(
+        upd_inst_json.contains("Updating SebType"),
+        "{upd_inst_json}"
+    );
+    assert!(
+        !upd_inst_json.contains("Installing SebType"),
+        "{upd_inst_json}"
+    );
+}
