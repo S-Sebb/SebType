@@ -239,3 +239,25 @@ pub struct ITfSourceVtbl {
         unsafe extern "system" fn(*mut c_void, *const Guid, *mut c_void, *mut DWORD) -> HRESULT,
     pub UnadviseSink: unsafe extern "system" fn(*mut c_void, DWORD) -> HRESULT,
 }
+
+#[repr(C)]
+pub struct ITfUIElementVtbl {
+    pub base: IUnknownVtbl,
+    pub GetDescription: unsafe extern "system" fn(*mut c_void, *mut BSTR) -> HRESULT,
+    pub GetGUID: unsafe extern "system" fn(*mut c_void, *mut Guid) -> HRESULT,
+    pub Show: unsafe extern "system" fn(*mut c_void, BOOL) -> HRESULT,
+    pub IsShown: unsafe extern "system" fn(*mut c_void, *mut BOOL) -> HRESULT,
+}
+
+#[repr(C)]
+pub struct ITfCandidateListUIElementVtbl {
+    pub base: ITfUIElementVtbl,
+    pub GetUpdatedFlags: unsafe extern "system" fn(*mut c_void, *mut DWORD) -> HRESULT,
+    pub GetDocumentMgr: unsafe extern "system" fn(*mut c_void, *mut *mut ITfDocumentMgr) -> HRESULT,
+    pub GetCount: unsafe extern "system" fn(*mut c_void, *mut UINT) -> HRESULT,
+    pub GetSelection: unsafe extern "system" fn(*mut c_void, *mut UINT) -> HRESULT,
+    pub GetString: unsafe extern "system" fn(*mut c_void, UINT, *mut BSTR) -> HRESULT,
+    pub GetPageIndex: unsafe extern "system" fn(*mut c_void, *mut UINT, UINT, *mut UINT) -> HRESULT,
+    pub SetPageIndex: unsafe extern "system" fn(*mut c_void, *mut UINT, UINT) -> HRESULT,
+    pub GetCurrentPage: unsafe extern "system" fn(*mut c_void, *mut UINT) -> HRESULT,
+}

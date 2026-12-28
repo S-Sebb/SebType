@@ -25,6 +25,7 @@ use crate::dll::dll_instance;
 use crate::guids::*;
 use crate::resource::IDR_PIG;
 use crate::textservice::TextService;
+use crate::ui_element::{resolve_candidate_band, ZBID_DESKTOP};
 use crate::win32::*;
 
 pub const K_WINDOW_CLASS: &str = "SebType.Candidates";
@@ -326,8 +327,68 @@ impl Default for Style {
     }
 }
 
+type GetWindowBandFn = unsafe extern "system" fn(HWND, *mut DWORD) -> BOOL;
+type CreateWindowInBandFn = unsafe extern "system" fn(
+    DWORD,
+    *const u16,
+    *const u16,
+    DWORD,
+    i32,
+    i32,
+    i32,
+    i32,
+    HWND,
+    HMENU,
+    HINSTANCE,
+    *mut c_void,
+    DWORD,
+) -> HWND;
+
+fn load_user32_proc(name: &[u8]) -> *mut c_void {
+    debug_assert!(name.last() == Some(&0));
+    let user32 = to_wide_str("user32.dll");
+    // SAFETY: `user32` is NUL-terminated UTF-16 and `name` is NUL-terminated ASCII.
+    unsafe {
+        let module = GetModuleHandleW(user32.as_ptr());
+        if module.is_null() {
+            ptr::null_mut()
+        } else {
+            GetProcAddress(module, name.as_ptr())
+        }
+    }
+}
+
+fn resolve_target_band_and_root() -> (u32, HWND) {
+    // SAFETY: Queries read-only Win32 focus/foreground/ancestor APIs and dynamically resolves
+    // `GetWindowBand` from `user32.dll`.
+    unsafe {
+        let mut target = GetFocus();
+        if target.is_null() {
+            target = GetForegroundWindow();
+        }
+        if target.is_null() {
+            return (ZBID_DESKTOP, ptr::null_mut());
+        }
+        let root = GetAncestor(target, GA_ROOT);
+        let host_root = if !root.is_null() { root } else { target };
+        let proc = load_user32_proc(b"GetWindowBand\0");
+        if proc.is_null() {
+            return (ZBID_DESKTOP, host_root);
+        }
+        let get_window_band: GetWindowBandFn = std::mem::transmute(proc);
+        let mut band: DWORD = 0;
+        if get_window_band(host_root, &mut band) != 0 {
+            (resolve_candidate_band(band), host_root)
+        } else {
+            (ZBID_DESKTOP, host_root)
+        }
+    }
+}
+
 struct Inner {
     hwnd: HWND,
+    band: u32,
+    band_target: u32,
     style: Style,
     style_loaded: bool,
     layout: CandidateLayout,
@@ -356,6 +417,8 @@ impl Default for Inner {
     fn default() -> Self {
         Self {
             hwnd: ptr::null_mut(),
+            band: ZBID_DESKTOP,
+            band_target: ZBID_DESKTOP,
             style: Style::default(),
             style_loaded: false,
             layout: CandidateLayout::default(),
@@ -384,12 +447,23 @@ impl Default for Inner {
 
 impl Inner {
     fn ensure_window(&mut self, owner_ptr: *const CandidateWindow) -> bool {
-        if !self.hwnd.is_null() {
+        let (target_band, host_root) = resolve_target_band_and_root();
+        if !self.hwnd.is_null() && self.band_target == target_band {
             return true;
         }
         // SAFETY: Registers the candidate popup class and creates a layered no-activate popup
-        // window whose `GWLP_USERDATA` points to the heap-boxed `CandidateWindow` (cleared in `Drop`).
+        // window whose `GWLP_USERDATA` points to the heap-boxed `CandidateWindow` (cleared before
+        // destruction and in `Drop`).
         unsafe {
+            if !self.hwnd.is_null() {
+                KillTimer(self.hwnd, K_NOTICE_TIMER);
+                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+                DestroyWindow(self.hwnd);
+                self.hwnd = ptr::null_mut();
+                self.band = ZBID_DESKTOP;
+                self.band_target = ZBID_DESKTOP;
+                self.discard_device_resources();
+            }
             let wc = WndClassExW {
                 cb_size: std::mem::size_of::<WndClassExW>() as UINT,
                 lpfn_wnd_proc: Some(CandidateWindow::wnd_proc),
@@ -400,23 +474,65 @@ impl Inner {
             };
             RegisterClassExW(&wc);
             let empty_w = [0u16; 1];
-            self.hwnd = CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-                K_WINDOW_CLASS_W.as_ptr(),
-                empty_w.as_ptr(),
-                WS_POPUP,
-                0,
-                0,
-                0,
-                0,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                dll_instance(),
-                ptr::null_mut(),
-            );
+            let ex_style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
+            let mut created_band = ZBID_DESKTOP;
+            if target_band > ZBID_DESKTOP {
+                let proc = load_user32_proc(b"CreateWindowInBand\0");
+                if !proc.is_null() {
+                    let create_in_band: CreateWindowInBandFn = std::mem::transmute(proc);
+                    let h = create_in_band(
+                        ex_style,
+                        K_WINDOW_CLASS_W.as_ptr(),
+                        empty_w.as_ptr(),
+                        WS_POPUP,
+                        0,
+                        0,
+                        0,
+                        0,
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                        dll_instance(),
+                        ptr::null_mut(),
+                        target_band,
+                    );
+                    if !h.is_null() {
+                        self.hwnd = h;
+                        created_band = target_band;
+                    }
+                }
+            }
+            if self.hwnd.is_null() {
+                let owner = if !host_root.is_null() {
+                    let mut pid: DWORD = 0;
+                    GetWindowThreadProcessId(host_root, &mut pid);
+                    if pid != 0 && pid == GetCurrentProcessId() {
+                        host_root
+                    } else {
+                        ptr::null_mut()
+                    }
+                } else {
+                    ptr::null_mut()
+                };
+                self.hwnd = CreateWindowExW(
+                    ex_style,
+                    K_WINDOW_CLASS_W.as_ptr(),
+                    empty_w.as_ptr(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    owner,
+                    ptr::null_mut(),
+                    dll_instance(),
+                    ptr::null_mut(),
+                );
+            }
             if self.hwnd.is_null() {
                 return false;
             }
+            self.band = created_band;
+            self.band_target = target_band;
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, owner_ptr as isize);
             true
         }
@@ -1266,6 +1382,8 @@ impl CandidateWindow {
 
     pub fn hide(&self) {
         self.hide_window(true);
+        // SAFETY: `self.service` outlives `CandidateWindow` (owned by `TextService`).
+        unsafe { self.service().end_ui_element() };
     }
 
     fn hide_window(&self, clear_swallow: bool) {
@@ -1392,9 +1510,17 @@ impl CandidateWindow {
         }
         if hide_empty {
             self.hide_window(false);
+            // SAFETY: `self.service` outlives `CandidateWindow` (owned by `TextService`).
+            unsafe { self.service().end_ui_element() };
             return;
         }
         if let Some((hwnd, x, y, w, h)) = show_args {
+            // SAFETY: `self.service` outlives `CandidateWindow` (owned by `TextService`).
+            let show_self = unsafe { self.service().update_ui_element(reply) };
+            if !show_self {
+                self.hide_window(false);
+                return;
+            }
             let _screen = ScreenPixels::enter();
             // SAFETY: `hwnd` is the valid popup window handle owned by `self`.
             unsafe {
@@ -1511,6 +1637,12 @@ impl CandidateWindow {
             return;
         }
         if let Some((hwnd, x, y, w, h)) = show_args {
+            // SAFETY: `self.service` outlives `CandidateWindow` (owned by `TextService`).
+            let show_self = unsafe { self.service().update_ui_element(reply) };
+            if !show_self {
+                self.hide_window(false);
+                return;
+            }
             let _screen = ScreenPixels::enter();
             // SAFETY: `hwnd` is the valid popup window handle owned by `self`.
             unsafe {

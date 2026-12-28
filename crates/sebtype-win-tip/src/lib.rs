@@ -8,6 +8,7 @@ pub mod candidate_layout;
 pub mod res_writer;
 pub mod resource;
 pub mod tray_util;
+pub mod ui_element;
 
 #[cfg(feature = "full")]
 pub use sebtype_win_server::protocol;

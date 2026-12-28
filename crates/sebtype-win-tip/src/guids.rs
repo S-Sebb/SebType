@@ -60,6 +60,12 @@ pub const GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT: Guid =
     Guid::from_u128(0x13a016df_560b_46cd_947a_4c3af1e0e35d);
 pub const GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT: Guid =
     Guid::from_u128(0x25504fb4_7bab_4bc1_9c69_cf81890f0ef5);
+pub const GUID_TFCAT_TIPCAP_SECUREMODE: Guid =
+    Guid::from_u128(0x49d2f9ce_1f5e_11d7_a6d3_00065b84435c);
+pub const GUID_TFCAT_TIPCAP_UIELEMENTENABLED: Guid =
+    Guid::from_u128(0x49d2f9cf_1f5e_11d7_a6d3_00065b84435c);
+pub const GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT: Guid =
+    Guid::from_u128(0xccf05dd7_4a87_11d7_a6e2_00065b84435c);
 pub const GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER: Guid =
     Guid::from_u128(0x046b8c80_1647_40f7_9b21_b93b81aabc1b);
 pub const GUID_TFCAT_TIPCAP_COMLESS: Guid = Guid::from_u128(0x364215d9_75bc_11d7_a6ef_00065b84435c);
@@ -68,6 +74,8 @@ pub const GUID_COMPARTMENT_KEYBOARD_OPENCLOSE: Guid =
     Guid::from_u128(0x58273aad_01bb_4164_95c6_755ba0b5162d);
 pub const GUID_COMPARTMENT_KEYBOARD_DISABLED: Guid =
     Guid::from_u128(0x71a5b253_1951_466b_9fbc_9c8808fa84f2);
+pub const GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION: Guid =
+    Guid::from_u128(0xccf05dd8_4a87_11d7_a6e2_00065b84435c);
 pub const GUID_PROP_ATTRIBUTE: Guid = Guid::from_u128(0x34b45670_7526_11d2_a147_00105a2799b5);
 pub const GUID_PROP_INPUTSCOPE: Guid = Guid::from_u128(0x1713dd5a_68e7_4a5b_9af6_592a595c778d);
 
@@ -111,6 +119,14 @@ pub const IID_ITF_LANG_BAR_ITEM_BUTTON: Guid =
     Guid::from_u128(0x28c7f1d0_de25_11d2_afdd_00105a2799b5);
 pub const IID_ITF_LANG_BAR_ITEM_SINK: Guid =
     Guid::from_u128(0x57dbe1a0_de25_11d2_afdd_00105a2799b5);
+pub const IID_ITF_UI_ELEMENT_MGR: Guid = Guid::from_u128(0xea1ea135_19df_11d7_a6d2_00065b84435c);
+pub const IID_ITF_UI_ELEMENT: Guid = Guid::from_u128(0xea1ea137_19df_11d7_a6d2_00065b84435c);
+pub const IID_ITF_CANDIDATE_LIST_UI_ELEMENT: Guid =
+    Guid::from_u128(0xea1ea138_19df_11d7_a6d2_00065b84435c);
+
+/// `{A2D8E4F1-6C3B-4B9E-8F14-7D5E9C2A3B68}` — SebType candidate list UI element GUID.
+pub const K_CANDIDATE_UI_ELEMENT_GUID: Guid =
+    Guid::from_u128(0xa2d8e4f1_6c3b_4b9e_8f14_7d5e9c2a3b68);
 
 // --- Direct2D / DirectWrite / WIC GUIDs ---
 

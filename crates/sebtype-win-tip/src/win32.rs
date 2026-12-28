@@ -11,6 +11,7 @@ use crate::guids::Guid;
 
 pub type HANDLE = *mut c_void;
 pub type HINSTANCE = *mut c_void;
+pub type HMODULE = *mut c_void;
 pub type HWND = *mut c_void;
 pub type HICON = *mut c_void;
 pub type HCURSOR = *mut c_void;
@@ -46,6 +47,7 @@ pub const MAX_PATH: usize = 260;
 pub const S_OK: HRESULT = 0x0000_0000_u32 as i32;
 pub const S_FALSE: HRESULT = 0x0000_0001_u32 as i32;
 pub const E_FAIL: HRESULT = 0x8000_4005_u32 as i32;
+pub const E_POINTER: HRESULT = 0x8000_4003_u32 as i32;
 pub const E_INVALIDARG: HRESULT = 0x8007_0057_u32 as i32;
 pub const E_NOINTERFACE: HRESULT = 0x8000_4002_u32 as i32;
 pub const E_NOTIMPL: HRESULT = 0x8000_4001_u32 as i32;
@@ -145,6 +147,7 @@ pub const WS_EX_LAYERED: DWORD = 0x0008_0000;
 pub const WS_EX_NOACTIVATE: DWORD = 0x0800_0000;
 pub const HWND_MESSAGE: HWND = (-3isize) as HWND;
 pub const HWND_TOPMOST: HWND = (-1isize) as HWND;
+pub const GA_ROOT: UINT = 2;
 pub const GWLP_USERDATA: i32 = -21;
 pub const SW_HIDE: i32 = 0;
 pub const SW_SHOWNOACTIVATE: i32 = 4;
@@ -542,6 +545,8 @@ const _: () = assert!(std::mem::size_of::<Variant>() == 16);
 #[link(name = "kernel32")]
 extern "system" {
     pub fn DisableThreadLibraryCalls(hLibModule: HINSTANCE) -> BOOL;
+    pub fn GetModuleHandleW(lpModuleName: *const u16) -> HMODULE;
+    pub fn GetProcAddress(hModule: HMODULE, lpProcName: *const u8) -> *mut c_void;
     pub fn GetModuleFileNameW(hModule: HINSTANCE, lpFilename: *mut u16, nSize: DWORD) -> DWORD;
     pub fn GetFileAttributesW(lpFileName: *const u16) -> DWORD;
     pub fn GetCurrentProcess() -> HANDLE;
@@ -624,6 +629,8 @@ extern "system" {
         lpParam: *mut c_void,
     ) -> HWND;
     pub fn DestroyWindow(hWnd: HWND) -> BOOL;
+    pub fn GetAncestor(hwnd: HWND, gaFlags: UINT) -> HWND;
+    pub fn GetWindowThreadProcessId(hWnd: HWND, lpdwProcessId: *mut DWORD) -> DWORD;
     pub fn GetForegroundWindow() -> HWND;
     pub fn SetForegroundWindow(hWnd: HWND) -> BOOL;
     pub fn IsWindow(hWnd: HWND) -> BOOL;

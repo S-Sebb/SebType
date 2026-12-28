@@ -14,6 +14,8 @@ use crate::dll::DLL_REFS;
 use crate::edit_session::edit_session_sync;
 use crate::guids::*;
 use crate::langbar::LangBarButton;
+use crate::ui_element::com_impl::CandidateUiElement;
+use crate::ui_element::conversion_mode_for_icon;
 use crate::win32::*;
 
 mod candidates;
@@ -126,6 +128,10 @@ pub struct TextService {
     pub(super) tested: Cell<Tested>,
     pub(super) window: Cell<*mut CandidateWindow>,
     pub(super) button: Cell<*mut LangBarButton>,
+    ui_element: Cell<*mut CandidateUiElement>,
+    ui_element_id: Cell<DWORD>,
+    ui_element_active: Cell<bool>,
+    ui_element_shown: Cell<bool>,
     pub(super) server_started: Cell<u64>,
     pub(super) held: RefCell<Vec<Held>>,
     pub(super) replayed: RefCell<Vec<Held>>,
@@ -190,6 +196,10 @@ impl TextService {
             tested: Cell::new(Tested::default()),
             window: Cell::new(ptr::null_mut()),
             button: Cell::new(ptr::null_mut()),
+            ui_element: Cell::new(ptr::null_mut()),
+            ui_element_id: Cell::new(0),
+            ui_element_active: Cell::new(false),
+            ui_element_shown: Cell::new(false),
             server_started: Cell::new(0),
             held: RefCell::new(Vec::new()),
             replayed: RefCell::new(Vec::new()),
@@ -232,6 +242,11 @@ impl TextService {
             if !btn.is_null() {
                 (*btn).detach();
                 (*btn).release();
+            }
+            let elem = self.ui_element.replace(ptr::null_mut());
+            if !elem.is_null() {
+                (*elem).clear();
+                (*elem).release();
             }
             let tm = self.thread_mgr.replace(ptr::null_mut());
             if !tm.is_null() {
@@ -609,6 +624,12 @@ impl TextService {
 
         self.stop_watching();
         self.stop_refreshing();
+        self.end_ui_element();
+        let elem = self.ui_element.replace(ptr::null_mut());
+        if !elem.is_null() {
+            (*elem).clear();
+            (*elem).release();
+        }
         let win = self.window.replace(ptr::null_mut());
         if !win.is_null() {
             drop(Box::from_raw(win));
@@ -705,6 +726,122 @@ impl TextService {
             let v = Variant::i4(1);
             ITfCompartment::set_value(open, self.client_id.get(), &v);
             com_release(open);
+        }
+        self.update_conversion_mode();
+    }
+
+    pub(super) unsafe fn update_conversion_mode(&self) {
+        let tm = self.thread_mgr.get();
+        if tm.is_null() {
+            return;
+        }
+        let comp = get_compartment(
+            tm as *mut c_void,
+            &GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
+        );
+        if !comp.is_null() {
+            let mode = {
+                let r = self.reply.borrow();
+                let eff_lang = if r.lang == Lang::English && self.lang.get() != Lang::English {
+                    self.lang.get()
+                } else {
+                    r.lang
+                };
+                conversion_mode_for_icon(eff_lang, &r.icon)
+            };
+            let v = Variant::i4(mode);
+            ITfCompartment::set_value(comp, self.client_id.get(), &v);
+            com_release(comp);
+        }
+    }
+
+    /// Updates the TSF `ITfCandidateListUIElement` snapshot and notifies `ITfUIElementMgr`.
+    /// Returns `true` if SebType should render its own `CandidateWindow`, or `false` if the
+    /// host took over rendering (UI-less mode).
+    pub(crate) unsafe fn update_ui_element(&self, reply: &Reply) -> bool {
+        if reply.page.items.is_empty() {
+            self.end_ui_element();
+            return true;
+        }
+        let tm = self.thread_mgr.get();
+        if tm.is_null() {
+            return true;
+        }
+
+        let mut elem = self.ui_element.get();
+        if elem.is_null() {
+            elem = CandidateUiElement::new_com();
+            self.ui_element.set(elem);
+        }
+
+        let mut focused: *mut ITfDocumentMgr = ptr::null_mut();
+        if failed(ITfThreadMgr::get_focus(tm, &mut focused)) {
+            focused = ptr::null_mut();
+        }
+        let items: Vec<String> = reply.page.items.iter().map(|c| c.text.clone()).collect();
+        (*elem).update(items, reply.page.cursor, focused);
+        com_release(focused);
+
+        let mut mgr_raw: *mut c_void = ptr::null_mut();
+        if failed(IUnknown::query_interface(
+            tm as *mut c_void,
+            &IID_ITF_UI_ELEMENT_MGR,
+            &mut mgr_raw,
+        )) || mgr_raw.is_null()
+        {
+            return true;
+        }
+        let mgr = mgr_raw as *mut ITfUIElementMgr;
+        let show_self = if !self.ui_element_active.get() {
+            let mut show: BOOL = 1;
+            let mut id: DWORD = 0;
+            if succeeded(ITfUIElementMgr::begin_ui_element(
+                mgr,
+                elem as *mut c_void,
+                &mut show,
+                &mut id,
+            )) {
+                self.ui_element_id.set(id);
+                self.ui_element_active.set(true);
+                let visible = show != 0;
+                self.ui_element_shown.set(visible);
+                (*elem).set_shown(visible);
+                visible
+            } else {
+                true
+            }
+        } else {
+            ITfUIElementMgr::update_ui_element(mgr, self.ui_element_id.get());
+            self.ui_element_shown.get()
+        };
+        com_release(mgr);
+        show_self
+    }
+
+    /// Ends the active `ITfUIElementMgr` session, if any, and clears the snapshot.
+    pub(crate) unsafe fn end_ui_element(&self) {
+        let was_active = self.ui_element_active.replace(false);
+        let id = self.ui_element_id.replace(0);
+        self.ui_element_shown.set(false);
+        if was_active {
+            let tm = self.thread_mgr.get();
+            if !tm.is_null() {
+                let mut mgr_raw: *mut c_void = ptr::null_mut();
+                if succeeded(IUnknown::query_interface(
+                    tm as *mut c_void,
+                    &IID_ITF_UI_ELEMENT_MGR,
+                    &mut mgr_raw,
+                )) && !mgr_raw.is_null()
+                {
+                    let mgr = mgr_raw as *mut ITfUIElementMgr;
+                    ITfUIElementMgr::end_ui_element(mgr, id);
+                    com_release(mgr);
+                }
+            }
+        }
+        let elem = self.ui_element.get();
+        if !elem.is_null() {
+            (*elem).clear();
         }
     }
 
