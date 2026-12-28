@@ -3,6 +3,7 @@
 
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::ptr;
+use std::rc::Rc;
 
 use crate::ffi::libc_sys;
 use crate::ffi::systemd::sd_event_source;
@@ -13,6 +14,7 @@ use crate::ffi::wayland::{
     zwp_input_method_v1_listener, zwp_input_panel_v1,
 };
 use crate::ffi::xkb;
+use crate::ui::wayland_popup::WaylandPopup;
 use crate::wayland_im::live::{TrackedOutput, TrackedWindow, WaylandIm};
 use crate::wayland_im::state::WaylandContextSink;
 
@@ -76,121 +78,158 @@ impl WaylandIm {
                     stacking_order_changed_2: WaylandIm::noop_stacking2,
                 };
 
-            let mut st = this.state.borrow_mut();
-            match iface_str {
-                b"wl_compositor" if st.compositor.is_null() => {
-                    st.compositor = wl::wl_registry_bind(
-                        reg,
-                        name,
-                        &raw const wl::wl_compositor_interface,
-                        version.min(6),
-                    ) as *mut wl::wl_compositor;
-                }
-                b"wl_shm" if st.shm.is_null() => {
-                    st.shm = wl::wl_registry_bind(reg, name, &raw const wl::wl_shm_interface, 1)
-                        as *mut wl::wl_shm;
-                }
-                b"wl_seat" if st.seat.is_null() => {
-                    let seat = wl::wl_registry_bind(
-                        reg,
-                        name,
-                        &raw const wl::wl_seat_interface,
-                        version.min(8),
-                    ) as *mut wl::wl_seat;
-                    if !seat.is_null() {
-                        wl::wl_proxy_add_listener(
-                            seat as *mut wl::wl_proxy,
-                            (&SEAT_LISTENER as *const wl::wl_seat_listener) as *const *const c_void,
-                            data,
-                        );
-                        st.seat = seat;
-                        st.seat_has_pointer = false;
+            let mut try_recreate_popup = false;
+            {
+                let mut st = this.state.borrow_mut();
+                match iface_str {
+                    b"wl_compositor" if st.compositor.is_null() => {
+                        let comp = wl::wl_registry_bind(
+                            reg,
+                            name,
+                            &raw const wl::wl_compositor_interface,
+                            version.min(6),
+                        ) as *mut wl::wl_compositor;
+                        if !comp.is_null() {
+                            st.compositor = comp;
+                            st.compositor_name = Some(name);
+                            try_recreate_popup = true;
+                        }
                     }
-                }
-                b"zwp_input_method_v1" if st.input_method.is_null() => {
-                    let im = wl::wl_registry_bind(
-                        reg,
-                        name,
-                        &raw const wl::ZWP_INPUT_METHOD_V1_INTERFACE,
-                        1,
-                    ) as *mut zwp_input_method_v1;
-                    if !im.is_null() {
-                        wl::wl_proxy_add_listener(
-                            im as *mut wl::wl_proxy,
-                            (&IM_LISTENER as *const zwp_input_method_v1_listener)
-                                as *const *const c_void,
-                            data,
-                        );
-                        st.input_method = im;
+                    b"wl_shm" if st.shm.is_null() => {
+                        let shm =
+                            wl::wl_registry_bind(reg, name, &raw const wl::wl_shm_interface, 1)
+                                as *mut wl::wl_shm;
+                        if !shm.is_null() {
+                            st.shm = shm;
+                            st.shm_name = Some(name);
+                            try_recreate_popup = true;
+                        }
                     }
-                }
-                b"zwp_input_panel_v1" if st.input_panel.is_null() => {
-                    st.input_panel = wl::wl_registry_bind(
-                        reg,
-                        name,
-                        &raw const wl::ZWP_INPUT_PANEL_V1_INTERFACE,
-                        1,
-                    ) as *mut zwp_input_panel_v1;
-                }
-                b"wp_viewporter" if st.viewporter.is_null() => {
-                    st.viewporter =
-                        wl::wl_registry_bind(reg, name, &raw const wl::WP_VIEWPORTER_INTERFACE, 1)
-                            as *mut wp_viewporter;
-                }
-                b"wp_fractional_scale_manager_v1" if st.fractional_scale_mgr.is_null() => {
-                    st.fractional_scale_mgr = wl::wl_registry_bind(
-                        reg,
-                        name,
-                        &raw const wl::WP_FRACTIONAL_SCALE_MANAGER_V1_INTERFACE,
-                        1,
-                    )
-                        as *mut wp_fractional_scale_manager_v1;
-                }
-                b"wl_output" => {
-                    let proxy = wl::wl_registry_bind(
-                        reg,
-                        name,
-                        &raw const wl::wl_output_interface,
-                        version.min(4),
-                    ) as *mut wl::wl_output;
-                    if !proxy.is_null() {
-                        let mut out = Box::new(TrackedOutput {
-                            owner: this as *const Self,
-                            global_name: name,
-                            proxy,
-                            mode_width: 0,
-                            mode_height: 0,
-                            transform: wl::WL_OUTPUT_TRANSFORM_NORMAL,
-                            scale: 1,
-                        });
-                        let out_ptr = (&mut *out as *mut TrackedOutput) as *mut c_void;
-                        wl::wl_proxy_add_listener(
-                            proxy as *mut wl::wl_proxy,
-                            (&OUT_LISTENER as *const wl::wl_output_listener)
-                                as *const *const c_void,
-                            out_ptr,
-                        );
-                        st.outputs.push(out);
+                    b"wl_seat" if st.seat.is_null() => {
+                        let seat = wl::wl_registry_bind(
+                            reg,
+                            name,
+                            &raw const wl::wl_seat_interface,
+                            version.min(8),
+                        ) as *mut wl::wl_seat;
+                        if !seat.is_null() {
+                            wl::wl_proxy_add_listener(
+                                seat as *mut wl::wl_proxy,
+                                (&SEAT_LISTENER as *const wl::wl_seat_listener)
+                                    as *const *const c_void,
+                                data,
+                            );
+                            st.seat = seat;
+                            st.seat_name = Some(name);
+                            st.seat_has_pointer = false;
+                        }
                     }
-                }
-                b"org_kde_plasma_window_management" if st.primary_pwm.is_null() => {
-                    let pwm = wl::wl_registry_bind(
-                        reg,
-                        name,
-                        &raw const wl::ORG_KDE_PLASMA_WINDOW_MANAGEMENT_INTERFACE,
-                        version.min(16),
-                    ) as *mut org_kde_plasma_window_management;
-                    if !pwm.is_null() {
-                        wl::wl_proxy_add_listener(
-                            pwm as *mut wl::wl_proxy,
-                            (&PWM_LISTENER as *const org_kde_plasma_window_management_listener)
-                                as *const *const c_void,
-                            data,
-                        );
-                        st.primary_pwm = pwm;
+                    b"zwp_input_method_v1" if st.input_method.is_null() => {
+                        let im = wl::wl_registry_bind(
+                            reg,
+                            name,
+                            &raw const wl::ZWP_INPUT_METHOD_V1_INTERFACE,
+                            1,
+                        ) as *mut zwp_input_method_v1;
+                        if !im.is_null() {
+                            wl::wl_proxy_add_listener(
+                                im as *mut wl::wl_proxy,
+                                (&IM_LISTENER as *const zwp_input_method_v1_listener)
+                                    as *const *const c_void,
+                                data,
+                            );
+                            st.input_method = im;
+                            st.input_method_name = Some(name);
+                        }
                     }
+                    b"zwp_input_panel_v1" if st.input_panel.is_null() => {
+                        let panel = wl::wl_registry_bind(
+                            reg,
+                            name,
+                            &raw const wl::ZWP_INPUT_PANEL_V1_INTERFACE,
+                            1,
+                        ) as *mut zwp_input_panel_v1;
+                        if !panel.is_null() {
+                            st.input_panel = panel;
+                            st.input_panel_name = Some(name);
+                            try_recreate_popup = true;
+                        }
+                    }
+                    b"wp_viewporter" if st.viewporter.is_null() => {
+                        let vp = wl::wl_registry_bind(
+                            reg,
+                            name,
+                            &raw const wl::WP_VIEWPORTER_INTERFACE,
+                            1,
+                        ) as *mut wp_viewporter;
+                        if !vp.is_null() {
+                            st.viewporter = vp;
+                            st.viewporter_name = Some(name);
+                        }
+                    }
+                    b"wp_fractional_scale_manager_v1" if st.fractional_scale_mgr.is_null() => {
+                        let fs = wl::wl_registry_bind(
+                            reg,
+                            name,
+                            &raw const wl::WP_FRACTIONAL_SCALE_MANAGER_V1_INTERFACE,
+                            1,
+                        ) as *mut wp_fractional_scale_manager_v1;
+                        if !fs.is_null() {
+                            st.fractional_scale_mgr = fs;
+                            st.fractional_scale_mgr_name = Some(name);
+                        }
+                    }
+                    b"wl_output" => {
+                        let proxy = wl::wl_registry_bind(
+                            reg,
+                            name,
+                            &raw const wl::wl_output_interface,
+                            version.min(4),
+                        ) as *mut wl::wl_output;
+                        if !proxy.is_null() {
+                            let mut out = Box::new(TrackedOutput {
+                                owner: this as *const Self,
+                                global_name: name,
+                                proxy,
+                                mode_width: 0,
+                                mode_height: 0,
+                                transform: wl::WL_OUTPUT_TRANSFORM_NORMAL,
+                                scale: 1,
+                            });
+                            let out_ptr = (&mut *out as *mut TrackedOutput) as *mut c_void;
+                            wl::wl_proxy_add_listener(
+                                proxy as *mut wl::wl_proxy,
+                                (&OUT_LISTENER as *const wl::wl_output_listener)
+                                    as *const *const c_void,
+                                out_ptr,
+                            );
+                            st.outputs.push(out);
+                        }
+                    }
+                    b"org_kde_plasma_window_management" if st.primary_pwm.is_null() => {
+                        let pwm = wl::wl_registry_bind(
+                            reg,
+                            name,
+                            &raw const wl::ORG_KDE_PLASMA_WINDOW_MANAGEMENT_INTERFACE,
+                            version.min(16),
+                        )
+                            as *mut org_kde_plasma_window_management;
+                        if !pwm.is_null() {
+                            wl::wl_proxy_add_listener(
+                                pwm as *mut wl::wl_proxy,
+                                (&PWM_LISTENER as *const org_kde_plasma_window_management_listener)
+                                    as *const *const c_void,
+                                data,
+                            );
+                            st.primary_pwm = pwm;
+                            st.primary_pwm_name = Some(name);
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
+            }
+            if try_recreate_popup && this.primary_loop.attached() {
+                this.maybe_create_popup();
             }
         }
     }
@@ -200,13 +239,19 @@ impl WaylandIm {
         _: *mut wl::wl_registry,
         name: u32,
     ) {
-        // SAFETY: `data` is the live `WaylandIm` pointer; removed output proxy is released once.
+        // SAFETY: `data` is the live `WaylandIm` pointer; removed proxies are released once.
         unsafe {
             let this = &*(data as *const Self);
-            let mut st = this.state.borrow_mut();
-            if let Some(pos) = st.outputs.iter().position(|o| o.global_name == name) {
-                let out = st.outputs.remove(pos);
-                if let Some(p) = &st.popup {
+
+            let removed_output = {
+                let mut st = this.state.borrow_mut();
+                st.outputs
+                    .iter()
+                    .position(|o| o.global_name == name)
+                    .map(|pos| (st.outputs.remove(pos), st.popup.clone()))
+            };
+            if let Some((out, popup)) = removed_output {
+                if let Some(p) = popup {
                     p.remove_output(out.proxy);
                 }
                 if !out.proxy.is_null() {
@@ -218,6 +263,98 @@ impl WaylandIm {
                         wl::wl_proxy_destroy(out.proxy as *mut wl::wl_proxy);
                     }
                 }
+                return;
+            }
+
+            let mut drop_popup = false;
+            let mut detach_seat_popup: Option<Rc<WaylandPopup>> = None;
+            let mut cleanup_im = false;
+            let mut sync_active_app = false;
+            let mut destroy_proxy: Option<*mut wl::wl_proxy> = None;
+            let mut destroy_viewporter: *mut wp_viewporter = ptr::null_mut();
+            let mut destroy_fs_mgr: *mut wp_fractional_scale_manager_v1 = ptr::null_mut();
+
+            {
+                let mut st = this.state.borrow_mut();
+                if st.compositor_name == Some(name) {
+                    st.compositor_name = None;
+                    destroy_proxy =
+                        (!st.compositor.is_null()).then_some(st.compositor as *mut wl::wl_proxy);
+                    st.compositor = ptr::null_mut();
+                    drop_popup = st.popup.take().is_some();
+                } else if st.shm_name == Some(name) {
+                    st.shm_name = None;
+                    destroy_proxy = (!st.shm.is_null()).then_some(st.shm as *mut wl::wl_proxy);
+                    st.shm = ptr::null_mut();
+                    drop_popup = st.popup.take().is_some();
+                } else if st.seat_name == Some(name) {
+                    st.seat_name = None;
+                    st.seat_has_pointer = false;
+                    destroy_proxy = (!st.seat.is_null()).then_some(st.seat as *mut wl::wl_proxy);
+                    st.seat = ptr::null_mut();
+                    detach_seat_popup = st.popup.clone();
+                } else if st.input_method_name == Some(name) {
+                    st.input_method_name = None;
+                    destroy_proxy = (!st.input_method.is_null())
+                        .then_some(st.input_method as *mut wl::wl_proxy);
+                    st.input_method = ptr::null_mut();
+                    cleanup_im = true;
+                } else if st.input_panel_name == Some(name) {
+                    st.input_panel_name = None;
+                    destroy_proxy =
+                        (!st.input_panel.is_null()).then_some(st.input_panel as *mut wl::wl_proxy);
+                    st.input_panel = ptr::null_mut();
+                    drop_popup = st.popup.take().is_some();
+                } else if st.viewporter_name == Some(name) {
+                    st.viewporter_name = None;
+                    destroy_viewporter = st.viewporter;
+                    st.viewporter = ptr::null_mut();
+                } else if st.fractional_scale_mgr_name == Some(name) {
+                    st.fractional_scale_mgr_name = None;
+                    destroy_fs_mgr = st.fractional_scale_mgr;
+                    st.fractional_scale_mgr = ptr::null_mut();
+                } else if st.primary_pwm_name == Some(name) {
+                    st.primary_pwm_name = None;
+                    destroy_proxy =
+                        (!st.primary_pwm.is_null()).then_some(st.primary_pwm as *mut wl::wl_proxy);
+                    st.primary_pwm = ptr::null_mut();
+                    let state = &mut *st;
+                    for w in &mut state.windows {
+                        if !w.from_observer {
+                            if !w.proxy.is_null() {
+                                wl::org_kde_plasma_window_destroy(w.proxy);
+                                w.proxy = ptr::null_mut();
+                            }
+                            state.focus_tracker.remove_window(w.id);
+                            sync_active_app = true;
+                        }
+                    }
+                    state.windows.retain(|w| w.from_observer);
+                }
+            }
+
+            if drop_popup {
+                if let Some(pc) = &this.popup_controller {
+                    pc.set_wayland_popup(None);
+                }
+            }
+            if let Some(p) = detach_seat_popup {
+                p.set_seat_pointer_capable(ptr::null_mut(), false);
+            }
+            if cleanup_im {
+                this.cleanup_context(false);
+            }
+            if sync_active_app {
+                this.sync_session_active_app();
+            }
+            if !destroy_viewporter.is_null() {
+                wl::wp_viewporter_destroy(destroy_viewporter);
+            }
+            if !destroy_fs_mgr.is_null() {
+                wl::wp_fractional_scale_manager_v1_destroy(destroy_fs_mgr);
+            }
+            if let Some(proxy) = destroy_proxy {
+                wl::wl_proxy_destroy(proxy);
             }
         }
     }

@@ -1,6 +1,6 @@
 // SebType Apache-2.0 Wayland overlay popup surface (zwp_input_panel_surface_v1 + wl_shm + fractional scale).
 // Written from scratch for SebType. Apache-2.0, SebType.
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr;
@@ -28,9 +28,7 @@ struct BufferSlot {
     width: i32,
     height: i32,
     stride: i32,
-    /// Heap-boxed so its address passed as wl_buffer listener userdata stays stable even when
-    /// WaylandPopupState is borrowed. Destroyed only AFTER wl_buffer_destroy.
-    busy: Box<Cell<bool>>,
+    busy: bool,
 }
 
 impl Default for BufferSlot {
@@ -42,7 +40,7 @@ impl Default for BufferSlot {
             width: 0,
             height: 0,
             stride: 0,
-            busy: Box::new(Cell::new(false)),
+            busy: false,
         }
     }
 }
@@ -60,6 +58,7 @@ struct WaylandPopupState {
 
     buffers: Vec<BufferSlot>,
     next_slot: usize,
+    pending_frame: Option<RenderedBuffer>,
     mapped: bool,
     has_fractional_scale: bool,
     scale: f32,
@@ -135,6 +134,7 @@ impl WaylandPopup {
                 pointer: ptr::null_mut(),
                 buffers: Vec::with_capacity(2),
                 next_slot: 0,
+                pending_frame: None,
                 mapped: false,
                 has_fractional_scale: false,
                 scale: 1.0,
@@ -290,7 +290,13 @@ impl WaylandPopup {
         self.state.borrow_mut().on_scale_changed = cb;
     }
 
-    fn ensure_slot(shm: *mut wl_shm, slot: &mut BufferSlot, width: i32, height: i32) -> bool {
+    fn ensure_slot(
+        shm: *mut wl_shm,
+        userdata: *mut c_void,
+        slot: &mut BufferSlot,
+        width: i32,
+        height: i32,
+    ) -> bool {
         if width <= 0 || height <= 0 {
             return false;
         }
@@ -356,12 +362,11 @@ impl WaylandPopup {
                 return false;
             }
 
-            slot.busy.set(false);
-            let busy_ptr = (&*slot.busy as *const Cell<bool>) as *mut c_void;
+            slot.busy = false;
             wl::wl_proxy_add_listener(
                 buf as *mut wl_proxy,
                 (&raw const BUFFER_LISTENER) as *const *const c_void,
-                busy_ptr,
+                userdata,
             );
 
             slot.buffer = buf;
@@ -390,7 +395,7 @@ impl WaylandPopup {
         slot.width = 0;
         slot.height = 0;
         slot.stride = 0;
-        slot.busy.set(false);
+        slot.busy = false;
     }
 
     pub fn present(&self, buffer: &RenderedBuffer) -> bool {
@@ -399,22 +404,24 @@ impl WaylandPopup {
         }
         let phys_w = buffer.phys_width();
         let phys_h = buffer.phys_height();
+        let userdata = (self as *const Self) as *mut c_void;
         let mut st = self.state.borrow_mut();
         let len = st.buffers.len();
         let start = if len > 0 { st.next_slot % len } else { 0 };
         // Prefer an idle slot with matching dimensions to avoid SHM reallocation, then any idle
         // slot, and finally grow up to MAX_BUFFER_SLOTS so a busy wl_buffer is never destroyed or
-        // unmapped while still held by the compositor.
+        // unmapped while still held by the compositor. If all slots are busy, retain only the
+        // latest skipped frame so `on_buffer_release` presents it as soon as a slot frees up.
         let chosen = (0..len)
             .map(|off| (start + off) % len)
             .find(|&i| {
                 let s = &st.buffers[i];
-                !s.busy.get() && !s.buffer.is_null() && s.width == phys_w && s.height == phys_h
+                !s.busy && !s.buffer.is_null() && s.width == phys_w && s.height == phys_h
             })
             .or_else(|| {
                 (0..len)
                     .map(|off| (start + off) % len)
-                    .find(|&i| !st.buffers[i].busy.get())
+                    .find(|&i| !st.buffers[i].busy)
             });
         let idx = match chosen {
             Some(i) => i,
@@ -422,13 +429,17 @@ impl WaylandPopup {
                 st.buffers.push(BufferSlot::default());
                 len
             }
-            None => return false,
+            None => {
+                st.pending_frame = Some(buffer.clone());
+                return false;
+            }
         };
         let shm = st.shm;
-        debug_assert!(!st.buffers[idx].busy.get());
-        if !Self::ensure_slot(shm, &mut st.buffers[idx], phys_w, phys_h) {
+        debug_assert!(!st.buffers[idx].busy);
+        if !Self::ensure_slot(shm, userdata, &mut st.buffers[idx], phys_w, phys_h) {
             return false;
         }
+        st.pending_frame = None;
 
         let copy_bytes = st.buffers[idx].stride.min(buffer.stride()) as usize;
         let dst_stride = st.buffers[idx].stride as usize;
@@ -444,7 +455,7 @@ impl WaylandPopup {
             }
         }
 
-        st.buffers[idx].busy.set(true);
+        st.buffers[idx].busy = true;
         st.next_slot = (idx + 1) % st.buffers.len();
 
         let wl_buf = st.buffers[idx].buffer;
@@ -475,6 +486,7 @@ impl WaylandPopup {
     /// Unmaps the surface (attach nullptr + commit) while keeping surface & fractional scale alive (KDE Bug #527079).
     pub fn hide(&self) {
         let mut st = self.state.borrow_mut();
+        st.pending_frame = None;
         if !st.mapped || st.surface.is_null() || st.display.is_null() {
             return;
         }
@@ -529,9 +541,18 @@ impl WaylandPopup {
         }
     }
 
-    unsafe extern "C" fn on_buffer_release(data: *mut c_void, _buf: *mut wl_buffer) {
-        let busy = &*(data as *const Cell<bool>);
-        busy.set(false);
+    unsafe extern "C" fn on_buffer_release(data: *mut c_void, buf: *mut wl_buffer) {
+        let this = &*(data as *const Self);
+        let pending = {
+            let mut st = this.state.borrow_mut();
+            if let Some(slot) = st.buffers.iter_mut().find(|s| s.buffer == buf) {
+                slot.busy = false;
+            }
+            st.pending_frame.take()
+        };
+        if let Some(frame) = pending {
+            this.present(&frame);
+        }
     }
 
     unsafe extern "C" fn on_surface_enter(
@@ -832,6 +853,7 @@ impl Drop for WaylandPopup {
         self.hide();
         self.destroy_pointer();
         let mut st = self.state.borrow_mut();
+        st.pending_frame = None;
         for slot in &mut st.buffers {
             Self::destroy_slot(slot);
         }

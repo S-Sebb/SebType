@@ -54,14 +54,22 @@ pub(super) struct WaylandImState {
     pub(super) observer_display: *mut wl::wl_display,
     pub(super) observer_registry: *mut wl::wl_registry,
     pub(super) compositor: *mut wl::wl_compositor,
+    pub(super) compositor_name: Option<u32>,
     pub(super) shm: *mut wl::wl_shm,
+    pub(super) shm_name: Option<u32>,
     pub(super) seat: *mut wl::wl_seat,
+    pub(super) seat_name: Option<u32>,
     pub(super) seat_has_pointer: bool,
     pub(super) input_method: *mut zwp_input_method_v1,
+    pub(super) input_method_name: Option<u32>,
     pub(super) input_panel: *mut zwp_input_panel_v1,
+    pub(super) input_panel_name: Option<u32>,
     pub(super) viewporter: *mut wp_viewporter,
+    pub(super) viewporter_name: Option<u32>,
     pub(super) fractional_scale_mgr: *mut wp_fractional_scale_manager_v1,
+    pub(super) fractional_scale_mgr_name: Option<u32>,
     pub(super) primary_pwm: *mut org_kde_plasma_window_management,
+    pub(super) primary_pwm_name: Option<u32>,
     pub(super) observer_pwm: *mut org_kde_plasma_window_management,
     pub(super) ctx: *mut zwp_input_method_context_v1,
     pub(super) grab: *mut wl::wl_keyboard,
@@ -117,14 +125,22 @@ impl WaylandIm {
                 observer_display: ptr::null_mut(),
                 observer_registry: ptr::null_mut(),
                 compositor: ptr::null_mut(),
+                compositor_name: None,
                 shm: ptr::null_mut(),
+                shm_name: None,
                 seat: ptr::null_mut(),
+                seat_name: None,
                 seat_has_pointer: false,
                 input_method: ptr::null_mut(),
+                input_method_name: None,
                 input_panel: ptr::null_mut(),
+                input_panel_name: None,
                 viewporter: ptr::null_mut(),
+                viewporter_name: None,
                 fractional_scale_mgr: ptr::null_mut(),
+                fractional_scale_mgr_name: None,
                 primary_pwm: ptr::null_mut(),
+                primary_pwm_name: None,
                 observer_pwm: ptr::null_mut(),
                 ctx: ptr::null_mut(),
                 grab: ptr::null_mut(),
@@ -331,35 +347,43 @@ impl WaylandIm {
                     wl::wl_proxy_destroy(st.primary_pwm as *mut wl::wl_proxy);
                     st.primary_pwm = ptr::null_mut();
                 }
+                st.primary_pwm_name = None;
                 if !st.fractional_scale_mgr.is_null() {
                     wl::wp_fractional_scale_manager_v1_destroy(st.fractional_scale_mgr);
                     st.fractional_scale_mgr = ptr::null_mut();
                 }
+                st.fractional_scale_mgr_name = None;
                 if !st.viewporter.is_null() {
                     wl::wp_viewporter_destroy(st.viewporter);
                     st.viewporter = ptr::null_mut();
                 }
+                st.viewporter_name = None;
                 if !st.input_panel.is_null() {
                     wl::wl_proxy_destroy(st.input_panel as *mut wl::wl_proxy);
                     st.input_panel = ptr::null_mut();
                 }
+                st.input_panel_name = None;
                 if !st.input_method.is_null() {
                     wl::wl_proxy_destroy(st.input_method as *mut wl::wl_proxy);
                     st.input_method = ptr::null_mut();
                 }
+                st.input_method_name = None;
                 if !st.seat.is_null() {
                     wl::wl_proxy_destroy(st.seat as *mut wl::wl_proxy);
                     st.seat = ptr::null_mut();
                 }
+                st.seat_name = None;
                 st.seat_has_pointer = false;
                 if !st.shm.is_null() {
                     wl::wl_proxy_destroy(st.shm as *mut wl::wl_proxy);
                     st.shm = ptr::null_mut();
                 }
+                st.shm_name = None;
                 if !st.compositor.is_null() {
                     wl::wl_proxy_destroy(st.compositor as *mut wl::wl_proxy);
                     st.compositor = ptr::null_mut();
                 }
+                st.compositor_name = None;
                 if !st.registry.is_null() {
                     wl::wl_proxy_destroy(st.registry as *mut wl::wl_proxy);
                     st.registry = ptr::null_mut();
@@ -546,7 +570,7 @@ impl WaylandIm {
         self.observer_loop.sync(15)
     }
 
-    fn maybe_create_popup(&self) {
+    pub(super) fn maybe_create_popup(&self) {
         let (popup, seat, seat_has_pointer) = {
             let mut st = self.state.borrow_mut();
             if st.popup.is_some()

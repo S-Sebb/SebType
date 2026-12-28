@@ -184,6 +184,7 @@ pub mod live {
 
         has_randr: bool,
         randr_event_base: u8,
+        max_request_len_units: u32,
         cached_monitors: Vec<MonitorRect>,
         monitors_dirty: bool,
 
@@ -218,6 +219,7 @@ pub mod live {
                     gc: xcb::XCB_NONE,
                     has_randr: false,
                     randr_event_base: 0,
+                    max_request_len_units: 0,
                     cached_monitors: Vec::new(),
                     monitors_dirty: true,
                     mapped: false,
@@ -338,9 +340,10 @@ pub mod live {
                     | xcb::XCB_EVENT_MASK_EXPOSURE,
                 colormap,
             ];
-            // SAFETY: Creates the override-redirect popup window, colormap, GC, and subscribes
-            // to RandR monitor change notifications on live `conn`.
-            let (has_randr, randr_base) = unsafe {
+            // SAFETY: Creates the override-redirect popup window, colormap, GC, caches the
+            // connection's maximum request length (before `setup_window_hints`/`refresh_scale`
+            // drain queued events), and subscribes to RandR monitor change notifications on `conn`.
+            let (has_randr, randr_base, max_request_len_units) = unsafe {
                 xcb::xcb_create_colormap(
                     conn,
                     xcb::XCB_COLORMAP_ALLOC_NONE,
@@ -364,6 +367,7 @@ pub mod live {
                     values.as_ptr() as *const c_void,
                 );
                 xcb::xcb_create_gc(conn, gc, window, 0, ptr::null());
+                let max_req_units = xcb::xcb_get_maximum_request_length(conn);
 
                 let ext = xcb::xcb_get_extension_data(conn, &raw mut xcb::xcb_randr_id);
                 if !ext.is_null() && (*ext).present != 0 {
@@ -374,9 +378,9 @@ pub mod live {
                             | xcb::XCB_RANDR_NOTIFY_MASK_CRTC_CHANGE
                             | xcb::XCB_RANDR_NOTIFY_MASK_OUTPUT_CHANGE,
                     );
-                    (true, (*ext).first_event)
+                    (true, (*ext).first_event, max_req_units)
                 } else {
-                    (false, 0)
+                    (false, 0, max_req_units)
                 }
             };
 
@@ -391,6 +395,7 @@ pub mod live {
                 st.gc = gc;
                 st.has_randr = has_randr;
                 st.randr_event_base = randr_base;
+                st.max_request_len_units = max_request_len_units;
                 st.monitors_dirty = true;
             }
 
@@ -447,6 +452,7 @@ pub mod live {
             st.screen = ptr::null_mut();
             st.has_randr = false;
             st.randr_event_base = 0;
+            st.max_request_len_units = 0;
             st.cached_monitors.clear();
             st.monitors_dirty = true;
             st.mapped = false;
@@ -772,9 +778,7 @@ pub mod live {
             if stride < row_bytes {
                 return;
             }
-            // SAFETY: `st.conn` is checked non-null above.
-            let max_req_units = unsafe { xcb::xcb_get_maximum_request_length(st.conn) };
-            let bands = put_image_row_bands(phys_w_usize, phys_h_usize, max_req_units);
+            let bands = put_image_row_bands(phys_w_usize, phys_h_usize, st.max_request_len_units);
             if bands.is_empty() {
                 return;
             }

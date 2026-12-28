@@ -493,10 +493,20 @@ fn encode_text_bounded_preserves_utf8_and_compound_text_escapes() {
     assert_eq!(ct_small, "\x1b%G你好\x1b%@");
     assert!(ct_small.len() <= 14);
 
-    // Budget smaller than escape wrapper overhead returns empty.
+    // Printable-ASCII fast path under CompoundText keeps full max_bytes without reserving 6 bytes.
+    let ascii_long = "a".repeat(0xfff0 + 100);
+    let ct_ascii = xim::encode_text_bounded(&ascii_long, xim::TextEncoding::CompoundText, 0xfff0);
+    assert_eq!(ct_ascii.len(), 0xfff0);
+    assert!(ct_ascii.bytes().all(|b| b == b'a'));
+
+    // Budget smaller than escape wrapper overhead returns empty for non-ASCII, keeps ASCII.
     assert_eq!(
         xim::encode_text_bounded("你好", xim::TextEncoding::CompoundText, 5),
         ""
+    );
+    assert_eq!(
+        xim::encode_text_bounded("abcdef", xim::TextEncoding::CompoundText, 5),
+        "abcde"
     );
 }
 
