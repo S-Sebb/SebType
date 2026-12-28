@@ -29,6 +29,8 @@ pub struct JaLearnedEntry {
     pub commits: i32,
     pub last_time: i64,
     pub deleted: bool,
+    /// In-memory monotonic sequence number for same-second recency tie-breaking (not persisted).
+    pub seq: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,6 +63,7 @@ pub struct JaUserMatch {
     pub pos_type: u16,
     pub commits: i32,
     pub last_time: i64,
+    pub seq: u64,
     pub learned: bool,
     pub my_word: bool,
 }
@@ -74,6 +77,7 @@ impl Default for JaUserMatch {
             pos_type: POS_NOUN,
             commits: 0,
             last_time: 0,
+            seq: 0,
             learned: false,
             my_word: false,
         }
@@ -124,6 +128,7 @@ pub struct JaStore {
     user_words_by_reading: HashMap<String, Vec<JaUserWord>>,
     forgotten: JaForgottenState,
     wal_writes: i32,
+    learn_seq: u64,
     dir_created: bool,
 
     bigrams: BTreeMap<String, BTreeMap<String, BigramVal>>,

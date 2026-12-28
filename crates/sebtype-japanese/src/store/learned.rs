@@ -6,12 +6,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use sebtype_core::storage::{
-    parse_i32_strict, parse_i64_strict, read_file_bytes, sanitize_tsv_field, ProfileLock,
+    atomic_write_bytes as core_atomic_write_bytes, parse_i32_strict, parse_i64_strict,
+    read_file_bytes, sanitize_tsv_field, ProfileLock,
 };
 
 use crate::dict::{has_kana_text, hiragana_to_katakana, is_katakana_text, katakana_to_hiragana};
 
-use super::persist::atomic_write_bytes;
 use super::{
     JaForgottenState, JaLearnedEntry, JaStore, JaUserMatch, LearnUndoRecord, TransitionUndoRecord,
     LOCK_NAME, POS_NOUN, POS_SUPPRESSION_WORD,
@@ -73,6 +73,7 @@ impl JaStore {
                 commits,
                 last_time,
                 deleted,
+                seq: 0,
             });
         }
         out
@@ -117,6 +118,7 @@ impl JaStore {
                 commits: 1,
                 last_time: t,
                 deleted: false,
+                seq: 0,
             });
         }
         out
@@ -182,6 +184,9 @@ impl JaStore {
         if self.forgotten.here > 0 && self.forgotten.here < max_stamp && ts <= self.forgotten.here {
             ts = self.forgotten.here.saturating_add(1);
         }
+        ts = ts.min(max_stamp);
+        self.learn_seq = self.learn_seq.wrapping_add(1);
+        let learn_seq = self.learn_seq;
         let entry = self.own.entry(key).or_default();
         if entry.deleted && entry.last_time <= max_stamp && ts <= entry.last_time {
             ts = entry.last_time.saturating_add(1);
@@ -195,6 +200,7 @@ impl JaStore {
             entry.commits.saturating_add(1)
         };
         entry.last_time = ts;
+        entry.seq = learn_seq;
         entry.deleted = false;
         let entry_clone = entry.clone();
         self.own_dirty = true;
@@ -285,6 +291,7 @@ impl JaStore {
             commits: 0,
             last_time: ts,
             deleted: true,
+            seq: 0,
         };
         self.own.insert((r.clone(), s.clone()), entry.clone());
         self.own_dirty = true;
@@ -362,11 +369,11 @@ impl JaStore {
         // Persist watermarks BEFORE deleting local learned files (fail closed).
         if !self.user_dir.is_empty() {
             let forg_path = Path::new(&self.user_dir).join("ja_learned.forgotten");
-            if !atomic_write_bytes(
+            if let Err(err) = core_atomic_write_bytes(
                 &forg_path,
                 Self::format_forgotten(&next_forgotten).as_bytes(),
             ) {
-                self.forget_error = "failed to write ja_learned.forgotten".to_owned();
+                self.forget_error = format!("failed to write {}: {err}", forg_path.display());
                 return;
             }
         }
@@ -449,6 +456,7 @@ impl JaStore {
         struct MergedState {
             live_commits: i32,
             max_live_time: i64,
+            max_live_seq: u64,
             max_delete_time: i64,
         }
         let mut merged: BTreeMap<String, MergedState> = BTreeMap::new();
@@ -465,7 +473,12 @@ impl JaStore {
                 st.max_delete_time = st.max_delete_time.max(e.last_time);
             } else {
                 st.live_commits = st.live_commits.saturating_add(e.commits.max(1));
-                st.max_live_time = st.max_live_time.max(e.last_time);
+                if e.last_time > st.max_live_time {
+                    st.max_live_time = e.last_time;
+                    st.max_live_seq = e.seq;
+                } else if e.last_time == st.max_live_time {
+                    st.max_live_seq = st.max_live_seq.max(e.seq);
+                }
             }
         };
 
@@ -494,6 +507,7 @@ impl JaStore {
                 pos_type: POS_NOUN,
                 commits: st.live_commits,
                 last_time: st.max_live_time,
+                seq: st.max_live_seq,
                 learned: true,
                 my_word: false,
             });
@@ -521,6 +535,7 @@ impl JaStore {
                         pos_type: w.pos_type,
                         commits: if w.my_word { 5 } else { 1 },
                         last_time: 0,
+                        seq: 0,
                         learned: w.my_word,
                         my_word: w.my_word,
                     });
@@ -542,6 +557,7 @@ impl JaStore {
             b.my_word
                 .cmp(&a.my_word)
                 .then_with(|| b.last_time.cmp(&a.last_time))
+                .then_with(|| b.seq.cmp(&a.seq))
                 .then_with(|| b.commits.cmp(&a.commits))
                 .then_with(|| a.surface.cmp(&b.surface))
         });
@@ -567,6 +583,7 @@ impl JaStore {
             b.my_word
                 .cmp(&a.my_word)
                 .then_with(|| b.last_time.cmp(&a.last_time))
+                .then_with(|| b.seq.cmp(&a.seq))
                 .then_with(|| b.commits.cmp(&a.commits))
                 .then_with(|| a.reading.len().cmp(&b.reading.len()))
         };

@@ -434,7 +434,7 @@ pub fn run(args: &[String]) -> i32 {
         .unwrap_or("");
     result(
         "configurator-says-forgetting-failed",
-        perm_rc != 0 && said.matches("Permission denied").count() == 2,
+        perm_rc != 0 && said.matches("Permission denied").count() == 3,
         &format!(
             "exit {perm_rc}, {}",
             if said.is_empty() { "no answer" } else { said }

@@ -53,6 +53,7 @@ pub(super) fn sort_matches(v: &mut [UserMatch]) {
                 b.learned
                     .cmp(&a.learned)
                     .then_with(|| b.last_time.cmp(&a.last_time))
+                    .then_with(|| b.seq.cmp(&a.seq))
                     .then_with(|| b.commits.cmp(&a.commits))
                     .then_with(|| a.text.cmp(&b.text))
             }
@@ -89,6 +90,7 @@ pub(super) fn parse_learned_tsv_bytes(content: &[u8]) -> Vec<LearnedEntry> {
                 commits: commits.clamp(0, i32::MAX as i64) as i32,
                 last_time,
                 deleted: del != 0,
+                seq: 0,
             })
         })
         .collect()
@@ -131,6 +133,7 @@ pub(super) fn parse_rime_userdb_txt_bytes(content: &[u8], earliest_time: i64) ->
                 commits: c.clamp(0, i32::MAX as i64) as i32,
                 last_time: norm_time,
                 deleted: c <= 0,
+                seq: 0,
             })
         })
         .collect()

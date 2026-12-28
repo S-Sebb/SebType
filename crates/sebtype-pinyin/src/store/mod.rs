@@ -25,6 +25,8 @@ pub struct LearnedEntry {
     pub commits: i32,
     pub last_time: i64,
     pub deleted: bool,
+    /// In-memory monotonic sequence number for same-second recency tie-breaking (not persisted).
+    pub seq: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -33,6 +35,7 @@ pub struct UserMatch {
     pub code: String,
     pub commits: i32,
     pub last_time: i64,
+    pub seq: u64,
     pub weight: i32,
     /// `true` for learned words and My words (pins at rank 0).
     pub learned: bool,
@@ -57,6 +60,7 @@ pub struct UserStore {
     synced_by_code: HashMap<String, Vec<(String, LearnedEntry)>>,
     forgotten: ForgottenState,
     wal_writes: i32,
+    learn_seq: u64,
     tsv_read_failed: bool,
 
     /// Static user lists (untouched by forget).
@@ -227,6 +231,12 @@ impl UserStore {
     }
 
     pub fn reload(&mut self) {
+        let prev_seqs: HashMap<(String, String), (i64, i32, u64)> = self
+            .own
+            .iter()
+            .filter(|(_, e)| !e.deleted && e.seq > 0)
+            .map(|(k, e)| (k.clone(), (e.last_time, e.commits, e.seq)))
+            .collect();
         self.own.clear();
         self.synced.clear();
         self.my_words.clear();
@@ -285,6 +295,15 @@ impl UserStore {
             had_wal = !wal_data.is_empty();
             for e in Self::parse_learned_tsv_bytes(wal_data) {
                 self.own.insert((e.code.clone(), e.text.clone()), e);
+            }
+        }
+        for (key, e) in &mut self.own {
+            if !e.deleted {
+                if let Some(&(prev_time, prev_commits, prev_seq)) = prev_seqs.get(key) {
+                    if e.last_time == prev_time && e.commits == prev_commits {
+                        e.seq = prev_seq;
+                    }
+                }
             }
         }
         if lock_ok && had_wal && forg_res.is_ok() && tsv_res.is_ok() && wal_res.is_ok() {
@@ -364,6 +383,7 @@ impl UserStore {
                 code: ce.code.clone(),
                 commits: 0,
                 last_time: 0,
+                seq: 0,
                 weight: ce.weight,
                 learned: ce.my_word,
                 my_word: ce.my_word,
@@ -406,6 +426,7 @@ impl UserStore {
         struct SourceRec {
             commits: i32,
             last_time: i64,
+            seq: u64,
             deleted: bool,
         }
         let mut merged: BTreeMap<String, BTreeMap<String, SourceRec>> = BTreeMap::new();
@@ -422,6 +443,7 @@ impl UserStore {
                 SourceRec {
                     commits: e.commits,
                     last_time: e.last_time,
+                    seq: e.seq,
                     deleted: e.deleted,
                 },
             );
@@ -442,6 +464,7 @@ impl UserStore {
                     *rec = SourceRec {
                         commits: e.commits,
                         last_time: e.last_time,
+                        seq: 0,
                         deleted: e.deleted,
                     };
                 }
@@ -452,11 +475,17 @@ impl UserStore {
         for (text, sources) in merged {
             let mut max_del = 0i64;
             let mut max_alive = 0i64;
+            let mut max_seq = 0u64;
             for r in sources.values() {
                 if r.deleted {
                     max_del = max_del.max(r.last_time);
                 } else if r.commits > 0 {
-                    max_alive = max_alive.max(r.last_time);
+                    if r.last_time > max_alive {
+                        max_alive = r.last_time;
+                        max_seq = r.seq;
+                    } else if r.last_time == max_alive {
+                        max_seq = max_seq.max(r.seq);
+                    }
                 }
             }
             if (max_del > 0 && max_del >= max_alive) || max_alive == 0 {
@@ -474,6 +503,7 @@ impl UserStore {
                 code: code.to_owned(),
                 commits: total_commits.min(1_000_000) as i32,
                 last_time: max_alive,
+                seq: max_seq,
                 weight: 0,
                 learned: true,
                 my_word: false,
@@ -486,6 +516,7 @@ impl UserStore {
                     code: ce.code.clone(),
                     commits: 0,
                     last_time: 0,
+                    seq: 0,
                     weight: ce.weight,
                     learned: ce.my_word,
                     my_word: ce.my_word,
@@ -634,12 +665,15 @@ impl UserStore {
         let now = self.now_sec();
         let max_stamp = now.saturating_add(Self::MAX_FUTURE_SKEW);
         let key = (code.clone(), simplified_text.to_owned());
+        self.learn_seq = self.learn_seq.wrapping_add(1);
+        let learn_seq = self.learn_seq;
         let entry = self.own.entry(key).or_insert_with(|| LearnedEntry {
             code: code.clone(),
             text: simplified_text.to_owned(),
             commits: 0,
             last_time: 0,
             deleted: false,
+            seq: 0,
         });
         let was_deleted = entry.deleted;
         entry.code = code.clone();
@@ -665,6 +699,7 @@ impl UserStore {
             stamp = self.forgotten.here.saturating_add(1);
         }
         entry.last_time = stamp.min(max_stamp);
+        entry.seq = learn_seq;
         entry.deleted = false;
         let cloned = entry.clone();
         self.append_wal(&cloned);
@@ -696,6 +731,7 @@ impl UserStore {
             commits: 0,
             last_time: 0,
             deleted: false,
+            seq: 0,
         });
         entry.code = code.clone();
         entry.text = simplified_text.to_owned();
@@ -796,8 +832,8 @@ impl UserStore {
             let dir = PathBuf::from(&self.user_dir);
             let _ = fs::create_dir_all(&dir);
             let forg_path = dir.join("zh_learned.forgotten");
-            if atomic_write_str(&forg_path, &Self::format_forgotten(&self.forgotten)).is_err() {
-                self.forget_error = format!("{}: write failed", forg_path.display());
+            if let Err(e) = atomic_write_str(&forg_path, &Self::format_forgotten(&self.forgotten)) {
+                self.forget_error = format!("{}: {e}", forg_path.display());
             }
             for name in ["zh_learned.tsv", "zh_learned.tsv.tmp", "zh_learned.wal"] {
                 let p = dir.join(name);
