@@ -181,28 +181,73 @@ impl WaylandPopup {
                     wl::zwp_input_panel_surface_v1_set_overlay_panel(panel_surface);
                     st.panel_surface = panel_surface;
                 }
-
-                if !viewporter.is_null() {
-                    st.viewport = wl::wp_viewporter_get_viewport(viewporter, surface);
-                }
-
-                if !fractional_scale_mgr.is_null() {
-                    let fs = wl::wp_fractional_scale_manager_v1_get_fractional_scale(
-                        fractional_scale_mgr,
-                        surface,
-                    );
-                    if !fs.is_null() {
-                        wl::wl_proxy_add_listener(
-                            fs as *mut wl_proxy,
-                            (&raw const FRACTIONAL_SCALE_LISTENER) as *const *const c_void,
-                            userdata,
-                        );
-                        st.fractional_scale = fs;
-                    }
-                }
             }
         }
+        popup.attach_scaling_managers(viewporter, fractional_scale_mgr);
         popup
+    }
+
+    pub(crate) fn attach_scaling_managers(
+        self: &Rc<Self>,
+        viewporter: *mut wp_viewporter,
+        fractional_scale_mgr: *mut wp_fractional_scale_manager_v1,
+    ) {
+        let mut st = self.state.borrow_mut();
+        if st.surface.is_null() {
+            return;
+        }
+        let surface = st.surface;
+        let userdata = Rc::as_ptr(self) as *mut c_void;
+        let mut attached = false;
+        // SAFETY: Any non-null manager passed here is live; `detach_scaling_managers` and `Drop`
+        // destroy every created proxy before `self` or the manager is freed.
+        unsafe {
+            if !viewporter.is_null() && st.viewport.is_null() {
+                let vp = wl::wp_viewporter_get_viewport(viewporter, surface);
+                if !vp.is_null() {
+                    st.viewport = vp;
+                    attached = true;
+                }
+            }
+            if !fractional_scale_mgr.is_null() && st.fractional_scale.is_null() {
+                let fs = wl::wp_fractional_scale_manager_v1_get_fractional_scale(
+                    fractional_scale_mgr,
+                    surface,
+                );
+                if !fs.is_null() {
+                    wl::wl_proxy_add_listener(
+                        fs as *mut wl_proxy,
+                        (&raw const FRACTIONAL_SCALE_LISTENER) as *const *const c_void,
+                        userdata,
+                    );
+                    st.fractional_scale = fs;
+                    attached = true;
+                }
+            }
+            if attached && !st.display.is_null() {
+                wl::wl_display_flush(st.display);
+            }
+        }
+    }
+
+    pub(crate) fn detach_scaling_managers(
+        &self,
+        detach_viewporter: bool,
+        detach_fractional_scale: bool,
+    ) {
+        let mut st = self.state.borrow_mut();
+        // SAFETY: `st.viewport` and `st.fractional_scale` are owned Wayland proxies destroyed once.
+        unsafe {
+            if detach_viewporter && !st.viewport.is_null() {
+                wl::wp_viewport_destroy(st.viewport);
+                st.viewport = ptr::null_mut();
+            }
+            if detach_fractional_scale && !st.fractional_scale.is_null() {
+                wl::wp_fractional_scale_v1_destroy(st.fractional_scale);
+                st.fractional_scale = ptr::null_mut();
+                st.has_fractional_scale = false;
+            }
+        }
     }
 
     pub fn set_seat_pointer_capable(self: &Rc<Self>, seat: *mut wl_seat, has_pointer: bool) {

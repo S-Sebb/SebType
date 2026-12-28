@@ -79,6 +79,11 @@ impl WaylandIm {
                 };
 
             let mut try_recreate_popup = false;
+            let mut attach_scaling: Option<(
+                Rc<WaylandPopup>,
+                *mut wp_viewporter,
+                *mut wp_fractional_scale_manager_v1,
+            )> = None;
             {
                 let mut st = this.state.borrow_mut();
                 match iface_str {
@@ -165,6 +170,9 @@ impl WaylandIm {
                         if !vp.is_null() {
                             st.viewporter = vp;
                             st.viewporter_name = Some(name);
+                            if let Some(p) = &st.popup {
+                                attach_scaling = Some((Rc::clone(p), vp, st.fractional_scale_mgr));
+                            }
                         }
                     }
                     b"wp_fractional_scale_manager_v1" if st.fractional_scale_mgr.is_null() => {
@@ -177,6 +185,9 @@ impl WaylandIm {
                         if !fs.is_null() {
                             st.fractional_scale_mgr = fs;
                             st.fractional_scale_mgr_name = Some(name);
+                            if let Some(p) = &st.popup {
+                                attach_scaling = Some((Rc::clone(p), st.viewporter, fs));
+                            }
                         }
                     }
                     b"wl_output" => {
@@ -228,6 +239,9 @@ impl WaylandIm {
                     _ => {}
                 }
             }
+            if let Some((popup, vp, fs)) = attach_scaling {
+                popup.attach_scaling_managers(vp, fs);
+            }
             if try_recreate_popup && this.primary_loop.attached() {
                 this.maybe_create_popup();
             }
@@ -268,6 +282,9 @@ impl WaylandIm {
 
             let mut drop_popup = false;
             let mut detach_seat_popup: Option<Rc<WaylandPopup>> = None;
+            let mut detach_scaling_popup: Option<Rc<WaylandPopup>> = None;
+            let mut detach_viewporter = false;
+            let mut detach_fractional_scale = false;
             let mut cleanup_im = false;
             let mut sync_active_app = false;
             let mut destroy_proxy: Option<*mut wl::wl_proxy> = None;
@@ -309,10 +326,14 @@ impl WaylandIm {
                     st.viewporter_name = None;
                     destroy_viewporter = st.viewporter;
                     st.viewporter = ptr::null_mut();
+                    detach_scaling_popup = st.popup.clone();
+                    detach_viewporter = true;
                 } else if st.fractional_scale_mgr_name == Some(name) {
                     st.fractional_scale_mgr_name = None;
                     destroy_fs_mgr = st.fractional_scale_mgr;
                     st.fractional_scale_mgr = ptr::null_mut();
+                    detach_scaling_popup = st.popup.clone();
+                    detach_fractional_scale = true;
                 } else if st.primary_pwm_name == Some(name) {
                     st.primary_pwm_name = None;
                     destroy_proxy =
@@ -340,6 +361,9 @@ impl WaylandIm {
             }
             if let Some(p) = detach_seat_popup {
                 p.set_seat_pointer_capable(ptr::null_mut(), false);
+            }
+            if let Some(p) = detach_scaling_popup {
+                p.detach_scaling_managers(detach_viewporter, detach_fractional_scale);
             }
             if cleanup_im {
                 this.cleanup_context(false);
