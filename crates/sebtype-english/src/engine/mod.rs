@@ -407,14 +407,14 @@ impl Engine for EnglishEngine {
                 let xs_copy = self.xs.clone();
                 let ys_copy = self.ys.clone();
                 let committed = self.decision();
-                let learned = self.commit_word(&committed, false);
+                let undo = self.commit_word(&committed, false);
                 if committed != utf8_encode(&typed_copy) {
                     self.last_correction = Some(Correction {
                         typed: typed_copy,
                         xs: xs_copy,
                         ys: ys_copy,
                         committed,
-                        learned,
+                        undo,
                         separator: sep_str.clone(),
                     });
                 }

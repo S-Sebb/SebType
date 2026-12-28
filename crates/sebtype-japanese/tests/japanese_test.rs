@@ -2086,9 +2086,9 @@ fn japanese_engine_pc_aux_displays_raw_romaji_across_states_and_touch_stays_empt
     eng.key(&Key::press(K_HOME, 0));
     eng.key(&Key::press(K_DOWN, modifier::CTRL));
     let n_rem = eng.candidates(100).len();
-    assert_eq!(eng.aux(), format!("gakuseide  2/{n_rem}"));
+    assert_eq!(eng.aux(), format!("gakuseide  1/{n_rem}"));
     eng.key(&Key::press(K_SPACE, 0));
-    assert_eq!(eng.aux(), format!("gakuseide  3/{n_rem}"));
+    assert_eq!(eng.aux(), format!("gakuseide  2/{n_rem}"));
     eng.clear();
 
     let mut touch_eng = make_japanese(&JapanesePaths {
@@ -2973,4 +2973,155 @@ fn core_integration_with_japanese_engine_alt_grave_katakana_expanded_and_trim() 
     assert!(core.key(&Key::press(b'`' as u32, modifier::ALT)));
     assert_eq!(core.icon(), "hira");
     core.trim();
+}
+
+#[test]
+fn romaji_alnum_display_skips_multikana_continuation_atoms() {
+    let make_kya = || {
+        let mut table = RomajiTable::new();
+        table.load_builtin(false);
+        let mut buf = RomajiBuffer::new();
+        buf.init(Arc::new(table), false);
+        for ch in "kya".chars() {
+            buf.insert_char(ch as u32, false);
+        }
+        buf
+    };
+
+    // (d) Intact "kya" renders "kya" / "ｋｙａ".
+    let mut buf = make_kya();
+    assert_eq!(buf.reading(true), "きゃ");
+    assert_eq!(buf.raw_ascii(), "kya");
+    assert_eq!(buf.raw_slice(0, 2), "kya");
+    assert_eq!(buf.display_text().0, "きゃ");
+    buf.set_mode(sebtype_japanese::InputMode::HalfAlnum);
+    assert_eq!(buf.display_text().0, "kya");
+    buf.set_mode(sebtype_japanese::InputMode::FullAlnum);
+    assert_eq!(buf.display_text().0, "ｋｙａ");
+    let snap = buf.snapshot();
+    assert_eq!(snap.atoms.len(), 2);
+    assert!(!snap.atoms[0].continuation);
+    assert!(snap.atoms[1].continuation);
+
+    // (a) Backspace deleting 'き' from "きゃ" clears continuation on 'ゃ' so HalfAlnum displays "ゃ".
+    let mut buf = make_kya();
+    buf.move_cursor_left();
+    assert!(buf.backspace());
+    assert_eq!(buf.reading(true), "ゃ");
+    assert_eq!(buf.raw_ascii(), "ゃ");
+    assert_eq!(buf.raw_slice(0, 1), "ゃ");
+    assert!(!buf.snapshot().atoms[0].continuation);
+    buf.set_mode(sebtype_japanese::InputMode::HalfAlnum);
+    assert_eq!(buf.display_text().0, "ゃ");
+
+    // (b) Deleting 'ゃ' from "きゃ" (via backspace or del) clears raw on 'き' so HalfAlnum displays "き".
+    let mut buf = make_kya();
+    assert!(buf.backspace());
+    assert_eq!(buf.reading(true), "き");
+    assert_eq!(buf.raw_ascii(), "き");
+    assert_eq!(buf.raw_slice(0, 1), "き");
+    buf.set_mode(sebtype_japanese::InputMode::HalfAlnum);
+    assert_eq!(buf.display_text().0, "き");
+    let mut buf_del = make_kya();
+    buf_del.move_cursor_left();
+    assert!(buf_del.del());
+    assert_eq!(buf_del.reading(true), "き");
+    assert_eq!(buf_del.raw_ascii(), "き");
+    buf_del.set_mode(sebtype_japanese::InputMode::HalfAlnum);
+    assert_eq!(buf_del.display_text().0, "き");
+
+    // (c) Inserting between 'き' and 'ゃ' detaches the continuation and clears lead raw.
+    let mut buf = make_kya();
+    buf.move_cursor_left();
+    buf.insert_char(b'a' as u32, false);
+    assert_eq!(buf.reading(true), "きあゃ");
+    assert_eq!(buf.raw_ascii(), "きaゃ");
+    assert!(!buf.snapshot().atoms[2].continuation);
+    buf.set_mode(sebtype_japanese::InputMode::HalfAlnum);
+    assert_eq!(buf.display_text().0, "きaゃ");
+
+    // Prefix split and orphaned continuation defensive fallback in display_text() / raw_ascii().
+    let mut buf = make_kya();
+    buf.drop_prefix_atoms(1);
+    assert!(!buf.snapshot().atoms[0].continuation);
+    assert_eq!(buf.raw_ascii(), "ゃ");
+    buf.set_mode(sebtype_japanese::InputMode::HalfAlnum);
+    assert_eq!(buf.display_text().0, "ゃ");
+
+    let mut orphan = make_kya();
+    let mut bad_snap = orphan.snapshot();
+    bad_snap.atoms.remove(0);
+    bad_snap.cursor = 0;
+    orphan.restore(&bad_snap);
+    assert_eq!(orphan.raw_ascii(), "ゃ");
+    assert_eq!(orphan.raw_slice(0, 1), "ゃ");
+    orphan.set_mode(sebtype_japanese::InputMode::HalfAlnum);
+    assert_eq!(orphan.display_text().0, "ゃ");
+}
+
+#[test]
+fn japanese_engine_kya_edit_f9_f10_and_flush_preserve_text() {
+    let tmp = TempDir::new("ja_kya_edit_flush");
+    let dict_path = tmp.path.join("ja.dict");
+    fs::write(&dict_path, build_standard_fixture()).unwrap();
+    let mut eng = make_japanese(&JapanesePaths {
+        dict_file: dict_path.to_string_lossy().into_owned(),
+        user_dir: tmp.path.join("user").to_string_lossy().into_owned(),
+        touch: false,
+        ..Default::default()
+    });
+    assert!(eng.available());
+    eng.apply_settings(&Settings::default(), false);
+
+    // Intact "kya": F9 -> "ｋｙａ", F10 -> "kya", flush_input -> "kya".
+    type_ascii(eng.as_mut(), "kya");
+    eng.key(&Key::press(K_F9, 0));
+    assert_eq!(eng.preedit().text(), "ｋｙａ");
+    eng.key(&Key::press(K_F10, 0));
+    assert_eq!(eng.preedit().text(), "kya");
+    eng.flush_input();
+    assert_eq!(eng.take_commit(), "kya");
+
+    // Delete 'ゃ' from "きゃ": F9, F10, flush(), and flush_input() preserve "き".
+    type_ascii(eng.as_mut(), "kya");
+    eng.key(&Key::press(K_BACK_SPACE, 0));
+    eng.key(&Key::press(K_F9, 0));
+    assert_eq!(eng.preedit().text(), "き");
+    eng.key(&Key::press(K_F10, 0));
+    assert_eq!(eng.preedit().text(), "き");
+    eng.flush();
+    assert_eq!(eng.take_commit(), "き");
+
+    type_ascii(eng.as_mut(), "kya");
+    eng.key(&Key::press(K_BACK_SPACE, 0));
+    eng.flush_input();
+    assert_eq!(eng.take_commit(), "き");
+
+    // Delete 'き' from "きゃ": F9, F10, flush(), and flush_input() preserve "ゃ".
+    type_ascii(eng.as_mut(), "kya");
+    eng.key(&Key::press(K_LEFT, 0));
+    eng.key(&Key::press(K_BACK_SPACE, 0));
+    eng.key(&Key::press(K_F9, 0));
+    assert_eq!(eng.preedit().text(), "ゃ");
+    eng.key(&Key::press(K_F10, 0));
+    assert_eq!(eng.preedit().text(), "ゃ");
+    eng.flush();
+    assert_eq!(eng.take_commit(), "ゃ");
+
+    type_ascii(eng.as_mut(), "kya");
+    eng.key(&Key::press(K_LEFT, 0));
+    eng.key(&Key::press(K_BACK_SPACE, 0));
+    eng.flush_input();
+    assert_eq!(eng.take_commit(), "ゃ");
+
+    // Insert 'a' between 'き' and 'ゃ': F9, F10, and flush_input() preserve text.
+    type_ascii(eng.as_mut(), "kya");
+    eng.key(&Key::press(K_LEFT, 0));
+    type_ascii(eng.as_mut(), "a");
+    eng.key(&Key::press(K_F9, 0));
+    assert_eq!(eng.preedit().text(), "きａゃ");
+    eng.key(&Key::press(K_F10, 0));
+    assert_eq!(eng.preedit().text(), "きaゃ");
+    eng.flush_input();
+    assert_eq!(eng.take_commit(), "きaゃ");
 }

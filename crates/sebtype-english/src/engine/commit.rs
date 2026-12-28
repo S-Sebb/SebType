@@ -5,6 +5,7 @@ use sebtype_core::storage::now_unix_sec;
 use sebtype_core::{Field, RecentContext};
 
 use crate::dict::MAX_WORD_LENGTH;
+use crate::store::LearnUndo;
 use crate::unicode::{has_internal_upper_latin, utf8_decode, utf8_encode};
 
 use super::text::{
@@ -18,7 +19,7 @@ pub(super) struct Correction {
     pub(super) xs: Vec<i32>,
     pub(super) ys: Vec<i32>,
     pub(super) committed: String,
-    pub(super) learned: String,
+    pub(super) undo: Option<LearnUndo>,
     pub(super) separator: String,
 }
 
@@ -75,15 +76,15 @@ impl EnglishEngine {
         self.context.push_str(&typed);
     }
 
-    pub(super) fn commit_word(&mut self, word: &str, picked: bool) -> String {
-        let learned = self.learn_word(word, picked);
+    pub(super) fn commit_word(&mut self, word: &str, picked: bool) -> Option<LearnUndo> {
+        let undo = self.learn_word(word, picked);
         self.reset_word();
         self.commit.push_str(word);
         self.context.push_str(word);
-        learned
+        undo
     }
 
-    fn learn_word(&mut self, typed: &str, picked: bool) -> String {
+    fn learn_word(&mut self, typed: &str, picked: bool) -> Option<LearnUndo> {
         let word = ascii_apostrophes_str(typed);
         let word_cps = utf8_decode(&word);
         if !self.learning
@@ -92,14 +93,14 @@ impl EnglishEngine {
             || word.is_empty()
             || word_cps.len() >= MAX_WORD_LENGTH
         {
-            return String::new();
+            return None;
         }
         if !word_cps.iter().any(|&c| is_letter(c)) {
-            return String::new();
+            return None;
         }
         let lower_word = lower_case_word(&word);
         if self.main.offensive(&word) || self.main.offensive(&lower_word) {
-            return String::new();
+            return None;
         }
         let mut learned = word.clone();
         let end = self
@@ -126,19 +127,20 @@ impl EnglishEngine {
             learned = lower_word.clone();
         }
         let ctx = ngram_context(&ascii_apostrophes_str(&self.context));
-        self.history.learn(
+        self.history.learn_with_undo(
             &ctx,
             &learned,
             known || picked,
             now_unix_sec(),
             keep_mixed && !self.main.has(&lower_word),
-        );
-        learned
+        )
     }
 
     pub(super) fn revert(&mut self, last: Correction) -> bool {
-        if !self.paths.user_dir.is_empty() && !last.learned.is_empty() {
-            self.history.remove_word(&last.learned);
+        if !self.paths.user_dir.is_empty() {
+            if let Some(undo) = last.undo {
+                self.history.rollback_learn(undo);
+            }
         }
         let typed = utf8_encode(&last.typed);
         self.edit.delete_before =

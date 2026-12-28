@@ -58,6 +58,18 @@ struct NgramEntry {
     last_time: i64,
 }
 
+/// Snapshot of the exact mutations performed by a single [`EnHistoryStore::learn_with_undo`] call
+/// so autocorrect revert restores prior counts, validity, and n-grams without wiping the word.
+#[derive(Clone, Debug)]
+pub struct LearnUndo {
+    word: String,
+    prev_word: Option<WordEntry>,
+    prev_ngrams: Vec<(String, Option<NgramEntry>)>,
+    superseded_words: Vec<(String, WordEntry)>,
+    superseded_ngrams: Vec<(String, String, NgramEntry, Option<NgramEntry>)>,
+    now_sec: i64,
+}
+
 const LOCK_NAME: &str = "en_history.lock";
 
 fn lower_ascii_and_latin(s: &str) -> String {
@@ -760,14 +772,29 @@ impl EnHistoryStore {
         now_sec: i64,
         supersede_plain_case: bool,
     ) {
+        let _ = self.learn_with_undo(ctx, word, known_or_picked, now_sec, supersede_plain_case);
+    }
+
+    pub fn learn_with_undo(
+        &mut self,
+        ctx: &NgramContext,
+        word: &str,
+        known_or_picked: bool,
+        now_sec: i64,
+        supersede_plain_case: bool,
+    ) -> Option<LearnUndo> {
         if word.is_empty() || has_control_char(word) {
-            return;
+            return None;
         }
         let cps = utf8_decode(word);
         if cps.is_empty() || cps.len() >= MAX_WORD_LENGTH {
-            return;
+            return None;
         }
         let max_valid = now_sec.saturating_add(Self::MAX_FUTURE_SKEW);
+        let prev_word = self.words.get(word).copied();
+        let mut superseded_words: Vec<(String, WordEntry)> = Vec::new();
+        let mut superseded_ngrams: Vec<(String, String, NgramEntry, Option<NgramEntry>)> =
+            Vec::new();
 
         if supersede_plain_case {
             // Plain-case forms (no internal capitals) can only be the all-lowercase or title-case spelling:
@@ -796,6 +823,7 @@ impl EnHistoryStore {
                 }
                 for old_key in &stale {
                     if let Some(old_word) = self.words.remove(old_key) {
+                        superseded_words.push((old_key.clone(), old_word));
                         merged.count = merged.count.saturating_add(old_word.count);
                         if old_word.last_time <= max_valid {
                             merged.last_time = merged.last_time.max(old_word.last_time);
@@ -806,10 +834,17 @@ impl EnHistoryStore {
                     }
                     let old_cps = utf8_decode(old_key);
                     self.trie.remove_word(&old_cps);
-                    for targets in self.ngrams.values_mut() {
+                    for (ctx_key, targets) in self.ngrams.iter_mut() {
                         let Some(old_ngram) = targets.remove(old_key) else {
                             continue;
                         };
+                        let prev_dst = targets.get(word).copied();
+                        superseded_ngrams.push((
+                            ctx_key.clone(),
+                            old_key.clone(),
+                            old_ngram,
+                            prev_dst,
+                        ));
                         let dst = targets.entry(word.to_owned()).or_default();
                         dst.count = dst.count.saturating_add(old_ngram.count);
                         if dst.last_time > max_valid {
@@ -836,37 +871,104 @@ impl EnHistoryStore {
         }
 
         // Record bigram / BOS / trigram context (always stored; emitted only once target word is valid).
+        let mut prev_ngrams: Vec<(String, Option<NgramEntry>)> = Vec::new();
         if ctx.bos {
-            let ne = self
-                .ngrams
-                .entry(BOS_KEY.to_owned())
-                .or_default()
-                .entry(word.to_owned())
-                .or_default();
+            let targets = self.ngrams.entry(BOS_KEY.to_owned()).or_default();
+            prev_ngrams.push((BOS_KEY.to_owned(), targets.get(word).copied()));
+            let ne = targets.entry(word.to_owned()).or_default();
             ne.count = ne.count.saturating_add(1);
             ne.last_time = now_sec;
         } else if ctx.count >= 1 && !ctx.prev[0].is_empty() && !has_control_char(&ctx.prev[0]) {
             let p0 = lower_ascii_and_latin(&ctx.prev[0]);
             {
-                let be = self
-                    .ngrams
-                    .entry(p0.clone())
-                    .or_default()
-                    .entry(word.to_owned())
-                    .or_default();
+                let targets = self.ngrams.entry(p0.clone()).or_default();
+                prev_ngrams.push((p0.clone(), targets.get(word).copied()));
+                let be = targets.entry(word.to_owned()).or_default();
                 be.count = be.count.saturating_add(1);
                 be.last_time = now_sec;
             }
             if ctx.count >= 2 && !ctx.prev[1].is_empty() && !has_control_char(&ctx.prev[1]) {
                 let p1 = lower_ascii_and_latin(&ctx.prev[1]);
-                let te = self
-                    .ngrams
-                    .entry(trigram_key(&p1, &p0))
-                    .or_default()
-                    .entry(word.to_owned())
-                    .or_default();
+                let tkey = trigram_key(&p1, &p0);
+                let targets = self.ngrams.entry(tkey.clone()).or_default();
+                prev_ngrams.push((tkey, targets.get(word).copied()));
+                let te = targets.entry(word.to_owned()).or_default();
                 te.count = te.count.saturating_add(1);
                 te.last_time = now_sec;
+            }
+        }
+        self.dirty = true;
+        Some(LearnUndo {
+            word: word.to_owned(),
+            prev_word,
+            prev_ngrams,
+            superseded_words,
+            superseded_ngrams,
+            now_sec,
+        })
+    }
+
+    pub fn rollback_learn(&mut self, undo: LearnUndo) {
+        for (ctx_key, prev_entry) in undo.prev_ngrams.into_iter().rev() {
+            match prev_entry {
+                Some(e) => {
+                    self.ngrams
+                        .entry(ctx_key)
+                        .or_default()
+                        .insert(undo.word.clone(), e);
+                }
+                None => {
+                    let remove_ctx = if let Some(targets) = self.ngrams.get_mut(&ctx_key) {
+                        targets.remove(&undo.word);
+                        targets.is_empty()
+                    } else {
+                        false
+                    };
+                    if remove_ctx {
+                        self.ngrams.remove(&ctx_key);
+                    }
+                }
+            }
+        }
+        for (ctx_key, old_key, old_entry, prev_dst) in undo.superseded_ngrams.into_iter().rev() {
+            let targets = self.ngrams.entry(ctx_key).or_default();
+            targets.insert(old_key, old_entry);
+            match prev_dst {
+                Some(e) => {
+                    targets.insert(undo.word.clone(), e);
+                }
+                None => {
+                    targets.remove(&undo.word);
+                }
+            }
+        }
+        let cps = utf8_decode(&undo.word);
+        match undo.prev_word {
+            Some(e) => {
+                self.words.insert(undo.word.clone(), e);
+                if e.valid {
+                    let freq =
+                        Self::unigram_freq(Self::decayed_count(e.count, e.last_time, undo.now_sec));
+                    self.trie.put(&cps, freq, false, Vec::new(), true);
+                } else {
+                    self.trie.remove_word(&cps);
+                }
+            }
+            None => {
+                self.words.remove(&undo.word);
+                self.trie.remove_word(&cps);
+            }
+        }
+        for (old_key, old_word) in undo.superseded_words.into_iter().rev() {
+            self.words.insert(old_key.clone(), old_word);
+            if old_word.valid {
+                let old_cps = utf8_decode(&old_key);
+                let freq = Self::unigram_freq(Self::decayed_count(
+                    old_word.count,
+                    old_word.last_time,
+                    undo.now_sec,
+                ));
+                self.trie.put(&old_cps, freq, false, Vec::new(), true);
             }
         }
         self.dirty = true;

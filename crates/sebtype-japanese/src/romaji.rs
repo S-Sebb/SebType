@@ -23,6 +23,7 @@ pub struct RomajiAtom {
     pub raw: String,
     pub hira: String,
     pub latin: bool,
+    pub continuation: bool,
 }
 
 struct BuiltinRule {
@@ -1842,11 +1843,56 @@ impl RomajiBuffer {
         }
         self.atoms.drain(0..n);
         self.cursor = self.cursor.saturating_sub(n);
+        let mut k = 0;
+        while k < self.atoms.len() && self.atoms[k].continuation {
+            self.atoms[k].continuation = false;
+            k += 1;
+        }
+    }
+
+    fn detach_continuation_at(&mut self, idx: usize, clear_preceding: bool) {
+        let mut k = idx;
+        while k < self.atoms.len() && self.atoms[k].continuation {
+            self.atoms[k].continuation = false;
+            k += 1;
+        }
+        if clear_preceding {
+            let mut j = idx;
+            while j > 0 {
+                j -= 1;
+                let was_cont = self.atoms[j].continuation;
+                self.atoms[j].raw.clear();
+                self.atoms[j].continuation = false;
+                if !was_cont {
+                    break;
+                }
+            }
+        }
     }
 
     fn insert_atom(&mut self, raw: String, hira: String, latin: bool) {
-        self.atoms
-            .insert(self.cursor, RomajiAtom { raw, hira, latin });
+        self.insert_atom_with_cont(raw, hira, latin, false);
+    }
+
+    fn insert_atom_with_cont(
+        &mut self,
+        raw: String,
+        hira: String,
+        latin: bool,
+        continuation: bool,
+    ) {
+        if !continuation && self.atoms.get(self.cursor).is_some_and(|a| a.continuation) {
+            self.detach_continuation_at(self.cursor, true);
+        }
+        self.atoms.insert(
+            self.cursor,
+            RomajiAtom {
+                raw,
+                hira,
+                latin,
+                continuation,
+            },
+        );
         self.cursor += 1;
     }
 
@@ -1867,7 +1913,7 @@ impl RomajiBuffer {
             } else {
                 String::new()
             };
-            self.insert_atom(atom_raw, ch_utf8, latin);
+            self.insert_atom_with_cont(atom_raw, ch_utf8, latin, i > 0);
         }
     }
 
@@ -2018,8 +2064,10 @@ impl RomajiBuffer {
         if self.cursor == 0 {
             return false;
         }
-        self.atoms.remove(self.cursor - 1);
+        let idx = self.cursor - 1;
+        let removed = self.atoms.remove(idx);
         self.cursor -= 1;
+        self.detach_continuation_at(idx, removed.continuation);
         if self.atoms.is_empty() {
             self.latin_run = false;
         }
@@ -2033,7 +2081,9 @@ impl RomajiBuffer {
         if self.cursor >= self.atoms.len() {
             return false;
         }
-        self.atoms.remove(self.cursor);
+        let idx = self.cursor;
+        let removed = self.atoms.remove(idx);
+        self.detach_continuation_at(idx, removed.continuation);
         if self.atoms.is_empty() {
             self.latin_run = false;
         }
@@ -2099,15 +2149,35 @@ impl RomajiBuffer {
         out
     }
 
+    fn push_raw_atoms(atoms: &[RomajiAtom], out: &mut String, has_lead: &mut bool) {
+        for a in atoms {
+            if a.latin {
+                *has_lead = false;
+                out.push_str(&a.raw);
+                continue;
+            }
+            if a.continuation && *has_lead {
+                continue;
+            }
+            if a.raw.is_empty() {
+                *has_lead = false;
+                out.push_str(&a.hira);
+            } else {
+                *has_lead = !a.continuation;
+                out.push_str(&a.raw);
+            }
+        }
+    }
+
     pub fn raw_ascii(&self) -> String {
         let mut out = String::with_capacity(self.atoms.len() * 2 + self.pending.len());
-        for a in &self.atoms[..self.cursor] {
-            out.push_str(&a.raw);
+        let mut has_lead = false;
+        Self::push_raw_atoms(&self.atoms[..self.cursor], &mut out, &mut has_lead);
+        if !self.pending.is_empty() {
+            has_lead = false;
+            out.push_str(&self.pending);
         }
-        out.push_str(&self.pending);
-        for a in &self.atoms[self.cursor..] {
-            out.push_str(&a.raw);
-        }
+        Self::push_raw_atoms(&self.atoms[self.cursor..], &mut out, &mut has_lead);
         out
     }
 
@@ -2125,15 +2195,15 @@ impl RomajiBuffer {
         let end = end_atom.min(self.atoms.len());
         let start = start_atom.min(end);
         let mut out = String::new();
-        for a in &self.atoms[start..end] {
-            out.push_str(&a.raw);
-        }
+        let mut has_lead = false;
+        Self::push_raw_atoms(&self.atoms[start..end], &mut out, &mut has_lead);
         out
     }
 
     pub fn display_text(&self) -> (String, i32) {
-        let render_atom = |a: &RomajiAtom| -> String {
+        let render_atom = |a: &RomajiAtom, has_lead: &mut bool| -> String {
             if a.latin {
+                *has_lead = false;
                 return if self.mode == InputMode::FullAlnum {
                     to_full_width_ascii(&a.raw)
                 } else {
@@ -2141,27 +2211,48 @@ impl RomajiBuffer {
                 };
             }
             match self.mode {
-                InputMode::Hiragana => a.hira.clone(),
-                InputMode::FullKatakana => hiragana_to_katakana(&a.hira),
-                InputMode::HalfKatakana => to_half_width_katakana(&a.hira),
+                InputMode::Hiragana => {
+                    *has_lead = !a.continuation && !a.raw.is_empty();
+                    a.hira.clone()
+                }
+                InputMode::FullKatakana => {
+                    *has_lead = !a.continuation && !a.raw.is_empty();
+                    hiragana_to_katakana(&a.hira)
+                }
+                InputMode::HalfKatakana => {
+                    *has_lead = !a.continuation && !a.raw.is_empty();
+                    to_half_width_katakana(&a.hira)
+                }
                 InputMode::FullAlnum => {
-                    to_full_width_ascii(if a.raw.is_empty() { &a.hira } else { &a.raw })
+                    if a.continuation && *has_lead {
+                        String::new()
+                    } else {
+                        *has_lead = !a.continuation && !a.raw.is_empty();
+                        to_full_width_ascii(if a.raw.is_empty() { &a.hira } else { &a.raw })
+                    }
                 }
                 InputMode::HalfAlnum => {
-                    if a.raw.is_empty() {
-                        to_half_width_ascii(&a.hira)
+                    if a.continuation && *has_lead {
+                        String::new()
                     } else {
-                        a.raw.clone()
+                        *has_lead = !a.continuation && !a.raw.is_empty();
+                        if a.raw.is_empty() {
+                            to_half_width_ascii(&a.hira)
+                        } else {
+                            a.raw.clone()
+                        }
                     }
                 }
             }
         };
 
+        let mut has_lead = false;
         let mut out = String::with_capacity(self.atoms.len() * 3 + self.pending.len());
         for a in &self.atoms[..self.cursor] {
-            out.push_str(&render_atom(a));
+            out.push_str(&render_atom(a, &mut has_lead));
         }
         if !self.pending.is_empty() {
+            has_lead = false;
             if self.mode == InputMode::FullAlnum {
                 out.push_str(&to_full_width_ascii(&self.pending));
             } else {
@@ -2170,7 +2261,7 @@ impl RomajiBuffer {
         }
         let cur_byte = out.len() as i32;
         for a in &self.atoms[self.cursor..] {
-            out.push_str(&render_atom(a));
+            out.push_str(&render_atom(a, &mut has_lead));
         }
         (out, cur_byte)
     }

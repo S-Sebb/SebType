@@ -336,6 +336,10 @@ impl JapaneseEngine {
             s.start_char -= drop_chars;
             s.end_char -= drop_chars;
         }
+        self.first_seg_boost.clear();
+        if let Some(new_first) = self.segments.first_mut() {
+            new_first.candidates_built = false;
+        }
         self.focused_seg = self.focused_seg.saturating_sub(1);
         if self.focused_seg >= self.segments.len() {
             self.focused_seg = 0;

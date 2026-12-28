@@ -784,8 +784,10 @@ impl WubiStore {
                         self.forgotten.here = self.forgotten.here.max(disk_forg.here);
                     }
                     for (dev, t) in disk_forg.devices {
-                        let cur = self.forgotten.devices.entry(dev).or_insert(0);
-                        *cur = (*cur).max(t);
+                        if t <= max_valid_time {
+                            let cur = self.forgotten.devices.entry(dev).or_insert(0);
+                            *cur = (*cur).max(t);
+                        }
                     }
                 }
             }
@@ -807,7 +809,9 @@ impl WubiStore {
         for (dev, entries) in &self.synced {
             let cur = self.forgotten.devices.entry(dev.clone()).or_insert(0);
             for e in entries {
-                *cur = (*cur).max(e.last_time);
+                if e.last_time <= max_valid_time {
+                    *cur = (*cur).max(e.last_time);
+                }
             }
         }
 

@@ -1,7 +1,7 @@
 //! Disk persistence, WAL compaction, reload reconciliation, and one-time legacy Mozc migration
 //! for [`JaStore`]. Apache-2.0, SebType.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -14,6 +14,14 @@ use super::{JaForgottenState, JaLearnedEntry, JaStore, LOCK_NAME};
 
 pub(super) fn atomic_write_bytes(path: &Path, data: &[u8]) -> bool {
     core_atomic_write_bytes(path, data).is_ok()
+}
+
+#[inline]
+fn should_replace_entry(cur: &JaLearnedEntry, incoming: &JaLearnedEntry) -> bool {
+    incoming.last_time > cur.last_time
+        || (incoming.last_time == cur.last_time
+            && !cur.deleted
+            && (incoming.deleted || incoming.commits > cur.commits))
 }
 
 impl JaStore {
@@ -226,10 +234,26 @@ impl JaStore {
         let Ok(_lock) = ProfileLock::acquire_existing(&self.user_dir, LOCK_NAME) else {
             return;
         };
-        // Flush dirty in-memory bigrams before clearing so reloads never drop unsaved transitions.
-        if self.bigrams_dirty && !self.user_dir.is_empty() {
-            self.save_bigrams();
+        // Flush dirty in-memory state before clearing so reloads never drop unsaved entries,
+        // pending rollbacks, or transitions.
+        let needs_own_flush = self.own_dirty || !self.pending_rollback_keys.is_empty();
+        if !self.user_dir.is_empty() {
+            if needs_own_flush {
+                self.save_locked();
+            } else if self.bigrams_dirty {
+                self.save_bigrams();
+            }
         }
+        let keep_pending_own = self.own_dirty || !self.pending_rollback_keys.is_empty();
+        let (pending_own, pending_rollbacks, pending_wal_writes) = if keep_pending_own {
+            (
+                std::mem::take(&mut self.own),
+                std::mem::take(&mut self.pending_rollback_keys),
+                self.wal_writes,
+            )
+        } else {
+            (BTreeMap::new(), BTreeSet::new(), 0)
+        };
         let keep_pending_bigrams = self.bigrams_dirty;
         let pending_bigrams = if keep_pending_bigrams {
             std::mem::take(&mut self.bigrams)
@@ -249,6 +273,12 @@ impl JaStore {
 
         if self.user_dir.is_empty() {
             self.forgotten = JaForgottenState::default();
+            if keep_pending_own {
+                self.own = pending_own;
+                self.own_dirty = true;
+                self.pending_rollback_keys = pending_rollbacks;
+                self.wal_writes = pending_wal_writes;
+            }
             if keep_pending_bigrams {
                 self.bigrams = pending_bigrams;
                 self.bigrams_dirty = true;
@@ -281,7 +311,7 @@ impl JaStore {
                         own.insert(key, e);
                     }
                     Some(cur) => {
-                        if e.last_time >= cur.last_time {
+                        if should_replace_entry(cur, &e) {
                             *cur = e;
                         }
                     }
@@ -297,6 +327,30 @@ impl JaStore {
             let wal_items = Self::parse_learned_tsv_bytes(&buf, true);
             self.wal_writes = wal_items.len() as i32;
             apply_own(&mut self.own, wal_items);
+        }
+        if keep_pending_own {
+            for key in &pending_rollbacks {
+                self.own.remove(key);
+            }
+            for (key, e) in pending_own {
+                if pending_rollbacks.contains(&key) {
+                    self.own.insert(key, e);
+                    continue;
+                }
+                match self.own.get_mut(&key) {
+                    None => {
+                        self.own.insert(key, e);
+                    }
+                    Some(cur) => {
+                        if should_replace_entry(cur, &e) {
+                            *cur = e;
+                        }
+                    }
+                }
+            }
+            self.own_dirty = true;
+            self.pending_rollback_keys = pending_rollbacks;
+            self.wal_writes = self.wal_writes.max(pending_wal_writes);
         }
 
         // 3. Other devices' synced records
@@ -459,7 +513,7 @@ impl JaStore {
                                 dst.insert(key, e);
                             }
                             Some(cur) => {
-                                if e.last_time >= cur.last_time {
+                                if should_replace_entry(cur, &e) {
                                     *cur = e;
                                 }
                             }
@@ -494,11 +548,7 @@ impl JaStore {
                             merged_from_disk = true;
                         }
                         Some(cur) => {
-                            if e.last_time > cur.last_time
-                                || (e.last_time == cur.last_time
-                                    && !cur.deleted
-                                    && (e.deleted || e.commits > cur.commits))
-                            {
+                            if should_replace_entry(cur, &e) {
                                 *cur = e;
                                 merged_from_disk = true;
                             }
