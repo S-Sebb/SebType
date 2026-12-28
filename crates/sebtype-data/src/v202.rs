@@ -1,7 +1,7 @@
 //! Reads and writes AOSP LatinIME static binary dictionaries (format 202, `main_xx.dict` / `en_US.dict`).
 //! Ported node-for-node from `data/en-dict/v202.py`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs;
 
 pub const MAGIC: [u8; 4] = [0x9B, 0xC1, 0x3A, 0xFE];
@@ -139,11 +139,12 @@ pub fn decode(data: &[u8]) -> Result<DecodedDict, String> {
     let body = &data[header_size..];
     let mut words: BTreeMap<String, WordEntry> = BTreeMap::new();
     let mut stack: Vec<(usize, String)> = vec![(0, String::new())];
-    let mut visited: HashSet<usize> = HashSet::new();
+    let mut visited_count = 0usize;
 
     while let Some((mut p, prefix)) = stack.pop() {
-        if !visited.insert(p) {
-            return Err(format!("v202: duplicate node array offset {p}"));
+        visited_count += 1;
+        if visited_count > data.len() {
+            return Err("v202: excessive node visits".to_string());
         }
         let b0 = *body
             .get(p)
@@ -571,15 +572,24 @@ mod tests {
     }
 
     #[test]
-    fn decode_rejects_zero_child_offset_and_duplicate_offsets() {
+    fn decode_rejects_zero_child_offset_and_excessive_dag_visits() {
         // Node array at 0 with 1 node ('a'), 1-byte child offset = 0.
         let mut zero_rel = header();
         zero_rel.extend_from_slice(&[1, 0x40, b'a', 0x00]);
         assert!(decode(&zero_rel).is_err());
 
-        // Root array at 0 has two nodes ('a' and 'b') both pointing to child array at offset 7.
-        let mut dup = header();
-        dup.extend_from_slice(&[2, 0x40, b'a', 4, 0x40, b'b', 1, 0]);
-        assert!(decode(&dup).is_err());
+        // Single shared tail (non-exponential DAG) is still allowed.
+        let mut shared_tail = header();
+        shared_tail.extend_from_slice(&[2, 0x40, b'a', 4, 0x40, b'b', 1, 0]);
+        assert!(decode(&shared_tail).is_ok());
+
+        // Exponential 8-level diamond DAG (69 bytes, 511 node-array visits) hits the visit cap.
+        let mut exp_dag = header();
+        for _ in 0..8 {
+            exp_dag.extend_from_slice(&[2, 0x40, b'a', 4, 0x40, b'b', 1]);
+        }
+        exp_dag.push(0);
+        let err = decode(&exp_dag).unwrap_err();
+        assert!(err.contains("excessive node visits"), "unexpected: {err}");
     }
 }

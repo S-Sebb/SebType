@@ -1555,6 +1555,23 @@ fn native_client_registration_and_http_transport_have_zero_leaks() {
         assert_eq!(st.live_locals, before_locals);
     });
 
+    // 4c. NewString OOM on second arg (path) -> clears exception and frees first local ref (method)
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.new_string_calls = 0;
+        st.fail_new_string_on_call = Some(2);
+    });
+    let check_oom = unsafe {
+        Java_dev_sebb_sebtype_core_NativeClient_syncCheck(&mut env, ptr::null_mut(), transport)
+    };
+    assert_eq!(check_oom, 2); // Unreachable
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        assert!(!st.pending_exception);
+        assert_eq!(st.live_locals, before_locals);
+        st.fail_new_string_on_call = None;
+    });
+
     // 5. Exercise pure client JNI methods (normalizeServer, jaPosOf, updateNewerAndroid, updateParseReleasesPage)
     let raw_srv = MOCK.with(|m| {
         m.borrow_mut()

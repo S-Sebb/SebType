@@ -161,16 +161,24 @@ impl JniHttpTransport {
         // `self.request_method` is a valid process-global `jmethodID`.
         unsafe {
             let fns = &*(*self.env).functions;
+            let clear_if_pending = || {
+                if jni_has_exception(self.env) {
+                    (fns.exception_clear)(self.env);
+                }
+            };
             if jni_has_exception(self.env) {
                 (fns.exception_clear)(self.env);
                 return Err(TransportError::Network("pending JNI exception".into()));
             }
             let Some(jmethod) = to_jstring_ref(self.env, method) else {
+                clear_if_pending();
                 return Err(TransportError::Network(
                     "failed to allocate method string".into(),
                 ));
             };
             let Some(jpath) = to_jstring_ref(self.env, path) else {
+                drop(jmethod);
+                clear_if_pending();
                 return Err(TransportError::Network(
                     "failed to allocate path string".into(),
                 ));
@@ -179,9 +187,12 @@ impl JniHttpTransport {
                 Some(b) => match to_jbyte_array_ref(self.env, b) {
                     Some(arr) => Some(arr),
                     None => {
+                        drop(jpath);
+                        drop(jmethod);
+                        clear_if_pending();
                         return Err(TransportError::Network(
                             "failed to allocate request body".into(),
-                        ))
+                        ));
                     }
                 },
                 None => None,
@@ -211,11 +222,14 @@ impl JniHttpTransport {
                 ));
             }
             let Some(resp_ref) = LocalRef::from_raw(self.env, raw_resp) else {
+                clear_if_pending();
                 return Err(TransportError::Network(
                     "HTTP transport returned null".into(),
                 ));
             };
             let Some(bytes) = from_jbyte_array(self.env, resp_ref.as_raw()) else {
+                drop(resp_ref);
+                clear_if_pending();
                 return Err(TransportError::Network(
                     "failed to read HTTP transport response".into(),
                 ));
