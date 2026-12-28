@@ -785,6 +785,9 @@ fn main() {
     if std::env::args().any(|a| a == "--network-changed") {
         std::process::exit(sync::network_changed().map_or(1, |_| 0));
     }
+    if let Some(a) = std::env::args().find(|a| a == "--sync" || a == "--sync-before-removal") {
+        std::process::exit(sync::run(a == "--sync-before-removal").map_or(1, |_| 0));
+    }
     #[cfg(target_os = "linux")]
     if let Err(e) = platform::migrate_classicui() {
         eprintln!("candidates migration: {e}");
@@ -798,9 +801,6 @@ fn main() {
     }
     if std::env::args().any(|a| a == "--migrate") {
         std::process::exit(i32::from(migrated.is_err()));
-    }
-    if let Some(a) = std::env::args().find(|a| a == "--sync" || a == "--sync-before-removal") {
-        std::process::exit(sync::run(a == "--sync-before-removal").map_or(1, |_| 0));
     }
     if let Some(i) = std::env::args().position(|a| a == "--forget") {
         let arg = std::env::args().nth(i + 1);

@@ -539,13 +539,12 @@ pub fn run(args: &[String]) -> i32 {
 
     let _ = phone_picks(reading[seika], phone_pick[seika], unix_now() + 30);
     let synced = sync();
-    clear_context(&f);
-    let now_seika = f.type_keys(&format!("{seika} \n")).unwrap_or_default();
-    clear_context(&f);
-    let now_kanji = f.type_keys(&format!("{kanji} \n")).unwrap_or_default();
+    let (probe_ok, after) = probe_words(&f, &[seika, kanji]);
+    let now_seika = after.get(seika).cloned().unwrap_or_default();
+    let now_kanji = after.get(kanji).cloned().unwrap_or_default();
     result(
         "phone-picks-after-forget-come",
-        synced && now_seika == phone_pick[seika] && now_kanji == first[kanji],
+        synced && probe_ok && now_seika == phone_pick[seika] && now_kanji == first[kanji],
         &format!("せいか first '{now_seika}', かんじ first '{now_kanji}' (forgotten)"),
     );
 

@@ -18,7 +18,7 @@ work=$(mktemp -d "$TASK_OUT/game-keys.XXXXXX"); trap 'rm -rf "$work"' EXIT
 for x in kwin_wayland Xwayland devq xdotool; do
   command -v $x >/dev/null || { echo "preflight: $x missing"; exit 1; }
 done
-ldconfig -p 2>/dev/null | grep -q 'libSDL2-2\.0\.so\.0' ||
+grep -q 'libSDL2-2\.0\.so\.0' < <(ldconfig -p 2>/dev/null) ||
   { echo "preflight: SDL2 (libSDL2-2.0.so.0 / sdl2-compat) missing"; exit 1; }
 tools_bin=$(sebtype_tools_bin) || { echo "preflight: sebtype-tools build failed"; exit 1; }
 sebtype_unpack "$work/own" || { echo "preflight: linux/build.sh failed"; exit 1; }
