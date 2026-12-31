@@ -40,12 +40,36 @@ pub(super) fn is_canonical_syllable(s: &str) -> bool {
     table.binary_search(&s).is_ok()
 }
 
+/// Normalizes `j/q/x/y + v` (and UTF-8 `ü`) to `j/q/x/y + u`, matching `dict/mod.rs`.
+/// Never crosses an explicit `'` boundary.
+pub(super) fn normalize_jqxy_v(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut norm = Vec::with_capacity(b.len());
+    let mut i = 0usize;
+    while i < b.len() {
+        if i + 1 < b.len() && b[i] == 0xc3 && b[i + 1] == 0xbc {
+            norm.push(b'v');
+            i += 2;
+        } else {
+            norm.push(b[i]);
+            i += 1;
+        }
+    }
+    for j in 1..norm.len() {
+        if norm[j] == b'v' && matches!(norm[j - 1], b'j' | b'q' | b'x' | b'y') {
+            norm[j] = b'u';
+        }
+    }
+    String::from_utf8(norm).unwrap_or_default()
+}
+
 /// Bitmask of all exact canonical full-syllable counts (`1..=63`) that cover `input`,
 /// respecting apostrophes `'` as mandatory syllable boundaries.
 pub(super) fn exact_syllable_counts(input: &str) -> u64 {
+    let normalized = normalize_jqxy_v(input);
     let mut total_mask = 1u64;
     let mut any_chunk = false;
-    for chunk in input.split('\'').filter(|c| !c.is_empty()) {
+    for chunk in normalized.split('\'').filter(|c| !c.is_empty()) {
         any_chunk = true;
         if !chunk.bytes().all(|b| b.is_ascii_lowercase()) {
             return 0;
@@ -103,13 +127,17 @@ pub(super) fn preedit_matches_exact_input(
     active_input: &str,
     char_count: usize,
 ) -> bool {
-    let psyls = super::types::syllable_list(preedit_active);
+    let psyls: Vec<String> = super::types::syllable_list(preedit_active)
+        .into_iter()
+        .map(|s| normalize_jqxy_v(&s))
+        .collect();
     if psyls.len() != char_count || char_count == 0 {
         return false;
     }
+    let normalized_input = normalize_jqxy_v(active_input);
     let mut si = 0usize;
     let mut any_chunk = false;
-    for chunk in active_input.split('\'').filter(|c| !c.is_empty()) {
+    for chunk in normalized_input.split('\'').filter(|c| !c.is_empty()) {
         any_chunk = true;
         let mut pos = 0usize;
         while pos < chunk.len() {
@@ -396,20 +424,22 @@ impl Readings {
             return false;
         }
         for (i, &cp) in cps.iter().enumerate() {
-            if cp == '儿' && i > 0 && syl[i] == "r" {
+            let norm_tok = normalize_jqxy_v(&syl[i]);
+            let tok = match norm_tok.as_str() {
+                "lue" => "lve",
+                "nue" => "nve",
+                other => other,
+            };
+            if cp == '儿' && i > 0 && tok == "r" {
                 continue;
             }
             let Some(rd) = self.lookup(cp).map(<[(String, f32)]>::to_vec) else {
                 return false;
             };
-            let whole = self.syllables.contains(&syl[i]);
-            let exact = rd.iter().any(|(r, _)| {
-                if whole {
-                    r == &syl[i]
-                } else {
-                    r.starts_with(&syl[i])
-                }
-            });
+            let whole = self.syllables.contains(tok);
+            let exact = rd
+                .iter()
+                .any(|(r, _)| if whole { r == tok } else { r.starts_with(tok) });
             if exact {
                 continue;
             }
@@ -418,7 +448,7 @@ impl Readings {
             }
             let fuzzy_hit = Self::variants(cp, &rd, fuzzy_mask)
                 .iter()
-                .any(|v| v.disabled_fuzzy == 0 && v.text == syl[i]);
+                .any(|v| v.disabled_fuzzy == 0 && v.text == tok);
             if !fuzzy_hit {
                 return false;
             }
@@ -487,8 +517,26 @@ impl Readings {
         allow_disabled_fuzzy: bool,
         max_typos: i32,
     ) -> MatchResult {
-        let tb = typed.as_bytes();
+        let norm_typed = normalize_jqxy_v(typed);
+        let mut raw_bytes: Vec<u8> = Vec::with_capacity(norm_typed.len());
+        let mut chunk_ranges: Vec<(usize, usize)> = Vec::new();
+        for chunk in norm_typed.split('\'').filter(|c| !c.is_empty()) {
+            let lo = raw_bytes.len();
+            raw_bytes.extend_from_slice(chunk.as_bytes());
+            chunk_ranges.push((lo, raw_bytes.len()));
+        }
+        let tb = raw_bytes.as_slice();
         let n = tb.len();
+        if chunk_ranges.is_empty() {
+            return if text.is_empty() {
+                MatchResult::default()
+            } else {
+                MatchResult {
+                    edits: max_typos + 1,
+                    ..Default::default()
+                }
+            };
+        }
         const EDIT_SHIFT: u32 = 48;
         const CUT_SHIFT: u32 = 42;
         const DIS_SHIFT: u32 = 36;
@@ -498,16 +546,24 @@ impl Readings {
         const SWAP_SHIFT: u32 = 6;
         const INF: u64 = 1u64 << 56;
 
-        let slip = |aimed: u8, j: usize| -> u64 {
-            if near_key(aimed, tb[j - 1]) {
+        let slip_in = |ctb: &[u8], aimed: u8, j: usize| -> u64 {
+            if near_key(aimed, ctb[j - 1]) {
                 1
             } else {
                 2
             }
         };
-        let extra = |j: usize| -> u64 {
-            let left = if j >= 2 { slip(tb[j - 2], j) } else { 2 };
-            let right = if j < n { slip(tb[j], j) } else { 2 };
+        let extra_in = |ctb: &[u8], j: usize| -> u64 {
+            let left = if j >= 2 {
+                slip_in(ctb, ctb[j - 2], j)
+            } else {
+                2
+            };
+            let right = if j < ctb.len() {
+                slip_in(ctb, ctb[j], j)
+            } else {
+                2
+            };
             left.min(right)
         };
 
@@ -516,80 +572,113 @@ impl Readings {
             in_row: Vec<u64>,
             off_row: Vec<u64>,
         }
-        let blank = || Row {
-            in_row: vec![INF; n + 1],
-            off_row: vec![INF; n + 1],
+        let blank_len = |len: usize| Row {
+            in_row: vec![INF; len + 1],
+            off_row: vec![INF; len + 1],
         };
         let least = |r: &Row, j: usize| r.in_row[j].min(r.off_row[j]);
         let add_cost = |v: u64, delta: u64| if v >= INF { INF } else { v + delta };
         let off = |r: &Row, j: usize, c: u64| {
             add_cost(r.in_row[j], c << EDIT_SHIFT).min(add_cost(r.off_row[j], 2u64 << EDIT_SHIFT))
         };
-        let is_disabled_fuzzy_extra = |j: usize| -> bool {
+        let is_disabled_fuzzy_extra_in = |ctb: &[u8], j: usize| -> bool {
             if allow_disabled_fuzzy {
                 return false;
             }
-            let ch = tb[j - 1];
+            let ch = ctb[j - 1];
             if ch == b'h' && j >= 2 {
-                let prev = tb[j - 2];
+                let prev = ctb[j - 2];
                 return (prev == b'z' && (fuzzy_mask & fuzzy::Z_ZH) == 0)
                     || (prev == b'c' && (fuzzy_mask & fuzzy::C_CH) == 0)
                     || (prev == b's' && (fuzzy_mask & fuzzy::S_SH) == 0);
             }
             if ch == b'g' {
-                let ng_g = if j >= 3 && tb[j - 2] == b'n' {
+                let ng_g = if j >= 3 && ctb[j - 2] == b'n' {
                     Some(j - 1)
-                } else if j >= 4 && tb[j - 2] == b'g' && tb[j - 3] == b'n' {
+                } else if j >= 4 && ctb[j - 2] == b'g' && ctb[j - 3] == b'n' {
                     Some(j - 2)
                 } else {
                     None
                 };
                 if let Some(g_idx) = ng_g {
-                    if g_idx >= 3 && &tb[g_idx - 3..g_idx] == b"ian" {
+                    if g_idx >= 3 && &ctb[g_idx - 3..g_idx] == b"ian" {
                         return (fuzzy_mask & fuzzy::IAN_IANG) == 0;
                     }
-                    if g_idx >= 3 && &tb[g_idx - 3..g_idx] == b"uan" {
+                    if g_idx >= 3 && &ctb[g_idx - 3..g_idx] == b"uan" {
                         return (fuzzy_mask & fuzzy::UAN_UANG) == 0;
                     }
-                    if g_idx >= 2 && &tb[g_idx - 2..g_idx] == b"an" {
+                    if g_idx >= 2 && &ctb[g_idx - 2..g_idx] == b"an" {
                         return (fuzzy_mask & fuzzy::AN_ANG) == 0;
                     }
-                    if g_idx >= 2 && &tb[g_idx - 2..g_idx] == b"en" {
+                    if g_idx >= 2 && &ctb[g_idx - 2..g_idx] == b"en" {
                         return (fuzzy_mask & fuzzy::EN_ENG) == 0;
                     }
-                    if g_idx >= 2 && &tb[g_idx - 2..g_idx] == b"in" {
+                    if g_idx >= 2 && &ctb[g_idx - 2..g_idx] == b"in" {
                         return (fuzzy_mask & fuzzy::IN_ING) == 0;
                     }
                 }
             }
             false
         };
-        let excess = |r: &mut Row| {
-            for j in 1..=n {
-                if is_disabled_fuzzy_extra(j) {
+        let excess_local = |r: &mut Row, ctb: &[u8], start_j: usize| {
+            for j in start_j..=ctb.len() {
+                if is_disabled_fuzzy_extra_in(ctb, j) {
                     continue;
                 }
-                let cand = off(r, j - 1, extra(j));
+                let cand = off(r, j - 1, extra_in(ctb, j));
                 r.off_row[j] = r.off_row[j].min(cand);
             }
         };
+        let excess_global =
+            |r: &mut Row, lo: usize, hi: usize, after_quote: bool, cap_end: bool| {
+                let ctb = &tb[lo..hi];
+                let start_j = if after_quote { 2 } else { 1 };
+                let end_j = if cap_end {
+                    ctb.len().saturating_sub(1)
+                } else {
+                    ctb.len()
+                };
+                for j in start_j..=end_j {
+                    if is_disabled_fuzzy_extra_in(ctb, j) {
+                        continue;
+                    }
+                    let gj = lo + j;
+                    let cand = off(r, gj - 1, extra_in(ctb, j));
+                    r.off_row[gj] = r.off_row[gj].min(cand);
+                }
+            };
 
-        let mut at = blank();
+        let mut at = blank_len(n);
         at.in_row[0] = 0;
-        excess(&mut at);
+        // When explicit `'` boundaries exist, cap initial `excess` before chunk 0's end so at
+        // least one character must match inside chunk 0 instead of skipping the whole first chunk.
+        excess_global(
+            &mut at,
+            chunk_ranges[0].0,
+            chunk_ranges[0].1,
+            false,
+            chunk_ranges.len() > 1,
+        );
 
         for (char_idx, c) in text.chars().enumerate() {
-            let mut next = blank();
+            let mut next = blank_len(n);
             let rd_opt = self.lookup(c).map(<[(String, f32)]>::to_vec);
             match rd_opt {
                 None => {
-                    for j in 0..n {
-                        let cost = least(&at, j);
-                        for cell in &mut next.in_row[(j + 1)..=n.min(j + 6)] {
-                            *cell = (*cell).min(cost);
+                    for &(lo, hi) in &chunk_ranges {
+                        for j in lo..hi {
+                            let cost = least(&at, j);
+                            if cost >= INF {
+                                continue;
+                            }
+                            for cell in &mut next.in_row[(j + 1)..=hi.min(j + 6)] {
+                                *cell = (*cell).min(cost);
+                            }
                         }
                     }
-                    excess(&mut next);
+                    for (k, &(lo, hi)) in chunk_ranges.iter().enumerate() {
+                        excess_global(&mut next, lo, hi, k > 0, false);
+                    }
                 }
                 Some(rd) => {
                     let mut vars = Self::variants(c, &rd, fuzzy_mask);
@@ -603,110 +692,128 @@ impl Readings {
                             rare_reading_q4: 0,
                         });
                     }
-                    for v in vars {
-                        if !allow_disabled_fuzzy && v.disabled_fuzzy > 0 {
+                    for &(lo, hi) in &chunk_ranges {
+                        let clen = hi - lo;
+                        let chunk_reachable = (lo..hi).any(|j| least(&at, j) < INF);
+                        if !chunk_reachable {
                             continue;
                         }
-                        let fuzzy_delta = ((v.disabled_fuzzy as u64) << DIS_SHIFT)
-                            + ((v.disabled_double_fuzzy as u64) << DIS_DBL_SHIFT)
-                            + (v.rare_reading_q4 << RARE_SHIFT)
-                            + ((v.double_fuzzy as u64) << DBL_SHIFT)
-                            + (v.enabled_fuzzy as u64);
-                        let mut skip = at.clone();
-                        if fuzzy_delta > 0 {
-                            for j in 0..=n {
-                                skip.in_row[j] = add_cost(skip.in_row[j], fuzzy_delta);
-                                skip.off_row[j] = add_cost(skip.off_row[j], fuzzy_delta);
+                        let ctb = &tb[lo..hi];
+                        for v in &vars {
+                            if !allow_disabled_fuzzy && v.disabled_fuzzy > 0 {
+                                continue;
+                            }
+                            let fuzzy_delta = ((v.disabled_fuzzy as u64) << DIS_SHIFT)
+                                + ((v.disabled_double_fuzzy as u64) << DIS_DBL_SHIFT)
+                                + (v.rare_reading_q4 << RARE_SHIFT)
+                                + ((v.double_fuzzy as u64) << DBL_SHIFT)
+                                + (v.enabled_fuzzy as u64);
+                            let mut skip = blank_len(clen);
+                            for j in 0..clen {
+                                skip.in_row[j] = add_cost(at.in_row[lo + j], fuzzy_delta);
+                                skip.off_row[j] = add_cost(at.off_row[lo + j], fuzzy_delta);
+                            }
+                            let mut have = blank_len(clen);
+                            let mut all_rows = vec![skip.clone()];
+                            let rb = v.text.as_bytes();
+                            for m in 0..rb.len() {
+                                let forbid_fuzzy_omit = !allow_disabled_fuzzy
+                                    && ((m == 1
+                                        && rb[1] == b'h'
+                                        && ((rb[0] == b'z' && (fuzzy_mask & fuzzy::Z_ZH) == 0)
+                                            || (rb[0] == b'c'
+                                                && (fuzzy_mask & fuzzy::C_CH) == 0)
+                                            || (rb[0] == b's'
+                                                && (fuzzy_mask & fuzzy::S_SH) == 0)))
+                                        || (m + 1 == rb.len()
+                                            && rb[m] == b'g'
+                                            && m > 0
+                                            && rb[m - 1] == b'n'
+                                            && ((v.text.ends_with("iang")
+                                                && (fuzzy_mask & fuzzy::IAN_IANG) == 0)
+                                                || (v.text.ends_with("uang")
+                                                    && (fuzzy_mask & fuzzy::UAN_UANG) == 0)
+                                                || (v.text.ends_with("ang")
+                                                    && !v.text.ends_with("iang")
+                                                    && !v.text.ends_with("uang")
+                                                    && (fuzzy_mask & fuzzy::AN_ANG) == 0)
+                                                || (v.text.ends_with("eng")
+                                                    && (fuzzy_mask & fuzzy::EN_ENG) == 0)
+                                                || (v.text.ends_with("ing")
+                                                    && (fuzzy_mask & fuzzy::IN_ING) == 0))));
+                                let mut next_skip = blank_len(clen);
+                                let mut next_have = blank_len(clen);
+                                let mut all = blank_len(clen);
+                                for j in 0..=clen {
+                                    if !forbid_fuzzy_omit {
+                                        if j < clen {
+                                            next_skip.off_row[j] = off(&skip, j, 1);
+                                        }
+                                        next_have.off_row[j] = off(&have, j, 1);
+                                    }
+                                    if j > 0 && rb[m] == ctb[j - 1] {
+                                        let prev = least(&skip, j - 1).min(least(&have, j - 1));
+                                        next_have.in_row[j] = next_have.in_row[j].min(prev);
+                                    }
+                                    if j > 0 && rb[m] != ctb[j - 1] {
+                                        let sc = slip_in(ctb, rb[m], j);
+                                        let prev = off(&skip, j - 1, sc).min(off(&have, j - 1, sc));
+                                        next_have.off_row[j] = next_have.off_row[j].min(prev);
+                                    }
+                                    if m > 0
+                                        && j >= 2
+                                        && rb[m] == ctb[j - 2]
+                                        && rb[m - 1] == ctb[j - 1]
+                                    {
+                                        let swap_v = add_cost(
+                                            least(&all_rows[m - 1], j - 2),
+                                            (1u64 << EDIT_SHIFT) + (1u64 << SWAP_SHIFT),
+                                        );
+                                        next_have.in_row[j] = next_have.in_row[j].min(swap_v);
+                                    }
+                                }
+                                excess_local(&mut next_have, ctb, 2);
+                                for j in 0..=clen {
+                                    all.in_row[j] = next_skip.in_row[j].min(next_have.in_row[j]);
+                                    all.off_row[j] = next_skip.off_row[j].min(next_have.off_row[j]);
+                                }
+                                skip = next_skip;
+                                have = next_have;
+                                all_rows.push(all);
+                            }
+                            for j in 1..=clen {
+                                next.in_row[lo + j] = next.in_row[lo + j].min(have.in_row[j]);
+                                next.off_row[lo + j] = next.off_row[lo + j].min(have.off_row[j]);
                             }
                         }
-                        let mut have = blank();
-                        let mut all_rows = vec![skip.clone()];
-                        let rb = v.text.as_bytes();
-                        for m in 0..rb.len() {
-                            let forbid_fuzzy_omit = !allow_disabled_fuzzy
-                                && ((m == 1
-                                    && rb[1] == b'h'
-                                    && ((rb[0] == b'z' && (fuzzy_mask & fuzzy::Z_ZH) == 0)
-                                        || (rb[0] == b'c' && (fuzzy_mask & fuzzy::C_CH) == 0)
-                                        || (rb[0] == b's' && (fuzzy_mask & fuzzy::S_SH) == 0)))
-                                    || (m + 1 == rb.len()
-                                        && rb[m] == b'g'
-                                        && m > 0
-                                        && rb[m - 1] == b'n'
-                                        && ((v.text.ends_with("iang")
-                                            && (fuzzy_mask & fuzzy::IAN_IANG) == 0)
-                                            || (v.text.ends_with("uang")
-                                                && (fuzzy_mask & fuzzy::UAN_UANG) == 0)
-                                            || (v.text.ends_with("ang")
-                                                && !v.text.ends_with("iang")
-                                                && !v.text.ends_with("uang")
-                                                && (fuzzy_mask & fuzzy::AN_ANG) == 0)
-                                            || (v.text.ends_with("eng")
-                                                && (fuzzy_mask & fuzzy::EN_ENG) == 0)
-                                            || (v.text.ends_with("ing")
-                                                && (fuzzy_mask & fuzzy::IN_ING) == 0))));
-                            let mut next_skip = blank();
-                            let mut next_have = blank();
-                            let mut all = blank();
-                            for j in 0..=n {
-                                if !forbid_fuzzy_omit {
-                                    next_skip.off_row[j] = off(&skip, j, 1);
-                                    next_have.off_row[j] = off(&have, j, 1);
-                                }
-                                if j > 0 && rb[m] == tb[j - 1] {
-                                    let prev = least(&skip, j - 1).min(least(&have, j - 1));
-                                    next_have.in_row[j] = next_have.in_row[j].min(prev);
-                                }
-                                if j > 0 && rb[m] != tb[j - 1] {
-                                    let sc = slip(rb[m], j);
-                                    let prev = off(&skip, j - 1, sc).min(off(&have, j - 1, sc));
-                                    next_have.off_row[j] = next_have.off_row[j].min(prev);
-                                }
-                                if m > 0 && j >= 2 && rb[m] == tb[j - 2] && rb[m - 1] == tb[j - 1] {
-                                    let swap_v = add_cost(
-                                        least(&all_rows[m - 1], j - 2),
-                                        (1u64 << EDIT_SHIFT) + (1u64 << SWAP_SHIFT),
-                                    );
-                                    next_have.in_row[j] = next_have.in_row[j].min(swap_v);
-                                }
-                            }
-                            excess(&mut next_have);
-                            for j in 0..=n {
-                                all.in_row[j] = next_skip.in_row[j].min(next_have.in_row[j]);
-                                all.off_row[j] = next_skip.off_row[j].min(next_have.off_row[j]);
-                            }
-                            skip = next_skip;
-                            have = next_have;
-                            all_rows.push(all);
-                        }
-                        for j in 0..=n {
-                            next.in_row[j] = next.in_row[j].min(have.in_row[j]);
-                            next.off_row[j] = next.off_row[j].min(have.off_row[j]);
-                        }
-                    }
 
-                    // Only allow `cut_short` prefix matching on incomplete/partial/abbr inputs;
-                    // complete exact full-syllable inputs must never split `fan` -> `fa`+`n`
-                    // (`饭呢`) or match `ni` -> `nian` (`年`) with 0 edits.
-                    if !block_trailing_ng {
-                        for (r, _) in &rd {
-                            let rb = r.as_bytes();
-                            for len in 1..rb.len() {
-                                let is_ng_fuzzy_cut =
-                                    len + 1 == rb.len() && r.ends_with("ng") && !r.ends_with("ong");
-                                for j in len..=n {
-                                    if is_ng_fuzzy_cut && j < n {
-                                        continue;
-                                    }
-                                    if tb[j - len..j] == rb[..len] {
-                                        let v = least(&at, j - len);
-                                        next.in_row[j] = next.in_row[j].min(v);
+                        // Only allow `cut_short` prefix matching on incomplete/partial/abbr inputs;
+                        // complete exact full-syllable inputs must never split `fan` -> `fa`+`n`
+                        // (`饭呢`) or match `ni` -> `nian` (`年`) with 0 edits.
+                        if !block_trailing_ng {
+                            for (r, _) in &rd {
+                                let rb = r.as_bytes();
+                                for len in 1..rb.len().min(clen + 1) {
+                                    let is_ng_fuzzy_cut = len + 1 == rb.len()
+                                        && r.ends_with("ng")
+                                        && !r.ends_with("ong");
+                                    for j in len..=clen {
+                                        let gj = lo + j;
+                                        if is_ng_fuzzy_cut && gj < n {
+                                            continue;
+                                        }
+                                        if ctb[j - len..j] == rb[..len] {
+                                            let v = least(&at, gj - len);
+                                            next.in_row[gj] = next.in_row[gj].min(v);
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                    excess(&mut next);
+                    for (k, &(lo, hi)) in chunk_ranges.iter().enumerate() {
+                        excess_global(&mut next, lo, hi, k > 0, false);
+                    }
                 }
             }
             at = next;
@@ -814,6 +921,17 @@ impl Readings {
                 disabled_double_fuzzy: 0,
                 rare_reading_q4: rare_q4,
             }];
+            if r == "nve" || r == "lve" {
+                let ue = if r == "nve" { "nue" } else { "lue" };
+                init_vars.push(Variant {
+                    text: ue.to_owned(),
+                    enabled_fuzzy: 0,
+                    double_fuzzy: 0,
+                    disabled_fuzzy: 0,
+                    disabled_double_fuzzy: 0,
+                    rare_reading_q4: rare_q4,
+                });
+            }
             let mut try_swap_prefix =
                 |from: &str, to: &str, enabled: bool, allow_disabled: bool| {
                     if !enabled && !allow_disabled {
@@ -1000,5 +1118,102 @@ mod tests {
         assert!(preedit_matches_exact_nine_key("yu e", "983", 2));
         assert!(!preedit_matches_exact_nine_key("xian", "94'26", 1));
         assert!(preedit_matches_exact_nine_key("xi an", "94'26", 2));
+    }
+
+    #[test]
+    fn apostrophe_boundaries_and_jqxy_v_normalization_in_matcher() {
+        let mut r = test_readings(&[
+            ("反", &["fan"]),
+            ("感", &["gan"]),
+            ("方", &["fang"]),
+            ("案", &["an"]),
+            ("余", &["yu"]),
+            ("额", &["e"]),
+            ("月", &["yue"]),
+            ("皮", &["pi"]),
+            ("袄", &["ao"]),
+            ("票", &["piao"]),
+            ("女", &["nv"]),
+            ("儿", &["er"]),
+            ("虐", &["nve"]),
+            ("剧", &["ju"]),
+            ("决", &["jue"]),
+            ("学", &["xue"]),
+            ("生", &["sheng"]),
+            ("西", &["xi"]),
+            ("安", &["an"]),
+        ]);
+
+        // Explicit apostrophe blocks boundary-crossing parses while keeping exact parses at 0 edits.
+        let m_fangan_ok = r.match_text_with_limit("反感", "fan'gan", 0, true, 2);
+        assert!(m_fangan_ok.is_exact(), "fan'gan vs 反感: {m_fangan_ok:?}");
+        let m_fangan_cross = r.match_text_with_limit("方案", "fan'gan", 0, true, 2);
+        assert!(
+            m_fangan_cross.edits > 2,
+            "fan'gan must reject boundary-crossing 方案: {m_fangan_cross:?}"
+        );
+
+        let m_yue_ok = r.match_text_with_limit("余额", "yu'e", 0, true, 2);
+        assert!(m_yue_ok.is_exact(), "yu'e vs 余额: {m_yue_ok:?}");
+        let m_yue_cross = r.match_text_with_limit("月", "yu'e", 0, true, 2);
+        assert!(
+            m_yue_cross.edits > 2,
+            "yu'e must reject merged 月: {m_yue_cross:?}"
+        );
+
+        let m_piao_ok = r.match_text_with_limit("皮袄", "pi'ao", 0, true, 2);
+        assert!(m_piao_ok.is_exact(), "pi'ao vs 皮袄: {m_piao_ok:?}");
+        let m_piao_cross = r.match_text_with_limit("票", "pi'ao", 0, true, 2);
+        assert!(
+            m_piao_cross.edits > 2,
+            "pi'ao must reject merged 票: {m_piao_cross:?}"
+        );
+
+        // Doubled-letter slip inside a post-apostrophe chunk still recovers cleanly.
+        let m_xiaan = r.match_text_with_limit("西安", "xi'aan", 0, false, 2);
+        assert_eq!(m_xiaan.edits, 1, "xi'aan vs 西安: {m_xiaan:?}");
+
+        // Initial excess must never skip an entire first chunk before `'`.
+        let mut r2 = test_readings(&[("安", &["an"]), ("这", &["zhe"]), ("个", &["ge"])]);
+        let m_aan = r2.match_text_with_limit("安", "a'an", 0, true, 2);
+        assert!(
+            m_aan.edits > 2,
+            "a'an must not skip chunk 0 to match 安: {m_aan:?}"
+        );
+        let m_xzhege = r2.match_text_with_limit("这个", "x'zhege", 0, true, 2);
+        assert!(
+            m_xzhege.edits > 2,
+            "x'zhege must not skip chunk 0 to match 这个: {m_xzhege:?}"
+        );
+
+        // j/q/x/y + v normalizes to u so ju/jue/xue match with 0 edits and nv/nve cannot hijack.
+        assert_eq!(normalize_jqxy_v("jv"), "ju");
+        assert_eq!(normalize_jqxy_v("jve"), "jue");
+        assert_eq!(normalize_jqxy_v("xvesheng"), "xuesheng");
+        assert_eq!(normalize_jqxy_v("qveding"), "queding");
+        assert_eq!(normalize_jqxy_v("j'v"), "j'v");
+        assert_eq!(normalize_jqxy_v("nve"), "nve");
+        assert_eq!(exact_syllable_counts("yve"), (1 << 1) | (1 << 2));
+        assert_eq!(
+            exact_syllable_counts("xvesheng"),
+            exact_syllable_counts("xuesheng")
+        );
+        assert_eq!(exact_syllable_counts("jv"), 1 << 1);
+
+        let m_jv_ju = r.match_text_with_limit("剧", "jv", 0, true, 2);
+        assert!(m_jv_ju.is_exact(), "jv vs 剧: {m_jv_ju:?}");
+        let m_jv_nv = r.match_text_with_limit("女", "jv", 0, true, 2);
+        assert!(m_jv_nv.edits > 2, "jv must reject 女(nv): {m_jv_nv:?}");
+        let m_jve_jue = r.match_text_with_limit("决", "jve", 0, true, 2);
+        assert!(m_jve_jue.is_exact(), "jve vs 决: {m_jve_jue:?}");
+        let m_jve_nver = r.match_text_with_limit("女儿", "jve", 0, true, 2);
+        assert!(
+            m_jve_nver.edits > 2,
+            "jve must reject 女儿(nv er): {m_jve_nver:?}"
+        );
+        let m_xve = r.match_text_with_limit("学生", "xvesheng", 0, true, 2);
+        assert!(m_xve.is_exact(), "xvesheng vs 学生: {m_xve:?}");
+        let m_nue = r.match_text_with_limit("虐", "nue", 0, true, 2);
+        assert!(m_nue.is_exact(), "nue vs 虐(nve): {m_nue:?}");
     }
 }

@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering as AtomicOrdering;
 use sebtype_core::Candidate;
 use sebtype_lm::zh_lm::{ZhLm, MAX_LETTERS};
 
-use super::readings::Readings;
+use super::readings::{normalize_jqxy_v, Readings};
 use super::types::{
     desc_f32, han, max_typos_for_len, whole_input_mask, ChineseRankDump, DumpFixCandidate,
     DumpGenCandidate, Item, Job, MatchResult, Shared, WorkerConfig, ALONE_OWN_PENALTY,
@@ -266,7 +266,7 @@ fn rank_long_plain_only<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         };
         let m = readings.match_text_with_limit(
             &fix_simp,
-            raw_letters,
+            &job.input,
             job.fuzzy_mask,
             all_full_syls,
             max_typos,
@@ -433,8 +433,9 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         return rank_nine_key_job(model, job, context, t2s);
     }
 
+    let norm_job_syls: Vec<String> = job.syllables.iter().map(|s| normalize_jqxy_v(s)).collect();
     let spell_syls = if canon_syls.is_empty() {
-        &job.syllables
+        norm_job_syls.as_slice()
     } else {
         canon_syls
     };
@@ -508,7 +509,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         }
         let fix_match = readings.match_text_with_limit(
             &fix_simp,
-            raw_letters,
+            &job.input,
             job.fuzzy_mask,
             all_full_syls,
             max_typos,
@@ -565,7 +566,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         }
         let m = readings.match_text_with_limit(
             simp,
-            raw_letters,
+            &job.input,
             job.fuzzy_mask,
             all_full_syls,
             max_typos,
@@ -631,15 +632,25 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
     };
 
     let mut pool: Vec<ScoredItem> = Vec::new();
+    let mut rime_to_pool: Vec<Option<usize>> = vec![None; rime_count];
     let base_offset = job.rime_index.first().copied().unwrap_or(0);
     let mut prev_eff: i32 = -1;
     let mut alt_split_ranks: HashMap<usize, i32> = HashMap::new();
-    let has_actual_alt_split = job.rime_alt_split.iter().any(|&a| a);
-    for i in 0..rime_count {
+    let rime_matches: Vec<MatchResult> = texts[..rime_count]
+        .iter()
+        .map(|t| {
+            readings.match_text_with_limit(t, &job.input, job.fuzzy_mask, all_full_syls, max_typos)
+        })
+        .collect();
+    let has_actual_alt_split = has_surviving_alt_split(&job.rime_alt_split, &rime_matches);
+    for (i, &m) in rime_matches.iter().enumerate() {
         let real_word = !job.rime_sentence.get(i).copied().unwrap_or(true);
         let extra_tail = job.rime_extra.get(i).copied().unwrap_or(false);
         let is_alt_split = job.rime_alt_split.get(i).copied().unwrap_or(false);
         let is_verified_exact_word = job.rime_exact_word.get(i).copied().unwrap_or(false);
+        if is_alt_split && !m.is_exact_or_enabled_fuzzy() {
+            continue;
+        }
         let char_cnt = texts[i].chars().count();
         let eff_rank = if pure_synth {
             i as i32
@@ -656,13 +667,6 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         if !is_alt_split {
             prev_eff = eff_rank;
         }
-        let m = readings.match_text_with_limit(
-            &texts[i],
-            raw_letters,
-            job.fuzzy_mask,
-            all_full_syls,
-            max_typos,
-        );
         let c = raw_score[i];
         let exempt_rare = real_word && char_cnt >= 2;
         let mut sc = c
@@ -685,6 +689,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             && whole_input_mask(&texts[i], job.exact_counts_mask);
         let mut cand = Candidate::new(job.rime[i].clone());
         cand.sentence = !real_word;
+        rime_to_pool[i] = Some(pool.len());
         pool.push(ScoredItem {
             item: Item {
                 candidate: cand,
@@ -769,16 +774,16 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
                 plain_applied: false,
             });
         } else if let Some(fdi) = pf.dup_rime_idx.filter(|&i| i < raw_score.len()) {
-            if pf.spatial {
-                pool[fdi].is_spatial_fix = true;
-            }
-            if pf.is_primary {
-                primary_fix_dup_rime_idx = Some(fdi);
-                if let Some(fx) = dump.as_deref_mut().and_then(|d| d.fix.as_mut()) {
-                    fx.cond = raw_score[fdi];
-                    fx.scored = true;
-                }
-            }
+            apply_dup_rime_fix(
+                &mut pool,
+                &rime_to_pool,
+                &raw_score,
+                fdi,
+                pf.spatial,
+                pf.is_primary,
+                &mut primary_fix_dup_rime_idx,
+                dump.as_deref_mut(),
+            );
         }
     }
 
@@ -877,7 +882,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         let dup_idx = pool.iter().position(|s| s.item.simplified == g.text);
         let m = readings.match_text_with_limit(
             &g.text,
-            raw_letters,
+            &job.input,
             job.fuzzy_mask,
             all_full_syls,
             max_typos,
@@ -998,8 +1003,12 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
                 let f = &pool[fi];
                 !f.is_learned_fix && f.cond < best_clean_cond_pre - 4.0
             }));
-    let learned_alt_split_battle =
-        has_actual_alt_split && !alone && job.rime_learned.iter().any(|&l| l);
+    let learned_alt_split_battle = has_actual_alt_split
+        && !alone
+        && rime_to_pool
+            .iter()
+            .enumerate()
+            .any(|(i, pi)| pi.is_some() && job.rime_learned.get(i).copied().unwrap_or(false));
     let top_cond_unambiguous = !job.dump
         && !has_any_spatial
         && !learned_alt_split_battle
@@ -1168,14 +1177,16 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
     // indisputable neural-LM blowout generations on standalone synthetic clauses (e.g.
     // `yuezaoyuegao` -> `越早越好`, `nielaxiadongxile` -> `别落下东西了`, `eaolufanergengkuai`
     // -> `绕路反而更快`) so `ALONE_OWN_PENALTY` does not bury them.
+    let job_has_apostrophe = job.input.contains('\'');
     if !guard_misread && clean_count > 0 {
         if pool.iter().any(|s| s.is_spatial_fix) {
             apply_spatial_fix_credit(&mut pool, &order, clean_count);
         }
-        if alone && pure_synth && all_full_syls {
+        if alone && pure_synth && all_full_syls && !job_has_apostrophe {
             apply_gen_blowout_credit(
                 readings,
                 raw_letters,
+                spell_syls.len(),
                 &mut pool,
                 &order,
                 clean_count,
@@ -1243,7 +1254,11 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
     // Rescue blowout keyboard-slip fixes under `guard_misread` when the exact match is obscure
     // (e.g. `jinyian` -> `今天` over `金意庵`, `sajia` -> `大家` over `萨迦`, `jiansan` -> `简单`)
     // while keeping the exact match right behind it (never deleted!).
-    if guard_misread && clean_count > 0 && !fix_item_indices.is_empty() {
+    if guard_misread
+        && clean_count > 0
+        && !fix_item_indices.is_empty()
+        && !(job_has_apostrophe && all_full_syls)
+    {
         rescue_blowout_fixes(
             readings,
             raw_letters,
@@ -1254,6 +1269,8 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             spell_syls.len(),
             all_full_syls,
             alone,
+            !cfg.next_words,
+            job.word,
         );
     }
 
@@ -1274,6 +1291,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             readings,
             raw_letters,
             spell_syls.len(),
+            job_has_apostrophe,
             &mut pool,
             &mut order,
             &mut clean_count,
@@ -1337,7 +1355,10 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             continue;
         }
         if pool[i].item.misread && clean_count > 0 {
-            if drop_single_syl_misread || drop_pc_speculative_misread {
+            if drop_single_syl_misread
+                || drop_pc_speculative_misread
+                || (job_has_apostrophe && all_full_syls && pool[i].matched.edits >= 1)
+            {
                 continue;
             }
             let char_cnt = pool[i].item.simplified.chars().count();
@@ -1563,6 +1584,7 @@ fn penalize_short_edited_mixed_abbr(
 fn apply_gen_blowout_credit(
     readings: &mut Readings,
     raw_letters: &str,
+    spell_syl_count: usize,
     pool: &mut [ScoredItem],
     order: &[usize],
     clean_count: usize,
@@ -1633,7 +1655,8 @@ fn apply_gen_blowout_credit(
             {
                 s.score += 4.5;
             }
-        } else if s.matched.edits == 1
+        } else if spell_syl_count >= 3
+            && s.matched.edits == 1
             && best_exact_cond.is_finite()
             && best_exact_plain.is_finite()
             && s.cond >= -1.8
@@ -1721,6 +1744,8 @@ fn rescue_blowout_fixes(
     spell_syl_count: usize,
     all_full_syls: bool,
     alone: bool,
+    pc_mode: bool,
+    job_word: bool,
 ) {
     let mut best_exact_cond = f32::NEG_INFINITY;
     let mut best_exact_plain = f32::NEG_INFINITY;
@@ -1784,7 +1809,12 @@ fn rescue_blowout_fixes(
             let same_letter_len =
                 readings.has_same_len_reading(&s.item.simplified, raw_letters.len());
             let exact_weak = if same_letter_len {
-                exact_is_obscure || (best_exact_plain_per_char < -5.8 && s.cond >= -1.2)
+                if all_full_syls && !s.is_spatial_fix && (pc_mode || !job_word) {
+                    best_exact_cond < OBSCURE_EXACT_COND
+                        && best_exact_plain_per_char < OBSCURE_EXACT_PLAIN_PER_CHAR
+                } else {
+                    exact_is_obscure || (best_exact_plain_per_char < -5.8 && s.cond >= -1.2)
+                }
             } else {
                 best_exact_cond < -6.5
             };
@@ -1917,6 +1947,7 @@ fn demote_low_confidence_edits(
     readings: &mut Readings,
     raw_letters: &str,
     spell_syl_count: usize,
+    job_has_apostrophe: bool,
     pool: &mut [ScoredItem],
     order: &mut Vec<usize>,
     clean_count: &mut usize,
@@ -1970,6 +2001,32 @@ fn demote_low_confidence_edits(
         // onto Page 1 or breaking monotonic length (e.g. `mudiyouyang` 4-syl -> `#4 目的有严格`
         // 5-char), while preserving a genuine top-1 winner (`yeweijinruilang` -> `也未进入伊朗`).
         if pos > 0 && real_edits >= 1 && cand_chars > spell_syl_count {
+            s.item.misread = true;
+            s.item.page_end = false;
+            demoted_any = true;
+            continue;
+        }
+        // Protect explicit apostrophe inputs (`zhegeqi'ehenkeai`, `tadefan'ganhenhao`) from
+        // edited LM generations whose conditional probability was computed without `'`.
+        if job_has_apostrophe
+            && !s.is_spatial_fix
+            && (real_edits >= 1 || s.matched.cut_short > 0)
+            && best_exact_cond.is_finite()
+        {
+            s.item.misread = true;
+            s.item.page_end = false;
+            demoted_any = true;
+            continue;
+        }
+        // Protect valid exact 2-syllable inputs (`bihao`, `tuoguo`) from being hijacked at #0 by
+        // ultra-frequent non-spatial 1-edit typos (`你好`, `透过`) when the exact parse is
+        // plausible (`best_exact_cond >= OBSCURE_EXACT_COND`).
+        if spell_syl_count == 2
+            && !s.is_spatial_fix
+            && real_edits >= 1
+            && best_exact_cond.is_finite()
+            && best_exact_cond >= OBSCURE_EXACT_COND
+        {
             s.item.misread = true;
             s.item.page_end = false;
             demoted_any = true;
@@ -2397,9 +2454,162 @@ fn defer_dominated_clones(pool: &mut [ScoredItem], order: &[usize]) {
     }
 }
 
+fn has_surviving_alt_split(rime_alt_split: &[bool], rime_matches: &[MatchResult]) -> bool {
+    rime_matches.iter().enumerate().any(|(i, m)| {
+        rime_alt_split.get(i).copied().unwrap_or(false) && m.is_exact_or_enabled_fuzzy()
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_dup_rime_fix(
+    pool: &mut [ScoredItem],
+    rime_to_pool: &[Option<usize>],
+    raw_score: &[f32],
+    fdi: usize,
+    spatial: bool,
+    is_primary: bool,
+    primary_fix_dup_rime_idx: &mut Option<usize>,
+    dump: Option<&mut ChineseRankDump>,
+) {
+    let pool_idx = rime_to_pool.get(fdi).copied().flatten();
+    if spatial {
+        if let Some(pi) = pool_idx {
+            pool[pi].is_spatial_fix = true;
+        }
+    }
+    if is_primary {
+        *primary_fix_dup_rime_idx = pool_idx;
+        if let Some(fx) = dump.and_then(|d| d.fix.as_mut()) {
+            fx.cond = raw_score[fdi];
+            fx.scored = true;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn dummy_scored_item(text: &str, rime_idx: i32) -> ScoredItem {
+        ScoredItem {
+            item: Item {
+                candidate: Candidate::new(text.to_owned()),
+                rime: Some(rime_idx),
+                simplified: text.to_owned(),
+                misread: false,
+                after_page1: false,
+                deferred: false,
+                page_end: false,
+                exact_split: false,
+                code: String::new(),
+            },
+            cond: -2.0,
+            score: -2.0,
+            is_real_word: true,
+            is_fix: false,
+            is_fix_sentence: false,
+            is_learned_fix: false,
+            is_spatial_fix: false,
+            spatial_boosted: false,
+            also_generated: false,
+            is_extra_tail: false,
+            matched: MatchResult::default(),
+            plain: Some(-5.0),
+            plain_scale: 1.0,
+            plain_applied: false,
+        }
+    }
+
+    #[test]
+    fn skipped_non_exact_alt_split_keeps_dup_fix_pool_index_and_alt_split_flag_accurate() {
+        // Rime entries:
+        // 0: 虐 (exact, kept -> pool[0])
+        // 1: 女儿 (non-exact alt split with edits=1, skipped -> None)
+        // 2: 疟 (exact, kept -> pool[1])
+        let rime_alt_split = [false, true, false];
+        let rime_matches = [
+            MatchResult::default(),
+            MatchResult {
+                edits: 1,
+                ..Default::default()
+            },
+            MatchResult::default(),
+        ];
+        assert!(
+            !has_surviving_alt_split(&rime_alt_split, &rime_matches),
+            "skipped non-exact alt split must not activate has_actual_alt_split"
+        );
+
+        let exact_alt_matches = [
+            MatchResult::default(),
+            MatchResult::default(),
+            MatchResult::default(),
+        ];
+        assert!(
+            has_surviving_alt_split(&rime_alt_split, &exact_alt_matches),
+            "exact surviving alt split must activate has_actual_alt_split"
+        );
+
+        let mut pool = vec![dummy_scored_item("虐", 0), dummy_scored_item("疟", 2)];
+        let rime_to_pool = [Some(0), None, Some(1)];
+        let raw_score = [-1.5f32, -0.8, -2.3];
+
+        // Case A: duplicate spatial + primary fix matches rime index 2 (past the skipped index 1).
+        // Must resolve via rime_to_pool[2] -> pool[1] without OOB panic or mutating pool[0],
+        // and still read raw_score[2] for dump.fix.cond.
+        let mut dump = ChineseRankDump {
+            fix: Some(DumpFixCandidate {
+                text: "疟".to_owned(),
+                simplified: "疟".to_owned(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut primary_dup = None;
+        apply_dup_rime_fix(
+            &mut pool,
+            &rime_to_pool,
+            &raw_score,
+            2,
+            true,
+            true,
+            &mut primary_dup,
+            Some(&mut dump),
+        );
+        assert_eq!(primary_dup, Some(1));
+        assert!(!pool[0].is_spatial_fix);
+        assert!(pool[1].is_spatial_fix);
+        let fx = dump.fix.as_ref().unwrap();
+        assert!(fx.scored);
+        assert!((fx.cond - (-2.3)).abs() < 1e-6);
+
+        // Case B: duplicate spatial + primary fix matches the skipped rime index 1 itself.
+        // Must leave pool untouched, set primary_dup = None, and still record raw_score[1].
+        let mut dump_skipped = ChineseRankDump {
+            fix: Some(DumpFixCandidate {
+                text: "女儿".to_owned(),
+                simplified: "女儿".to_owned(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut primary_dup_skipped = Some(0);
+        apply_dup_rime_fix(
+            &mut pool,
+            &rime_to_pool,
+            &raw_score,
+            1,
+            true,
+            true,
+            &mut primary_dup_skipped,
+            Some(&mut dump_skipped),
+        );
+        assert_eq!(primary_dup_skipped, None);
+        assert!(!pool[0].is_spatial_fix);
+        let fx_s = dump_skipped.fix.as_ref().unwrap();
+        assert!(fx_s.scored);
+        assert!((fx_s.cond - (-0.8)).abs() < 1e-6);
+    }
 
     #[test]
     fn nine_key_learned_boost_excludes_non_exact_candidates_under_competing_splits() {

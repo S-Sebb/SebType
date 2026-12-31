@@ -9,7 +9,8 @@ use sebtype_core::trace::TraceSection;
 use sebtype_core::{Candidate, Engine, Field, Keys, Lang, Preedit, RecentContext, LIST_WAIT};
 
 use super::readings::{
-    exact_syllable_counts, preedit_matches_exact_input, preedit_matches_exact_nine_key,
+    exact_syllable_counts, normalize_jqxy_v, preedit_matches_exact_input,
+    preedit_matches_exact_nine_key,
 };
 use super::types::{
     active_preedit_text, han, is_latin_rime_first, locked_prefix_text, syllable_list, syllables,
@@ -115,61 +116,34 @@ impl Chinese {
         if base.segments.last().is_none_or(|s| !s.highlight) || self.keys == Keys::NineKey {
             return base;
         }
+        let active_input = Self::current_active_input(rime.as_mut(), &base);
         let old_active = base.segments.last().unwrap().text.clone();
-        let mut letters = String::with_capacity(old_active.len());
-        for c in old_active.chars() {
-            if c.is_ascii_lowercase() {
-                letters.push(c);
-            } else if c != ' ' {
-                return base;
-            }
-        }
         let cps: Vec<char> = simplified.chars().collect();
-        if letters.is_empty() || cps.is_empty() || cps.len() > 16 || !cps.iter().copied().all(han) {
+        if cps.is_empty() || cps.len() > 16 || !cps.iter().copied().all(han) {
             return base;
         }
         let mut rds: Vec<Vec<String>> = Vec::with_capacity(cps.len());
-        for &cp in &cps {
-            let r = rime.char_readings(cp);
+        for (idx, &cp) in cps.iter().enumerate() {
+            let mut r = rime.char_readings(cp);
             if r.is_empty() {
                 return base;
+            }
+            if cp == '儿' && idx > 0 && !r.iter().any(|s| s == "r") {
+                r.push("r".to_owned());
+            }
+            if r.iter().any(|s| s == "nve") && !r.iter().any(|s| s == "nue") {
+                r.push("nue".to_owned());
+            }
+            if r.iter().any(|s| s == "lve") && !r.iter().any(|s| s == "lue") {
+                r.push("lue".to_owned());
             }
             rds.push(r);
         }
         drop(rime);
 
-        let mut parts: Vec<String> = Vec::with_capacity(cps.len());
-        let mut steps = 0i32;
-        fn dfs(
-            rds: &[Vec<String>],
-            letters: &str,
-            idx: usize,
-            pos: usize,
-            parts: &mut Vec<String>,
-            steps: &mut i32,
-        ) -> bool {
-            *steps += 1;
-            if *steps > 256 {
-                return false;
-            }
-            if idx == rds.len() {
-                return pos == letters.len();
-            }
-            for r in &rds[idx] {
-                if !r.is_empty() && letters[pos..].starts_with(r.as_str()) {
-                    parts.push(r.clone());
-                    if dfs(rds, letters, idx + 1, pos + r.len(), parts, steps) {
-                        return true;
-                    }
-                    parts.pop();
-                }
-            }
-            false
-        }
-        if !dfs(&rds, &letters, 0, 0, &mut parts, &mut steps) {
+        let Some(spaced) = reconstruct_model_preedit(&old_active, &active_input, &rds) else {
             return base;
-        }
-        let spaced = parts.join(" ");
+        };
         if spaced != old_active {
             let locked_bytes: usize = base.segments[..base.segments.len() - 1]
                 .iter()
@@ -177,23 +151,27 @@ impl Chinese {
                 .sum();
             if base.cursor > locked_bytes as i32 {
                 let old_off = (base.cursor as usize) - locked_bytes;
-                let target_letters = old_active
-                    .bytes()
-                    .take(old_off)
-                    .filter(|b| b.is_ascii_lowercase())
-                    .count();
-                let mut seen_letters = 0usize;
-                let mut new_off = 0usize;
-                for &b in spaced.as_bytes() {
-                    if seen_letters >= target_letters {
-                        break;
+                if old_off >= old_active.len() {
+                    base.cursor = (locked_bytes + spaced.len()) as i32;
+                } else {
+                    let target_letters = old_active
+                        .bytes()
+                        .take(old_off)
+                        .filter(|b| b.is_ascii_lowercase())
+                        .count();
+                    let mut seen_letters = 0usize;
+                    let mut new_off = 0usize;
+                    for &b in spaced.as_bytes() {
+                        if seen_letters >= target_letters {
+                            break;
+                        }
+                        if b.is_ascii_lowercase() {
+                            seen_letters += 1;
+                        }
+                        new_off += 1;
                     }
-                    if b.is_ascii_lowercase() {
-                        seen_letters += 1;
-                    }
-                    new_off += 1;
+                    base.cursor = (locked_bytes + new_off) as i32;
                 }
-                base.cursor = (locked_bytes + new_off) as i32;
             }
             base.segments.last_mut().unwrap().text = spaced;
         }
@@ -1154,10 +1132,10 @@ impl Chinese {
             if self.learning && !self.recent_scope.is_empty() {
                 if let Some(ref recent) = self.recent {
                     for t in &job.rime {
-                        let simp = if job.traditional {
-                            rime.to_simplified(t)
-                        } else {
+                        let simp = if t.is_ascii() {
                             t.clone()
+                        } else {
+                            rime.to_simplified(t)
                         };
                         let w1 = recent
                             .recency_weight(&self.recent_scope, t, Some(Lang::Chinese))
@@ -1188,10 +1166,10 @@ impl Chinese {
                             6,
                             Some(Lang::Chinese),
                         ) {
-                            let simp = if job.traditional {
-                                rime.to_simplified(&m.text)
-                            } else {
+                            let simp = if m.text.is_ascii() {
                                 m.text.clone()
+                            } else {
+                                rime.to_simplified(&m.text)
                             };
                             if !whole_input_mask(&simp, valid_counts_mask) {
                                 continue;
@@ -1201,10 +1179,10 @@ impl Chinese {
                                 .and_modify(|cur| *cur = cur.max(m.weight))
                                 .or_insert(m.weight);
                             let already_in_rime = job.rime.iter().any(|rt| {
-                                let rs = if job.traditional {
-                                    rime.to_simplified(rt)
-                                } else {
+                                let rs = if rt.is_ascii() {
                                     rt.clone()
+                                } else {
+                                    rime.to_simplified(rt)
                                 };
                                 rs == simp
                             });
@@ -1283,5 +1261,151 @@ impl Chinese {
                 st = self.shared.done.wait(st).unwrap_or_else(|e| e.into_inner());
             }
         }
+    }
+}
+
+fn reconstruct_model_preedit(
+    old_active: &str,
+    active_input: &str,
+    rds: &[Vec<String>],
+) -> Option<String> {
+    let mut letters = String::with_capacity(old_active.len());
+    for c in old_active.chars() {
+        if c.is_ascii_lowercase() {
+            letters.push(c);
+        } else if c != ' ' && c != '\'' {
+            return None;
+        }
+    }
+    if letters.is_empty() || rds.is_empty() {
+        return None;
+    }
+
+    let mut ai_letters = String::with_capacity(active_input.len());
+    let mut breaks = Vec::new();
+    for c in active_input.chars() {
+        if c == '\'' {
+            if !ai_letters.is_empty() {
+                breaks.push(ai_letters.len());
+            }
+        } else if c.is_ascii_lowercase() {
+            ai_letters.push(c);
+        }
+    }
+    let active_matches = ai_letters == letters;
+    let mut must_break = vec![false; letters.len() + 1];
+    if active_matches {
+        for b in breaks {
+            if b > 0 && b < letters.len() {
+                must_break[b] = true;
+            }
+        }
+    }
+
+    // Normalize `j/q/x/y + v` BEFORE stripping `'` / spaces so `x'v` never merges into `xu`.
+    let norm_src = if active_matches {
+        active_input
+    } else {
+        old_active
+    };
+    let norm_letters: String = normalize_jqxy_v(norm_src)
+        .chars()
+        .filter(|c| c.is_ascii_lowercase())
+        .collect();
+    if norm_letters.len() != letters.len() {
+        return None;
+    }
+
+    let mut parts: Vec<String> = Vec::with_capacity(rds.len());
+    let mut steps = 0i32;
+    #[allow(clippy::too_many_arguments)]
+    fn dfs(
+        rds: &[Vec<String>],
+        letters: &str,
+        norm_letters: &str,
+        must_break: &[bool],
+        idx: usize,
+        pos: usize,
+        parts: &mut Vec<String>,
+        steps: &mut i32,
+    ) -> bool {
+        *steps += 1;
+        if *steps > 256 {
+            return false;
+        }
+        if idx == rds.len() {
+            return pos == letters.len();
+        }
+        for r in &rds[idx] {
+            let end = pos + r.len();
+            if !r.is_empty()
+                && end <= norm_letters.len()
+                && norm_letters[pos..].starts_with(r.as_str())
+                && !must_break[(pos + 1)..end].iter().any(|&b| b)
+            {
+                parts.push(letters[pos..end].to_owned());
+                if dfs(
+                    rds,
+                    letters,
+                    norm_letters,
+                    must_break,
+                    idx + 1,
+                    end,
+                    parts,
+                    steps,
+                ) {
+                    return true;
+                }
+                parts.pop();
+            }
+        }
+        false
+    }
+    if !dfs(
+        rds,
+        &letters,
+        &norm_letters,
+        &must_break,
+        0,
+        0,
+        &mut parts,
+        &mut steps,
+    ) {
+        return None;
+    }
+    let mut spaced = parts.join(" ");
+    let trailing_quote =
+        (active_matches && active_input.ends_with('\'')) || old_active.ends_with('\'');
+    if trailing_quote {
+        spaced.push('\'');
+    }
+    Some(spaced)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reconstruct_model_preedit;
+
+    #[test]
+    fn reconstruct_model_preedit_preserves_trailing_quote_and_blocks_cross_quote_jqxy_v() {
+        // `xi'an'` must keep trailing `'` even when `old_active` omitted it.
+        let rds_xian = vec![vec!["xi".to_owned()], vec!["an".to_owned()]];
+        assert_eq!(
+            reconstruct_model_preedit("xi an", "xi'an'", &rds_xian).as_deref(),
+            Some("xi an'")
+        );
+        assert_eq!(
+            reconstruct_model_preedit("xian", "xi'an'", &rds_xian).as_deref(),
+            Some("xi an'")
+        );
+
+        // `x'v` must NOT normalize across `'` into `xu`.
+        let rds_xu = vec![vec!["xu".to_owned()]];
+        assert_eq!(reconstruct_model_preedit("x v", "x'v", &rds_xu), None);
+        // Contiguous `xv` still normalizes to `xu` while preserving typed `xv`.
+        assert_eq!(
+            reconstruct_model_preedit("xv", "xv", &rds_xu).as_deref(),
+            Some("xv")
+        );
     }
 }
