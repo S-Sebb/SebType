@@ -317,7 +317,13 @@ impl WubiStore {
                 .and_then(|(_, p2)| parse_i64_strict(trim_ascii_ws(p2)))
                 .unwrap_or(1000);
             // Derive canonical Wubi 86 code for Han phrases; never treat the Pinyin column as Wubi.
-            let code = dict.encode_phrase(word);
+            // Normalize Traditional entries via OpenCC T2S first so Traditional personal words
+            // aren't silently dropped when wb86.dict only indexes Simplified forms.
+            let simp = dict.to_simplified(word);
+            let mut code = dict.encode_phrase(&simp);
+            if !is_valid_wubi_code(&code) && simp != word {
+                code = dict.encode_phrase(word);
+            }
             if !is_valid_wubi_code(&code) {
                 continue;
             }

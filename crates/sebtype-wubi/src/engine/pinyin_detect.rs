@@ -1,7 +1,8 @@
 //! Canonical Mandarin syllable detector used to distinguish Pinyin fallback / 混输
 //! queries from pure Wubi 86 root codes and `'z'` wildcard patterns.
 
-/// Sorted canonical Mandarin syllables (`v` = ü) for distinguishing valid Pinyin from pure Wubi codes.
+/// Sorted canonical Mandarin syllables (`lv`/`lve`/`nv`/`nve` use `v` = ü; non-standard
+/// `j/q/x/y` + `v` aliases are excluded so Wubi codes like `tuxv` aren't misread as Pinyin).
 pub(super) const PINYIN_SYLLABLES: &[&str] = &[
     "a", "ai", "an", "ang", "ao", "ba", "bai", "ban", "bang", "bao", "bei", "ben", "beng", "bi",
     "bian", "biao", "bie", "bin", "bing", "bo", "bu", "ca", "cai", "can", "cang", "cao", "ce",
@@ -14,29 +15,28 @@ pub(super) const PINYIN_SYLLABLES: &[&str] = &[
     "gou", "gu", "gua", "guai", "guan", "guang", "gui", "gun", "guo", "ha", "hai", "han", "hang",
     "hao", "he", "hei", "hen", "heng", "hong", "hou", "hu", "hua", "huai", "huan", "huang", "hui",
     "hun", "huo", "ji", "jia", "jian", "jiang", "jiao", "jie", "jin", "jing", "jiong", "jiu", "ju",
-    "juan", "jue", "jun", "jv", "jvan", "jve", "jvn", "ka", "kai", "kan", "kang", "kao", "ke",
-    "kei", "ken", "keng", "kong", "kou", "ku", "kua", "kuai", "kuan", "kuang", "kui", "kun", "kuo",
-    "la", "lai", "lan", "lang", "lao", "le", "lei", "leng", "li", "lia", "lian", "liang", "liao",
-    "lie", "lin", "ling", "liu", "lo", "long", "lou", "lu", "luan", "lue", "lun", "luo", "lv",
-    "lve", "ma", "mai", "man", "mang", "mao", "me", "mei", "men", "meng", "mi", "mian", "miao",
-    "mie", "min", "ming", "miu", "mo", "mou", "mu", "na", "nai", "nan", "nang", "nao", "ne", "nei",
-    "nen", "neng", "ni", "nian", "niang", "niao", "nie", "nin", "ning", "niu", "nong", "nou", "nu",
-    "nuan", "nue", "nun", "nuo", "nv", "nve", "o", "ou", "pa", "pai", "pan", "pang", "pao", "pei",
-    "pen", "peng", "pi", "pian", "piao", "pie", "pin", "ping", "po", "pou", "pu", "qi", "qia",
-    "qian", "qiang", "qiao", "qie", "qin", "qing", "qiong", "qiu", "qu", "quan", "que", "qun",
-    "qv", "qvan", "qve", "qvn", "ran", "rang", "rao", "re", "ren", "reng", "ri", "rong", "rou",
-    "ru", "rua", "ruan", "rui", "run", "ruo", "sa", "sai", "san", "sang", "sao", "se", "sen",
-    "seng", "sha", "shai", "shan", "shang", "shao", "she", "shei", "shen", "sheng", "shi", "shou",
-    "shu", "shua", "shuai", "shuan", "shuang", "shui", "shun", "shuo", "si", "song", "sou", "su",
-    "suan", "sui", "sun", "suo", "ta", "tai", "tan", "tang", "tao", "te", "tei", "teng", "ti",
-    "tian", "tiao", "tie", "ting", "tong", "tou", "tu", "tuan", "tui", "tun", "tuo", "wa", "wai",
-    "wan", "wang", "wei", "wen", "weng", "wo", "wu", "xi", "xia", "xian", "xiang", "xiao", "xie",
-    "xin", "xing", "xiong", "xiu", "xu", "xuan", "xue", "xun", "xv", "xvan", "xve", "xvn", "ya",
-    "yan", "yang", "yao", "ye", "yi", "yin", "ying", "yo", "yong", "you", "yu", "yuan", "yue",
-    "yun", "yv", "yvan", "yve", "yvn", "za", "zai", "zan", "zang", "zao", "ze", "zei", "zen",
-    "zeng", "zha", "zhai", "zhan", "zhang", "zhao", "zhe", "zhei", "zhen", "zheng", "zhi", "zhong",
-    "zhou", "zhu", "zhua", "zhuai", "zhuan", "zhuang", "zhui", "zhun", "zhuo", "zi", "zong", "zou",
-    "zu", "zuan", "zui", "zun", "zuo",
+    "juan", "jue", "jun", "ka", "kai", "kan", "kang", "kao", "ke", "kei", "ken", "keng", "kong",
+    "kou", "ku", "kua", "kuai", "kuan", "kuang", "kui", "kun", "kuo", "la", "lai", "lan", "lang",
+    "lao", "le", "lei", "leng", "li", "lia", "lian", "liang", "liao", "lie", "lin", "ling", "liu",
+    "lo", "long", "lou", "lu", "luan", "lue", "lun", "luo", "lv", "lve", "ma", "mai", "man",
+    "mang", "mao", "me", "mei", "men", "meng", "mi", "mian", "miao", "mie", "min", "ming", "miu",
+    "mo", "mou", "mu", "na", "nai", "nan", "nang", "nao", "ne", "nei", "nen", "neng", "ni", "nian",
+    "niang", "niao", "nie", "nin", "ning", "niu", "nong", "nou", "nu", "nuan", "nue", "nun", "nuo",
+    "nv", "nve", "o", "ou", "pa", "pai", "pan", "pang", "pao", "pei", "pen", "peng", "pi", "pian",
+    "piao", "pie", "pin", "ping", "po", "pou", "pu", "qi", "qia", "qian", "qiang", "qiao", "qie",
+    "qin", "qing", "qiong", "qiu", "qu", "quan", "que", "qun", "ran", "rang", "rao", "re", "ren",
+    "reng", "ri", "rong", "rou", "ru", "rua", "ruan", "rui", "run", "ruo", "sa", "sai", "san",
+    "sang", "sao", "se", "sen", "seng", "sha", "shai", "shan", "shang", "shao", "she", "shei",
+    "shen", "sheng", "shi", "shou", "shu", "shua", "shuai", "shuan", "shuang", "shui", "shun",
+    "shuo", "si", "song", "sou", "su", "suan", "sui", "sun", "suo", "ta", "tai", "tan", "tang",
+    "tao", "te", "tei", "teng", "ti", "tian", "tiao", "tie", "ting", "tong", "tou", "tu", "tuan",
+    "tui", "tun", "tuo", "wa", "wai", "wan", "wang", "wei", "wen", "weng", "wo", "wu", "xi", "xia",
+    "xian", "xiang", "xiao", "xie", "xin", "xing", "xiong", "xiu", "xu", "xuan", "xue", "xun",
+    "ya", "yan", "yang", "yao", "ye", "yi", "yin", "ying", "yo", "yong", "you", "yu", "yuan",
+    "yue", "yun", "za", "zai", "zan", "zang", "zao", "ze", "zei", "zen", "zeng", "zha", "zhai",
+    "zhan", "zhang", "zhao", "zhe", "zhei", "zhen", "zheng", "zhi", "zhong", "zhou", "zhu", "zhua",
+    "zhuai", "zhuan", "zhuang", "zhui", "zhun", "zhuo", "zi", "zong", "zou", "zu", "zuan", "zui",
+    "zun", "zuo",
 ];
 
 fn is_pinyin_syllable(s: &str) -> bool {
@@ -55,6 +55,10 @@ fn has_syllable_with_prefix(pfx: &str) -> bool {
 
 fn is_bare_vowel_syllable(s: &str) -> bool {
     matches!(s, "a" | "e" | "o")
+}
+
+fn is_vowel_initial(s: &str) -> bool {
+    matches!(s.as_bytes().first(), Some(b'a' | b'e' | b'o'))
 }
 
 fn match_pinyin(s: &str, allow_trailing_prefix: bool) -> bool {
@@ -80,10 +84,13 @@ fn match_pinyin(s: &str, allow_trailing_prefix: bool) -> bool {
                 if !is_pinyin_syllable(sub) {
                     continue;
                 }
+                // Without an apostrophe separator, disallow bare-vowel (`a`/`e`/`o`)
+                // transitioning into any vowel-initial syllable (`aao`, `eao`, `oai`, `eai`, etc.).
+                if is_vowel_initial(sub) && !dp_normal[i] {
+                    continue;
+                }
                 if is_bare_vowel_syllable(sub) {
-                    if dp_normal[i] {
-                        dp_bare[j] = true;
-                    }
+                    dp_bare[j] = true;
                 } else {
                     dp_normal[j] = true;
                 }
@@ -101,7 +108,7 @@ fn match_pinyin(s: &str, allow_trailing_prefix: bool) -> bool {
             }
             let tail = &chunk[i..];
             tail.len() <= 6
-                && !(dp_bare[i] && is_bare_vowel_syllable(tail))
+                && !(is_vowel_initial(tail) && !dp_normal[i])
                 && has_syllable_with_prefix(tail)
         });
         if !prefix_ok {
@@ -109,6 +116,12 @@ fn match_pinyin(s: &str, allow_trailing_prefix: bool) -> bool {
         }
     }
     true
+}
+
+/// Returns `true` if `s` is a single canonical Mandarin Pinyin syllable of length >= 2
+/// (used to decide whether 4th-key unique Wubi auto-commit should defer for Pinyin 混输).
+pub(super) fn is_single_pinyin_syllable(s: &str) -> bool {
+    s.len() >= 2 && is_pinyin_syllable(s)
 }
 
 pub(super) fn is_exact_pinyin(s: &str) -> bool {
@@ -132,12 +145,69 @@ pub(super) fn is_z_prefixed_pinyin(s: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::PINYIN_SYLLABLES;
+    use super::{
+        is_exact_pinyin, is_leading_z_pinyin, is_plausible_pinyin_prefix,
+        is_single_pinyin_syllable, is_z_prefixed_pinyin, PINYIN_SYLLABLES,
+    };
 
     #[test]
     fn pinyin_syllables_table_is_sorted() {
         for w in PINYIN_SYLLABLES.windows(2) {
             assert!(w[0] < w[1], "unsorted syllables: {} >= {}", w[0], w[1]);
         }
+    }
+
+    #[test]
+    fn single_syllable_and_accidental_split_detection() {
+        // Canonical single 4-letter Pinyin syllables defer auto-commit.
+        for s in [
+            "geng", "rang", "sang", "deng", "yong", "tong", "qing", "wang",
+        ] {
+            assert!(
+                is_single_pinyin_syllable(s),
+                "expected single syllable: {s}"
+            );
+        }
+        // Accidental multi-syllable or `v`-as-`ü` Wubi codes do NOT qualify as single syllables.
+        for s in [
+            "tayi", "wage", "futa", "pudu", "tuxv", "yocu", "pena", "rede",
+        ] {
+            assert!(
+                !is_single_pinyin_syllable(s),
+                "unexpected single syllable: {s}"
+            );
+        }
+
+        // Non-Mandarin j/q/x/y + v aliases are rejected, while standard lv/nv stay valid.
+        for s in ["tuxv", "jv", "xv", "qv", "yv", "jvan", "xvan"] {
+            assert!(!is_exact_pinyin(s), "unexpected exact pinyin: {s}");
+            assert!(!is_plausible_pinyin_prefix(s), "unexpected prefix: {s}");
+        }
+        for s in ["lv", "lve", "nv", "nve", "lvse", "nvren"] {
+            assert!(is_exact_pinyin(s), "expected valid lv/nv pinyin: {s}");
+        }
+
+        // Bare-vowel accidental transitions disallowed unless separated by `'`.
+        for s in ["aao", "eao", "oai", "eai", "aa", "ee", "oo", "aan", "eeng"] {
+            assert!(!is_exact_pinyin(s), "bare vowel transition exact: {s}");
+            assert!(
+                !is_plausible_pinyin_prefix(s),
+                "bare vowel transition prefix: {s}"
+            );
+        }
+        for s in ["a'ao", "e'ao", "o'ai", "e'ai", "ayi", "daai", "tiananmen"] {
+            assert!(is_exact_pinyin(s), "expected valid pinyin: {s}");
+        }
+
+        // Intentional Pinyin fallback and z-prefix queries stay intact.
+        for s in ["zhongguo", "nihao", "zhao", "zuo", "xi'an"] {
+            assert!(is_exact_pinyin(s), "expected exact pinyin: {s}");
+        }
+        assert!(is_leading_z_pinyin("zhao"));
+        assert!(is_leading_z_pinyin("zhongguo"));
+        assert!(is_z_prefixed_pinyin("znihao"));
+        assert!(is_z_prefixed_pinyin("zxi'an"));
+        assert!(is_z_prefixed_pinyin("zxi'"));
+        assert!(!is_z_prefixed_pinyin("zfi'"));
     }
 }

@@ -6,7 +6,7 @@ use std::mem;
 use sebtype_core::{Candidate, Engine, Field, Key, Lang, RecentContext};
 
 use super::pinyin_detect::{is_exact_pinyin, is_leading_z_pinyin, is_z_prefixed_pinyin};
-use super::{WubiEngine, LM_MAX_SCORED, LM_RANK_WEIGHT, MAX_CONTEXT_BYTES, SESSION_BOOST};
+use super::{LmCache, WubiEngine, LM_MAX_SCORED, LM_RANK_WEIGHT, MAX_CONTEXT_BYTES, SESSION_BOOST};
 use crate::dict::{is_all_han, is_valid_wubi_code, is_valid_wubi_pattern, unpack_code};
 
 /// Origin metadata when a candidate was produced by the Pinyin fallback engine.
@@ -32,13 +32,38 @@ impl WubiCandidate {
     }
 }
 
-fn push_unique(seen: &mut HashSet<String>, cands: &mut Vec<WubiCandidate>, c: WubiCandidate) {
-    if !c.text.is_empty() && seen.insert(c.text.clone()) {
-        cands.push(c);
-    }
+/// Effective frequency assigned to a learned novel 4-key word based on its commit count,
+/// allowing it to outrank rare/low-frequency static collisions (e.g. `tmwy -> 微信` over `笍`)
+/// without displacing high-frequency canonical dictionary words on a single commit.
+fn learned_effective_freq(commits: i32) -> u16 {
+    let c = commits.clamp(1, 10) as u16;
+    18_000 + c * 3_000
 }
 
 impl WubiEngine {
+    fn display_key(&self, simplified_text: &str) -> String {
+        if self.traditional {
+            self.to_traditional(simplified_text)
+        } else {
+            simplified_text.to_owned()
+        }
+    }
+
+    fn push_unique_cand(
+        &self,
+        seen: &mut HashSet<String>,
+        cands: &mut Vec<WubiCandidate>,
+        c: WubiCandidate,
+    ) {
+        if c.text.is_empty() {
+            return;
+        }
+        let key = self.display_key(&c.text);
+        if seen.insert(key) {
+            cands.push(c);
+        }
+    }
+
     pub(super) fn effective_lm_context(&self) -> String {
         if self.field != Field::Text || self.recent_scope.is_empty() {
             return self.context_before.clone();
@@ -50,35 +75,39 @@ impl WubiEngine {
         RecentContext::compose_context(&rec, &self.context_before, MAX_CONTEXT_BYTES)
     }
 
-    pub(super) fn reverse_code_hint(&self, simplified_text: &str) -> String {
+    fn simplified_code_hint(&self, simplified_text: &str) -> String {
         if let Some(rev) = self.dict.lookup_reverse(simplified_text) {
             return rev.short_code;
         }
         self.dict.encode_phrase(simplified_text)
     }
 
+    pub(super) fn reverse_code_hint(&self, simplified_text: &str) -> String {
+        if self.traditional {
+            let trad = self.to_traditional(simplified_text);
+            if trad != simplified_text {
+                if let Some(rev) = self.dict.lookup_reverse(&trad) {
+                    return rev.short_code;
+                }
+                let encoded = self.dict.encode_phrase(&trad);
+                if is_valid_wubi_code(&encoded) {
+                    return encoded;
+                }
+            }
+        }
+        self.simplified_code_hint(simplified_text)
+    }
+
     pub(super) fn sync_pinyin_fallback_context(&mut self) {
         if self.pinyin_fallback.is_none() {
             return;
         }
-        let eff = if self.field != Field::Password {
-            if !self.context_before.is_empty() {
-                self.context_before.clone()
-            } else if self.field == Field::Text && !self.recent_scope.is_empty() {
-                self.recent
-                    .as_ref()
-                    .map(|r| r.recent_text(&self.recent_scope, 64))
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            }
-        } else {
-            String::new()
-        };
-        let simp = if eff.is_empty() {
+        let simp = if self.field == Field::Password {
             String::new()
         } else {
-            self.to_simplified(&eff)
+            self.effective_lm_context()
+                .trim_end_matches('\n')
+                .to_owned()
         };
         if let Some(ref mut pf) = self.pinyin_fallback {
             pf.set_context(&simp, "", false);
@@ -121,11 +150,16 @@ impl WubiEngine {
             if pc.text.is_empty() || pc.text == query {
                 continue;
             }
-            let hint = self.reverse_code_hint(&pc.text);
+            let comment_hint = self.reverse_code_hint(&pc.text);
+            let learn_code = if self.traditional {
+                self.simplified_code_hint(&pc.text)
+            } else {
+                comment_hint.clone()
+            };
             out.push(WubiCandidate {
                 text: pc.text,
-                comment: hint.clone(),
-                code: hint,
+                comment: comment_hint,
+                code: learn_code,
                 learned: pc.learned,
                 my_word: false,
                 pinyin: Some(PinyinOrigin {
@@ -137,26 +171,46 @@ impl WubiEngine {
         (out, preedit_text, exhausted)
     }
 
-    fn apply_lm_tie_break(&mut self, exact_dict: &mut Vec<WubiCandidate>) {
-        if self.lm_score.is_none() || self.raw_input.len() != 4 || exact_dict.len() < 2 {
+    fn score_lm_cached(&mut self, eff_ctx: &str, pool: &[WubiCandidate]) -> Option<Vec<f32>> {
+        if let Some(ref cache) = self.lm_cache {
+            if cache.raw_input == self.raw_input
+                && cache.eff_ctx == eff_ctx
+                && cache.texts.len() == pool.len()
+                && cache
+                    .texts
+                    .iter()
+                    .zip(pool.iter())
+                    .all(|(a, b)| a == &b.text)
+            {
+                return Some(cache.scores.clone());
+            }
+        }
+        let texts: Vec<String> = pool.iter().map(|c| c.text.clone()).collect();
+        let scores = (self.lm_score.as_mut()?)(eff_ctx, &texts);
+        if scores.len() != pool.len() {
+            return None;
+        }
+        self.lm_cache = Some(LmCache {
+            raw_input: self.raw_input.clone(),
+            eff_ctx: eff_ctx.to_owned(),
+            texts,
+            scores: scores.clone(),
+        });
+        Some(scores)
+    }
+
+    fn apply_lm_tie_break(&mut self, exact_pool: &mut Vec<WubiCandidate>) {
+        if self.raw_input.len() != 4 || exact_pool.len() < 2 {
             return;
         }
-        let eff_ctx = self.effective_lm_context();
-        if eff_ctx.is_empty() {
-            return;
-        }
-        let n = exact_dict.len().min(LM_MAX_SCORED);
-        let texts: Vec<String> = exact_dict[..n].iter().map(|c| c.text.clone()).collect();
-        let scores = (self.lm_score.as_mut().unwrap())(&eff_ctx, &texts);
-        if scores.len() != n {
-            return;
-        }
+        let n = exact_pool.len().min(LM_MAX_SCORED);
 
         let mut session_weights = vec![0.0f32; n];
+        let mut has_session_boost = false;
         if self.field == Field::Text && self.learning && !self.recent_scope.is_empty() {
             if let Some(ref recent) = self.recent {
                 for (i, sw) in session_weights.iter_mut().enumerate() {
-                    let simp = &exact_dict[i].text;
+                    let simp = &exact_pool[i].text;
                     let mut w = recent
                         .recency_weight(&self.recent_scope, simp, Some(Lang::Wubi))
                         .max(recent.recency_weight(&self.recent_scope, simp, Some(Lang::Chinese)));
@@ -176,17 +230,35 @@ impl WubiEngine {
                                 ));
                         }
                     }
+                    if w > 0.0 {
+                        has_session_boost = true;
+                    }
                     *sw = w;
                 }
             }
         }
 
+        let eff_ctx = if self.lm_score.is_some() {
+            self.effective_lm_context()
+        } else {
+            String::new()
+        };
+        let scores = if self.lm_score.is_some() && !eff_ctx.is_empty() {
+            self.score_lm_cached(&eff_ctx, &exact_pool[..n])
+        } else {
+            None
+        };
+
+        if scores.is_none() && !has_session_boost {
+            return;
+        }
+
         let mut ranked: Vec<(usize, f32)> = (0..n)
             .map(|i| {
-                let lp = if scores[i].is_finite() {
-                    scores[i]
-                } else {
-                    -1e6
+                let lp = match scores.as_ref() {
+                    Some(s) if s[i].is_finite() => s[i],
+                    Some(_) => -1e6,
+                    None => 0.0,
                 };
                 let prior = -LM_RANK_WEIGHT * (1.0 + i as f32).ln();
                 let rec = SESSION_BOOST * session_weights[i];
@@ -195,7 +267,7 @@ impl WubiEngine {
             .collect();
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
 
-        let mut old = mem::take(exact_dict);
+        let mut old = mem::take(exact_pool);
         let mut slots: Vec<Option<WubiCandidate>> = old.drain(..n).map(Some).collect();
         let mut reordered = Vec::with_capacity(n + old.len());
         for (orig_idx, _) in ranked {
@@ -204,7 +276,7 @@ impl WubiEngine {
             }
         }
         reordered.extend(old);
-        *exact_dict = reordered;
+        *exact_pool = reordered;
     }
 
     pub(super) fn ensure_candidates(&mut self, want: i32) {
@@ -270,7 +342,7 @@ impl WubiEngine {
             }
             self.pinyin_preedit = py_pre;
             for pc in py_cands {
-                push_unique(&mut seen, &mut cands, pc);
+                self.push_unique_cand(&mut seen, &mut cands, pc);
             }
             self.cands_exhausted = py_exhausted && (cands.len() as i32) < target;
             self.cands = cands;
@@ -289,7 +361,7 @@ impl WubiEngine {
 
         // 2a. Explicit My words stay pinned at rank 0.
         for m in user_exact.iter().filter(|m| m.my_word) {
-            push_unique(
+            self.push_unique_cand(
                 seen,
                 cands,
                 WubiCandidate {
@@ -303,40 +375,107 @@ impl WubiEngine {
             );
         }
 
-        // 2b. Load all fixed dictionary exact matches before lower-priority candidates.
-        let mut exact_dict: Vec<WubiCandidate> = self
-            .dict
-            .lookup_exact(&self.raw_input, usize::MAX)
-            .into_iter()
-            .filter(|m| !seen.contains(m.text))
-            .map(|m| WubiCandidate {
-                text: m.text.to_owned(),
-                comment: String::new(),
-                code: self.raw_input.clone(),
-                learned: false,
-                my_word: false,
-                pinyin: None,
-            })
-            .collect();
-        self.apply_lm_tie_break(&mut exact_dict);
-        for c in exact_dict {
-            push_unique(seen, cands, c);
+        // 2b. Load fixed dictionary exact matches; for 4-key codes, merge novel learned words
+        // ahead of rare/low-frequency static collisions and include them in the LM tie-break pool.
+        let dict_raw = self.dict.lookup_exact(&self.raw_input, usize::MAX);
+        let mut static_entries: Vec<(WubiCandidate, u16)> = Vec::with_capacity(dict_raw.len());
+        let mut static_texts: HashSet<String> = HashSet::with_capacity(dict_raw.len());
+        for m in dict_raw {
+            let key = self.display_key(m.text);
+            if seen.contains(&key) {
+                continue;
+            }
+            static_texts.insert(m.text.to_owned());
+            static_entries.push((
+                WubiCandidate {
+                    text: m.text.to_owned(),
+                    comment: String::new(),
+                    code: self.raw_input.clone(),
+                    learned: false,
+                    my_word: false,
+                    pinyin: None,
+                },
+                m.freq,
+            ));
         }
 
-        // 2c. Novel learned / user words not already in the fixed dictionary.
-        for m in user_exact.iter().filter(|m| !m.my_word) {
-            push_unique(
-                seen,
-                cands,
-                WubiCandidate {
+        let mut exact_pool: Vec<WubiCandidate> = if self.raw_input.len() == 4 {
+            // Suffix-max static frequency preserves manually table-prioritized rank-0 entries
+            // (e.g. `ggtt -> 五笔`) while letting novel learned words beat genuinely rare
+            // static collisions (e.g. `tmwy -> 微信` ahead of `笍`).
+            let mut suffix_max = vec![0u16; static_entries.len()];
+            let mut running = 0u16;
+            for i in (0..static_entries.len()).rev() {
+                running = running.max(static_entries[i].1);
+                suffix_max[i] = running;
+            }
+            let mut buckets: Vec<Vec<WubiCandidate>> = vec![Vec::new(); static_entries.len() + 1];
+            for m in user_exact.iter().filter(|m| !m.my_word) {
+                if static_texts.contains(&m.text) {
+                    continue;
+                }
+                let eff_freq = learned_effective_freq(m.commits);
+                let pos = suffix_max.partition_point(|&s| s >= eff_freq);
+                buckets[pos].push(WubiCandidate {
                     text: m.text.clone(),
                     comment: String::new(),
                     code: m.code.clone(),
                     learned: m.learned,
                     my_word: false,
                     pinyin: None,
-                },
-            );
+                });
+            }
+            let mut merged = Vec::with_capacity(static_entries.len() + user_exact.len());
+            let mut pool_seen: HashSet<String> = HashSet::new();
+            let mut static_iter = static_entries.into_iter().map(|(c, _)| c);
+            for mut bucket in buckets {
+                for u in bucket.drain(..) {
+                    let key = self.display_key(&u.text);
+                    if !seen.contains(&key) && pool_seen.insert(key) {
+                        merged.push(u);
+                    }
+                }
+                if let Some(s) = static_iter.next() {
+                    let key = self.display_key(&s.text);
+                    if !seen.contains(&key) && pool_seen.insert(key) {
+                        merged.push(s);
+                    }
+                }
+            }
+            merged
+        } else {
+            let mut pool = Vec::with_capacity(static_entries.len());
+            let mut pool_seen: HashSet<String> = HashSet::new();
+            for (s, _) in static_entries {
+                let key = self.display_key(&s.text);
+                if !seen.contains(&key) && pool_seen.insert(key) {
+                    pool.push(s);
+                }
+            }
+            pool
+        };
+
+        self.apply_lm_tie_break(&mut exact_pool);
+        for c in exact_pool {
+            self.push_unique_cand(seen, cands, c);
+        }
+
+        // 2c. For 1..=3 key 简码, novel learned / user words stay after fixed short-code entries.
+        if self.raw_input.len() < 4 {
+            for m in user_exact.iter().filter(|m| !m.my_word) {
+                self.push_unique_cand(
+                    seen,
+                    cands,
+                    WubiCandidate {
+                        text: m.text.clone(),
+                        comment: String::new(),
+                        code: m.code.clone(),
+                        learned: m.learned,
+                        my_word: false,
+                        pinyin: None,
+                    },
+                );
+            }
         }
 
         // 2d. Secondary Pinyin 混输 candidates for valid 2..=4 letter Pinyin.
@@ -349,7 +488,7 @@ impl WubiEngine {
             py_exhausted = exh;
             for pc in py_cands {
                 if is_all_han(&pc.text) {
-                    push_unique(seen, cands, pc);
+                    self.push_unique_cand(seen, cands, pc);
                 }
             }
         }
@@ -365,7 +504,7 @@ impl WubiEngine {
                 } else {
                     String::new()
                 };
-                push_unique(
+                self.push_unique_cand(
                     seen,
                     cands,
                     WubiCandidate {
@@ -391,7 +530,7 @@ impl WubiEngine {
                 } else {
                     String::new()
                 };
-                push_unique(
+                self.push_unique_cand(
                     seen,
                     cands,
                     WubiCandidate {
@@ -418,7 +557,7 @@ impl WubiEngine {
     ) {
         let wild_budget = (target as usize) + seen.len();
         for m in self.store.lookup_wildcard(&self.raw_input, wild_budget) {
-            push_unique(
+            self.push_unique_cand(
                 seen,
                 cands,
                 WubiCandidate {
@@ -438,7 +577,7 @@ impl WubiEngine {
                 break;
             }
             let code = unpack_code(m.code_key);
-            push_unique(
+            self.push_unique_cand(
                 seen,
                 cands,
                 WubiCandidate {
@@ -455,7 +594,7 @@ impl WubiEngine {
         self.cands = mem::take(cands);
     }
 
-    pub(super) fn to_public_candidate(&self, c: &WubiCandidate, is_first: bool) -> Candidate {
+    pub(super) fn to_public_candidate(&self, c: &WubiCandidate) -> Candidate {
         Candidate {
             text: if self.traditional {
                 self.to_traditional(&c.text)
@@ -463,7 +602,7 @@ impl WubiEngine {
                 c.text.clone()
             },
             comment: c.comment.clone(),
-            learned: is_first && c.learned,
+            learned: c.learned,
             sentence: false,
             partial: false,
         }

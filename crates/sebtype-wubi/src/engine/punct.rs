@@ -22,6 +22,11 @@ impl PunctuationState {
         self.digit_sep = DigitSepState::Idle;
     }
 
+    pub(super) fn reset_quotes(&mut self) {
+        self.double_quote_open = false;
+        self.single_quote_open = false;
+    }
+
     pub(super) fn mark_digit_committed(&mut self) {
         self.digit_sep = DigitSepState::AfterDigit;
     }
