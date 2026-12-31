@@ -54,6 +54,30 @@ impl PunctuationState {
         }
     }
 
+    /// Reconciles quote parity after popping a single character via idle `BackSpace`.
+    /// When the popped character is a closing quote (`”`/`’`) and no earlier quote remains in
+    /// the retained context window (e.g. its matching opening quote was trimmed), re-arms the
+    /// open state so the next quote key emits the closing quote again.
+    pub(super) fn reconcile_after_pop(&mut self, popped: char, remaining_before: &str) {
+        match popped {
+            '“' | '”' => {
+                self.double_quote_open = remaining_before
+                    .chars()
+                    .rev()
+                    .find(|&c| c == '“' || c == '”')
+                    .map_or(popped == '”', |c| c == '“');
+            }
+            '‘' | '’' => {
+                self.single_quote_open = remaining_before
+                    .chars()
+                    .rev()
+                    .find(|&c| c == '‘' || c == '’')
+                    .map_or(popped == '’', |c| c == '‘');
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn map(&mut self, ch: u8, full_width: bool) -> Option<PunctOutput> {
         if !full_width {
             self.digit_sep = DigitSepState::Idle;

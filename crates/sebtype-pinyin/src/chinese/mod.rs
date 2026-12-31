@@ -244,27 +244,34 @@ impl Engine for Chinese {
                 let mut rime = self.rime.lock().unwrap_or_else(|e| e.into_inner());
                 Self::current_active_input(rime.as_mut(), &pre)
             };
-            if active_inp
-                .bytes()
-                .all(|b| (b'2'..=b'9').contains(&b) || b == b'\'')
+            if !active_inp.is_empty()
+                && active_inp
+                    .bytes()
+                    .all(|b| (b'2'..=b'9').contains(&b) || b == b'\'')
             {
                 let locked_prefix = types::locked_prefix_text(&pre);
                 let active_pre = types::active_preedit_text(&pre);
-                {
-                    let mut rime = self.rime.lock().unwrap_or_else(|e| e.into_inner());
-                    rime.reset_digit_separator();
-                    rime.clear();
-                }
                 let clean = crate::engine::clean_nine_key_return_text(&active_pre, &active_inp);
-                let out = format!("{locked_prefix}{clean}");
-                self.commit.push_str(&out);
-                self.remember(&out);
-                self.changed();
-                return true;
+                if !active_pre.is_empty() && !clean.is_empty() {
+                    {
+                        let mut rime = self.rime.lock().unwrap_or_else(|e| e.into_inner());
+                        rime.reset_digit_separator();
+                        rime.clear();
+                    }
+                    let out = format!("{locked_prefix}{clean}");
+                    self.commit.push_str(&out);
+                    self.remember(&out);
+                    self.changed();
+                    return true;
+                }
             }
         }
         if ctrl_only && k.sym == keysym::DELETE && composing_now && self.model_shown {
             let Some(ri) = self.resolve_highlighted_rime_index() else {
+                self.rime
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .highlight_at(0);
                 return true;
             };
             let taken = {
@@ -316,6 +323,10 @@ impl Engine for Chinese {
             }
             if k.sym == b'[' as u32 || k.sym == b']' as u32 {
                 let Some(ri) = self.resolve_highlighted_rime_index() else {
+                    self.rime
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .highlight_at(0);
                     return true;
                 };
                 let taken = {

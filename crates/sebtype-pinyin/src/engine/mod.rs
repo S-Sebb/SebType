@@ -108,6 +108,7 @@ pub struct PinyinEngine {
     cursor_pos: usize,
     highlighted: i32,
     context_before: String,
+    last_synced_context: String,
     host_context_known: bool,
     commit: String,
 
@@ -154,6 +155,7 @@ impl PinyinEngine {
             cursor_pos: 0,
             highlighted: 0,
             context_before: String::new(),
+            last_synced_context: String::new(),
             host_context_known: false,
             commit: String::new(),
             cands: Vec::new(),
@@ -814,12 +816,14 @@ impl Engine for PinyinEngine {
                 return true;
             }
             if k.sym == keysym::UP {
+                self.just_locked_partial = false;
                 if self.highlighted > 0 {
                     self.highlighted -= 1;
                 }
                 return true;
             }
             if k.sym == keysym::DOWN {
+                self.just_locked_partial = false;
                 self.ensure_candidates(self.highlighted + 2);
                 if ((self.highlighted + 1) as usize) < self.cands.len() {
                     self.highlighted += 1;
@@ -827,10 +831,12 @@ impl Engine for PinyinEngine {
                 return true;
             }
             if k.sym == keysym::PAGE_UP || k.sym == b'-' as u32 {
+                self.just_locked_partial = false;
                 self.change_page(false);
                 return true;
             }
             if k.sym == keysym::PAGE_DOWN || k.sym == b'=' as u32 {
+                self.just_locked_partial = false;
                 self.change_page(true);
                 return true;
             }
@@ -893,9 +899,8 @@ impl Engine for PinyinEngine {
         if k.sym == keysym::BACK_SPACE {
             let popped = self.context_before.chars().next_back();
             RecentContext::pop_last_utf8_char(&mut self.context_before);
-            if matches!(popped, Some('“' | '”' | '‘' | '’')) {
-                self.punct
-                    .reconcile_quotes_from_context(&self.context_before, false);
+            if let Some(ch) = popped {
+                self.punct.reconcile_after_pop(ch, &self.context_before);
             }
             if self
                 .context_before
@@ -1243,6 +1248,7 @@ impl Engine for PinyinEngine {
         );
         if self.plain {
             self.context_before.clear();
+            self.last_synced_context.clear();
             self.host_context_known = false;
             self.punct.reset_quotes();
             self.punct.reset_digit_separator();
@@ -1274,10 +1280,13 @@ impl Engine for PinyinEngine {
             self.punct.reconcile_quotes_from_context(before, continuous);
         }
         self.host_context_known = !self.plain && !next.is_empty();
+        if next != self.last_synced_context
+            && next.as_bytes().last().is_some_and(|&b| b.is_ascii_digit())
+        {
+            self.punct.mark_digit_committed();
+        }
+        self.last_synced_context = next.clone();
         if next != self.context_before {
-            if next.as_bytes().last().is_some_and(|&b| b.is_ascii_digit()) {
-                self.punct.mark_digit_committed();
-            }
             self.context_before = next;
             self.invalidate();
         }
@@ -1395,6 +1404,7 @@ impl Engine for PinyinEngine {
     fn forget(&mut self) {
         self.store.forget();
         self.context_before.clear();
+        self.last_synced_context.clear();
         self.lattice.reset_touch_bias();
         self.invalidate();
     }

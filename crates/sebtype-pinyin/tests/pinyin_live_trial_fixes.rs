@@ -384,6 +384,160 @@ fn ctrl_delete_under_lm_deletes_highlighted_rime_candidate_and_keeps_left_right_
 }
 
 #[test]
+fn model_only_ctrl_delete_and_bracket_noop_reset_base_highlight() {
+    let state = Arc::new(Mutex::new(FakeState {
+        cands: vec![("拟号".into(), "ni hao".into(), false)],
+        ..Default::default()
+    }));
+    let paths = ChineseModelPaths {
+        model: zh_model(),
+        threads: 1,
+        synchronous: true,
+        field_text: true,
+        ..Default::default()
+    };
+    let mut eng = with_chinese_model(Box::new(FakeEngine(Arc::clone(&state))), paths, None);
+    eng.set_field(Field::Text);
+    eng.set_context("请说", "", false);
+
+    // Base only has "拟号", so any other candidate returned under LM is model-only (rime == None).
+    type_str(&mut *eng, "nihao");
+    let list = eng.candidates(6);
+    let model_only_idx =
+        list.iter()
+            .position(|c| c.text != "拟号")
+            .unwrap_or_else(|| panic!("expected model-only candidate in {list:?}")) as i32;
+
+    // Add a second rime candidate after list() so base highlight_at(1) can stay non-zero.
+    state
+        .lock()
+        .unwrap()
+        .cands
+        .push(("他".into(), "ta".into(), true));
+
+    // Model-only Ctrl+Delete is a no-op on deletion AND resets base highlight to 0.
+    state.lock().unwrap().highlighted = 1;
+    eng.highlight_at(model_only_idx);
+    assert!(eng.key(&Key::press(keysym::DELETE, modifier::CTRL)));
+    assert_eq!(state.lock().unwrap().highlighted, 0);
+    assert!(state.lock().unwrap().deleted.is_empty());
+
+    // Model-only `[` is a no-op on bracket handling AND resets base highlight to 0.
+    state.lock().unwrap().highlighted = 1;
+    eng.highlight_at(model_only_idx);
+    assert!(eng.key(&Key::press(b'[' as u32, 0)));
+    assert_eq!(state.lock().unwrap().highlighted, 0);
+    assert!(state.lock().unwrap().bracketed.is_empty());
+}
+
+#[test]
+fn nine_key_return_with_empty_active_preedit_falls_through_without_discarding() {
+    struct EmptyPreeditFake(Arc<Mutex<FakeState>>);
+    impl Engine for EmptyPreeditFake {
+        fn key(&mut self, k: &Key) -> bool {
+            if k.sym == keysym::RETURN {
+                // Base engine chooses whether to keep or commit; here verify wrapper fell through.
+                let mut s = self.0.lock().unwrap();
+                s.commit.push_str("FALLTHROUGH");
+                return true;
+            }
+            FakeEngine(Arc::clone(&self.0)).key(k)
+        }
+        fn take_commit(&mut self) -> String {
+            FakeEngine(Arc::clone(&self.0)).take_commit()
+        }
+        fn preedit(&mut self) -> Preedit {
+            let s = self.0.lock().unwrap();
+            if s.input.is_empty() {
+                Preedit::default()
+            } else {
+                Preedit {
+                    segments: vec![sebtype_core::Segment::new(String::new(), true, true)],
+                    cursor: 0,
+                }
+            }
+        }
+        fn preedit_for(&mut self, _index: i32) -> Preedit {
+            self.preedit()
+        }
+        fn composing(&mut self) -> bool {
+            FakeEngine(Arc::clone(&self.0)).composing()
+        }
+        fn input(&mut self) -> String {
+            FakeEngine(Arc::clone(&self.0)).input()
+        }
+        fn active_input(&mut self) -> String {
+            FakeEngine(Arc::clone(&self.0)).active_input()
+        }
+        fn clear(&mut self) {
+            FakeEngine(Arc::clone(&self.0)).clear()
+        }
+        fn flush(&mut self) {
+            FakeEngine(Arc::clone(&self.0)).flush()
+        }
+        fn latin(&mut self) -> bool {
+            false
+        }
+        fn set_latin(&mut self, _on: bool) {}
+        fn page_size(&mut self) -> i32 {
+            6
+        }
+        fn candidates(&mut self, max: i32) -> Vec<Candidate> {
+            FakeEngine(Arc::clone(&self.0)).candidates(max)
+        }
+        fn highlighted(&mut self) -> i32 {
+            FakeEngine(Arc::clone(&self.0)).highlighted()
+        }
+        fn highlight_at(&mut self, index: i32) {
+            FakeEngine(Arc::clone(&self.0)).highlight_at(index)
+        }
+        fn select_at(&mut self, index: i32) {
+            FakeEngine(Arc::clone(&self.0)).select_at(index)
+        }
+        fn alternate(&mut self) -> bool {
+            FakeEngine(Arc::clone(&self.0)).alternate()
+        }
+        fn set_alternate(&mut self, on: bool) {
+            FakeEngine(Arc::clone(&self.0)).set_alternate(on)
+        }
+        fn set_keys(&mut self, keys: Keys, landscape: bool) {
+            FakeEngine(Arc::clone(&self.0)).set_keys(keys, landscape)
+        }
+        fn set_context(&mut self, before: &str, after: &str, selection: bool) {
+            FakeEngine(Arc::clone(&self.0)).set_context(before, after, selection)
+        }
+        fn available(&mut self) -> bool {
+            true
+        }
+    }
+
+    let state = Arc::new(Mutex::new(FakeState {
+        keys: Keys::NineKey,
+        cands: vec![("你好".into(), String::new(), false)],
+        ..Default::default()
+    }));
+    let paths = ChineseModelPaths {
+        model: zh_model(),
+        threads: 1,
+        synchronous: true,
+        field_text: true,
+        ..Default::default()
+    };
+    let mut zh = with_chinese_model(Box::new(EmptyPreeditFake(Arc::clone(&state))), paths, None);
+    zh.set_field(Field::Text);
+    zh.set_keys(Keys::NineKey, false);
+
+    type_str(&mut *zh, "64426");
+    assert!(zh.composing());
+    assert!(zh.key(&Key::press(keysym::RETURN, 0)));
+    assert!(
+        zh.composing(),
+        "empty active preedit must fall through to base instead of calling clear()"
+    );
+    assert_eq!(zh.take_commit(), "FALLTHROUGH");
+}
+
+#[test]
 fn traditional_toggle_invalidates_shown_before_ui_refresh() {
     let tmp = TempDir::new("trad-toggle");
     let mut eng = make_real_chinese(&tmp.str(), false, true);
@@ -525,6 +679,28 @@ fn backspace_after_partial_selection_and_inside_locked_nine_key_syllable() {
     assert_eq!(eng.active_input(), "man");
     assert!(eng.key(&Key::press(keysym::BACK_SPACE, 0)));
     assert_eq!(eng.active_input(), "ma");
+    assert_eq!(eng.preedit().segments[0].text, "你好");
+
+    // Candidate navigation (including no-op UP at highlight 0) ends the immediate-undo window.
+    eng.clear();
+    type_str(&mut *eng, "nihaoma");
+    let cands4 = eng.candidates(20);
+    let nihao_idx4 = cands4.iter().position(|c| c.text == "你好").unwrap() as i32;
+    eng.select_at(nihao_idx4);
+    assert_eq!(eng.highlighted(), 0);
+    assert!(eng.key(&Key::press(keysym::UP, 0))); // no-op at highlight 0
+    assert!(eng.key(&Key::press(keysym::BACK_SPACE, 0)));
+    assert_eq!(eng.active_input(), "m");
+    assert_eq!(eng.preedit().segments[0].text, "你好");
+
+    eng.clear();
+    type_str(&mut *eng, "nihaoma");
+    let cands5 = eng.candidates(20);
+    let nihao_idx5 = cands5.iter().position(|c| c.text == "你好").unwrap() as i32;
+    eng.select_at(nihao_idx5);
+    assert!(eng.key(&Key::press(keysym::DOWN, 0)));
+    assert!(eng.key(&Key::press(keysym::BACK_SPACE, 0)));
+    assert_eq!(eng.active_input(), "m");
     assert_eq!(eng.preedit().segments[0].text, "你好");
 
     // 9-key locked syllable: BackSpace inside locked syllable deletes digit instead of only popping.
@@ -696,6 +872,17 @@ fn punctuation_smart_quotes_and_digit_separator_reconciliation() {
     assert!(eng.key(&Key::press(b'"' as u32, 0)));
     assert_eq!(eng.take_commit(), "“");
 
+    // Popping a closing quote when its opening quote was trimmed re-arms the closing quote.
+    eng.set_context("好”", "", false);
+    assert!(!eng.key(&Key::press(keysym::BACK_SPACE, 0)));
+    assert!(eng.key(&Key::press(b'"' as u32, 0)));
+    assert_eq!(eng.take_commit(), "”");
+
+    eng.set_context("好’", "", false);
+    assert!(!eng.key(&Key::press(keysym::BACK_SPACE, 0)));
+    assert!(eng.key(&Key::press(b'\'' as u32, 0)));
+    assert_eq!(eng.take_commit(), "’");
+
     // Digit-ending context enables decimal separator `.` -> `.`.
     eng.set_context("价格是3", "", false);
     assert!(eng.key(&Key::press(b'.' as u32, 0)));
@@ -705,7 +892,7 @@ fn punctuation_smart_quotes_and_digit_separator_reconciliation() {
     assert!(!eng.key(&Key::press(b'1' as u32, 0)));
     assert!(eng.key(&Key::press(b'.' as u32, 0)));
     assert_eq!(eng.take_commit(), ".");
-    eng.set_context("价格是3", "", false);
+    eng.set_context("总价是4", "", false);
     assert!(eng.key(&Key::press(b'.' as u32, 0)));
     assert_eq!(eng.take_commit(), ".");
 
@@ -723,6 +910,18 @@ fn punctuation_smart_quotes_and_digit_separator_reconciliation() {
     zh.set_context("你好", "", false);
     assert!(zh.key(&Key::press(b'.' as u32, 0)));
     assert_eq!(zh.take_commit(), "。");
+
+    // Stale digit context in sync_base_context must not re-arm AfterDigit after typing Latin.
+    zh.set_context("3", "", false);
+    assert!(!zh.key(&Key::press(b'A' as u32, 0)));
+    assert!(zh.key(&Key::press(b'.' as u32, 0)));
+    assert_eq!(zh.take_commit(), "。");
+
+    // A genuine new host digit context (e.g. "3A" -> "3") still arms AfterDigit.
+    zh.set_context("3A", "", false);
+    zh.set_context("3", "", false);
+    assert!(zh.key(&Key::press(b'.' as u32, 0)));
+    assert_eq!(zh.take_commit(), ".");
 
     // Quote pairing & BackSpace reconciliation under Chinese wrapper with field_text = true.
     zh.set_context("你好", "", false);
