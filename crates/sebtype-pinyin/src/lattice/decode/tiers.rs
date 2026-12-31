@@ -513,6 +513,14 @@ impl PinyinLattice {
                 }
                 push_unique(out, seen, max_cands, c);
             }
+            // Emit any remaining exact full-span compositional parses BEFORE Tier 4 partial
+            // prefixes begin (#848/#760).
+            for c in full.iter().filter(|c| c.exact_full) {
+                if out.len() >= max_cands {
+                    break;
+                }
+                push_unique(out, seen, max_cands, c.clone());
+            }
             return;
         }
 
@@ -679,7 +687,6 @@ impl PinyinLattice {
         dag1: &[Vec<SylArc>],
         dag2: &[Vec<SylArc>],
         prefixes: &PrefixPartition<'_>,
-        full: &[DecodedCandidate],
         start0: usize,
         n: usize,
         pass2_won: bool,
@@ -990,14 +997,6 @@ impl PinyinLattice {
             let mut cand = a.to_candidate(a.next_pos as usize, a.effective_score());
             cand.has_slip = false;
             push_unique(out, seen, max_cands, cand);
-        }
-        if is_common_single_syl {
-            for c in full.iter().filter(|c| c.exact_full) {
-                if out.len() >= max_cands {
-                    break;
-                }
-                push_unique(out, seen, max_cands, c.clone());
-            }
         }
     }
 }

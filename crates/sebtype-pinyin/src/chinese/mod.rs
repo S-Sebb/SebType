@@ -20,7 +20,7 @@ use sebtype_core::{
 };
 
 use self::types::{
-    commits_first, digit_of, digit_slot, keep_rime_first, picks, Item, Shared, SharedState,
+    commits_first, digit_of, digit_slot, locked_prefix_text, picks, Item, Shared, SharedState,
     WorkerConfig,
 };
 use self::worker::worker_loop;
@@ -303,36 +303,37 @@ impl Engine for Chinese {
             let ready_top = {
                 let st = self.shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
                 if st.result_rev == self.rev {
-                    st.result
-                        .first()
-                        .filter(|r| !r.misread)
-                        .map(|r| (r.rime, r.simplified.clone()))
+                    st.result.first().filter(|r| !r.misread).cloned()
                 } else {
                     None
                 }
             };
-            if let Some((top_rime, top_simplified)) = ready_top {
-                let first_rime = self
-                    .rime
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .candidates(1);
-                if first_rime.first().is_some_and(keep_rime_first) {
+            if let Some(top_item) = ready_top {
+                let (first_rime, active_inp, locked_pfx) = {
+                    let mut eng = self.rime.lock().unwrap_or_else(|e| e.into_inner());
+                    let first = eng.candidates(1);
+                    let pre = eng.preedit();
+                    let inp = Self::current_active_input(eng.as_mut(), &pre);
+                    (first, inp, locked_prefix_text(&pre))
+                };
+                if first_rime.first().is_some_and(|c| {
+                    self.should_keep_rime_first(c, Some(&top_item), &active_inp, &locked_pfx)
+                }) {
                     return self
                         .rime
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .preedit_for(0);
                 }
-                if let Some(ri) = top_rime {
+                if let Some(ri) = top_item.rime {
                     return self
                         .rime
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .preedit_for(ri);
                 }
-                if !top_simplified.is_empty() {
-                    return self.preedit_for_model_text(&top_simplified);
+                if !top_item.simplified.is_empty() {
+                    return self.preedit_for_model_text(&top_item.simplified);
                 }
             }
         }

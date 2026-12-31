@@ -55,6 +55,15 @@ pub(super) const MAX_FIXES: usize = 4;
 pub(super) const CONTEXT_BYTES: usize = 1200;
 pub(super) const SESSION_BOOST: f32 = 2.0;
 pub(super) const LEARNED_FIX_BOOST: f32 = 8.0;
+/// Calibrated soft boost for a learned full-span word when competing against another exact
+/// full-span parse of a different syllable count under Han context (e.g. `余额` vs `月` on `yue`).
+/// Keeps learned recall under neutral context while allowing clear context + LM preference to win.
+pub(super) const LEARNED_ALT_SPLIT_BOOST: f32 = 2.0;
+pub(super) const LEARNED_NINE_KEY_BOOST: f32 = 1.5;
+/// Damped length-normalization exponent for 9-key plain-only cross-length exact-split scoring
+/// (no `cond` term) so multi-char exact words win on strong context without flipping neutral Han
+/// contexts (`他说`, `我看`) away from 1-char exact parses.
+pub(super) const NINE_KEY_PLAIN_SCALE_EXP: f32 = 0.65;
 pub(super) const TEACH_CANDIDATES: i32 = 60;
 pub(super) const FIX_FLOOR: f32 = 4.0;
 
@@ -240,6 +249,10 @@ pub(super) struct Item {
     pub after_page1: bool,
     pub deferred: bool,
     pub page_end: bool,
+    /// `true` when this candidate is a verified exact/enabled-fuzzy full-span parse matching one
+    /// of the input's valid canonical syllable counts (used to allow cross-split context wins over
+    /// learned pinning without letting typo fixes or partial prefixes override learned words).
+    pub exact_split: bool,
     pub code: String,
 }
 
@@ -251,12 +264,17 @@ pub(super) struct Job {
     pub rime: Vec<String>,
     pub rime_index: Vec<i32>,
     pub rime_sentence: Vec<bool>,
+    pub rime_learned: Vec<bool>,
+    pub rime_alt_split: Vec<bool>,
+    pub rime_exact_word: Vec<bool>,
     pub traditional: bool,
     pub rime_extra: Vec<bool>,
     pub fixes: Vec<(String, bool, bool, bool)>,
     pub page_size: i32,
     pub fuzzy_mask: u16,
     pub syllables: Vec<String>,
+    pub exact_counts_mask: u64,
+    pub has_alt_exact_splits: bool,
     pub word: bool,
     pub has_whole_word: bool,
     pub nine_key: bool,
@@ -382,10 +400,18 @@ pub(super) fn whole_input(text: &str, syllable_count: usize) -> bool {
     n == syllable_count
 }
 
-pub(super) fn keep_rime_first(c: &Candidate) -> bool {
-    if c.learned {
-        return true;
+pub(super) fn whole_input_mask(text: &str, count_mask: u64) -> bool {
+    let mut n = 0usize;
+    for c in text.chars() {
+        if !han(c) {
+            return false;
+        }
+        n += 1;
     }
+    n > 0 && n < 64 && (count_mask & (1u64 << n)) != 0
+}
+
+pub(super) fn is_latin_rime_first(c: &Candidate) -> bool {
     if c.partial || c.sentence || c.text.is_empty() {
         return false;
     }

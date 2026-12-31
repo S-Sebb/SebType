@@ -11,7 +11,7 @@ use sebtype_core::{fuzzy, Engine};
 use super::types::{MatchResult, Variant, RARE_READING_PENALTY_THRESHOLD};
 use crate::dict::PinyinDict;
 
-const CANONICAL_SYLLABLES: &str =
+pub(super) const CANONICAL_SYLLABLES: &str =
     "a ai an ang ao ba bai ban bang bao bei ben beng bi bian biao bie bin bing bo bu ca cai can cang cao ce cen \
      ceng cha chai chan chang chao che chen cheng chi chong chou chu chua chuai chuan chuang chui chun chuo ci \
      cong cou cu cuan cui cun cuo da dai dan dang dao de dei den deng di dia dian diao die ding diu dong dou du \
@@ -29,6 +29,144 @@ const CANONICAL_SYLLABLES: &str =
      xie xin xing xiong xiu xu xuan xue xun ya yan yang yao ye yi yin ying yo yong you yu yuan yue yun za zai zan \
      zang zao ze zei zen zeng zha zhai zhan zhang zhao zhe zhei zhen zheng zhi zhong zhou zhu zhua zhuai zhuan \
      zhuang zhui zhun zhuo zi zong zou zu zuan zui zun zuo";
+
+pub(super) fn is_canonical_syllable(s: &str) -> bool {
+    static SORTED: OnceLock<Vec<&'static str>> = OnceLock::new();
+    let table = SORTED.get_or_init(|| {
+        let mut v: Vec<&'static str> = CANONICAL_SYLLABLES.split(' ').collect();
+        v.sort_unstable();
+        v
+    });
+    table.binary_search(&s).is_ok()
+}
+
+/// Bitmask of all exact canonical full-syllable counts (`1..=63`) that cover `input`,
+/// respecting apostrophes `'` as mandatory syllable boundaries.
+pub(super) fn exact_syllable_counts(input: &str) -> u64 {
+    let mut total_mask = 1u64;
+    let mut any_chunk = false;
+    for chunk in input.split('\'').filter(|c| !c.is_empty()) {
+        any_chunk = true;
+        if !chunk.bytes().all(|b| b.is_ascii_lowercase()) {
+            return 0;
+        }
+        let len = chunk.len();
+        let mut dp = vec![0u64; len + 1];
+        dp[0] = 1u64;
+        for pos in 0..len {
+            let m = dp[pos];
+            if m == 0 {
+                continue;
+            }
+            for l in 1..=6.min(len - pos) {
+                let sub = &chunk[pos..pos + l];
+                // Exclude nasal interjections (`ng`, `hm`, `hng`) from splitting longer chunks
+                // (e.g. `yang` must never split into `ya` + `ng`); they only match standalone.
+                if l < len && matches!(sub, "ng" | "hm" | "hng") {
+                    continue;
+                }
+                if is_canonical_syllable(sub) {
+                    dp[pos + l] |= m << 1;
+                }
+            }
+        }
+        let chunk_mask = dp[len];
+        if chunk_mask == 0 {
+            return 0;
+        }
+        let mut next_mask = 0u64;
+        let mut cm = chunk_mask;
+        while cm != 0 {
+            let k = cm.trailing_zeros();
+            cm &= cm - 1;
+            if let Some(shifted) = total_mask.checked_shl(k) {
+                next_mask |= shifted;
+            }
+        }
+        total_mask = next_mask;
+        if total_mask == 0 {
+            return 0;
+        }
+    }
+    if !any_chunk {
+        return 0;
+    }
+    total_mask & !1u64
+}
+
+/// Verifies that `preedit_active` (space/apostrophe-separated Pinyin syllables) is an exact
+/// canonical full-syllable parse of `active_input` (ASCII letters with optional `'` boundaries)
+/// with `char_count` syllables, never crossing an explicit `'` boundary and rejecting internal
+/// nasal interjections (`ng`, `hm`, `hng`) inside multi-syllable chunks.
+pub(super) fn preedit_matches_exact_input(
+    preedit_active: &str,
+    active_input: &str,
+    char_count: usize,
+) -> bool {
+    let psyls = super::types::syllable_list(preedit_active);
+    if psyls.len() != char_count || char_count == 0 {
+        return false;
+    }
+    let mut si = 0usize;
+    let mut any_chunk = false;
+    for chunk in active_input.split('\'').filter(|c| !c.is_empty()) {
+        any_chunk = true;
+        let mut pos = 0usize;
+        while pos < chunk.len() {
+            let Some(syl) = psyls.get(si) else {
+                return false;
+            };
+            if !is_canonical_syllable(syl) || !chunk[pos..].starts_with(syl.as_str()) {
+                return false;
+            }
+            if syl.len() < chunk.len() && matches!(syl.as_str(), "ng" | "hm" | "hng") {
+                return false;
+            }
+            pos += syl.len();
+            si += 1;
+        }
+    }
+    any_chunk && si == psyls.len()
+}
+
+/// Verifies that `preedit_active` (Pinyin syllables) is an exact canonical full-syllable parse
+/// matching 9-key `active_input` (digits `'2'..='9'` with optional `'` boundaries) with
+/// `char_count` syllables, rejecting abbreviations (`z g` on `94`), `PartialLast`, and internal
+/// nasal interjections.
+pub(super) fn preedit_matches_exact_nine_key(
+    preedit_active: &str,
+    active_input: &str,
+    char_count: usize,
+) -> bool {
+    let psyls = super::types::syllable_list(preedit_active);
+    if psyls.len() != char_count || char_count == 0 {
+        return false;
+    }
+    let mut si = 0usize;
+    let mut any_chunk = false;
+    for chunk in active_input.split('\'').filter(|c| !c.is_empty()) {
+        any_chunk = true;
+        let mut pos = 0usize;
+        while pos < chunk.len() {
+            let Some(syl) = psyls.get(si) else {
+                return false;
+            };
+            if !is_canonical_syllable(syl) {
+                return false;
+            }
+            if syl.len() < chunk.len() && matches!(syl.as_str(), "ng" | "hm" | "hng") {
+                return false;
+            }
+            let digits = crate::dict::to_nine_key_digits(syl);
+            if digits.len() != syl.len() || !chunk[pos..].starts_with(digits.as_str()) {
+                return false;
+            }
+            pos += digits.len();
+            si += 1;
+        }
+    }
+    any_chunk && si == psyls.len()
+}
 
 fn near_key(a: u8, b: u8) -> bool {
     static NEAR: OnceLock<[[bool; 26]; 26]> = OnceLock::new();
@@ -815,5 +953,52 @@ mod tests {
             m_jiansan.edits, 1,
             "expected 1-edit slip, got {m_jiansan:?}"
         );
+    }
+
+    #[test]
+    fn exact_syllable_counts_detects_ambiguous_splits_and_excludes_nasal_interjections() {
+        assert_eq!(exact_syllable_counts("yue"), (1 << 1) | (1 << 2));
+        assert_eq!(exact_syllable_counts("yu'e"), 1 << 2);
+        assert_eq!(exact_syllable_counts("xian"), (1 << 1) | (1 << 2));
+        assert_eq!(exact_syllable_counts("xi'an"), 1 << 2);
+        assert_eq!(exact_syllable_counts("jian"), (1 << 1) | (1 << 2));
+        assert_eq!(exact_syllable_counts("lian"), (1 << 1) | (1 << 2));
+        assert_eq!(exact_syllable_counts("xianshi"), (1 << 2) | (1 << 3));
+        assert_eq!(exact_syllable_counts("ceshi"), 1 << 2);
+        assert_eq!(exact_syllable_counts("hen"), 1 << 1);
+        assert_eq!(exact_syllable_counts("ng"), 1 << 1);
+        assert_eq!(exact_syllable_counts("hm"), 1 << 1);
+        assert_eq!(exact_syllable_counts("hng"), 1 << 1);
+        // `yang` must NOT split into `ya` + `ng`; standalone `hm`/`hng` cannot split chunks either.
+        assert_eq!(exact_syllable_counts("mudiyouyang"), 1 << 4);
+        assert_eq!(exact_syllable_counts("ahm"), 0);
+        assert_eq!(exact_syllable_counts("ahng"), 0);
+        assert_eq!(exact_syllable_counts("ranh"), 0);
+        // Edge cases: empty, bare apostrophes, and >63 syllables.
+        assert_eq!(exact_syllable_counts(""), 0);
+        assert_eq!(exact_syllable_counts("'"), 0);
+        assert_eq!(exact_syllable_counts("'''"), 0);
+        let long_65 = "a'".repeat(65);
+        assert_eq!(exact_syllable_counts(&long_65), 0);
+
+        // Apostrophe boundary & exact preedit verification.
+        assert!(preedit_matches_exact_input("yue", "yue", 1));
+        assert!(preedit_matches_exact_input("yu e", "yue", 2));
+        assert!(!preedit_matches_exact_input("xia n", "xian", 2));
+        assert!(!preedit_matches_exact_input("xian yu e", "xi'anyue", 3));
+        assert!(!preedit_matches_exact_input("xian yu e", "xi'an'yue", 3));
+        assert!(preedit_matches_exact_input("xi an yue", "xi'anyue", 3));
+        assert!(preedit_matches_exact_input("xi an yu e", "xi'an'yue", 4));
+        assert!(!preedit_matches_exact_input("ya ng", "yang", 2));
+        assert!(preedit_matches_exact_input("ng", "ng", 1));
+
+        // 9-key exact full-word verification rejects abbreviations (`z g` / `y h` on `94`).
+        assert!(preedit_matches_exact_nine_key("yi", "94", 1));
+        assert!(!preedit_matches_exact_nine_key("z g", "94", 2));
+        assert!(!preedit_matches_exact_nine_key("y h", "94", 2));
+        assert!(preedit_matches_exact_nine_key("yue", "983", 1));
+        assert!(preedit_matches_exact_nine_key("yu e", "983", 2));
+        assert!(!preedit_matches_exact_nine_key("xian", "94'26", 1));
+        assert!(preedit_matches_exact_nine_key("xi an", "94'26", 2));
     }
 }

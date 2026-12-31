@@ -3538,3 +3538,245 @@ fn store_same_second_learn_seq_tiebreaker_and_newer_synced_wins() {
     assert_eq!(m[0].text, "试事");
     assert_eq!(m[0].seq, 0);
 }
+
+#[test]
+fn ambiguous_split_learned_pinning_respects_context_bigram_and_partial_prefix_order() {
+    let tmp = TempDir::new("split-962-base");
+    let mut eng = make_pinyin(&PinyinPaths {
+        dict_file: real_zh_dict_path().to_string_lossy().into_owned(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: tmp.str(),
+        touch: true,
+    });
+    assert!(eng.available());
+    let s = Settings {
+        page_size: 6,
+        emoji: Some(false),
+        ..Settings::default()
+    };
+    eng.apply_settings(&s, true);
+
+    eng.learn("yu e", "余额");
+
+    // Empty context preserves normal learned recall.
+    eng.clear();
+    eng.set_context("", "", false);
+    type_str(&mut *eng, "yue");
+    let empty_cands = eng.candidates(16);
+    assert_eq!(empty_cands[0].text, "余额");
+
+    // Finance context keeps `余额` first.
+    eng.clear();
+    eng.set_context("账户", "", false);
+    type_str(&mut *eng, "yue");
+    let fin_cands = eng.candidates(16);
+    assert_eq!(fin_cands[0].text, "余额");
+
+    // Strong month context bigram (`这个`, `下个`) lets `月` lead ahead of learned `余额`
+    // while keeping `余额` immediately reachable and partial prefixes strictly after full-span.
+    for ctx in ["这个", "下个"] {
+        eng.clear();
+        eng.set_context(ctx, "", false);
+        type_str(&mut *eng, "yue");
+        let cands = eng.candidates(256);
+        assert_eq!(
+            cands[0].text,
+            "月",
+            "base engine ctx={ctx} yue: {:?}",
+            cands.iter().take(6).map(|c| &c.text).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            cands[1].text,
+            "余额",
+            "learned 余额 should sit at #2 for ctx={ctx}: {:?}",
+            cands.iter().take(6).map(|c| &c.text).collect::<Vec<_>>()
+        );
+        let mut saw_full = false;
+        let mut saw_partial = false;
+        for c in &cands {
+            if c.partial {
+                saw_partial = true;
+            } else if c.text.chars().all(sebtype_pinyin::is_han) {
+                assert!(
+                    !saw_partial,
+                    "full-span '{}' appeared after partial prefix for ctx={ctx}",
+                    c.text
+                );
+                saw_full = true;
+            }
+        }
+        assert!(
+            saw_full && saw_partial,
+            "expected both full-span and partial candidates on yue ctx={ctx}"
+        );
+    }
+
+    // 9-key (`983`) deferral: learned `余额` stays #1 on empty/`账户`, yields #1 to `月` under `下个`/`这个`.
+    eng.set_keys(Keys::NineKey, false);
+    eng.clear();
+    eng.set_context("", "", false);
+    type_str(&mut *eng, "983");
+    assert_eq!(eng.candidates(12)[0].text, "余额", "9-key empty 983");
+    eng.clear();
+    eng.set_context("账户", "", false);
+    type_str(&mut *eng, "983");
+    assert_eq!(eng.candidates(12)[0].text, "余额", "9-key finance 983");
+    for ctx in ["这个", "下个"] {
+        eng.clear();
+        eng.set_context(ctx, "", false);
+        type_str(&mut *eng, "983");
+        let cands = eng.candidates(12);
+        assert_eq!(
+            cands[0].text,
+            "月",
+            "9-key base ctx={ctx} 983: {:?}",
+            cands.iter().take(6).map(|c| &c.text).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            cands[1].text,
+            "余额",
+            "9-key base ctx={ctx} 983 deferred learned at #2: {:?}",
+            cands.iter().take(6).map(|c| &c.text).collect::<Vec<_>>()
+        );
+    }
+
+    // Both-learned (`余额` + `月`) under `下个`: `月` still qualifies as rival and leads on both QWERTY & 9-key.
+    eng.learn("yue", "月");
+    eng.set_keys(Keys::Letters, false);
+    eng.clear();
+    eng.set_context("下个", "", false);
+    type_str(&mut *eng, "yue");
+    let both_qwerty = eng.candidates(12);
+    assert_eq!(
+        both_qwerty[0].text,
+        "月",
+        "both-learned QWERTY 下个 yue: {:?}",
+        both_qwerty
+            .iter()
+            .take(6)
+            .map(|c| &c.text)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        both_qwerty[1].text, "余额",
+        "both-learned QWERTY 下个 yue #2"
+    );
+
+    eng.set_keys(Keys::NineKey, false);
+    eng.clear();
+    eng.set_context("下个", "", false);
+    type_str(&mut *eng, "983");
+    let both_nk = eng.candidates(12);
+    assert_eq!(
+        both_nk[0].text,
+        "月",
+        "both-learned 9-key 下个 983: {:?}",
+        both_nk.iter().take(6).map(|c| &c.text).collect::<Vec<_>>()
+    );
+    assert_eq!(both_nk[1].text, "余额", "both-learned 9-key 下个 983 #2");
+}
+
+#[test]
+fn ambiguous_split_multisyl_deferral_and_qwerty_my_word_pinning() {
+    // 1. Multi-syllable `!is_common_single_syl` deferral (`xianshi`: learned `西安市` vs `显示`)
+    //    using a deterministic MiniDict with a strong bigram `屏幕 -> 显示`.
+    let mut b = MiniDictBuilder::new();
+    let pingmu = b.add_word("屏幕", &["ping", "mu"], -6.0);
+    let xianshi = b.add_word("显示", &["xian", "shi"], -6.5);
+    let _xianshi_city = b.add_word("西安市", &["xi", "an", "shi"], -10.5);
+    b.add_char("先", &["xian"], -5.5);
+    b.add_char("西", &["xi"], -6.0);
+    b.add_char("安", &["an"], -6.0);
+    b.add_char("市", &["shi"], -6.0);
+    b.add_bigram(pingmu, xianshi, -2.0);
+    let tmp_multi = TempDir::new("split-962-multisyl");
+    let dict_path = write_dict_file(&tmp_multi.path, &b.build(), 0);
+    let mut eng_m = make_pinyin(&PinyinPaths {
+        dict_file: dict_path,
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: tmp_multi.path.join("user").to_string_lossy().into_owned(),
+        touch: true,
+    });
+    eng_m.apply_settings(
+        &Settings {
+            emoji: Some(false),
+            ..Settings::default()
+        },
+        true,
+    );
+    eng_m.learn("xi an shi", "西安市");
+
+    // Empty context keeps learned `西安市` at #1.
+    eng_m.clear();
+    eng_m.set_context("", "", false);
+    type_str(&mut *eng_m, "xianshi");
+    assert_eq!(eng_m.candidates(8)[0].text, "西安市");
+
+    // Strong bigram context `屏幕` defers learned `西安市` to #2 so `显示` leads at #1,
+    // and both full-span and partial candidates preserve strict full-before-partial order.
+    eng_m.clear();
+    eng_m.set_context("屏幕", "", false);
+    type_str(&mut *eng_m, "xianshi");
+    let cands_m = eng_m.candidates(16);
+    assert_eq!(
+        cands_m[0].text,
+        "显示",
+        "multisyl deferral xianshi: {:?}",
+        cands_m.iter().map(|c| &c.text).collect::<Vec<_>>()
+    );
+    assert_eq!(cands_m[1].text, "西安市", "multisyl deferred learned at #2");
+    let mut saw_full = false;
+    let mut saw_partial = false;
+    for c in &cands_m {
+        if c.partial {
+            saw_partial = true;
+        } else {
+            assert!(
+                !saw_partial,
+                "full-span '{}' appeared after partial prefix",
+                c.text
+            );
+            saw_full = true;
+        }
+    }
+    assert!(
+        saw_full && saw_partial,
+        "expected both full-span and partial candidates on xianshi"
+    );
+
+    // 2. QWERTY explicit My Word (`zh_my_words.tsv`) stays pinned on ambiguous split `yue`
+    //    even under strong month bigram context (`下个` / `这个`).
+    let tmp_my = TempDir::new("split-962-myword");
+    let my_user = tmp_my.path.join("user");
+    fs::create_dir_all(&my_user).unwrap();
+    fs::write(my_user.join("zh_my_words.tsv"), "余额\tyu e\t5000\n").unwrap();
+    let mut eng_my = make_pinyin(&PinyinPaths {
+        dict_file: real_zh_dict_path().to_string_lossy().into_owned(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: my_user.to_string_lossy().into_owned(),
+        touch: true,
+    });
+    assert!(eng_my.available());
+    eng_my.apply_settings(
+        &Settings {
+            emoji: Some(false),
+            ..Settings::default()
+        },
+        true,
+    );
+    for ctx in ["", "下个", "这个"] {
+        eng_my.clear();
+        eng_my.set_context(ctx, "", false);
+        type_str(&mut *eng_my, "yue");
+        let cands = eng_my.candidates(8);
+        assert_eq!(
+            cands[0].text,
+            "余额",
+            "QWERTY My Word must remain pinned for ctx={ctx}: {:?}",
+            cands.iter().take(4).map(|c| &c.text).collect::<Vec<_>>()
+        );
+    }
+}

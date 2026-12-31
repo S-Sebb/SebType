@@ -26,7 +26,10 @@ fn add_word_arc(lattice: &mut [Vec<WordArc>], pos: usize, arc: WordArc) {
         .iter_mut()
         .find(|ex| ex.end == arc.end && ex.text == arc.text)
     {
-        if arc.effective_score() > ex.effective_score() || (arc.learned && !ex.learned) {
+        if arc.effective_score() > ex.effective_score()
+            || (arc.learned && !ex.learned)
+            || (arc.my_word && !ex.my_word)
+        {
             *ex = arc;
         }
         return;
@@ -1165,6 +1168,7 @@ impl PinyinLattice {
                             syl_count: next_depth,
                             edits: next_edits,
                             learned: um.learned,
+                            my_word: um.my_word,
                             exact_full: next_exact,
                             ..Default::default()
                         },
@@ -1339,6 +1343,7 @@ impl PinyinLattice {
                                             user_bonus,
                                             syl_count: nxt_len,
                                             learned,
+                                            my_word: um.my_word,
                                             is_abbr: true,
                                             ..Default::default()
                                         },
@@ -1463,6 +1468,7 @@ impl PinyinLattice {
                         user_bonus: bonus,
                         syl_count: 1,
                         learned: um.learned,
+                        my_word: um.my_word,
                         exact_full: true,
                         ..Default::default()
                     },
