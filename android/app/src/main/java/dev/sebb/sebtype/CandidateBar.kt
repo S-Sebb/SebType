@@ -95,6 +95,8 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
     private var buttonTextWidth = 0f
     private val hints = CandidateHints(text, dp)
     private var details = CandidateDetails(emptyList(), BooleanArray(0))
+    /** Uniform hint-band reservation across the bar so labels and learned dots stay vertically aligned. */
+    private var reserveHintBand = false
     private val kana = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 17 * dp; textAlign = Paint.Align.CENTER }
 
     private var candidates = emptyList<String>()
@@ -186,9 +188,11 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
             style != Style.SLOTS && candidates.size > this.candidates.size &&
             this.candidates.isNotEmpty() && isPrefixMatch(this.candidates, candidates)
         if (isPrefixExtension) {
+            val nextReserve = next.hasAny(candidates.size)
             val activePager = pager
-            if (activePager != null && activePager.packedCount < this.candidates.size) {
-                // Fast in-place continuation: already-packed pages did not touch the 32-candidate boundary.
+            if (nextReserve == reserveHintBand && activePager != null && activePager.packedCount < this.candidates.size) {
+                // Fast in-place continuation: already-packed pages did not touch the 32-candidate boundary
+                // and hint-band reservation did not change.
                 this.candidates = candidates
                 this.hasMore = hasMore
                 val extendedDrawn = arrayOfNulls<DrawnCandidate>(candidates.size)
@@ -199,8 +203,8 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                 invalidate()
                 return
             }
-            // User already packed up to the 32-candidate boundary before the 128-candidate extension arrived:
-            // repack the provisional final page cleanly while preserving the current scroll position.
+            // User already packed up to the 32-candidate boundary, or the extension introduced the first
+            // hint/learned dot: rebuild uniformly while preserving the current scroll position.
             this.candidates = candidates
             this.hasMore = hasMore
             rebuild(keepScroll = true)
@@ -340,6 +344,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
             clipText = fittedClipText
             val available = (width - start).coerceAtLeast(0f)
             val precomputed = arrayOfNulls<DrawnCandidate>(visibleCount)
+            reserveHintBand = details.hasAny(candidates.size)
             val cellPad = 2 * CELL_PAD_DP * dp
             val compactPad = 2 * COMPACT_CELL_PAD_DP * dp
             if (slots) {
@@ -374,7 +379,9 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                     val room = maxOf(1f, cellW - pad)
                     val baseW = measured[cell.index]
                     val naturalW = if (layout.paged) maxOf(cellWidth, baseW + cellPad) else baseW + slotPad
-                    precomputed[cell.index] = precomputeCandidate(label, baseW, naturalW, room, cell.scale, hints.layout(details, cell.index, cellW))
+                    precomputed[cell.index] = precomputeCandidate(
+                        label, baseW, naturalW, room, cell.scale, hints.layout(details, cell.index, cellW, reserveHintBand),
+                    )
                     out += Item(RectF(cell.left, 0f, cell.right, h), label, Role.CANDIDATE, tag = cell.index)
                 }
             } else {
@@ -449,7 +456,9 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
             val baseW = inc.measuredWidth(cell.index)
             val minW = if (cell.index == 0 && style == Style.WIDE_FIRST) wideWidth else cellWidth
             val naturalW = maxOf(minW, baseW + cellPad)
-            precomputed[cell.index] = precomputeCandidate(c, baseW, naturalW, room, cell.scale, hints.layout(details, cell.index, cellW))
+            precomputed[cell.index] = precomputeCandidate(
+                c, baseW, naturalW, room, cell.scale, hints.layout(details, cell.index, cellW, reserveHintBand),
+            )
             out += Item(RectF(cell.left, 0f, cell.right, h), c, Role.CANDIDATE, tag = cell.index)
         }
     }

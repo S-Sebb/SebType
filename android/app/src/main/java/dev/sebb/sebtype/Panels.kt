@@ -116,9 +116,10 @@ class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit)
             // Keep full untruncated label on Item for TalkBack and accessibility; drawItem uses drawnLabels.
             out += Item(RectF(cell.left, cell.top, cell.right, cell.bottom), cell.label, "android.widget.TextView", tag = start + idx)
         }
+        val reserveHintBand = details.hasAnyInRange(start, candidates.size)
         drawnHints = Array(laidOut.size) { i ->
             val cell = laidOut[i]
-            hints.layout(details, start + i, cell.right - cell.left)
+            hints.layout(details, start + i, cell.right - cell.left, reserveHintBand)
         }
         textSizes = sizes
         drawnLabels = drawn
