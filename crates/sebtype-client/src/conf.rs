@@ -264,12 +264,19 @@ pub fn chinese(text: &str) -> Chinese {
             }
         }
     }
+    if let Some(v) = value(text, "Wubi", "PinyinFallback") {
+        c.wubi_pinyin_fallback = v == "true";
+    }
+    if let Some(v) = value(text, "Wubi", "DynamicFreq") {
+        c.wubi_dynamic_freq = v == "true";
+    }
     c
 }
 
 /// Writes Chinese settings into `[Chinese]` in place (omitting defaults, stripping any legacy
 /// `Scheme=...` line so re-enabling Pinyin never re-triggers Wubi migration, and preserving any
-/// unrecognized keys in `[Chinese]`) and `[Candidates] PageSize` (omitted when 6), preserving
+/// unrecognized keys in `[Chinese]`), Wubi mode flags into `[Wubi]` (omitting defaults and
+/// preserving unrecognized keys), and `[Candidates] PageSize` (omitted when 6), preserving
 /// other keys in `[Candidates]`.
 pub fn set_chinese(text: &str, c: &Chinese) -> String {
     let fuzzy: Vec<&str> = FUZZY_NAMES
@@ -294,6 +301,18 @@ pub fn set_chinese(text: &str, c: &Chinese) -> String {
     let out = set_key(&out, "Chinese", "Emoji", (!c.emoji).then_some("false"));
     let out = set_key(&out, "Chinese", "Fuzzy", fuzzy_val.as_deref());
     let out = strip_legacy_scheme(&out);
+    let out = set_key(
+        &out,
+        "Wubi",
+        "PinyinFallback",
+        (!c.wubi_pinyin_fallback).then_some("false"),
+    );
+    let out = set_key(
+        &out,
+        "Wubi",
+        "DynamicFreq",
+        c.wubi_dynamic_freq.then_some("true"),
+    );
     let page = (c.page_size != 6).then(|| c.page_size.to_string());
     set_key(&out, "Candidates", "PageSize", page.as_deref())
 }
@@ -386,6 +405,26 @@ mod tests {
         assert!(!cleaned.contains("Scheme="));
         assert!(!is_legacy_wubi(&cleaned));
         assert_eq!(cleaned, "[Languages]\nOrder=en,zh,ja\n");
+
+        // [Wubi] PinyinFallback and DynamicFreq round-trip cleanly and omit defaults.
+        let wubi_custom = Chinese {
+            wubi_pinyin_fallback: false,
+            wubi_dynamic_freq: true,
+            ..Chinese::default()
+        };
+        let saved_wubi = set_chinese(base, &wubi_custom);
+        assert!(saved_wubi.contains("[Wubi]\nPinyinFallback=false\nDynamicFreq=true\n"));
+        assert_eq!(chinese(&saved_wubi), wubi_custom);
+        let reset_wubi = set_chinese(&saved_wubi, &Chinese::default());
+        assert!(!reset_wubi.contains("[Wubi]"));
+        assert_eq!(chinese(&reset_wubi), Chinese::default());
+
+        // Preserves unrecognized sibling keys inside [Wubi].
+        let with_extra = "[Wubi]\nCustomWubi=keep\nPinyinFallback=false\n";
+        let cleared = set_chinese(with_extra, &Chinese::default());
+        assert_eq!(value(&cleared, "Wubi", "CustomWubi"), Some("keep"));
+        assert_eq!(value(&cleared, "Wubi", "PinyinFallback"), None);
+        assert_eq!(value(&cleared, "Wubi", "DynamicFreq"), None);
     }
 
     #[test]

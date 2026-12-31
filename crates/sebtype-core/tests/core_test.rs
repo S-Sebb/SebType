@@ -1476,6 +1476,25 @@ fn settings_wubi_order_legacy_migration_and_fuzzy_round_trip() {
     let fz = Settings::parse(fuzzy_conf);
     assert_eq!(fz.fuzzy_pinyin, fuzzy::Z_ZH | fuzzy::AN_ANG);
     assert_eq!(fz.serialize(), fuzzy_conf);
+
+    // [Wubi] PinyinFallback (default true) & DynamicFreq (default false): omit defaults cleanly,
+    // persist non-defaults, and honor last-key-wins when appended (e.g. Android changeSettings).
+    assert_eq!(Settings::default().wubi_pinyin_fallback, None);
+    assert_eq!(Settings::default().wubi_dynamic_freq, None);
+
+    let wubi_opts_conf =
+        "[Languages]\nOrder=en,wb,ja\n[Wubi]\nPinyinFallback=false\nDynamicFreq=true\n";
+    let wubi_opts = Settings::parse(wubi_opts_conf);
+    assert_eq!(wubi_opts.wubi_pinyin_fallback, Some(false));
+    assert_eq!(wubi_opts.wubi_dynamic_freq, Some(true));
+    assert_eq!(wubi_opts.serialize(), wubi_opts_conf);
+
+    let wubi_reset = Settings::parse(&format!(
+        "{wubi_opts_conf}[Wubi]\nPinyinFallback=true\nDynamicFreq=false\n"
+    ));
+    assert_eq!(wubi_reset.wubi_pinyin_fallback, Some(true));
+    assert_eq!(wubi_reset.wubi_dynamic_freq, Some(false));
+    assert_eq!(wubi_reset.serialize(), "[Languages]\nOrder=en,wb,ja\n");
 }
 
 #[test]

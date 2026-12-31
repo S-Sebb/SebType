@@ -65,6 +65,10 @@ pub struct Settings {
     pub emoji: Option<bool>,
     /// 中文's fuzzy pinyin pairs (bitfield of `fuzzy::*`), applied at runtime with zero redeploy.
     pub fuzzy_pinyin: u16,
+    /// 五笔's Pinyin fallback / 混输 (`None` → `true` = Hybrid Wubi+Pinyin; `false` = Pure Wubi).
+    pub wubi_pinyin_fallback: Option<bool>,
+    /// 五笔's opt-in dynamic frequency reordering / 调频 (`None` → `false` = fixed collision order).
+    pub wubi_dynamic_freq: Option<bool>,
     /// 日本語's: a space is always half-width.
     pub half_width_space: Option<bool>,
     /// 中文's pinyin in a row at the top of the PCs' candidate window (#447); off, inline in app.
@@ -90,6 +94,8 @@ impl Default for Settings {
             full_width_punctuation: None,
             emoji: None,
             fuzzy_pinyin: 0,
+            wubi_pinyin_fallback: None,
+            wubi_dynamic_freq: None,
             half_width_space: None,
             pinyin_row: true,
             page_size: 6,
@@ -169,6 +175,11 @@ impl Settings {
                     "Scheme" => legacy_wubi = value.trim().eq_ignore_ascii_case("wubi86"),
                     _ => {}
                 },
+                "Wubi" => match key {
+                    "PinyinFallback" => s.wubi_pinyin_fallback = Some(flag(value)),
+                    "DynamicFreq" => s.wubi_dynamic_freq = Some(flag(value)),
+                    _ => {}
+                },
                 "Japanese" if key == "HalfWidthSpace" => {
                     s.half_width_space = Some(flag(value));
                 }
@@ -227,6 +238,18 @@ impl Settings {
         if !chinese.is_empty() {
             out.push_str("[Chinese]\n");
             out.push_str(&chinese);
+        }
+
+        let mut wubi = String::new();
+        if self.wubi_pinyin_fallback == Some(false) {
+            wubi.push_str("PinyinFallback=false\n");
+        }
+        if self.wubi_dynamic_freq == Some(true) {
+            wubi.push_str("DynamicFreq=true\n");
+        }
+        if !wubi.is_empty() {
+            out.push_str("[Wubi]\n");
+            out.push_str(&wubi);
         }
 
         if let Some(hws) = self.half_width_space {

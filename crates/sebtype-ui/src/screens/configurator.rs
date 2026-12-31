@@ -1007,6 +1007,52 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
                 },
             ),
         ))
+        .child(settings_row(
+            t.tr("Pinyin fallback in Wubi", "五笔拼音混输", "五筆ピンイン混在入力"),
+            Some(t.tr(
+                "Type Pinyin when you forget a Wubi code; turn off for Pure Wubi",
+                "忘拆时直接打拼音；关闭则为纯五笔模式",
+                "五筆コードを忘れたときにピンインで入力。オフで純五筆モード",
+            )),
+            state.zh_available,
+            false,
+            pixel_switch_touch(
+                "wubi-pinyin-fallback-switch",
+                t.tr("Pinyin fallback in Wubi", "五笔拼音混输", "五筆ピンイン混在入力"),
+                state.wubi_pinyin_fallback,
+                false,
+                mobile,
+                state.zh_available,
+                false,
+                |s| {
+                    s.wubi_pinyin_fallback = !s.wubi_pinyin_fallback;
+                    s.emit(UiEvent::ZhChanged);
+                },
+            ),
+        ))
+        .child(settings_row(
+            t.tr("Dynamic Wubi reordering", "五笔动态调频", "五筆の動的頻度調整"),
+            Some(t.tr(
+                "Promote frequently picked Wubi collisions; off keeps fixed order for muscle memory",
+                "常用重码自动提前；关闭则保持固定顺序以维持盲打记忆",
+                "よく選ぶ重複候補を上位へ移動。オフで固定順を維持",
+            )),
+            state.zh_available,
+            false,
+            pixel_switch_touch(
+                "wubi-dynamic-freq-switch",
+                t.tr("Dynamic Wubi reordering", "五笔动态调频", "五筆の動的頻度調整"),
+                state.wubi_dynamic_freq,
+                false,
+                mobile,
+                state.zh_available,
+                false,
+                |s| {
+                    s.wubi_dynamic_freq = !s.wubi_dynamic_freq;
+                    s.emit(UiEvent::ZhChanged);
+                },
+            ),
+        ))
         .child(nav_row(
             "nav-fuzzy-pinyin",
             t.tr("Fuzzy pinyin", "模糊拼音", "あいまいピンイン"),
@@ -1018,19 +1064,11 @@ fn languages_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El 
         .child(nav_row(
             "nav-zh-words",
             t.tr("My words", "我的词语", "自分の単語"),
-            if mobile {
-                t.tr(
-                    "Your own words, shared by Pinyin and Wubi",
-                    "你自己的词，拼音和五笔共用",
-                    "自分で追加した単語（ピンイン・五筆で共有）",
-                )
-            } else {
-                t.tr(
-                    "Your own words, first when you type their pinyin",
-                    "你自己的词，输入其拼音时排在首位",
-                    "自分で追加した単語。そのピンインで最初に出ます",
-                )
-            },
+            t.tr(
+                "Your own words, shared by Pinyin and Wubi",
+                "你自己的词，拼音和五笔共用",
+                "自分で追加した単語（ピンイン・五筆で共有）",
+            ),
             state.zh_available,
             false,
             |s| s.open_sub(SubPage::ZhWords),
@@ -1659,9 +1697,9 @@ fn zh_words_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
         .gap(metrics::SETTINGS_SECTION_GAP)
         .child(info_box(
             t.tr(
-                "Your own words, such as names. They come first when you type their pinyin.",
-                "你自己的词，例如名字。输入它的拼音时，它排在第一位。",
-                "名前など、自分で追加する単語です。そのピンインを入力すると最初に出ます。",
+                "Your own words, such as names, shared by Pinyin and Wubi. They come first for their pinyin, and Han words are auto-encoded for Wubi 86.",
+                "你自己的词（如名字），拼音和五笔共用。输入拼音时排在首位，汉字词会自动生成五笔 86 编码并置顶。",
+                "名前など自分で追加した単語はピンインと五筆で共有されます。ピンイン入力で先頭に出て、漢字語は五筆 86 コードが自動生成されます。",
             ),
             false,
         ))
@@ -1675,9 +1713,9 @@ fn zh_words_page(state: &UiState, t: &Strs, compact: bool, mobile: bool) -> El {
                 "zh-words-search",
                 "",
                 t.tr(
-                    "Search: word or pinyin",
-                    "搜索：词语或拼音",
-                    "検索：単語またはピンイン",
+                    "Search shared words (word or pinyin)",
+                    "搜索共用词语（词语或拼音）",
+                    "共有単語を検索（単語またはピンイン）",
                 ),
                 true,
                 false,

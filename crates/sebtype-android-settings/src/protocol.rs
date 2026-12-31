@@ -232,6 +232,8 @@ pub struct SettingsSnapshotDto {
     pub zh_traditional: Option<bool>,
     pub zh_full_punct: Option<bool>,
     pub zh_emoji: Option<bool>,
+    pub wubi_pinyin_fallback: Option<bool>,
+    pub wubi_dynamic_freq: Option<bool>,
     pub fuzzy: Option<Vec<FuzzyDto>>,
     pub ja_half_space: Option<bool>,
     pub learn: Option<bool>,
@@ -261,6 +263,8 @@ pub enum HostAction {
         traditional: bool,
         full_punct: bool,
         emoji: bool,
+        wubi_pinyin_fallback: bool,
+        wubi_dynamic_freq: bool,
     },
     SetFuzzy {
         mask: u32,
@@ -659,6 +663,12 @@ pub fn apply_snapshot(state: &mut UiState, snap: SettingsSnapshotDto) {
     if let Some(v) = snap.zh_emoji {
         state.zh_emoji = v;
     }
+    if let Some(v) = snap.wubi_pinyin_fallback {
+        state.wubi_pinyin_fallback = v;
+    }
+    if let Some(v) = snap.wubi_dynamic_freq {
+        state.wubi_dynamic_freq = v;
+    }
     if let Some(fuzzy) = snap.fuzzy {
         state.fuzzy = fuzzy
             .into_iter()
@@ -774,6 +784,8 @@ pub fn map_ui_event(state: &mut UiState, ev: UiEvent) -> Option<HostAction> {
             traditional: state.zh_traditional,
             full_punct: state.zh_full_punct,
             emoji: state.zh_emoji,
+            wubi_pinyin_fallback: state.wubi_pinyin_fallback,
+            wubi_dynamic_freq: state.wubi_dynamic_freq,
         }),
         UiEvent::FuzzyChanged { .. } => {
             let mut mask = 0u32;
@@ -1113,6 +1125,38 @@ mod tests {
         );
         assert!(bad.is_none());
         assert_eq!(st.toast, Msg::PinyinLettersOnly);
+
+        // Snapshot without Wubi fields preserves defaults; explicit Wubi fields apply & emit.
+        let legacy_snap: SettingsSnapshotDto =
+            serde_json::from_str(r#"{"zh_traditional":true,"zh_emoji":false}"#).unwrap();
+        apply_snapshot(&mut st, legacy_snap);
+        assert!(st.zh_traditional);
+        assert!(!st.zh_emoji);
+        assert!(st.wubi_pinyin_fallback);
+        assert!(!st.wubi_dynamic_freq);
+
+        let wubi_snap: SettingsSnapshotDto =
+            serde_json::from_str(r#"{"wubi_pinyin_fallback":false,"wubi_dynamic_freq":true}"#)
+                .unwrap();
+        apply_snapshot(&mut st, wubi_snap);
+        assert!(!st.wubi_pinyin_fallback);
+        assert!(st.wubi_dynamic_freq);
+
+        let zh_act = map_ui_event(&mut st, UiEvent::ZhChanged).unwrap();
+        assert_eq!(
+            zh_act,
+            HostAction::SetZhSettings {
+                traditional: true,
+                full_punct: true,
+                emoji: false,
+                wubi_pinyin_fallback: false,
+                wubi_dynamic_freq: true,
+            }
+        );
+        assert_eq!(
+            serde_json::to_string(&zh_act).unwrap(),
+            r#"{"type":"set_zh_settings","traditional":true,"full_punct":true,"emoji":false,"wubi_pinyin_fallback":false,"wubi_dynamic_freq":true}"#
+        );
     }
 
     #[test]

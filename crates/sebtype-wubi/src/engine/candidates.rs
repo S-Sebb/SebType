@@ -1,6 +1,6 @@
 //! Candidate assembly, optional Pinyin fallback (混输), and LM tie-breaking for [`WubiEngine`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 
 use sebtype_core::{Candidate, Engine, Field, Key, Lang, RecentContext};
@@ -23,6 +23,7 @@ pub(super) struct WubiCandidate {
     pub code: String,
     pub learned: bool,
     pub my_word: bool,
+    pub dynamic_boosted: bool,
     pub pinyin: Option<PinyinOrigin>,
 }
 
@@ -95,7 +96,7 @@ impl WubiEngine {
     }
 
     pub(super) fn sync_pinyin_fallback_context(&mut self) {
-        if self.pinyin_fallback.is_none() {
+        if !self.pinyin_active() {
             return;
         }
         let simp = if self.field == Field::Password {
@@ -116,7 +117,7 @@ impl WubiEngine {
         max_results: i32,
         capture_preedit: bool,
     ) -> (Vec<WubiCandidate>, String, bool) {
-        if self.pinyin_fallback.is_none() || query.is_empty() || max_results <= 0 {
+        if !self.pinyin_active() || query.is_empty() || max_results <= 0 {
             return (Vec::new(), String::new(), true);
         }
         self.sync_pinyin_fallback_context();
@@ -158,6 +159,7 @@ impl WubiEngine {
                 code: learn_code,
                 learned: pc.learned,
                 my_word: false,
+                dynamic_boosted: false,
                 pinyin: Some(PinyinOrigin {
                     query: query.to_owned(),
                     index: i as i32,
@@ -310,7 +312,7 @@ impl WubiEngine {
         }
 
         // Case 3: Pure Wubi 'z' wildcard pattern (2..=4 letters containing 'z').
-        let z_pinyin_mode = self.pinyin_fallback.is_some()
+        let z_pinyin_mode = self.pinyin_active()
             && !has_apos
             && (is_leading_z_pinyin(&self.raw_input) || is_z_prefixed_pinyin(&self.raw_input));
         if !self.force_pinyin_mode
@@ -325,7 +327,7 @@ impl WubiEngine {
         }
 
         // Case 4: Pinyin fallback / 混输.
-        if self.pinyin_fallback.is_some() {
+        if self.pinyin_active() {
             let (py_query, stripped_z) = if is_z_prefixed_pinyin(&self.raw_input) {
                 (self.raw_input[1..].to_owned(), true)
             } else {
@@ -386,14 +388,28 @@ impl WubiEngine {
                     code: m.code.clone(),
                     learned: true,
                     my_word: true,
+                    dynamic_boosted: false,
                     pinyin: None,
                 },
             );
         }
 
-        // 2b. Load fixed dictionary exact matches; for 4-key codes, merge novel learned words
-        // ahead of rare/low-frequency static collisions and include them in the LM tie-break pool.
+        // 2b. Load fixed dictionary exact matches; when opt-in dynamic frequency is enabled on
+        // 2..=4 key codes, promote picked static collisions ahead of unpicked static entries
+        // ordered by `(commits desc, last_time desc)` while keeping `learned = false` on static
+        // dictionary entries. For 4-key codes, merge novel learned words ahead of rare/low-freq
+        // static collisions and include them in the LM tie-break pool.
         let dict_raw = self.dict.lookup_exact(&self.raw_input, usize::MAX);
+        let boost_map: HashMap<&str, (i32, i64)> = if self.dynamic_freq && self.raw_input.len() >= 2
+        {
+            user_exact
+                .iter()
+                .filter(|m| !m.my_word && m.learned && m.commits > 0)
+                .map(|m| (m.text.as_str(), (m.commits, m.last_time)))
+                .collect()
+        } else {
+            HashMap::new()
+        };
         let mut static_entries: Vec<(WubiCandidate, u16)> = Vec::with_capacity(dict_raw.len());
         let mut static_texts: HashSet<String> = HashSet::with_capacity(dict_raw.len());
         for m in dict_raw {
@@ -409,10 +425,29 @@ impl WubiEngine {
                     code: self.raw_input.clone(),
                     learned: false,
                     my_word: false,
+                    dynamic_boosted: boost_map.contains_key(m.text),
                     pinyin: None,
                 },
                 m.freq,
             ));
+        }
+
+        if !boost_map.is_empty() && static_entries.len() >= 2 {
+            let mut promoted: Vec<(WubiCandidate, u16, (i32, i64))> = Vec::new();
+            let mut unpicked: Vec<(WubiCandidate, u16)> = Vec::with_capacity(static_entries.len());
+            for (cand, freq) in static_entries {
+                if let Some(&stats) = boost_map.get(cand.text.as_str()) {
+                    promoted.push((cand, freq, stats));
+                } else {
+                    unpicked.push((cand, freq));
+                }
+            }
+            promoted.sort_by(|a, b| b.2 .0.cmp(&a.2 .0).then_with(|| b.2 .1.cmp(&a.2 .1)));
+            static_entries = promoted
+                .into_iter()
+                .map(|(c, f, _)| (c, f))
+                .chain(unpicked)
+                .collect();
         }
 
         let mut exact_pool: Vec<WubiCandidate> = if self.raw_input.len() == 4 {
@@ -438,6 +473,7 @@ impl WubiEngine {
                     code: m.code.clone(),
                     learned: m.learned,
                     my_word: false,
+                    dynamic_boosted: false,
                     pinyin: None,
                 });
             }
@@ -488,6 +524,7 @@ impl WubiEngine {
                         code: m.code.clone(),
                         learned: m.learned,
                         my_word: false,
+                        dynamic_boosted: false,
                         pinyin: None,
                     },
                 );
@@ -496,7 +533,7 @@ impl WubiEngine {
 
         // 2d. Secondary Pinyin 混输 candidates for valid 2..=4 letter Pinyin.
         let mut py_exhausted = true;
-        if self.pinyin_fallback.is_some() && is_exact_pinyin(&self.raw_input) {
+        if self.pinyin_active() && is_exact_pinyin(&self.raw_input) {
             let py_rem = (target - cands.len() as i32).max(0);
             let mut py_budget = (py_rem + seen.len() as i32 + 4).max(self.page_size.max(8));
             let mut prev_raw_len = 0usize;
@@ -538,6 +575,9 @@ impl WubiEngine {
                     if (cands.len() as i32) >= target {
                         break;
                     }
+                    if !m.my_word && self.is_dict_exact_entry(&m.code, &m.text) {
+                        continue;
+                    }
                     let hint = if m.code.len() > raw_len {
                         format!("~{}", &m.code[raw_len..])
                     } else {
@@ -552,6 +592,7 @@ impl WubiEngine {
                             code: m.code,
                             learned: m.learned,
                             my_word: m.my_word,
+                            dynamic_boosted: false,
                             pinyin: None,
                         },
                     );
@@ -586,6 +627,7 @@ impl WubiEngine {
                                 code: full_code,
                                 learned: false,
                                 my_word: false,
+                                dynamic_boosted: false,
                                 pinyin: None,
                             },
                         );
@@ -618,6 +660,9 @@ impl WubiEngine {
                 if (cands.len() as i32) >= target {
                     break;
                 }
+                if !m.my_word && self.is_dict_exact_entry(&m.code, &m.text) {
+                    continue;
+                }
                 self.push_unique_cand(
                     seen,
                     cands,
@@ -627,6 +672,7 @@ impl WubiEngine {
                         code: m.code,
                         learned: m.learned,
                         my_word: m.my_word,
+                        dynamic_boosted: false,
                         pinyin: None,
                     },
                 );
@@ -657,6 +703,7 @@ impl WubiEngine {
                             code,
                             learned: false,
                             my_word: false,
+                            dynamic_boosted: false,
                             pinyin: None,
                         },
                     );

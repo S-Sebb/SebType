@@ -98,6 +98,8 @@ pub struct WubiEngine {
     latin_before_caps: bool,
     traditional: bool,
     full_width_punct: bool,
+    pinyin_fallback_enabled: bool,
+    dynamic_freq: bool,
     learning: bool,
     page_size: i32,
     recent: Option<Arc<RecentContext>>,
@@ -149,6 +151,8 @@ impl WubiEngine {
             latin_before_caps: false,
             traditional: false,
             full_width_punct: true,
+            pinyin_fallback_enabled: true,
+            dynamic_freq: false,
             learning: true,
             page_size: 6,
             recent: None,
@@ -171,6 +175,10 @@ impl WubiEngine {
 
     pub fn dict(&self) -> &WubiDict {
         &self.dict
+    }
+
+    pub(super) fn pinyin_active(&self) -> bool {
+        self.pinyin_fallback_enabled && self.pinyin_fallback.is_some()
     }
 
     fn clear_composition(&mut self) {
@@ -264,7 +272,7 @@ impl WubiEngine {
         }
     }
 
-    fn is_dict_exact_entry(&self, code: &str, text: &str) -> bool {
+    pub(super) fn is_dict_exact_entry(&self, code: &str, text: &str) -> bool {
         self.dict
             .lookup_exact(code, 256)
             .iter()
@@ -423,7 +431,11 @@ impl Engine for WubiEngine {
                 .and_then(|i| self.cands.get(i))
                 .cloned()
             {
-                if c.pinyin.is_none() && c.learned && !c.my_word && !c.code.is_empty() {
+                if c.pinyin.is_none()
+                    && (c.learned || c.dynamic_boosted)
+                    && !c.my_word
+                    && !c.code.is_empty()
+                {
                     self.store.remove_learned(&c.code, &c.text);
                     self.invalidate();
                 }
@@ -458,7 +470,7 @@ impl Engine for WubiEngine {
                 && self.raw_input.len() >= 4
                 && self.cursor_pos == self.raw_input.len()
             {
-                let in_z_pinyin_mode = self.pinyin_fallback.is_some()
+                let in_z_pinyin_mode = self.pinyin_active()
                     && (is_leading_z_pinyin(&self.raw_input)
                         || is_z_prefixed_pinyin(&self.raw_input));
                 if !in_z_pinyin_mode {
@@ -476,12 +488,12 @@ impl Engine for WubiEngine {
                             .or_else(|| self.cands.iter().position(|c| !c.is_from_pinyin()));
                         if let Some(idx) = pick_idx {
                             self.select_at(idx as i32);
-                        } else if self.pinyin_fallback.is_none()
+                        } else if !self.pinyin_active()
                             || !is_plausible_pinyin_prefix(&self.raw_input)
                         {
                             self.clear_composition();
                         }
-                    } else if self.pinyin_fallback.is_none()
+                    } else if !self.pinyin_active()
                         || (self.raw_input.len() == 4
                             && !is_plausible_pinyin_prefix(&self.raw_input))
                     {
@@ -505,7 +517,7 @@ impl Engine for WubiEngine {
                 && is_valid_wubi_code(&self.raw_input)
             {
                 let defer_for_exact_pinyin =
-                    self.pinyin_fallback.is_some() && is_single_pinyin_syllable(&self.raw_input);
+                    self.pinyin_active() && is_single_pinyin_syllable(&self.raw_input);
                 if !defer_for_exact_pinyin && self.unique_exact_wubi_count(&self.raw_input) == 1 {
                     self.ensure_candidates(1);
                     if self.cands.first().is_some_and(|c| !c.is_from_pinyin()) {
@@ -521,7 +533,7 @@ impl Engine for WubiEngine {
         // `z`-prefixed syllable like `zfi`.
         if k.sym == b'\'' as u32
             && !self.raw_input.is_empty()
-            && self.pinyin_fallback.is_some()
+            && self.pinyin_active()
             && self.cursor_pos > 0
             && self.raw_input.as_bytes()[self.cursor_pos - 1] != b'\''
         {
@@ -744,7 +756,7 @@ impl Engine for WubiEngine {
         if self.force_pinyin_mode
             || self.raw_input.len() >= 5
             || self.raw_input.contains('\'')
-            || (self.pinyin_fallback.is_some()
+            || (self.pinyin_active()
                 && (is_leading_z_pinyin(&self.raw_input) || is_z_prefixed_pinyin(&self.raw_input)))
         {
             self.ensure_candidates(1);
@@ -775,7 +787,7 @@ impl Engine for WubiEngine {
 
     fn aux(&mut self) -> String {
         if self.raw_input == "z" {
-            if self.pinyin_fallback.is_some() {
+            if self.pinyin_active() {
                 "z: 万能键 / 拼音".to_owned()
             } else {
                 "z: 万能键".to_owned()
@@ -867,7 +879,7 @@ impl Engine for WubiEngine {
 
         // Check via pinyin_fallback whether picking this Pinyin candidate leaves unconsumed syllables.
         if let Some(ref py) = cand.pinyin {
-            if self.pinyin_fallback.is_some() && py.index >= 0 && !py.query.is_empty() {
+            if self.pinyin_active() && py.index >= 0 && !py.query.is_empty() {
                 self.sync_pinyin_fallback_context();
                 let remaining = {
                     let pf = self.pinyin_fallback.as_mut().unwrap();
@@ -919,7 +931,9 @@ impl Engine for WubiEngine {
             }
         }
 
-        // Only learn novel Han phrases not already exact dictionary entries, never copying My words.
+        // Learn novel Han phrases not already exact dictionary entries, never copying My words.
+        // When opt-in dynamic frequency (`dynamic_freq`) is enabled, also record picks of static
+        // 2..=4 key collision entries (`exact_count >= 2`; never 1-key 简码) in `wb86_learned.tsv`.
         // Never fall back to `self.raw_input` for Pinyin fallback candidates so a Pinyin spelling
         // can never leak into `wb86_learned.tsv`.
         if self.learning && !cand.my_word && !cand.text.is_empty() && is_all_han(&cand.text) {
@@ -932,11 +946,17 @@ impl Engine for WubiEngine {
                 learn_code = self.dict.encode_phrase(&cand.text);
             }
             if is_valid_wubi_code(&learn_code)
-                && !self.is_dict_exact_entry(&learn_code, &cand.text)
                 && !self.has_my_word_simplified(&learn_code, &cand.text)
             {
-                self.store
-                    .learn(&learn_code, &cand.text, true, Some(&self.dict));
+                let is_static = self.is_dict_exact_entry(&learn_code, &cand.text);
+                let should_learn = !is_static
+                    || (self.dynamic_freq
+                        && learn_code.len() >= 2
+                        && self.dict.exact_count(&learn_code) >= 2);
+                if should_learn {
+                    self.store
+                        .learn(&learn_code, &cand.text, true, Some(&self.dict));
+                }
             }
         }
 
@@ -1142,6 +1162,19 @@ impl Engine for WubiEngine {
         }
         if let Some(fwp) = s.full_width_punctuation {
             self.full_width_punct = fwp;
+        }
+        let next_pinyin = s.wubi_pinyin_fallback.unwrap_or(true);
+        if self.pinyin_fallback_enabled != next_pinyin {
+            self.pinyin_fallback_enabled = next_pinyin;
+            self.highlighted = 0;
+            if !next_pinyin {
+                self.force_pinyin_mode = false;
+            }
+        }
+        let next_dyn = s.wubi_dynamic_freq.unwrap_or(false);
+        if self.dynamic_freq != next_dyn {
+            self.dynamic_freq = next_dyn;
+            self.highlighted = 0;
         }
         self.learning = learning;
         if !learning {

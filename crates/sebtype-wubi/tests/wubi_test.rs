@@ -3325,3 +3325,477 @@ fn script_toggle_resets_out_of_range_highlight_and_my_word_auto_phrase_dedup_and
     assert!(!e.composing());
     assert_eq!(e.take_commit(), "赛博打字");
 }
+
+#[test]
+fn pure_wubi_mode_live_toggle_disables_and_restores_pinyin_fallback() {
+    struct LiveTogglePinyin {
+        raw: String,
+    }
+    impl Engine for LiveTogglePinyin {
+        fn key(&mut self, k: &Key) -> bool {
+            if !k.release && (k.sym == b'\'' as u32 || (b'a' as u32..=b'z' as u32).contains(&k.sym))
+            {
+                self.raw.push(k.sym as u8 as char);
+                return true;
+            }
+            false
+        }
+        fn take_commit(&mut self) -> String {
+            String::new()
+        }
+        fn preedit(&mut self) -> Preedit {
+            let mut p = Preedit::default();
+            if !self.raw.is_empty() {
+                p.segments.push(Segment::new(self.raw.clone(), true, true));
+            }
+            p
+        }
+        fn composing(&mut self) -> bool {
+            !self.raw.is_empty()
+        }
+        fn flush(&mut self) {
+            self.raw.clear();
+        }
+        fn clear(&mut self) {
+            self.raw.clear();
+        }
+        fn latin(&mut self) -> bool {
+            false
+        }
+        fn set_latin(&mut self, _: bool) {}
+        fn alternate(&mut self) -> bool {
+            false
+        }
+        fn set_alternate(&mut self, _: bool) {}
+        fn candidates(&mut self, _max: i32) -> Vec<Candidate> {
+            let items: &[&str] = match self.raw.as_str() {
+                "geng" => &["更", "耕"],
+                "wang" => &["王", "网"],
+                "ni" => &["你", "尼"],
+                "nihao" => &["你好", "拟好"],
+                "zhao" => &["找", "照"],
+                "xi'an" => &["西安"],
+                _ => &[],
+            };
+            items.iter().map(|s| Candidate::new(*s)).collect()
+        }
+        fn to_traditional(&self, s: &str) -> String {
+            s.replace('体', "體")
+        }
+        fn to_simplified(&self, s: &str) -> String {
+            s.replace('體', "体")
+        }
+        fn char_readings(&self, cp: char) -> Vec<String> {
+            if cp == '体' {
+                vec!["ti".into()]
+            } else {
+                Vec::new()
+            }
+        }
+    }
+
+    let dir = TempDir::new("pure_wubi_toggle");
+    let mut b = make_standard_wubi_fixture();
+    b.add("geng", "表情", 48000);
+    b.add("ahao", "表针", 22000);
+    let dict_path = write_temp_file(dir.path(), "wb86.dict", &b.build());
+
+    let mut e = make_wubi(WubiPaths {
+        dict_file: dict_path,
+        user_dir: dir.path().join("user").to_string_lossy().into_owned(),
+        pinyin_fallback: Some(Box::new(LiveTogglePinyin { raw: String::new() })),
+        ..Default::default()
+    });
+
+    // 1. Default Hybrid mode: `geng` and `wang` defer 4th-key auto-commit and show Pinyin 混输;
+    //    `z` aux mentions Pinyin; `zhao`, `znihao`, `nihao`, and `xi'an` route to Pinyin fallback.
+    type_str(&mut *e, "geng");
+    assert!(
+        e.composing(),
+        "hybrid mode must defer 4-key single-syllable `geng`"
+    );
+    let geng_hybrid = e.candidates(5);
+    assert_eq!(geng_hybrid[0].text, "表情");
+    assert!(geng_hybrid.iter().any(|c| c.text == "更"));
+    e.clear();
+
+    type_str(&mut *e, "wang");
+    assert!(
+        e.composing(),
+        "hybrid mode must defer 4-key single-syllable `wang`"
+    );
+    let wang_hybrid = e.candidates(5);
+    assert_eq!(wang_hybrid[0].text, "佢");
+    assert!(wang_hybrid.iter().any(|c| c.text == "王"));
+    e.clear();
+
+    type_str(&mut *e, "z");
+    assert_eq!(e.aux(), "z: 万能键 / 拼音");
+    e.clear();
+
+    type_str(&mut *e, "zhao");
+    assert_eq!(e.candidates(4)[0].text, "找");
+    e.clear();
+
+    type_str(&mut *e, "nihao");
+    assert_eq!(e.candidates(4)[0].text, "你好");
+    e.clear();
+
+    // 2. Live-toggle to Pure Wubi (`wubi_pinyin_fallback = Some(false)`):
+    let pure = Settings {
+        wubi_pinyin_fallback: Some(false),
+        ..Settings::default()
+    };
+    e.apply_settings(&pure, true);
+
+    // 4-key single-syllable codes (`geng`, `wang`) auto-commit immediately on the 4th key.
+    type_str(&mut *e, "geng");
+    assert!(!e.composing(), "pure Wubi must auto-commit unique `geng`");
+    assert_eq!(e.take_commit(), "表情");
+
+    type_str(&mut *e, "wang");
+    assert!(!e.composing(), "pure Wubi must auto-commit unique `wang`");
+    assert_eq!(e.take_commit(), "佢");
+
+    // 2-key exact Wubi code (`ni` -> `快`) must NOT append secondary Pinyin 混输 (`你`/`尼`).
+    type_str(&mut *e, "ni");
+    let ni_pure = e.candidates(10);
+    assert_eq!(ni_pure[0].text, "快");
+    assert!(
+        !ni_pure.iter().any(|c| c.text == "你" || c.text == "尼"),
+        "pure Wubi must not include secondary Pinyin candidates on `ni`: {ni_pure:?}"
+    );
+    e.clear();
+
+    // `z` is strictly Wubi wildcard: aux drops "/ 拼音", `zhao` matches wildcard `ahao` ("表针"),
+    // and `znihao` does NOT route to Pinyin.
+    type_str(&mut *e, "z");
+    assert_eq!(e.aux(), "z: 万能键");
+    e.clear();
+
+    type_str(&mut *e, "zhao");
+    let zhao_pure = e.candidates(5);
+    assert!(!zhao_pure.is_empty());
+    assert_eq!(zhao_pure[0].text, "表针");
+    assert_eq!(zhao_pure[0].comment, "ahao");
+    assert!(
+        !zhao_pure.iter().any(|c| c.text == "找"),
+        "pure Wubi must treat `zhao` purely as wildcard: {zhao_pure:?}"
+    );
+    e.clear();
+
+    // 5-letter Pinyin query `nihao` does not stay in Pinyin fallback: 5th key resets to `"o"`.
+    type_str(&mut *e, "nihao");
+    assert_eq!(e.input(), "o");
+    assert!(!e.candidates(5).iter().any(|c| c.text == "你好"));
+    e.clear();
+
+    // Apostrophe `'` is NOT stolen as Pinyin separator in Pure Wubi.
+    type_str(&mut *e, "ni");
+    assert!(e.key(&Key::press(b'\'' as u32, 0)));
+    assert!(!e.composing());
+    assert_eq!(e.take_commit(), "快‘");
+
+    // Underlying `pinyin_fallback` stays alive internally for S2T/T2S and `char_readings`.
+    assert_eq!(e.to_traditional("体"), "體");
+    assert_eq!(e.to_simplified("體"), "体");
+    assert_eq!(e.char_readings('体'), vec!["ti".to_owned()]);
+
+    // 3. Live-toggle back to Hybrid (`wubi_pinyin_fallback = None` default AND `Some(true)`):
+    e.apply_settings(&Settings::default(), true);
+
+    type_str(&mut *e, "geng");
+    assert!(
+        e.composing(),
+        "toggling back to hybrid must restore 4-key deferral for `geng`"
+    );
+    assert!(e.candidates(5).iter().any(|c| c.text == "更"));
+    e.clear();
+
+    type_str(&mut *e, "z");
+    assert_eq!(e.aux(), "z: 万能键 / 拼音");
+    e.clear();
+
+    type_str(&mut *e, "nihao");
+    assert_eq!(e.candidates(4)[0].text, "你好");
+    e.clear();
+
+    type_str(&mut *e, "xi'an");
+    assert_eq!(e.candidates(4)[0].text, "西安");
+    e.clear();
+
+    // 4. Verify live Pure-Wubi toggle against real `data/wubi/wb86.dict` for `geng` and `wang`.
+    let real_dict = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/wubi/wb86.dict");
+    assert!(real_dict.is_file());
+    let mut real_e = make_wubi(WubiPaths {
+        dict_file: real_dict.to_string_lossy().into_owned(),
+        user_dir: dir.path().join("user_real").to_string_lossy().into_owned(),
+        pinyin_fallback: Some(Box::new(LiveTogglePinyin { raw: String::new() })),
+        ..Default::default()
+    });
+    // Hybrid defers `geng` and `wang`; Pure-Wubi auto-commits both immediately on the 4th key.
+    for code in ["geng", "wang"] {
+        type_str(&mut *real_e, code);
+        assert!(real_e.composing(), "real dict hybrid must defer `{code}`");
+        real_e.clear();
+    }
+    real_e.apply_settings(&pure, true);
+    for (code, expected) in [("geng", "表情"), ("wang", "佢")] {
+        type_str(&mut *real_e, code);
+        assert!(
+            !real_e.composing(),
+            "real dict pure Wubi must auto-commit `{code}`"
+        );
+        assert_eq!(real_e.take_commit(), expected, "code={code}");
+    }
+    real_e.apply_settings(&Settings::default(), true);
+    type_str(&mut *real_e, "geng");
+    assert!(
+        real_e.composing(),
+        "real dict hybrid toggle back must defer `geng` again"
+    );
+    real_e.clear();
+}
+
+#[test]
+fn dynamic_freq_opt_in_reorders_multi_key_collisions_preserves_one_key_and_supports_reset() {
+    let dir = TempDir::new("dynamic_freq");
+    let user_dir = dir.path().join("user");
+    fs::create_dir_all(&user_dir).unwrap();
+
+    let mut b = make_standard_wubi_fixture();
+    // Add 2-key and 3-key collisions so we cover 1-key, 2-key, 3-key, and 4-key codes.
+    b.add("wq", "您", 40000);
+    b.add("wq", "休", 30000);
+    b.add("khl", "中轴", 7000);
+    b.add("khl", "中立", 6000);
+    // Add a separate 4-key collision code that also has an explicit My Word at rank 0.
+    b.add("pfrp", "赛博", 40000);
+    b.add("pfrp", "赛跑", 30000);
+    let dict_path = write_temp_file(dir.path(), "wb86.dict", &b.build());
+
+    // Explicit My Word ("赛博打字" -> auto-encoded `pfrp`) must stay pinned at rank 0.
+    fs::write(
+        user_dir.join("zh_my_words.tsv"),
+        "赛博打字\tsai bo da zi\t1000\n",
+    )
+    .unwrap();
+
+    let mut e = make_wubi(WubiPaths {
+        dict_file: dict_path.clone(),
+        user_dir: user_dir.to_string_lossy().into_owned(),
+        ..Default::default()
+    });
+
+    // 1. Enable opt-in dynamic frequency (`wubi_dynamic_freq = Some(true)`).
+    let dyn_on = Settings {
+        wubi_dynamic_freq: Some(true),
+        ..Settings::default()
+    };
+    e.apply_settings(&dyn_on, true);
+
+    // 1-key 简码 (`g`: 一, 王, 于) must NEVER reorder even when `dynamic_freq == true`.
+    type_str(&mut *e, "g");
+    e.key(&Key::press(b'2' as u32, 0));
+    assert_eq!(e.take_commit(), "王");
+    type_str(&mut *e, "g");
+    let g_cands = e.candidates(3);
+    assert_eq!(g_cands[0].text, "一");
+    assert_eq!(g_cands[1].text, "王");
+    e.clear();
+
+    // 2-key collision (`wq`: 你, 您, 休): picking #2 promotes 您 to rank 0 with `learned == false`.
+    type_str(&mut *e, "wq");
+    let wq_before = e.candidates(3);
+    assert_eq!(
+        wq_before
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["你", "您", "休"]
+    );
+    e.key(&Key::press(b'2' as u32, 0));
+    assert_eq!(e.take_commit(), "您");
+    type_str(&mut *e, "wq");
+    let wq_after = e.candidates(3);
+    assert_eq!(
+        wq_after.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
+        vec!["您", "你", "休"]
+    );
+    assert!(
+        !wq_after[0].learned,
+        "dynamically promoted static entry must keep Candidate.learned == false"
+    );
+    e.clear();
+
+    // 3-key collision (`khl`: 盅, 中轴, 中立): picking #2 promotes 中轴 to rank 0.
+    type_str(&mut *e, "khl");
+    e.key(&Key::press(b'2' as u32, 0));
+    assert_eq!(e.take_commit(), "中轴");
+    type_str(&mut *e, "khl");
+    let khl_after = e.candidates(3);
+    assert_eq!(khl_after[0].text, "中轴");
+    assert_eq!(khl_after[1].text, "盅");
+    assert!(!khl_after[0].learned);
+    e.clear();
+
+    // 4-key collision (`ggtt`: 五笔, 来来往往, 开玩笑): verify `(commits desc, last_time desc)`.
+    // Pick 来来往往 once (commits=1, t1) -> rank 0.
+    type_str(&mut *e, "ggtt");
+    e.key(&Key::press(b'2' as u32, 0));
+    assert_eq!(e.take_commit(), "来来往往");
+    type_str(&mut *e, "ggtt");
+    assert_eq!(
+        e.candidates(3)
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["来来往往", "五笔", "开玩笑"]
+    );
+    // Pick 开玩笑 once (commits=1, t2 > t1) -> ties on commits=1, newer last_time puts 开玩笑 first.
+    e.key(&Key::press(b'3' as u32, 0));
+    assert_eq!(e.take_commit(), "开玩笑");
+    type_str(&mut *e, "ggtt");
+    assert_eq!(
+        e.candidates(3)
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["开玩笑", "来来往往", "五笔"]
+    );
+    // Pick 来来往往 a 2nd time (commits=2, t3) -> commits=2 wins rank 0.
+    e.key(&Key::press(b'2' as u32, 0));
+    assert_eq!(e.take_commit(), "来来往往");
+    // Now pick 五笔 once (commits=1, t4 > t3): commits desc must keep 来来往往 (commits=2) at #1,
+    // while last_time desc puts 五笔 (commits=1, t4) ahead of 开玩笑 (commits=1, t2).
+    type_str(&mut *e, "ggtt");
+    e.key(&Key::press(b'3' as u32, 0));
+    assert_eq!(e.take_commit(), "五笔");
+    type_str(&mut *e, "ggtt");
+    let ggtt_ranked = e.candidates(3);
+    assert_eq!(
+        ggtt_ranked
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["来来往往", "五笔", "开玩笑"]
+    );
+    assert!(
+        ggtt_ranked.iter().all(|c| !c.learned),
+        "static dictionary candidates must never expose learned badge"
+    );
+    e.clear();
+
+    // Prefix completions (`gg`) and wildcards (`ggtz`) must keep `learned == false` on boosted
+    // static entries instead of leaking `wb86_learned` entries as learned prefix/wildcard rows.
+    type_str(&mut *e, "gg");
+    let gg_pref = e.candidates(12);
+    assert!(
+        gg_pref
+            .iter()
+            .filter(|c| c.text == "来来往往")
+            .all(|c| !c.learned),
+        "prefix completions must not mark static boosted words as learned: {gg_pref:?}"
+    );
+    e.clear();
+    type_str(&mut *e, "ggtz");
+    let ggtz_wild = e.candidates(12);
+    assert!(
+        ggtz_wild
+            .iter()
+            .filter(|c| c.text == "来来往往")
+            .all(|c| !c.learned),
+        "wildcards must not mark static boosted words as learned: {ggtz_wild:?}"
+    );
+    e.clear();
+
+    // Explicit My Word on `pfrp` ("赛博打字") stays pinned at rank 0 even after promoting `赛跑`.
+    type_str(&mut *e, "pfrp");
+    assert_eq!(
+        e.candidates(3)
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["赛博打字", "赛博", "赛跑"]
+    );
+    e.key(&Key::press(b'3' as u32, 0));
+    assert_eq!(e.take_commit(), "赛跑");
+    type_str(&mut *e, "pfrp");
+    let pfrp_after = e.candidates(3);
+    assert_eq!(
+        pfrp_after
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["赛博打字", "赛跑", "赛博"]
+    );
+    assert!(pfrp_after[0].learned);
+    assert!(!pfrp_after[1].learned);
+    e.clear();
+
+    // 2. Toggling `dynamic_freq` OFF immediately restores fixed dictionary order even though
+    //    `wb86_learned.tsv` still holds prior picks.
+    e.save();
+    let tsv = fs::read_to_string(user_dir.join("wb86_learned.tsv")).unwrap();
+    assert!(tsv.contains("ggtt\t来来往往\t2\t"));
+    assert!(!tsv.contains("\n\tg\t") && !tsv.contains("\ng\t"));
+
+    e.apply_settings(&Settings::default(), true);
+    type_str(&mut *e, "wq");
+    assert_eq!(
+        e.candidates(3)
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["你", "您", "休"]
+    );
+    e.clear();
+    type_str(&mut *e, "ggtt");
+    assert_eq!(
+        e.candidates(3)
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["五笔", "来来往往", "开玩笑"]
+    );
+    e.clear();
+
+    // 3. Reloading a fresh engine with `dynamic_freq == true` restores persisted promotions, and
+    //    `Ctrl+Delete` on a dynamically promoted static entry removes its boost.
+    let mut e2 = make_wubi(WubiPaths {
+        dict_file: dict_path,
+        user_dir: user_dir.to_string_lossy().into_owned(),
+        ..Default::default()
+    });
+    e2.apply_settings(&dyn_on, true);
+    type_str(&mut *e2, "ggtt");
+    assert_eq!(
+        e2.candidates(3)
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["来来往往", "五笔", "开玩笑"]
+    );
+    // Ctrl+Delete on highlighted rank-0 promoted static entry `来来往往` removes its boost.
+    assert!(e2.key(&Key::press(K_DELETE, modifier::CTRL)));
+    assert_eq!(
+        e2.candidates(3)
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["五笔", "开玩笑", "来来往往"]
+    );
+    // Removing remaining boosts (`五笔` at index 0, then `开玩笑` at index 0) restores full default
+    // table order `["五笔", "来来往往", "开玩笑"]`.
+    assert!(e2.key(&Key::press(K_DELETE, modifier::CTRL)));
+    assert_eq!(e2.candidates(3)[0].text, "开玩笑");
+    assert!(e2.key(&Key::press(K_DELETE, modifier::CTRL)));
+    assert_eq!(
+        e2.candidates(3)
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["五笔", "来来往往", "开玩笑"]
+    );
+    e2.clear();
+}
