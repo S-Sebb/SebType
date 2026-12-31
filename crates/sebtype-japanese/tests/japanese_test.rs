@@ -175,8 +175,12 @@ fn ja_romaji_handles_n_disambiguation_sokuon_and_small_kana() {
 
     assert_eq!(run("kitte"), "きって");
     assert_eq!(run("matcha"), "まっちゃ");
-    assert_eq!(run("www"), "wっw");
-    assert_eq!(run("wwww"), "wwっw");
+    assert_eq!(run("ww"), "ww");
+    assert_eq!(run("www"), "www");
+    assert_eq!(run("wwww"), "wwww");
+    assert_eq!(run("wwwww"), "wwwww");
+    assert_eq!(run("www."), "www。");
+    assert_eq!(run("wwa"), "っわ");
 
     assert_eq!(run("si"), "し");
     assert_eq!(run("shi"), "し");
@@ -3787,4 +3791,255 @@ fn ja_store_remove_learned_reconciles_disk_bigrams_across_concurrent_stores() {
             .collect::<Vec<_>>(),
         vec!["駅"]
     );
+}
+
+#[test]
+fn wave2_www_literal_rank0_and_enter_commit_real_dict() {
+    let dict = repo_ja_dict();
+    if !dict.exists() {
+        return;
+    }
+    let tmp = TempDir::new("wave2_www_real");
+    let mut eng = make_japanese(&JapanesePaths {
+        dict_file: dict.to_string_lossy().into_owned(),
+        user_dir: tmp.path.join("user").to_string_lossy().into_owned(),
+        touch: false,
+        ..Default::default()
+    });
+    assert!(eng.available());
+
+    for slang in ["www", "wwww", "wwwww"] {
+        type_ascii(eng.as_mut(), slang);
+        assert_eq!(eng.preedit().text(), slang);
+        let cands = eng.candidates(10);
+        assert!(!cands.is_empty());
+        assert_eq!(cands[0].text, slang, "rank 0 must be literal {slang}");
+        eng.key(&Key::press(K_RETURN, 0));
+        assert_eq!(eng.take_commit(), slang);
+    }
+
+    type_ascii(eng.as_mut(), "arigatouwww");
+    assert_eq!(eng.preedit().text(), "ありがとうwww");
+    eng.key(&Key::press(K_RETURN, 0));
+    assert_eq!(eng.take_commit(), "ありがとうwww");
+}
+
+#[test]
+fn wave2_bunsetsu_shrink_splitting_multikana_romaji_preserves_aux_and_fkeys() {
+    let dict = repo_ja_dict();
+    if !dict.exists() {
+        return;
+    }
+    let tmp = TempDir::new("wave2_kyouha_shrink");
+    let mut eng = make_japanese(&JapanesePaths {
+        dict_file: dict.to_string_lossy().into_owned(),
+        user_dir: tmp.path.join("user").to_string_lossy().into_owned(),
+        touch: false,
+        ..Default::default()
+    });
+    assert!(eng.available());
+
+    type_ascii(eng.as_mut(), "kyouha");
+    assert_eq!(eng.preedit().text(), "きょうは");
+    eng.key(&Key::press(K_SPACE, 0));
+    // Shrink segment 0 all the way down to 1 kana (reading "き"), splitting "kyo" between "き" and "ょ".
+    for _ in 0..4 {
+        if eng.input() != "き" && eng.aux().starts_with("き  ") {
+            break;
+        }
+        eng.key(&Key::press(K_LEFT, modifier::SHIFT));
+    }
+    assert_eq!(eng.preedit().segments[0].text.chars().count(), 1);
+    let aux = eng.aux();
+    assert!(
+        !aux.contains("kyo"),
+        "aux must not leak full 'kyo' after splitting 'きょ': {aux:?}"
+    );
+    assert!(
+        aux.starts_with("き  1/"),
+        "expected aux starting with 'き  1/', got {aux:?}"
+    );
+
+    // F9/F10 on the split "き" segment must not duplicate "ょ"/"ヨ".
+    eng.key(&Key::press(K_F9, 0));
+    let f9_text = eng.preedit().text();
+    assert!(
+        !f9_text.contains("kyo") && f9_text.matches(['ょ', 'ョ', 'ヨ']).count() == 1,
+        "F9 duplicated split tail: {f9_text:?}"
+    );
+    assert!(eng.aux().is_empty());
+    assert_eq!(eng.highlighted(), -1);
+
+    eng.key(&Key::press(K_F10, 0));
+    let f10_text = eng.preedit().text();
+    assert!(
+        !f10_text.contains("kyo") && f10_text.matches(['ょ', 'ョ', 'ヨ']).count() == 1,
+        "F10 duplicated split tail: {f10_text:?}"
+    );
+    assert!(eng.aux().is_empty());
+    assert_eq!(eng.highlighted(), -1);
+}
+
+#[test]
+fn wave2_f9_f10_case_cycle_dedup_and_aux_consistency() {
+    let tmp = TempDir::new("wave2_fkey_dedup");
+    let dict_path = tmp.path.join("ja.dict");
+    fs::write(&dict_path, build_standard_fixture()).unwrap();
+    let mut eng = make_japanese(&JapanesePaths {
+        dict_file: dict_path.to_string_lossy().into_owned(),
+        user_dir: tmp.path.join("user").to_string_lossy().into_owned(),
+        touch: false,
+        ..Default::default()
+    });
+    assert!(eng.available());
+
+    // Single letter has only 2 unique case forms: a -> A -> a (no duplicate A).
+    type_ascii(eng.as_mut(), "a");
+    eng.key(&Key::press(K_F10, 0));
+    assert_eq!(eng.preedit().text(), "a");
+    assert!(eng.aux().is_empty());
+    assert_eq!(eng.highlighted(), -1);
+    eng.key(&Key::press(K_F10, 0));
+    assert_eq!(eng.preedit().text(), "A");
+    eng.key(&Key::press(K_F10, 0));
+    assert_eq!(eng.preedit().text(), "a");
+    eng.clear();
+
+    // Digits have only 1 unique form: F9/F10 stay consistent without duplicate cycle steps.
+    type_ascii(eng.as_mut(), "a2026");
+    eng.key(&Key::press(K_HOME, 0));
+    eng.key(&Key::press(K_DELETE, 0));
+    assert_eq!(eng.preedit().text(), "2026");
+    eng.key(&Key::press(K_F9, 0));
+    assert_eq!(eng.preedit().text(), "２０２６");
+    eng.key(&Key::press(K_F9, 0));
+    assert_eq!(eng.preedit().text(), "２０２６");
+    eng.key(&Key::press(K_F10, 0));
+    assert_eq!(eng.preedit().text(), "2026");
+    eng.key(&Key::press(K_F10, 0));
+    assert_eq!(eng.preedit().text(), "2026");
+    eng.clear();
+
+    // Multi-letter word cycles cleanly through lower -> UPPER -> Title -> lower.
+    type_ascii(eng.as_mut(), "nihongo");
+    eng.key(&Key::press(K_TAB, 0));
+    assert!(eng.highlighted() >= 0);
+    assert!(!eng.aux().is_empty());
+    eng.key(&Key::press(K_F10, 0));
+    assert_eq!(eng.preedit().text(), "nihongo");
+    assert!(eng.aux().is_empty());
+    assert_eq!(eng.highlighted(), -1);
+    eng.key(&Key::press(K_F10, 0));
+    assert_eq!(eng.preedit().text(), "NIHONGO");
+    eng.key(&Key::press(K_F10, 0));
+    assert_eq!(eng.preedit().text(), "Nihongo");
+    eng.key(&Key::press(K_F10, 0));
+    assert_eq!(eng.preedit().text(), "nihongo");
+}
+
+#[test]
+fn wave2_prediction_editing_and_cursor_keys_return_to_composition() {
+    let tmp = TempDir::new("wave2_pred_keys");
+    let dict_path = tmp.path.join("ja.dict");
+    fs::write(&dict_path, build_standard_fixture()).unwrap();
+    let mut eng = make_japanese(&JapanesePaths {
+        dict_file: dict_path.to_string_lossy().into_owned(),
+        user_dir: tmp.path.join("user").to_string_lossy().into_owned(),
+        touch: false,
+        ..Default::default()
+    });
+    assert!(eng.available());
+
+    // Left returns from Prediction to Composition and moves cursor left by 1 char.
+    type_ascii(eng.as_mut(), "nihongo");
+    eng.key(&Key::press(K_TAB, 0));
+    assert!(eng.aux().contains("1/"));
+    assert!(eng.key(&Key::press(K_LEFT, 0)));
+    assert_eq!(eng.preedit().text(), "にほんご");
+    assert_eq!(eng.preedit().cursor as usize, "にほん".len());
+    assert_eq!(eng.aux(), "nihongo");
+
+    // Delete in Prediction returns to Composition and deletes char after cursor ("ご").
+    eng.key(&Key::press(K_TAB, 0));
+    assert!(eng.aux().contains("1/"));
+    assert!(eng.key(&Key::press(K_DELETE, 0)));
+    assert_eq!(eng.preedit().text(), "にほん");
+    assert_eq!(eng.aux(), "nihon");
+
+    // Home / End / Right in Prediction all return to Composition and move cursor accurately.
+    eng.key(&Key::press(K_TAB, 0));
+    assert!(eng.key(&Key::press(K_HOME, 0)));
+    assert_eq!(eng.preedit().text(), "にほん");
+    assert_eq!(eng.preedit().cursor, 0);
+
+    eng.key(&Key::press(K_TAB, 0));
+    assert!(eng.key(&Key::press(K_RIGHT, 0)));
+    assert_eq!(eng.preedit().text(), "にほん");
+    assert_eq!(eng.preedit().cursor as usize, "に".len());
+
+    eng.key(&Key::press(K_TAB, 0));
+    assert!(eng.key(&Key::press(0xff57, 0))); // End
+    assert_eq!(eng.preedit().text(), "にほん");
+    assert_eq!(eng.preedit().cursor as usize, "にほん".len());
+
+    // Ctrl+Up / Ctrl+Down in Prediction act as Home / End (matching Composition).
+    eng.key(&Key::press(K_TAB, 0));
+    assert!(eng.key(&Key::press(K_UP, modifier::CTRL)));
+    assert_eq!(eng.preedit().text(), "にほん");
+    assert_eq!(eng.preedit().cursor, 0);
+    assert_eq!(eng.aux(), "nihon");
+
+    eng.key(&Key::press(K_TAB, 0));
+    assert!(eng.key(&Key::press(K_DOWN, modifier::CTRL)));
+    assert_eq!(eng.preedit().text(), "にほん");
+    assert_eq!(eng.preedit().cursor as usize, "にほん".len());
+    assert_eq!(eng.aux(), "nihon");
+}
+
+#[test]
+fn wave2_caps_lock_not_swallowed_and_does_not_corrupt_composition() {
+    let tmp = TempDir::new("wave2_caps_lock");
+    let dict_path = tmp.path.join("ja.dict");
+    fs::write(&dict_path, build_standard_fixture()).unwrap();
+    let mut eng = make_japanese(&JapanesePaths {
+        dict_file: dict_path.to_string_lossy().into_owned(),
+        user_dir: tmp.path.join("user").to_string_lossy().into_owned(),
+        touch: false,
+        ..Default::default()
+    });
+    assert!(eng.available());
+
+    let k_caps = sebtype_core::keysym::CAPS_LOCK;
+
+    // Composition: Caps_Lock passes through untouched and toggling back keeps romaji working.
+    type_ascii(eng.as_mut(), "nihongo");
+    assert!(!eng.key(&Key::press(k_caps, 0)));
+    assert_eq!(eng.preedit().text(), "にほんご");
+    assert!(!eng.key(&Key::press(k_caps, modifier::LOCK)));
+    assert_eq!(eng.preedit().text(), "にほんご");
+    type_ascii(eng.as_mut(), "desu");
+    assert_eq!(eng.preedit().text(), "にほんごです");
+
+    // Prediction: Caps_Lock passes through without dropping Prediction state.
+    eng.key(&Key::press(K_TAB, 0));
+    assert!(eng.aux().contains("1/"));
+    assert!(!eng.key(&Key::press(k_caps, 0)));
+    assert!(eng.aux().contains("1/"));
+
+    // Conversion: Caps_Lock passes through without corrupting segments.
+    eng.key(&Key::press(K_ESCAPE, 0));
+    eng.key(&Key::press(K_SPACE, 0));
+    let conv_text = eng.preedit().text();
+    assert!(!eng.key(&Key::press(k_caps, 0)));
+    assert_eq!(eng.preedit().text(), conv_text);
+
+    // Typing a printable key with modifier::LOCK active flushes cleanly and passes through.
+    assert!(!eng.key(&Key::press(b'A' as u32, modifier::LOCK)));
+    assert_eq!(eng.take_commit(), conv_text);
+    assert!(!eng.composing());
+
+    // In Precomposition, printable keys with modifier::LOCK pass straight through.
+    assert!(!eng.key(&Key::press(b'B' as u32, modifier::LOCK)));
+    assert!(!eng.composing());
+    assert!(eng.take_commit().is_empty());
 }

@@ -11,11 +11,26 @@ use crate::dict::{is_katakana_text, utf8_char_count};
 use crate::lattice::BunsetsuSegment;
 
 use super::state::{
-    beam_width, desc_f32, generated_length_plausible, generated_reading_consistent,
-    has_japanese_text, has_kanji_text, kana_count, own_penalty, plain_count, plain_weight,
-    rank_weight, score_count, ConversionOutcome, Item, Job, DEFAULT_ALONE_COST_SCALE,
-    DEFAULT_COST_SCALE, MAX_SCORE_KANA, SESSION_BOOST,
+    beam_width, desc_f32, extract_after_suffix, generated_length_plausible,
+    generated_reading_consistent, has_japanese_text, has_kanji_text, kana_count, own_penalty,
+    plain_count, plain_weight, rank_weight, score_count, ConversionOutcome, Item, Job,
+    DEFAULT_ALONE_COST_SCALE, DEFAULT_COST_SCALE, MAX_SCORE_KANA, SESSION_BOOST,
 };
+
+fn build_diff_after(common_suffix_segs: &[BunsetsuSegment], job_after: &str) -> String {
+    if job_after.is_empty() {
+        return String::new();
+    }
+    if common_suffix_segs.is_empty() {
+        return job_after.to_owned();
+    }
+    let mut joined = String::new();
+    for seg in common_suffix_segs {
+        joined.push_str(&seg.surface);
+    }
+    joined.push_str(job_after);
+    extract_after_suffix(&joined)
+}
 use super::{
     JapaneseModelPaths, JapaneseRankBaseCandidate, JapaneseRankDump, JapaneseRankGenCandidate,
 };
@@ -77,13 +92,14 @@ pub(super) fn rank_conversion(
         return Ok(out);
     }
 
-    let alone = !has_japanese_text(&job.context);
+    let alone = !has_japanese_text(&job.context) && job.after.is_empty();
     let r_w = rank_weight(paths, alone);
     let o_pen = own_penalty(paths, alone);
     let base_cost0 = job.conversions[0].total_cost;
 
     let mut score_ctx = job.context.clone();
     let mut score_typed = job.typed.clone();
+    let mut eff_after = job.after.clone();
     let mut active_idx: Vec<usize> = Vec::new();
     let mut score_cands: Vec<String> = Vec::new();
     let mut used_diff_span = false;
@@ -175,6 +191,10 @@ pub(super) fn rank_conversion(
                     score_cands.push(sub);
                 }
                 used_diff_span = active_idx.len() >= 2;
+                if used_diff_span && !job.after.is_empty() {
+                    let rem_suff = suff_segs - include_suff;
+                    eff_after = build_diff_after(&s0[s0.len() - rem_suff..], &job.after);
+                }
             } else if diff_kana > 9 {
                 let (mut i0, mut i1) = (pref_segs, pref_segs);
                 let (mut rb0, mut rb1) = (0usize, 0usize);
@@ -206,6 +226,11 @@ pub(super) fn rank_conversion(
                 if !sub_read.is_empty() && sub0 != sub1 && sub_kana <= 8 {
                     score_ctx = format!("{}{}", job.context, pref_surf);
                     score_typed = sub_read;
+                    let mut tail_segs: Vec<BunsetsuSegment> = Vec::new();
+                    if i0 < s0.len() {
+                        tail_segs.extend_from_slice(&s0[i0..]);
+                    }
+                    eff_after = build_diff_after(&tail_segs, &job.after);
                     active_idx = vec![0, rival_idx];
                     score_cands = vec![sub0, sub1];
                     used_diff_span = true;
@@ -239,6 +264,11 @@ pub(super) fn rank_conversion(
             if !sub_read.is_empty() && sub0 != sub1 && sub_kana <= 8 {
                 score_ctx = job.context.clone();
                 score_typed = sub_read;
+                let mut tail_segs: Vec<BunsetsuSegment> = Vec::new();
+                if i0 < s0.len() {
+                    tail_segs.extend_from_slice(&s0[i0..]);
+                }
+                eff_after = build_diff_after(&tail_segs, &job.after);
                 active_idx = vec![0, rival_idx];
                 score_cands = vec![sub0, sub1];
                 used_diff_span = true;
@@ -249,6 +279,7 @@ pub(super) fn rank_conversion(
     if !used_diff_span {
         active_idx.clear();
         score_cands.clear();
+        eff_after = job.after.clone();
         if beam_width(paths, false) == 0
             && job.conversions.len() >= 2
             && ((job.conversions[0].has_fallback && job.kana_len > 8)
@@ -276,7 +307,7 @@ pub(super) fn rank_conversion(
 
     let score_kana = kana_count(&score_typed);
     let use_cond = score_kana > 0 && score_kana <= MAX_SCORE_KANA;
-    let local_alone = !has_japanese_text(&score_ctx);
+    let local_alone = !has_japanese_text(&score_ctx) && eff_after.is_empty();
     let eff_r_w = if used_diff_span {
         rank_weight(paths, local_alone)
     } else {
@@ -322,6 +353,7 @@ pub(super) fn rank_conversion(
     struct Scored {
         conv_idx: Option<usize>,
         text: String,
+        score_span: String,
         score: f32,
     }
     let mut pool: Vec<Scored> =
@@ -339,6 +371,7 @@ pub(super) fn rank_conversion(
         pool.push(Scored {
             conv_idx: Some(idx),
             text: c_text.clone(),
+            score_span: score_cands[k].clone(),
             score: lp - prior + boost,
         });
     }
@@ -348,9 +381,11 @@ pub(super) fn rank_conversion(
             .copied()
             .filter(|v| v.is_finite())
             .unwrap_or(-1e6);
+        let score_span = text.clone();
         pool.push(Scored {
             conv_idx: None,
             text,
+            score_span,
             score: lp + SESSION_BOOST * w,
         });
     }
@@ -370,6 +405,7 @@ pub(super) fn rank_conversion(
                 pool.push(Scored {
                     conv_idx: None,
                     text: g.text.clone(),
+                    score_span: g.text.clone(),
                     score: g.log_prob - o_pen,
                 });
             }
@@ -378,6 +414,22 @@ pub(super) fn rank_conversion(
 
     let mut order: Vec<usize> = (0..pool.len()).collect();
     order.sort_by(|&a, &b| desc_f32(pool[a].score, pool[b].score));
+
+    if use_cond && !eff_after.is_empty() && order.len() > 1 {
+        let n_aft = order.len().min(6);
+        let after_slice = [eff_after.clone()];
+        for &idx in &order[..n_aft] {
+            if rev_now.load(AtomicOrd::Relaxed) != job.rev {
+                return Ok(out);
+            }
+            let full_ctx = format!("{}{}", score_ctx, pool[idx].score_span);
+            let vals = model.plain(&full_ctx, &after_slice)?;
+            if let Some(&val) = vals.first().filter(|v| v.is_finite()) {
+                pool[idx].score += val;
+            }
+        }
+        order[..n_aft].sort_by(|&a, &b| desc_f32(pool[a].score, pool[b].score));
+    }
 
     let k_pl = plain_count(paths);
     let mut plain_scores: HashMap<String, f32> = HashMap::new();
@@ -494,7 +546,8 @@ pub(super) fn rank_list(
 ) -> Result<Vec<Item>, String> {
     let mut score_ctx = job.context.clone();
     let mut score_typed = job.typed.clone();
-    let alone = !has_japanese_text(&score_ctx);
+    let mut eff_after = job.after.clone();
+    let alone = !has_japanese_text(&score_ctx) && eff_after.is_empty();
     let r_w = rank_weight(paths, alone);
     let o_pen = own_penalty(paths, alone);
     let cost_scale = if alone {
@@ -587,6 +640,10 @@ pub(super) fn rank_list(
                     score_cands.push(sub);
                 }
                 used_diff_span = active_base_idx.len() >= 2;
+                if used_diff_span && !job.after.is_empty() {
+                    let rem_suff = suff_segs - include_suff;
+                    eff_after = build_diff_after(&s0[s0.len() - rem_suff..], &job.after);
+                }
             }
         }
     }
@@ -594,6 +651,7 @@ pub(super) fn rank_list(
     if !used_diff_span {
         active_base_idx.clear();
         score_cands.clear();
+        eff_after = job.after.clone();
         let max_cands = if job.kana_len > 12 {
             job.base_texts.len().min(2)
         } else {
@@ -607,7 +665,7 @@ pub(super) fn rank_list(
 
     let score_kana = kana_count(&score_typed);
     let use_cond = score_kana > 0 && score_kana <= MAX_SCORE_KANA;
-    let local_alone = !has_japanese_text(&score_ctx);
+    let local_alone = !has_japanese_text(&score_ctx) && eff_after.is_empty();
     let eff_r_w = if used_diff_span {
         rank_weight(paths, local_alone)
     } else {
@@ -658,6 +716,7 @@ pub(super) fn rank_list(
 
     struct Scored {
         item: Item,
+        score_span: String,
         score: f32,
     }
     let mut pool: Vec<Scored> =
@@ -691,6 +750,7 @@ pub(super) fn rank_list(
                 reading: job.reading.clone(),
                 learnable: false,
             },
+            score_span: score_cands[k].clone(),
             score: lp - prior + boost,
         });
     }
@@ -700,6 +760,7 @@ pub(super) fn rank_list(
             .copied()
             .filter(|v| v.is_finite())
             .unwrap_or(-1e6);
+        let score_span = text.clone();
         pool.push(Scored {
             item: Item {
                 candidate: Candidate::new(text),
@@ -707,6 +768,7 @@ pub(super) fn rank_list(
                 reading: job.reading.clone(),
                 learnable: false,
             },
+            score_span,
             score: lp + SESSION_BOOST * w,
         });
     }
@@ -760,6 +822,7 @@ pub(super) fn rank_list(
                         reading: job.reading.clone(),
                         learnable: !job.pending_non_n && !allow_prefix && !job.reading.is_empty(),
                     },
+                    score_span: g.text.clone(),
                     score: g.log_prob - pen,
                 });
             }
@@ -768,6 +831,22 @@ pub(super) fn rank_list(
 
     let mut order: Vec<usize> = (0..pool.len()).collect();
     order.sort_by(|&a, &b| desc_f32(pool[a].score, pool[b].score));
+
+    if use_cond && !eff_after.is_empty() && order.len() > 1 {
+        let n_aft = order.len().min(6);
+        let after_slice = [eff_after.clone()];
+        for &idx in &order[..n_aft] {
+            if rev_now.load(AtomicOrd::Relaxed) != job.rev {
+                return Ok(Vec::new());
+            }
+            let full_ctx = format!("{}{}", score_ctx, pool[idx].score_span);
+            let vals = model.plain(&full_ctx, &after_slice)?;
+            if let Some(&val) = vals.first().filter(|v| v.is_finite()) {
+                pool[idx].score += val;
+            }
+        }
+        order[..n_aft].sort_by(|&a, &b| desc_f32(pool[a].score, pool[b].score));
+    }
 
     let k_pl = plain_count(paths);
     let mut plain_scores: HashMap<String, f32> = HashMap::new();

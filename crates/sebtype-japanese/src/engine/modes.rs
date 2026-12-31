@@ -1,7 +1,7 @@
 //! Mode transforms (F6–F10 / Muhenkan), mode keys, and PC/touch keystroke handling for
 //! [`JapaneseEngine`]. Apache-2.0, SebType.
 
-use sebtype_core::{modifier, Engine, Key, Keys};
+use sebtype_core::{is_modifier, modifier, Engine, Key, Keys};
 
 use crate::dict::append_utf8;
 use crate::lattice::{BunsetsuSegment, JaCandidate};
@@ -88,6 +88,35 @@ fn digit_of(sym: u32) -> Option<u8> {
     }
 }
 
+fn next_alnum_cycle_form(raw: &str, cycle: &mut i32, current_surface: &str, full: bool) -> String {
+    let to_form = |c: i32| {
+        if full {
+            RomajiBuffer::to_full_alnum(raw, c)
+        } else {
+            RomajiBuffer::to_half_alnum(raw, c)
+        }
+    };
+    let mut unique: Vec<String> = Vec::with_capacity(3);
+    for step in 0..3 {
+        let f = to_form(step);
+        if !unique.iter().any(|existing| existing == &f) {
+            unique.push(f);
+        }
+    }
+    if unique.len() <= 1 {
+        *cycle = 0;
+        return unique.into_iter().next().unwrap_or_default();
+    }
+    let idx = (*cycle).rem_euclid(unique.len() as i32) as usize;
+    let chosen_idx = if *cycle > 0 && unique[idx] == current_surface {
+        (idx + 1) % unique.len()
+    } else {
+        idx
+    };
+    *cycle = ((chosen_idx + 1) % unique.len()) as i32;
+    unique.swap_remove(chosen_idx)
+}
+
 impl JapaneseEngine {
     pub(super) fn is_katakana_mode(&self) -> bool {
         if self.touch {
@@ -101,7 +130,7 @@ impl JapaneseEngine {
     }
 
     fn apply_mode_transform(&mut self, kind: TransformKind) {
-        let transform = |this: &mut Self, read: &str, raw: &str| -> String {
+        let transform = |this: &mut Self, read: &str, raw: &str, cur_surface: &str| -> String {
             match kind {
                 TransformKind::Hiragana => {
                     this.f9_cycle = 0;
@@ -120,15 +149,11 @@ impl JapaneseEngine {
                 }
                 TransformKind::FullAlnum => {
                     this.f10_cycle = 0;
-                    let c = this.f9_cycle;
-                    this.f9_cycle += 1;
-                    RomajiBuffer::to_full_alnum(raw, c)
+                    next_alnum_cycle_form(raw, &mut this.f9_cycle, cur_surface, true)
                 }
                 TransformKind::HalfAlnum => {
                     this.f9_cycle = 0;
-                    let c = this.f10_cycle;
-                    this.f10_cycle += 1;
-                    RomajiBuffer::to_half_alnum(raw, c)
+                    next_alnum_cycle_form(raw, &mut this.f10_cycle, cur_surface, false)
                 }
             }
         };
@@ -140,7 +165,7 @@ impl JapaneseEngine {
             if read.is_empty() {
                 return;
             }
-            let surface = transform(self, &read, &raw);
+            let surface = transform(self, &read, &raw, "");
             let seg = BunsetsuSegment {
                 start_char: 0,
                 end_char: self.romaji.atom_count(),
@@ -153,6 +178,7 @@ impl JapaneseEngine {
             self.segments.clear();
             self.segments.push(seg);
             self.focused_seg = 0;
+            self.pred_cursor = -1;
             self.window_visible = false;
             self.forced_mode_transform = true;
             self.first_seg_boost.clear();
@@ -162,7 +188,8 @@ impl JapaneseEngine {
             let end = self.segments[self.focused_seg].end_char;
             let raw = self.romaji.raw_slice(start, end);
             let reading = self.segments[self.focused_seg].reading.clone();
-            let surface = transform(self, &reading, &raw);
+            let cur_surface = self.segments[self.focused_seg].surface.clone();
+            let surface = transform(self, &reading, &raw, &cur_surface);
             let seg = &mut self.segments[self.focused_seg];
             seg.raw = raw;
             seg.surface = surface;
@@ -232,6 +259,9 @@ impl JapaneseEngine {
         if self.handle_mode_key(k) {
             return true;
         }
+        if is_modifier(k.sym) {
+            return false;
+        }
         if self.direct {
             return false;
         }
@@ -239,6 +269,7 @@ impl JapaneseEngine {
         let ctrl = (k.mods & modifier::CTRL) != 0;
         let shift = (k.mods & modifier::SHIFT) != 0;
         let alt = (k.mods & modifier::ALT) != 0;
+        let caps_lock = (k.mods & modifier::LOCK) != 0;
 
         if alt && k.sym == b'`' as u32 && self.state == State::Precomposition {
             let alt_on = self.is_katakana_mode();
@@ -246,6 +277,12 @@ impl JapaneseEngine {
             return true;
         }
         if alt {
+            return false;
+        }
+        if caps_lock && !ctrl && is_printable_ascii(k.sym) {
+            if self.state != State::Precomposition {
+                self.flush();
+            }
             return false;
         }
 
@@ -555,6 +592,67 @@ impl JapaneseEngine {
                     || is_ctrl_char(k, b'h')
                 {
                     self.state = State::Composition;
+                    self.pred_cursor = if self.suggestions.is_empty() { -1 } else { 0 };
+                    return true;
+                }
+                if k.sym == ks::DELETE || k.sym == ks::KP_DELETE || is_ctrl_char(k, b'g') {
+                    self.state = State::Composition;
+                    self.romaji.del();
+                    if self.romaji.empty() {
+                        self.reset_composition();
+                    } else {
+                        self.refresh_suggestions();
+                    }
+                    return true;
+                }
+                if k.sym == ks::LEFT
+                    || k.sym == ks::KP_LEFT
+                    || is_ctrl_char(k, b's')
+                    || is_ctrl_char(k, b'k')
+                {
+                    self.state = State::Composition;
+                    if ctrl && (k.sym == ks::LEFT || k.sym == ks::KP_LEFT) {
+                        self.romaji.move_cursor_home();
+                    } else {
+                        self.romaji.move_cursor_left();
+                    }
+                    self.pred_cursor = if self.suggestions.is_empty() { -1 } else { 0 };
+                    return true;
+                }
+                if k.sym == ks::RIGHT
+                    || k.sym == ks::KP_RIGHT
+                    || is_ctrl_char(k, b'd')
+                    || is_ctrl_char(k, b'l')
+                {
+                    self.state = State::Composition;
+                    if ctrl && (k.sym == ks::RIGHT || k.sym == ks::KP_RIGHT) {
+                        self.romaji.move_cursor_end();
+                    } else {
+                        self.romaji.move_cursor_right();
+                    }
+                    self.pred_cursor = if self.suggestions.is_empty() { -1 } else { 0 };
+                    return true;
+                }
+                if k.sym == ks::HOME
+                    || k.sym == ks::KP_HOME
+                    || is_ctrl_char(k, b'a')
+                    || is_ctrl_char(k, b'e')
+                    || (ctrl && (k.sym == ks::UP || k.sym == ks::KP_UP))
+                {
+                    self.state = State::Composition;
+                    self.romaji.move_cursor_home();
+                    self.pred_cursor = if self.suggestions.is_empty() { -1 } else { 0 };
+                    return true;
+                }
+                if k.sym == ks::END
+                    || k.sym == ks::KP_END
+                    || is_ctrl_char(k, b'f')
+                    || is_ctrl_char(k, b'n')
+                    || is_ctrl_char(k, b'x')
+                    || (ctrl && (k.sym == ks::DOWN || k.sym == ks::KP_DOWN))
+                {
+                    self.state = State::Composition;
+                    self.romaji.move_cursor_end();
                     self.pred_cursor = if self.suggestions.is_empty() { -1 } else { 0 };
                     return true;
                 }
