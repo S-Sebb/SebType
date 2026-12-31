@@ -1727,10 +1727,10 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
                 add(emojiAt, named)
             }
         }
-        val details = CandidateDetails(
-            (page?.comments ?: st?.candidateComments)?.asList().orEmpty(),
-            page?.learned ?: st?.candidateLearned ?: BooleanArray(0),
-        ).withEmoji(emojiAt, candidates.size)
+        val details = displayCandidateDetails(
+            lang, page?.comments ?: st?.candidateComments, page?.learned ?: st?.candidateLearned,
+            emojiAt, candidates.size,
+        )
         val notice = if (kind.pad != null) null else when (lang) {
             CHINESE -> when (Engines.chinese) {
                 Engines.Chinese.PREPARING -> getString(R.string.chinese_preparing)
@@ -2391,6 +2391,14 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         }
         refresh()
     }
+}
+
+/** Only Wubi displays reverse codes, completion hints and learned markers in the bar and grid. */
+internal fun displayCandidateDetails(
+    lang: Int, comments: Array<String>?, learned: BooleanArray?, emojiAt: Int, count: Int,
+): CandidateDetails {
+    if (lang != WUBI) return CandidateDetails(emptyList(), BooleanArray(0))
+    return CandidateDetails(comments?.asList().orEmpty(), learned ?: BooleanArray(0)).withEmoji(emojiAt, count)
 }
 
 internal fun NativeCandidatePage.withUpdatedPrefix(state: NativeState): NativeCandidatePage {

@@ -1,11 +1,26 @@
 package dev.sebb.sebtype
 
 import dev.sebb.sebtype.core.NativeCandidatePage
+import dev.sebb.sebtype.core.NativeCore
 import dev.sebb.sebtype.core.NativeState
 import org.junit.Assert.*
 import org.junit.Test
 
 class CandidateBarHintsTest {
+    @Test fun onlyWubiDisplaysNativeHintsAndLearnedMarkers() {
+        fun shown(lang: Int) = displayCandidateDetails(
+            lang, arrayOf("khlg", "~tf"), booleanArrayOf(true, true), emojiAt = 1, count = 3,
+        )
+        val wubi = shown(NativeCore.WUBI)
+        assertEquals(listOf("khlg", "", "~tf"), wubi.comments)
+        assertArrayEquals(booleanArrayOf(true, false, true), wubi.learned)
+        for (lang in listOf(NativeCore.CHINESE, NativeCore.ENGLISH, NativeCore.JAPANESE)) {
+            val plain = shown(lang)
+            assertTrue(plain.comments.isEmpty())
+            assertTrue(plain.learned.isEmpty())
+        }
+    }
+
     @Test fun emojiInsertsAnUnmarkedSlotWithoutLosingTheSuffix() {
         val original = CandidateDetails(listOf("a", "", "b"), booleanArrayOf(true, false, true))
         val shown = original.withEmoji(2, 4)
