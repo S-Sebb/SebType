@@ -334,6 +334,15 @@ impl Core {
             return;
         }
         self.flush_pending_turn();
+        // Genuine scope ownership changes/revocations invalidate cached live context so a language
+        // switch in another app/PID cannot replay the prior app's text. Preserve the snapshot only
+        // when settling or rebinding an initially unscoped same-field Wayland session whose `app`
+        // already matches `next_scope`.
+        let settling_same_app =
+            self.scope.is_empty() && !next_scope.is_empty() && self.app == next_scope;
+        if !settling_same_app {
+            self.invalidate_cached_context();
+        }
         self.scope = next_scope.to_owned();
         self.sync_recent_context();
     }
@@ -355,7 +364,16 @@ impl Core {
         self.engine_context_gen.clear();
     }
 
-    fn apply_context_to(&mut self, lang: Lang) {
+    fn invalidate_cached_context(&mut self) {
+        self.context_before.clear();
+        self.context_after.clear();
+        self.context_selection = false;
+        if self.context_gen > 0 || !self.engines.is_empty() {
+            self.context_gen = self.context_gen.wrapping_add(1).max(1);
+        }
+    }
+
+    fn apply_context_to(&mut self, lang: Lang, allow_reopen: bool) {
         let Some(e) = self.engines.get_mut(&lang) else {
             return;
         };
@@ -367,13 +385,23 @@ impl Core {
         {
             e.reset_digit_separator();
         }
-        e.set_context(
-            &self.context_before,
-            &self.context_after,
-            self.context_selection,
-        );
-        self.engine_context_gen.insert(lang, self.context_gen);
-        self.collect_edit_from(lang);
+        if allow_reopen {
+            e.set_context(
+                &self.context_before,
+                &self.context_after,
+                self.context_selection,
+            );
+            self.engine_context_gen.insert(lang, self.context_gen);
+            self.collect_edit_from(lang);
+        } else {
+            e.sync_context(
+                &self.context_before,
+                &self.context_after,
+                self.context_selection,
+            );
+            let _ = e.take_edit();
+            self.engine_context_gen.insert(lang, self.context_gen);
+        }
     }
 
     pub fn forget(&mut self) {
@@ -619,10 +647,12 @@ impl Core {
             self.commit.push_str(&unf);
             self.observe_commit(&unf, "", false);
         }
-        if let Some(e) = self.engines.get_mut(&self.lang) {
+        let prev_lang = self.lang;
+        if let Some(e) = self.engines.get_mut(&prev_lang) {
             e.clear();
+            self.engine_context_gen.remove(&prev_lang);
         }
-        self.end_latin(self.lang);
+        self.end_latin(prev_lang);
         self.lang = lang;
         if lang != self.settings.languages[0] {
             self.last_other = lang;
@@ -636,7 +666,7 @@ impl Core {
                 || !self.context_after.is_empty()
                 || self.context_selection;
             if (is_loaded && stale) || (!is_loaded && has_live && self.ensure_current()) {
-                self.apply_context_to(lang);
+                self.apply_context_to(lang, false);
             }
         }
         self.notice = true;
@@ -711,7 +741,7 @@ impl Core {
             e.clear();
         }
         for e in self.engines.values_mut() {
-            e.set_context("", "", false);
+            e.sync_context("", "", false);
         }
         self.reset_cached_context();
         self.edit = Edit::default();
@@ -794,6 +824,7 @@ impl Core {
         if app == self.scope || matches_focused {
             self.scope.clear();
             self.pending_turn.clear();
+            self.invalidate_cached_context();
             self.sync_recent_context();
         }
         if app == self.app {
@@ -1065,7 +1096,7 @@ impl Core {
         if !self.ensure_current() {
             return;
         }
-        self.apply_context_to(lang);
+        self.apply_context_to(lang, true);
     }
 
     pub fn undo(&mut self) -> bool {

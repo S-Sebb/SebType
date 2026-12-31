@@ -171,6 +171,19 @@ fn entry_matches_query(
     false
 }
 
+fn is_cjk_or_kana(ch: char) -> bool {
+    let cp = ch as u32;
+    (0x3040..=0x30ff).contains(&cp)
+        || (0x3400..=0x4dbf).contains(&cp)
+        || (0x4e00..=0x9fff).contains(&cp)
+        || (0xf900..=0xfaff).contains(&cp)
+        || (0x20000..=0x3134f).contains(&cp)
+}
+
+fn is_spaced_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() && !is_cjk_or_kana(ch)
+}
+
 impl RecentContext {
     pub const MAX_SCOPES: usize = 8;
     pub const MAX_TURNS_PER_SCOPE: usize = 16;
@@ -240,28 +253,33 @@ impl RecentContext {
             if !live.starts_with(suffix) {
                 continue;
             }
+            if !suffix.chars().any(char::is_alphanumeric) {
+                continue;
+            }
             let at_turn_boundary = start == 0 || recent_bytes[start - 1] == b'\n';
             let tail = &live[suffix.len()..];
+            let first_ch = suffix.chars().next();
+            let last_ch = suffix.chars().next_back();
+            let prev_ch = recent[..start].chars().next_back();
+            let next_ch = tail.chars().next();
+
+            let splits_spaced_left = !at_turn_boundary
+                && prev_ch.is_some_and(is_spaced_word_char)
+                && first_ch.is_some_and(is_spaced_word_char);
+            let splits_spaced_right = last_ch.is_some_and(is_spaced_word_char)
+                && next_ch.is_some_and(is_spaced_word_char);
+            if splits_spaced_left || splits_spaced_right {
+                continue;
+            }
+
             let char_count = suffix.chars().count();
+            let whole_live = tail.is_empty();
             if at_turn_boundary {
-                if char_count >= 2
-                    || tail.is_empty()
-                    || !tail.starts_with(|c: char| c.is_alphanumeric())
-                {
+                if char_count >= 2 || whole_live {
                     return suffix.len();
                 }
-            } else {
-                let whole_live = tail.is_empty();
-                let word_bounded = recent[..start]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| !c.is_alphanumeric())
-                    && tail.starts_with(|c: char| !c.is_alphanumeric());
-                if (char_count >= 2 && (suffix.len() >= 4 || whole_live))
-                    || (char_count >= 3 && word_bounded)
-                {
-                    return suffix.len();
-                }
+            } else if char_count >= 3 || (char_count >= 2 && (suffix.len() >= 4 || whole_live)) {
+                return suffix.len();
             }
         }
         0

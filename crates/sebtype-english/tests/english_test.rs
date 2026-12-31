@@ -2960,3 +2960,94 @@ fn revert_autocorrect_preserves_prior_word_count_and_ngrams() {
         "expected restored bigram for 'use -> sebtype', got:\n{sup_tsv}"
     );
 }
+
+#[test]
+fn switching_to_english_syncs_context_without_reopening_or_stale_edit() {
+    struct StubZhEngine {
+        commit: String,
+    }
+
+    impl Engine for StubZhEngine {
+        fn key(&mut self, k: &Key) -> bool {
+            !k.release && k.sym == b' ' as u32 && !self.commit.is_empty()
+        }
+        fn take_commit(&mut self) -> String {
+            std::mem::take(&mut self.commit)
+        }
+        fn preedit(&mut self) -> sebtype_core::Preedit {
+            Default::default()
+        }
+        fn composing(&mut self) -> bool {
+            false
+        }
+        fn flush(&mut self) {}
+        fn clear(&mut self) {}
+        fn page_size(&mut self) -> i32 {
+            6
+        }
+        fn candidate_at(&mut self, _i: i32) -> Option<sebtype_core::Candidate> {
+            None
+        }
+        fn highlighted(&mut self) -> i32 {
+            -1
+        }
+        fn select_at(&mut self, _i: i32) {}
+        fn highlight_at(&mut self, _i: i32) {}
+        fn latin(&mut self) -> bool {
+            false
+        }
+        fn set_latin(&mut self, _on: bool) {}
+        fn alternate(&mut self) -> bool {
+            false
+        }
+        fn set_alternate(&mut self, _on: bool) {}
+    }
+
+    let dict = en_dict_path();
+    let settings = Settings {
+        languages: vec![Lang::Chinese, Lang::English],
+        ..Settings::default()
+    };
+    let mut core = Core::new(
+        Box::new(move |l| match l {
+            Lang::Chinese => Some(Box::new(StubZhEngine {
+                commit: "hello".to_owned(),
+            })),
+            Lang::English => Some(make_english(
+                EnglishPaths {
+                    dictionary: dict.clone(),
+                    ..EnglishPaths::default()
+                },
+                None,
+            )),
+            _ => None,
+        }),
+        settings,
+        default_clock(),
+    );
+
+    core.set_scope("com.chat.app", true);
+    assert!(core.key(&Key::press(b' ' as u32, 0)));
+    assert_eq!(core.take_commit(), "hello");
+    core.set_context("hello", "", false);
+
+    // Switching from Chinese into English must NOT invoke reopen(0) or queue a stale recompose Edit.
+    core.select_language(Lang::English);
+    assert!(core.take_edit().is_empty());
+    assert!(core.preedit().text().is_empty());
+
+    // Subsequent empty field update flushes the untouched "hello" pending_turn (not stripped by reopen).
+    core.set_context("", "", false);
+    assert_eq!(
+        core.recent_context()
+            .recent_text("com.chat.app", RecentContext::MAX_TURN_BYTES_PER_SCOPE),
+        "hello"
+    );
+
+    // Explicit host set_context on English still reopens "hello" as expected.
+    core.set_context("hello", "", false);
+    let edit = core.take_edit();
+    assert!(edit.recompose);
+    assert_eq!(edit.compose_before, 5);
+    assert_eq!(core.preedit().text(), "hello");
+}
