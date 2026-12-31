@@ -27,20 +27,21 @@ impl PunctuationState {
         self.single_quote_open = false;
     }
 
-    /// Synchronizes quote parity from surrounding `before` text after a cursor jump or context change.
-    /// Sets each quote flag to `true` only if the last relevant curly quote in `before` is an opening
-    /// quote (`“` / `‘`); resets to `false` on empty or unquoted text.
-    pub(super) fn sync_quotes_from_context(&mut self, before: &str) {
-        self.double_quote_open = before
-            .chars()
-            .rev()
-            .find(|&c| c == '“' || c == '”')
-            .is_some_and(|c| c == '“');
-        self.single_quote_open = before
-            .chars()
-            .rev()
-            .find(|&c| c == '‘' || c == '’')
-            .is_some_and(|c| c == '‘');
+    /// Reconciles quote parity from incoming surrounding `before` text.
+    /// When `before` explicitly contains `“`/`”` (or `‘`/`’`), updates that quote's state
+    /// unconditionally from the last quote character; otherwise preserves it when `continuous`
+    /// is true and resets it to `false` on a context jump.
+    pub(super) fn reconcile_quotes_from_context(&mut self, before: &str, continuous: bool) {
+        if let Some(last_dq) = before.chars().rev().find(|&c| c == '“' || c == '”') {
+            self.double_quote_open = last_dq == '“';
+        } else if !continuous {
+            self.double_quote_open = false;
+        }
+        if let Some(last_sq) = before.chars().rev().find(|&c| c == '‘' || c == '’') {
+            self.single_quote_open = last_sq == '‘';
+        } else if !continuous {
+            self.single_quote_open = false;
+        }
     }
 
     pub(super) fn mark_digit_committed(&mut self) {

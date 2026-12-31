@@ -110,6 +110,7 @@ pub struct WubiEngine {
     highlighted: i32,
     commit: String,
     context_before: String,
+    host_context_known: bool,
 
     cands: Vec<WubiCandidate>,
     pinyin_preedit: String,
@@ -158,6 +159,7 @@ impl WubiEngine {
             highlighted: 0,
             commit: String::new(),
             context_before: String::new(),
+            host_context_known: false,
             cands: Vec::new(),
             pinyin_preedit: String::new(),
             cands_exhausted: false,
@@ -405,6 +407,7 @@ impl Engine for WubiEngine {
                 && k.sym == keysym::BACK_SPACE
             {
                 self.context_before.clear();
+                self.host_context_known = false;
                 self.punct.reset_digit_separator();
             }
             self.discard_phrase_buffer();
@@ -436,6 +439,7 @@ impl Engine for WubiEngine {
                 return true;
             }
             self.context_before.clear();
+            self.host_context_known = false;
             self.punct.reset_digit_separator();
             return false;
         }
@@ -688,6 +692,7 @@ impl Engine for WubiEngine {
         if k.sym == keysym::RETURN || k.sym == keysym::KP_ENTER {
             self.flush_phrase_buffer();
             self.context_before.clear();
+            self.host_context_known = false;
             self.punct.reset_digit_separator();
             return false;
         }
@@ -823,6 +828,7 @@ impl Engine for WubiEngine {
     fn clear(&mut self) {
         self.clear_composition();
         self.context_before.clear();
+        self.host_context_known = false;
         self.punct.reset_quotes();
         self.punct.reset_digit_separator();
         self.discard_phrase_buffer();
@@ -1072,26 +1078,29 @@ impl Engine for WubiEngine {
         } else {
             RecentContext::utf8_tail(&self.to_simplified(before), MAX_CONTEXT_BYTES)
         };
-        let continuous_echo = !selection
+        let continuous = !selection
             && !next.is_empty()
             && (next == self.context_before
-                || (!self.context_before.is_empty()
-                    && (next.ends_with(&self.context_before)
-                        || self.context_before.ends_with(&next))));
+                || (!self.context_before.is_empty() && self.context_before.ends_with(&next))
+                || (!self.host_context_known
+                    && !self.context_before.is_empty()
+                    && next.ends_with(&self.context_before)));
 
-        if continuous_echo {
+        if self.field == Field::Password || selection || next.is_empty() {
+            self.punct.reset_quotes();
+        } else {
+            self.punct.reconcile_quotes_from_context(before, continuous);
+        }
+
+        if continuous {
             if !self.auto_phrase.buf.is_empty() && !next.ends_with(&self.auto_phrase.buf) {
                 self.discard_phrase_buffer();
             }
         } else {
-            if self.field == Field::Password {
-                self.punct.reset_quotes();
-            } else {
-                self.punct.sync_quotes_from_context(before);
-            }
             self.discard_phrase_buffer();
         }
 
+        self.host_context_known = self.field != Field::Password && !next.is_empty();
         if next != self.context_before {
             self.context_before = next;
             self.invalidate();
@@ -1151,6 +1160,7 @@ impl Engine for WubiEngine {
 
     fn forget(&mut self) {
         self.context_before.clear();
+        self.host_context_known = false;
         self.discard_phrase_buffer();
         self.auto_phrase.seen_once.clear();
         self.store.forget();

@@ -2817,10 +2817,13 @@ fn set_context_continuous_echo_preserves_quotes_and_auto_phrase_while_divergence
     assert_eq!(e.take_commit(), "“");
 
     // 2. 2-sighting sequential auto-phrase survives continuous host `set_context` echoes
-    //    between every single commit (both exact/extended echo and shorter suffix window).
-    let type_with_echoes = |eng: &mut dyn Engine, prefix: &str| {
+    //    between every single commit (full echoes, shorter trailing-window echoes, and
+    //    initial host context arriving after a commit with no prior host context).
+    let type_with_echoes = |eng: &mut dyn Engine, prefix: &str, shrink_after_second: bool| {
         let mut doc = prefix.to_owned();
-        eng.set_context(&doc, "", false);
+        if !prefix.is_empty() && shrink_after_second {
+            eng.set_context(&doc, "", false);
+        }
         type_str(eng, "pfjf");
         let c = eng.take_commit();
         assert_eq!(c, "赛");
@@ -2831,8 +2834,11 @@ fn set_context_continuous_echo_preserves_quotes_and_auto_phrase_while_divergence
         let c = eng.take_commit();
         assert_eq!(c, "博");
         doc.push_str(&c);
-        // Simulate a shorter trailing window echo from host.
-        eng.set_context("赛博", "", false);
+        if shrink_after_second {
+            // Simulate host switching to a shorter trailing window and keeping that window.
+            doc = "赛博".to_owned();
+        }
+        eng.set_context(&doc, "", false);
 
         type_str(eng, "rsh");
         eng.key(&Key::press(b' ' as u32, 0));
@@ -2852,7 +2858,7 @@ fn set_context_continuous_echo_preserves_quotes_and_auto_phrase_while_divergence
         assert_eq!(eng.take_commit(), "，");
     };
 
-    type_with_echoes(&mut *e, "日志：");
+    type_with_echoes(&mut *e, "日志：", true);
     type_str(&mut *e, "pfrp");
     assert!(e.candidates(5).is_empty(), "1st sighting must not persist");
     e.clear();
@@ -2876,11 +2882,53 @@ fn set_context_continuous_echo_preserves_quotes_and_auto_phrase_while_divergence
     );
     e.clear();
 
-    // Second clean sighting with continuous echoes persists "赛博打字" under "pfrp"!
-    type_with_echoes(&mut *e, "再输一次：");
+    // Second clean sighting (first host echo arrives right after commit 1 with no prior host
+    // context, then continuous echoes) persists "赛博打字" under "pfrp"!
+    type_with_echoes(&mut *e, "再输一次：", false);
     type_str(&mut *e, "pfrp");
     assert!(!e.composing());
     assert_eq!(e.take_commit(), "赛博打字");
+
+    // 3. Left-extended context jump after host context is already known (e.g. "你好" -> "他说：“你好")
+    //    must NOT be treated as a continuous echo: quote parity reconciles to closing `”` and
+    //    any in-progress auto-phrase matching the suffix is discarded.
+    e.forget();
+    e.set_context("你好", "", false);
+    e.set_context("他说：“你好", "", false);
+    assert!(e.key(&Key::press(b'"' as u32, 0)));
+    assert_eq!(
+        e.take_commit(),
+        "”",
+        "left-extended set_context containing opening `“` must reconcile quote parity to closing `”`"
+    );
+
+    // Same check with an in-progress 1-commit auto-phrase matching the suffix ("赛"):
+    // first prime 1 sighting of "赛博", then verify a left-extended context jump discards
+    // the buffered "赛" so "博," does NOT complete a 2nd sighting of "赛博".
+    let type_saibo = |eng: &mut dyn Engine| {
+        type_str(eng, "pfjf");
+        type_str(eng, "fgef");
+        assert_eq!(eng.take_commit(), "赛博");
+        assert!(eng.key(&Key::press(b',' as u32, 0)));
+        assert_eq!(eng.take_commit(), "，");
+    };
+    type_saibo(&mut *e); // sighting #1 of "赛博" (code "pffg")
+    e.set_context("前", "", false); // host context established
+    type_str(&mut *e, "pfjf"); // commit "赛" -> context_before = "前赛", auto_phrase.buf = "赛"
+    assert_eq!(e.take_commit(), "赛");
+    // Cursor jumps to another location ending in the same suffix "前赛" with left-extended text:
+    e.set_context("他说：“前赛", "", false);
+    type_str(&mut *e, "fgef"); // commit "博"
+    assert_eq!(e.take_commit(), "博");
+    assert!(e.key(&Key::press(b',' as u32, 0)));
+    assert_eq!(e.take_commit(), "，");
+    // Because "赛" was discarded on the left-extended jump, "赛博" ("pffg") must NOT be learned!
+    type_str(&mut *e, "pffg");
+    assert!(
+        e.candidates(5).is_empty(),
+        "left-extended context jump after known host context must discard in-progress auto-phrase"
+    );
+    e.clear();
 }
 
 #[test]
