@@ -2,7 +2,7 @@ SebType Chinese Binary Lexicon (zh.dict) — Source Manifest
 ==========================================================
 
 Output license: CC BY-SA 4.0 (0% GPL).
-Build script & reading_overrides.tsv license: Apache-2.0.
+Build script, reading_overrides.tsv & modern_vocab.tsv license: Apache-2.0.
 
 Pinned upstream sources:
 - CC-CEDICT pinned snapshot (commit 63c256994862)
@@ -90,6 +90,9 @@ Pinned upstream sources:
 - SebType reading_overrides.tsv (data/chinese/reading_overrides.tsv)
   License: Apache-2.0
   SHA-256: 5c5e75637002bcbe129dd8224dde10539c42216ea248c0bf1cbe8a93441bf00d
+- SebType modern_vocab.tsv (data/chinese/modern_vocab.tsv)
+  License: Apache-2.0
+  SHA-256: 849c85045975cd7a39714b0f1836554e6c7d520aec3bfb9eb2af536ba37944bb
 - SebType non-LCCC Chinese LM train-split counts (corpus-counts-070.tsv)
   Generator: data/chinese/extract_counts.py (full-lexicon segmentation + Wikipedia train-title & PMI/entropy discovery) over tools/chinese-lm/corpus.py non-LCCC train splits
   Sources: Wikipedia 20231101.zh (rev unverified, manifest sha256 d90a49d3c6550362...) articles & train-split titles / Wikinews / Wikibooks / Wikiquote / Wikivoyage / Wikisource (vernacular) (CC BY-SA 4.0), Tatoeba (CC BY 2.0 FR), OpenAssistant oasst2 / KdConv / HundredCV-Chat / synthetic-colloquial (Apache-2.0), Chinese Meetings (CC BY-SA 4.0); see tools/chinese-lm/SOURCES.md
@@ -100,14 +103,14 @@ Pinned upstream sources:
   Discovery: wiki_titles_loaded=891851, wiki_accepted=200000, pmi_sfx_accepted=25155, pmi_accepted=200000, total_discovered=400000
 
 Build summary:
-  file_bytes: 39415320
-  file_mb: 37.59 MB
-  sha256: 74494d78320fec44cb54d110f81b2f51d4d1b9abb590a16257d6e65cc71ae1c5
+  file_bytes: 34163096
+  file_mb: 32.58 MB
+  sha256: 99f93aec83c99d4f80af947f4daaaf7bca9491e868e2f377c8af85b0d22683c2
   syllables: 418
   chars: 27675
-  words: 750281
-  postings: 764692
-  abbr_keys: 110817
+  words: 639032
+  postings: 651575
+  abbr_keys: 91363
   bigrams: 2000000
   s2t_phrases: 49096
   t2s_phrases: 278
