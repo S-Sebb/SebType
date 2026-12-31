@@ -66,6 +66,10 @@ Zero-GPL, zero-CC-BY-SA open data sources (all pinned and SHA-256 verified):
   License: Apache-2.0
   URL:     https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.1.9/data/dictionary/TSCharacters.txt
   SHA-256: 6b5a0a799bea2bb22c001f635eaa3fc2904310f0c08addbff275477a80ecf09a
+- OpenCC 1.1.9 JPVariants.txt
+  License: Apache-2.0
+  URL:     https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.1.9/data/dictionary/JPVariants.txt
+  SHA-256: db09543db11ffd42a2556070f3d0a8e2c0168726463bd5f8d530f3e54a5afab8
 - jieba verbatim LICENSE (commit 67fa2e36e72f)
   License: MIT
   URL:     https://raw.githubusercontent.com/fxsjy/jieba/67fa2e36e72f69d9134b8a1037b83fbb070b9775/LICENSE
@@ -89,25 +93,25 @@ Zero-GPL, zero-CC-BY-SA open data sources (all pinned and SHA-256 verified):
 - SebType Mandarin reading overrides (multi-char phrases)
   License: Apache-2.0
   Path:    data/chinese/reading_overrides.tsv
-  SHA-256: 5c5e75637002bcbe129dd8224dde10539c42216ea248c0bf1cbe8a93441bf00d
+  SHA-256: 1c1815d454e44222141e2a038126dc470c0e5d274fa0cbfae6839198c1a25687
 - SebType curated modern 2015-2026 mainland Chinese phrases
   License: Apache-2.0
   Path:    data/wubi/modern_phrases.tsv
-  SHA-256: 33c0769062ab3ac904240e176dfcb49d3c74326b4432aa43128f42e4b8822aec
+  SHA-256: ddf47f084a91553bd529b99b8f2a9c438012e64610973b6d5dba720d3cd9e319
 
 Build summary:
-  file_bytes: 13146128
-  file_mb: 12.54 MB
-  sha256: 8e91bf5809aae5fa68dda7489c8d334245f776bcc2ea8e644d3445c98d0beb67
-  entries: 327082
-  unique_texts: 315557
+  file_bytes: 12095120
+  file_mb: 11.53 MB
+  sha256: 31bb128e9bf002d00fa1af83a407f0890cfe75c077ca068d6d64013b3f647262
+  entries: 298444
+  unique_texts: 286919
   single_chars: 20989
-  phrases_2: 118425
-  phrases_3: 78817
-  phrases_4: 87337
-  phrases_5_plus: 9701
+  phrases_2: 106783
+  phrases_3: 69336
+  phrases_4: 80560
+  phrases_5_plus: 8963
   symbols: 288
-  string_pool_bytes: 2697842
+  string_pool_bytes: 2448698
   s2t_chars: 3882
   s2t_phrases: 49096
   t2s_chars: 4105
