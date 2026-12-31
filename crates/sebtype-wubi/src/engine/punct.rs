@@ -35,14 +35,14 @@ impl PunctuationState {
                     .chars()
                     .rev()
                     .find(|&c| c == '“' || c == '”')
-                    .is_some_and(|c| c == '“');
+                    .map_or(popped == '”', |c| c == '“');
             }
             '‘' | '’' => {
                 self.single_quote_open = remaining_before
                     .chars()
                     .rev()
                     .find(|&c| c == '‘' || c == '’')
-                    .is_some_and(|c| c == '‘');
+                    .map_or(popped == '’', |c| c == '‘');
             }
             _ => {}
         }

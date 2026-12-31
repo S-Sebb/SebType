@@ -4008,12 +4008,16 @@ fn wave1_tab_quotes_lone_z_mid_code_edit_and_apostrophe_cursor() {
         ..Default::default()
     });
 
-    // 1. Tab during active composition is consumed and moves highlight without leaking `\t`.
+    // 1. Tab / KP_Tab / Shift+Tab / ISO_Left_Tab during active composition are consumed and move highlight without leaking `\t`.
     type_str(&mut *e, "khlg");
     assert_eq!(e.highlighted(), 0);
     assert!(e.key(&Key::press(keysym::TAB, 0)));
     assert_eq!(e.highlighted(), 1);
     assert!(e.key(&Key::press(keysym::TAB, modifier::SHIFT)));
+    assert_eq!(e.highlighted(), 0);
+    assert!(e.key(&Key::press(0xff89, 0))); // KP_Tab
+    assert_eq!(e.highlighted(), 1);
+    assert!(e.key(&Key::press(0xfe20, 0))); // ISO_Left_Tab
     assert_eq!(e.highlighted(), 0);
     assert!(e.composing());
     assert_eq!(e.take_commit(), "");
@@ -4052,6 +4056,28 @@ fn wave1_tab_quotes_lone_z_mid_code_edit_and_apostrophe_cursor() {
     assert!(!e.key(&Key::press(K_BACKSPACE, 0)));
     assert!(e.key(&Key::press(b'\'' as u32, 0)));
     assert_eq!(e.take_commit(), "‘");
+
+    // Popping a closing quote when its opening quote is not present in `context_before`
+    // (e.g., trimmed beyond MAX_CONTEXT_BYTES) restores open parity so the next quote closes.
+    let long_tail = format!("{}”", "a".repeat(1200));
+    e.set_context(&long_tail, "", false);
+    assert!(!e.key(&Key::press(K_BACKSPACE, 0)));
+    assert!(e.key(&Key::press(b'"' as u32, 0)));
+    assert_eq!(
+        e.take_commit(),
+        "”",
+        "popping closing double quote without earlier opening quote must restore closing parity"
+    );
+
+    let long_sq_tail = format!("{}’", "a".repeat(1200));
+    e.set_context(&long_sq_tail, "", false);
+    assert!(!e.key(&Key::press(K_BACKSPACE, 0)));
+    assert!(e.key(&Key::press(b'\'' as u32, 0)));
+    assert_eq!(
+        e.take_commit(),
+        "’",
+        "popping closing single quote without earlier opening quote must restore closing parity"
+    );
     e.clear();
 
     // 4. Mid-code 4-key edit (`khlg` + Left×2 + `x`) stays in Wubi.

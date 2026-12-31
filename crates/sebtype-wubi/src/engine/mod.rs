@@ -22,6 +22,8 @@ use self::punct::PunctuationState;
 use crate::dict::{is_all_han, is_valid_wubi_code, is_valid_wubi_pattern, WubiDict};
 use crate::store::WubiStore;
 
+const ISO_LEFT_TAB: u32 = 0xfe20;
+const KP_TAB: u32 = 0xff89;
 const MAX_RAW_INPUT: usize = 64;
 const LM_RANK_WEIGHT: f32 = 2.5;
 const SESSION_BOOST: f32 = 0.8;
@@ -677,8 +679,8 @@ impl Engine for WubiEngine {
                 }
                 return true;
             }
-            if k.sym == keysym::TAB {
-                if has_shift {
+            if k.sym == keysym::TAB || k.sym == ISO_LEFT_TAB || k.sym == KP_TAB {
+                if k.sym == ISO_LEFT_TAB || has_shift {
                     if self.highlighted > 0 {
                         self.highlighted -= 1;
                     }
