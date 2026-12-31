@@ -415,12 +415,12 @@ impl WubiDict {
 
     fn push_dedup_matches<'a>(
         &'a self,
-        pool: &[(u32, u16, u8)],
+        indices: impl IntoIterator<Item = u32>,
         max_results: usize,
         seen_text: &mut HashSet<&'a str>,
         out: &mut Vec<LookupMatch<'a>>,
     ) {
-        for &(idx, _, _) in pool {
+        for idx in indices {
             if out.len() >= max_results {
                 break;
             }
@@ -501,16 +501,37 @@ impl WubiDict {
                 (i, e.freq, code_length(e.code_key))
             })
             .collect();
-        pool.sort_unstable_by(|a, b| {
+        let cmp = |a: &(u32, u16, u8), b: &(u32, u16, u8)| {
             b.1.cmp(&a.1)
                 .then_with(|| a.2.cmp(&b.2))
                 .then_with(|| a.0.cmp(&b.0))
-        });
+        };
 
         let cap = pool.len().min(max_results);
         let mut out = Vec::with_capacity(cap);
         let mut seen_text = HashSet::with_capacity(cap);
-        self.push_dedup_matches(&pool, max_results, &mut seen_text, &mut out);
+
+        // Incremental partial selection: partition only the next top-K slice needed to fill
+        // `max_results` unique entries. Because `cmp` is a total order (`a.0` is unique),
+        // the result matches a full sort of `pool` exactly while avoiding O(N log N) work.
+        let mut offset = 0usize;
+        let mut batch = max_results.saturating_mul(2).max(32);
+        while out.len() < max_results && offset < pool.len() {
+            let rem = &mut pool[offset..];
+            let take = batch.min(rem.len());
+            if take < rem.len() {
+                rem.select_nth_unstable_by(take - 1, cmp);
+            }
+            rem[..take].sort_unstable_by(cmp);
+            self.push_dedup_matches(
+                rem[..take].iter().map(|&(idx, _, _)| idx),
+                max_results,
+                &mut seen_text,
+                &mut out,
+            );
+            offset += take;
+            batch = batch.saturating_mul(2);
+        }
         out
     }
 
@@ -551,23 +572,25 @@ impl WubiDict {
         let after_mask = (pat_len..4).fold(0u32, |m, i| m | (0x1fu32 << (((3 - i) * 5) as u32)));
         let active_wild = &wild_masks[..wild_count];
 
-        let mut exact_matches: Vec<(u32, u16, u8)> = Vec::new();
-        let mut longer_matches: Vec<(u32, u16, u8)> = Vec::new();
+        let mut exact_matches: Vec<(u32, u16, u8, bool)> = Vec::new();
+        let mut longer_matches: Vec<(u32, u16, u8, bool)> = Vec::new();
         for i in scan_lo..scan_hi {
             let e = self.entry_at(i);
             let k = e.code_key;
             if (k & fixed_mask) != fixed_val || active_wild.iter().any(|&wm| (k & wm) == 0) {
                 continue;
             }
+            let is_single = (e.flags & FLAG_SINGLE_CHAR) != 0;
             if (k & after_mask) == 0 {
-                exact_matches.push((i, e.freq, pat_len as u8));
+                exact_matches.push((i, e.freq, pat_len as u8, is_single));
             } else if pat_len < 4 {
-                longer_matches.push((i, e.freq, code_length(k)));
+                longer_matches.push((i, e.freq, code_length(k), is_single));
             }
         }
 
-        let cmp = |a: &(u32, u16, u8), b: &(u32, u16, u8)| {
+        let cmp = |a: &(u32, u16, u8, bool), b: &(u32, u16, u8, bool)| {
             b.1.cmp(&a.1)
+                .then_with(|| b.3.cmp(&a.3))
                 .then_with(|| a.2.cmp(&b.2))
                 .then_with(|| a.0.cmp(&b.0))
         };
@@ -575,10 +598,20 @@ impl WubiDict {
         let cap = max_results.min(exact_matches.len() + longer_matches.len());
         let mut out = Vec::with_capacity(cap);
         let mut seen_text = HashSet::with_capacity(cap);
-        self.push_dedup_matches(&exact_matches, max_results, &mut seen_text, &mut out);
+        self.push_dedup_matches(
+            exact_matches.iter().map(|&(idx, _, _, _)| idx),
+            max_results,
+            &mut seen_text,
+            &mut out,
+        );
         if out.len() < max_results && !longer_matches.is_empty() {
             longer_matches.sort_unstable_by(cmp);
-            self.push_dedup_matches(&longer_matches, max_results, &mut seen_text, &mut out);
+            self.push_dedup_matches(
+                longer_matches.iter().map(|&(idx, _, _, _)| idx),
+                max_results,
+                &mut seen_text,
+                &mut out,
+            );
         }
         out
     }
