@@ -67,6 +67,8 @@ impl JaStore {
 
     pub(super) fn prune_and_reconcile_bigrams_for_surface(&mut self, surface: &str) {
         let mem_pruned = Self::prune_surface_from_bigrams(&mut self.bigrams, surface);
+        self.pending_bigram_keys
+            .retain(|(p, n)| p != surface && n != surface);
         if mem_pruned {
             self.bigrams_dirty = true;
         }
@@ -84,11 +86,12 @@ impl JaStore {
         if let Some(buf) = disk_opt {
             let mut disk_bigrams = Self::parse_bigrams_bytes(&buf);
             disk_pruned = Self::prune_surface_from_bigrams(&mut disk_bigrams, surface);
-            for (prev, nexts) in disk_bigrams {
-                let dst_nexts = self.bigrams.entry(prev).or_default();
-                for (next, val) in nexts {
-                    dst_nexts
-                        .entry(next)
+            for (prev, next) in &self.pending_bigram_keys {
+                if let Some(&val) = self.bigrams.get(prev).and_then(|m| m.get(next)) {
+                    disk_bigrams
+                        .entry(prev.clone())
+                        .or_default()
+                        .entry(next.clone())
                         .and_modify(|cur| {
                             if val.last_time > cur.last_time
                                 || (val.last_time == cur.last_time && val.commits > cur.commits)
@@ -99,14 +102,16 @@ impl JaStore {
                         .or_insert(val);
                 }
             }
+            self.bigrams = disk_bigrams;
         }
-        if self.bigrams_dirty || disk_pruned {
+        if disk_pruned || !self.pending_bigram_keys.is_empty() || self.bigrams_dirty {
             self.bigrams_dirty = true;
             self.save_bigrams();
         }
     }
 
     pub(super) fn load_bigrams(&mut self) {
+        self.pending_bigram_keys.clear();
         if self.user_dir.is_empty() {
             return;
         }
@@ -162,6 +167,7 @@ impl JaStore {
             out.as_bytes(),
         ) {
             self.bigrams_dirty = false;
+            self.pending_bigram_keys.clear();
         }
     }
 
@@ -193,6 +199,8 @@ impl JaStore {
             .or_default();
         val.commits = val.commits.saturating_add(1);
         val.last_time = ts.min(max_stamp);
+        self.pending_bigram_keys
+            .insert((prev_surface.to_owned(), next_surface.to_owned()));
         self.bigrams_dirty = true;
     }
 

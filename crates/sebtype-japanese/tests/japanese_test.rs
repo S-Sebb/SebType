@@ -3675,7 +3675,12 @@ fn ja_store_remove_learned_reconciles_disk_bigrams_across_concurrent_stores() {
     assert!(store_a.remove_learned("かぶ", "株"));
 
     let mut verify2 = JaStore::new();
-    verify2.init(udir.to_string_lossy().into_owned(), "", None, Some(clk));
+    verify2.init(
+        udir.to_string_lossy().into_owned(),
+        "",
+        None,
+        Some(clk.clone()),
+    );
     assert!(verify2.lookup_exact("かぶ").is_empty());
     assert!(verify2.lookup_next("私", 5).is_empty());
     assert_eq!(
@@ -3688,6 +3693,94 @@ fn ja_store_remove_learned_reconciles_disk_bigrams_across_concurrent_stores() {
     );
     assert_eq!(
         verify2
+            .lookup_next("東京", 5)
+            .into_iter()
+            .map(|m| m.surface)
+            .collect::<Vec<_>>(),
+        vec!["駅"]
+    );
+
+    // 3. Do not resurrect a bigram deleted by Store A when Store B (which loaded the same
+    //    bigram earlier) records a new unsaved local bigram and forgets a different surface.
+    let tmp_res = TempDir::new("ja_remove_bigrams_no_resurrect");
+    let res_dir = tmp_res.path.join("user");
+    {
+        let mut seed = JaStore::new();
+        seed.init(
+            res_dir.to_string_lossy().into_owned(),
+            "",
+            None,
+            Some(clk.clone()),
+        );
+        seed.learn("わたし", "渡し", true, None);
+        seed.learn("べつ", "別語", true, None);
+        seed.learn_transition("今日", "渡し", true, None);
+        seed.learn_transition("東京", "駅", true, None);
+        seed.save();
+    }
+
+    let mut sa = JaStore::new();
+    let mut sb = JaStore::new();
+    sa.init(
+        res_dir.to_string_lossy().into_owned(),
+        "",
+        None,
+        Some(clk.clone()),
+    );
+    sb.init(
+        res_dir.to_string_lossy().into_owned(),
+        "",
+        None,
+        Some(clk.clone()),
+    );
+    assert_eq!(sa.lookup_next("今日", 5).len(), 1);
+    assert_eq!(sb.lookup_next("今日", 5).len(), 1);
+
+    // Store A deletes "渡し" (pruning "今日" -> "渡し" from disk).
+    assert!(sa.remove_learned("わたし", "渡し"));
+
+    // Store B (still holding stale "今日" -> "渡し" in memory) records a new unsaved local
+    // bigram ("春" -> "風") and forgets a different surface ("別語").
+    sb.learn_transition("春", "風", true, None);
+    assert!(sb.remove_learned("べつ", "別語"));
+
+    // "今日" -> "渡し" must NOT be resurrected in Store B or on disk, while Store B's new local
+    // bigram ("春" -> "風") and surviving disk bigram ("東京" -> "駅") are preserved.
+    assert!(
+        sb.lookup_next("今日", 5).is_empty(),
+        "Store B must drop stale deleted bigram after reconciling with disk"
+    );
+    assert_eq!(
+        sb.lookup_next("春", 5)
+            .into_iter()
+            .map(|m| m.surface)
+            .collect::<Vec<_>>(),
+        vec!["風"]
+    );
+    assert_eq!(
+        sb.lookup_next("東京", 5)
+            .into_iter()
+            .map(|m| m.surface)
+            .collect::<Vec<_>>(),
+        vec!["駅"]
+    );
+
+    let mut verify3 = JaStore::new();
+    verify3.init(res_dir.to_string_lossy().into_owned(), "", None, Some(clk));
+    assert!(
+        verify3.lookup_next("今日", 5).is_empty(),
+        "deleted bigram must not be resurrected on disk by Store B"
+    );
+    assert_eq!(
+        verify3
+            .lookup_next("春", 5)
+            .into_iter()
+            .map(|m| m.surface)
+            .collect::<Vec<_>>(),
+        vec!["風"]
+    );
+    assert_eq!(
+        verify3
             .lookup_next("東京", 5)
             .into_iter()
             .map(|m| m.surface)

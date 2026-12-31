@@ -236,6 +236,8 @@ impl JaStore {
                         val.commits -= 1;
                     } else {
                         inner.remove(&rec.next_surface);
+                        self.pending_bigram_keys
+                            .remove(&(rec.prev_surface.clone(), rec.next_surface.clone()));
                     }
                     self.bigrams_dirty = true;
                 }
@@ -388,6 +390,7 @@ impl JaStore {
         self.pending_rollback_keys.clear();
         self.bigrams.clear();
         self.bigrams_dirty = false;
+        self.pending_bigram_keys.clear();
         self.wal_writes = 0;
         self.dir_created = false;
 
