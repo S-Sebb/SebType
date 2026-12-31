@@ -2757,7 +2757,7 @@ fn hybrid_surrounding_text_dedup_composing_and_password_gating() {
 }
 
 #[test]
-fn commit_and_idle_key_clear_stale_surrounding_snapshot() {
+fn commit_updates_surrounding_optimistically_and_idle_key_clears_stale_snapshot() {
     let tmp = ScopedTempDir::new();
     let app = SebTypeApp::new(ptr::null_mut(), test_app_opts(tmp.path()));
     let sink = MockWaylandSink::new();
@@ -2779,10 +2779,12 @@ fn commit_and_idle_key_clear_stale_surrounding_snapshot() {
     };
     session.apply_update(&commit_upd);
 
+    // Optimistic commit preserves surrounding text ("你好世界") and invalidates pushed context,
+    // so the next typing key pushes the updated context even without a compositor re-push.
     let (k_n, k_esc, k_bs) = (49, 1, 14);
     session.on_key(100, k_n, b'n' as u32, 0, wayland::KEY_STATE_PRESSED, true);
     session.on_key(110, k_n, b'n' as u32, 0, wayland::KEY_STATE_RELEASED, true);
-    assert_eq!(session.context_push_count(), 1);
+    assert_eq!(session.context_push_count(), 2);
 
     session.on_key(
         120,
@@ -2802,7 +2804,8 @@ fn commit_and_idle_key_clear_stale_surrounding_snapshot() {
     );
     session.on_surrounding_text("你好世界", 12, 12);
     session.on_commit_state(3);
-    assert_eq!(session.context_push_count(), 2);
+    assert_eq!(session.context_push_count(), 3);
+    // An idle non-taken key still clears the stale surrounding snapshot.
     session.on_key(
         140,
         k_bs,
@@ -2821,7 +2824,318 @@ fn commit_and_idle_key_clear_stale_surrounding_snapshot() {
     );
     session.on_key(160, k_n, b'n' as u32, 0, wayland::KEY_STATE_PRESSED, true);
     session.on_key(170, k_n, b'n' as u32, 0, wayland::KEY_STATE_RELEASED, true);
+    assert_eq!(session.context_push_count(), 3);
+}
+
+#[test]
+fn null_and_invalid_utf8_surrounding_text_do_not_flush_pending_turn() {
+    let tmp = ScopedTempDir::new();
+    let app = SebTypeApp::new(ptr::null_mut(), test_app_opts(tmp.path()));
+    let sink = MockWaylandSink::new();
+    let session = new_session(&app, &sink);
+
+    session.set_active_app_id("org.kde.kate");
+    session.on_activate(true);
+    session.on_commit_state(1);
+    app.select_language(Lang::Chinese);
+
+    let tap = |t: u32, kc: u32, sym: u32| {
+        session.on_key(t, kc, sym, 0, wayland::KEY_STATE_PRESSED, true);
+        session.on_key(t + 5, kc, sym, 0, wayland::KEY_STATE_RELEASED, true);
+    };
+    for (i, (kc, ch)) in [
+        (49, b'n'),
+        (23, b'i'),
+        (35, b'h'),
+        (30, b'a'),
+        (24, b'o'),
+        (57, b' '),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        tap(10 + (i as u32) * 20, kc, ch as u32);
+    }
+    assert!(!sink.st.borrow().commits.is_empty());
+    assert!(app
+        .with_core(|c| c.recent_context().recent_text("org.kde.kate", 1024))
+        .is_empty());
+
+    // Push valid surrounding text first.
+    session.on_surrounding_text_bytes(Some("你好".as_bytes()), 6, 6);
+    session.on_commit_state(2);
+    assert_eq!(session.context_push_count(), 1);
+    assert!(app
+        .with_core(|c| c.recent_context().recent_text("org.kde.kate", 1024))
+        .is_empty());
+
+    // NULL surrounding_text must clear cached surrounding state without fabricating "" or flushing pending_turn.
+    session.on_surrounding_text_bytes(None, 0, 0);
+    session.on_commit_state(3);
+    assert_eq!(session.context_push_count(), 1);
+    assert!(app
+        .with_core(|c| c.recent_context().recent_text("org.kde.kate", 1024))
+        .is_empty());
+
+    // Invalid UTF-8 surrounding_text must also clear without fabricating "" or flushing pending_turn.
+    session.on_surrounding_text_bytes(Some("你好".as_bytes()), 6, 6);
+    session.on_commit_state(4);
     assert_eq!(session.context_push_count(), 2);
+    session.on_surrounding_text_bytes(Some(&[0xff, 0xfe, 0x80]), 2, 2);
+    session.on_commit_state(5);
+    assert_eq!(session.context_push_count(), 2);
+    assert!(app
+        .with_core(|c| c.recent_context().recent_text("org.kde.kate", 1024))
+        .is_empty());
+
+    // A genuine empty UTF-8 surrounding_text from the compositor does push and flush pending_turn.
+    session.on_surrounding_text_bytes(Some(b""), 0, 0);
+    session.on_commit_state(6);
+    assert_eq!(session.context_push_count(), 3);
+    assert!(!app
+        .with_core(|c| c.recent_context().recent_text("org.kde.kate", 1024))
+        .is_empty());
+}
+
+#[test]
+fn optimistic_commit_enables_delete_before_without_repush_and_reset_invalidates_context() {
+    let tmp = ScopedTempDir::new();
+    let app = SebTypeApp::new(ptr::null_mut(), test_app_opts(tmp.path()));
+    let sink = MockWaylandSink::new();
+    let session = new_session(&app, &sink);
+
+    session.set_active_app_id("org.kde.kate");
+    session.on_activate(true);
+    session.on_commit_state(1);
+    app.select_language(Lang::Chinese);
+    assert!(app.with_core_mut(|c| c.engine(Lang::Chinese).is_some()));
+
+    // Selection over "ABC" in "前缀ABC后缀" (bytes 6..9).
+    session.on_surrounding_text("前缀ABC后缀", 9, 6);
+    session.on_commit_state(2);
+    assert_eq!(session.context_push_count(), 1);
+
+    // Commit "你好" replaces [6..9] -> "前缀你好后缀" with cursor/anchor at byte 12.
+    session.apply_update(&PanelUpdate {
+        commit: "你好".to_string(),
+        ..PanelUpdate::default()
+    });
+
+    // Follow-up delete_before = 2 without a compositor re-push deletes "你好" (6 bytes).
+    sink.st.borrow_mut().deletes.clear();
+    session.apply_update(&PanelUpdate {
+        delete_before: 2,
+        ..PanelUpdate::default()
+    });
+    assert_eq!(
+        sink.st.borrow().deletes,
+        vec![DeleteSurroundingEvent {
+            index: -6,
+            length: 6,
+        }]
+    );
+
+    // Subsequent authoritative surrounding_text from the compositor overrides optimistic state.
+    sink.st.borrow_mut().deletes.clear();
+    session.on_surrounding_text("真实内容", 12, 12);
+    session.on_commit_state(3);
+    let pushes_before_reset = session.context_push_count();
+    session.apply_update(&PanelUpdate {
+        delete_before: 1,
+        ..PanelUpdate::default()
+    });
+    assert_eq!(
+        sink.st.borrow().deletes,
+        vec![DeleteSurroundingEvent {
+            index: -3,
+            length: 3,
+        }]
+    );
+
+    // on_reset() while NOT composing still invalidates pushed context so identical surrounding re-pushes.
+    session.on_surrounding_text("重置后上下文", 18, 18);
+    session.on_commit_state(4);
+    assert_eq!(session.context_push_count(), pushes_before_reset + 1);
+    session.on_reset();
+    session.on_surrounding_text("重置后上下文", 18, 18);
+    session.on_commit_state(5);
+    assert_eq!(session.context_push_count(), pushes_before_reset + 2);
+
+    // Intra-character mid-UTF-8 selection (1..2 inside "你") must not collapse to selection=false.
+    session.on_surrounding_text("你好", 1, 2);
+    session.on_commit_state(6);
+    let after_intra_sel = session.context_push_count();
+    // Sending cursor=0, anchor=0 (no selection) is a distinct context and therefore pushes again.
+    session.on_surrounding_text("你好", 0, 0);
+    session.on_commit_state(7);
+    assert_eq!(session.context_push_count(), after_intra_sel + 1);
+}
+
+#[test]
+fn ctrl_backspace_respects_selection_and_repeat_invalidates_pushed_context() {
+    let tmp = ScopedTempDir::new();
+    let app = SebTypeApp::new(ptr::null_mut(), test_app_opts(tmp.path()));
+    let sink = MockWaylandSink::new();
+    let session = new_session(&app, &sink);
+
+    session.set_active_app_id("org.kde.kate");
+    session.set_repeat_info(20, 400);
+    session.on_activate(true);
+    session.on_commit_state(1);
+    app.select_language(Lang::Japanese);
+
+    let tap = |t: u32, kc: u32, sym: u32| {
+        session.on_key(t, kc, sym, 0, wayland::KEY_STATE_PRESSED, true);
+        session.on_key(t + 5, kc, sym, 0, wayland::KEY_STATE_RELEASED, true);
+    };
+    // Type "nihon" + Space + Return to commit a Japanese phrase and arm undo_snapshot.
+    for (i, (kc, sym)) in [
+        (49, b'n' as u32),
+        (23, b'i' as u32),
+        (35, b'h' as u32),
+        (24, b'o' as u32),
+        (49, b'n' as u32),
+        (57, keysym::SPACE),
+        (28, keysym::RETURN),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        tap(10 + (i as u32) * 20, kc, sym);
+    }
+    let committed = sink
+        .st
+        .borrow()
+        .commits
+        .last()
+        .map(|(_, s)| s.clone())
+        .unwrap_or_default();
+    assert!(!committed.is_empty());
+
+    // Selection over the committed word with anchor < cursor: before is only "あ" (min(cursor, anchor)),
+    // so Ctrl+BackSpace must NOT mistakenly match committed text and trigger undo.
+    let surrounding = format!("あ{committed}え");
+    let anchor = "あ".len() as u32;
+    let cursor = ("あ".len() + committed.len()) as u32;
+    session.on_surrounding_text(&surrounding, cursor, anchor);
+    session.on_commit_state(2);
+    sink.st.borrow_mut().deletes.clear();
+    sink.st.borrow_mut().forwarded_keys.clear();
+
+    let k_bs = 14;
+    session.on_key(
+        200,
+        k_bs,
+        keysym::BACK_SPACE,
+        modifier::CTRL,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
+    session.on_key(
+        210,
+        k_bs,
+        keysym::BACK_SPACE,
+        modifier::CTRL,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
+    assert!(sink.st.borrow().deletes.is_empty());
+    assert_eq!(sink.st.borrow().forwarded_keys.len(), 2);
+
+    // Without selection (cursor == anchor after committed), Ctrl+BackSpace DOES trigger undo and
+    // deletes the committed bytes.
+    session.on_surrounding_text(&surrounding, cursor, cursor);
+    session.on_commit_state(3);
+    sink.st.borrow_mut().deletes.clear();
+    sink.st.borrow_mut().forwarded_keys.clear();
+    session.on_key(
+        220,
+        k_bs,
+        keysym::BACK_SPACE,
+        modifier::CTRL,
+        wayland::KEY_STATE_PRESSED,
+        true,
+    );
+    assert_eq!(
+        sink.st.borrow().deletes,
+        vec![DeleteSurroundingEvent {
+            index: -(committed.len() as i32),
+            length: committed.len() as u32,
+        }]
+    );
+    assert!(sink.st.borrow().forwarded_keys.is_empty());
+
+    // Repeat tick on Ctrl+BackSpace also invalidates pushed context.
+    session.on_repeat_timer_tick();
+    session.on_key(
+        240,
+        k_bs,
+        keysym::BACK_SPACE,
+        modifier::CTRL,
+        wayland::KEY_STATE_RELEASED,
+        true,
+    );
+    // Cancel restored composition and verify re-sending identical surrounding pushes again.
+    tap(260, 1, keysym::ESCAPE);
+    session.on_surrounding_text("テスト", 9, 9);
+    session.on_commit_state(4);
+    let pushes_before_repeat = session.context_push_count();
+    session.on_key(280, 30, b'a' as u32, 0, wayland::KEY_STATE_PRESSED, true);
+    session.on_repeat_timer_tick();
+    session.on_key(300, 30, b'a' as u32, 0, wayland::KEY_STATE_RELEASED, true);
+    tap(320, 1, keysym::ESCAPE);
+    session.on_surrounding_text("テスト", 9, 9);
+    session.on_commit_state(5);
+    assert_eq!(session.context_push_count(), pushes_before_repeat + 1);
+}
+
+#[test]
+fn password_and_sensitive_content_type_lock_down_before_commit_state() {
+    let tmp = ScopedTempDir::new();
+    let app = SebTypeApp::new(ptr::null_mut(), test_app_opts(tmp.path()));
+    let sink = MockWaylandSink::new();
+    let session = new_session(&app, &sink);
+
+    session.set_active_app_id("org.kde.kate");
+    session.on_activate(true);
+    session.on_commit_state(1);
+    app.select_language(Lang::Chinese);
+
+    session.on_surrounding_text("普通文本", 12, 12);
+    session.on_commit_state(2);
+    let pushes_before_pwd = session.context_push_count();
+
+    // Password content_type MUST lock down immediately before commit_state arrives.
+    session.on_content_type(0, wayland::CONTENT_PURPOSE_PASSWORD);
+    assert!(session.content_policy().bypass_ime);
+    assert_eq!(app.with_core(|c| c.field()), Field::Password);
+    assert!(!app.with_core(|c| c.field_learning()));
+    assert!(app.with_core(|c| c.active_scope()).is_empty());
+
+    // Keys arriving before commit_state must bypass IME and never leak into RecentContext.
+    sink.st.borrow_mut().forwarded_keys.clear();
+    session.on_key(100, 30, b'a' as u32, 0, wayland::KEY_STATE_PRESSED, true);
+    session.on_key(110, 30, b'a' as u32, 0, wayland::KEY_STATE_RELEASED, true);
+    assert_eq!(sink.st.borrow().forwarded_keys.len(), 2);
+    assert!(app.with_core_mut(|c| c.preedit().is_empty()));
+    session.on_surrounding_text("secret-password", 15, 15);
+    assert_eq!(session.context_push_count(), pushes_before_pwd);
+
+    // Relaxing back to normal (0, 0) waits for commit_state (fail-closed).
+    session.on_content_type(0, 0);
+    assert!(session.content_policy().bypass_ime);
+    assert_eq!(app.with_core(|c| c.field()), Field::Password);
+    session.on_commit_state(3);
+    assert!(!session.content_policy().bypass_ime);
+    assert_eq!(app.with_core(|c| c.field()), Field::Text);
+    assert!(app.with_core(|c| c.field_learning()));
+
+    // SENSITIVE_DATA disables learning immediately before commit_state without bypassing IME.
+    session.on_content_type(wayland::CONTENT_HINT_SENSITIVE_DATA, 0);
+    assert!(!session.content_policy().bypass_ime);
+    assert_eq!(app.with_core(|c| c.field()), Field::Text);
+    assert!(!app.with_core(|c| c.field_learning()));
+    assert!(app.with_core(|c| c.active_scope()).is_empty());
 }
 
 #[test]

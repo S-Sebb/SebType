@@ -39,11 +39,6 @@ pub(crate) const IC_INTERFACE: &[u8] = b"org.freedesktop.IBus.InputContext\0";
 #[cfg(has_system_libs)]
 pub(crate) const SERVICE_INTERFACE: &[u8] = b"org.freedesktop.IBus.Service\0";
 
-#[cfg(has_system_libs)]
-pub(crate) const KEY_BACKSPACE: u32 = 0xff08;
-#[cfg(has_system_libs)]
-pub(crate) const KEY_CAPS_LOCK: u32 = 0xffe5;
-
 /// RAII wrapper around an owned `sd_bus_message*` that calls `sd_bus_message_unref` on drop.
 #[cfg(has_system_libs)]
 pub(crate) struct OwnedBusMessage(*mut sd_bus_message);

@@ -3,9 +3,12 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use sebtype_core::{is_modifier, keysym, modifier, types_text, Key, Lang};
+use sebtype_core::{is_modifier, keysym, modifier, types_text, Field, Key, Lang};
 
-use crate::app::FrontendSink;
+use crate::app::{
+    extract_surrounding_context, FrontendSink, MAX_SURROUNDING_AFTER_BYTES,
+    MAX_SURROUNDING_BEFORE_BYTES,
+};
 use crate::wayland_im::state::{WaylandImSession, LATE_APP_ID_GRACE};
 use crate::wayland_im::wayland;
 
@@ -25,6 +28,35 @@ impl WaylandImSession {
             let composing = c.running(lang).map(|e| e.composing()).unwrap_or(false);
             (lang, latin, alt, composing)
         })
+    }
+
+    fn push_ctrl_backspace_context(&self) {
+        let ctx_opt = {
+            let st = self.state.borrow();
+            if st.has_surrounding
+                && !st.policy.bypass_ime
+                && st.policy.field != Field::Password
+                && !st.surrounding_text.is_empty()
+            {
+                Some(extract_surrounding_context(
+                    &st.surrounding_text,
+                    st.surrounding_cursor,
+                    st.surrounding_anchor,
+                    MAX_SURROUNDING_BEFORE_BYTES,
+                    MAX_SURROUNDING_AFTER_BYTES,
+                ))
+            } else {
+                None
+            }
+        };
+        if let Some(ctx) = ctx_opt {
+            if self.app.with_core(|c| c.field() == Field::Password) {
+                return;
+            }
+            self.invalidate_pushed_context();
+            self.app
+                .with_core_mut(|c| c.set_context(&ctx.before, &ctx.after, ctx.selection));
+        }
     }
 
     pub fn on_key(
@@ -106,25 +138,7 @@ impl WaylandImSession {
             }
 
             if sym == keysym::BACK_SPACE && (mods & modifier::CTRL) != 0 {
-                let ctx_opt = {
-                    let st = self.state.borrow();
-                    if !st.surrounding_text.is_empty() {
-                        let clamped = wayland::floor_char_boundary(
-                            &st.surrounding_text,
-                            st.surrounding_cursor as usize,
-                        );
-                        Some((
-                            st.surrounding_text[..clamped].to_string(),
-                            st.surrounding_anchor != st.surrounding_cursor,
-                        ))
-                    } else {
-                        None
-                    }
-                };
-                if let Some((before, sel)) = ctx_opt {
-                    self.invalidate_pushed_context();
-                    self.app.with_core_mut(|c| c.set_context(&before, "", sel));
-                }
+                self.push_ctrl_backspace_context();
             }
 
             let before = self.mode_snapshot();
@@ -277,24 +291,10 @@ impl WaylandImSession {
         };
 
         if sym == keysym::BACK_SPACE && (mods & modifier::CTRL) != 0 {
-            let ctx_opt = {
-                let st = self.state.borrow();
-                if !st.surrounding_text.is_empty() {
-                    let clamped = wayland::floor_char_boundary(
-                        &st.surrounding_text,
-                        st.surrounding_cursor as usize,
-                    );
-                    Some((
-                        st.surrounding_text[..clamped].to_string(),
-                        st.surrounding_anchor != st.surrounding_cursor,
-                    ))
-                } else {
-                    None
-                }
-            };
-            if let Some((before, sel)) = ctx_opt {
-                self.app.with_core_mut(|c| c.set_context(&before, "", sel));
-            }
+            self.push_ctrl_backspace_context();
+        }
+        if !is_modifier(sym) {
+            self.invalidate_pushed_context();
         }
 
         let mut k = Key::new(sym, mods, false);

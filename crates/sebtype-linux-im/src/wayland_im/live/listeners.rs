@@ -627,12 +627,12 @@ impl WaylandIm {
             if this.state.borrow().ctx != ctx {
                 return;
             }
-            let s = if text.is_null() {
-                ""
+            let raw = if text.is_null() {
+                None
             } else {
-                CStr::from_ptr(text).to_str().unwrap_or("")
+                Some(CStr::from_ptr(text).to_bytes())
             };
-            this.session.on_surrounding_text(s, cursor, anchor);
+            this.session.on_surrounding_text_bytes(raw, cursor, anchor);
         }
     }
 

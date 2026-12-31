@@ -4,9 +4,8 @@ use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ptr;
 use std::rc::Rc;
 
-use sebtype_core::{is_modifier, modifier, types_text, Page};
+use sebtype_core::Page;
 
-use crate::app::FrontendSink;
 use crate::ffi::libc_sys;
 use crate::ffi::systemd::{
     self, sd_bus, sd_bus_add_object_vtable, sd_bus_error, sd_bus_error_setf,
@@ -18,7 +17,7 @@ use crate::ffi::systemd::{
 };
 use crate::ibus_portal::bus::{
     append_ibus_lookup_table_variant, append_ibus_text_variant, read_ibus_text_variant,
-    OwnedBusMessage, IC_INTERFACE, KEY_BACKSPACE, KEY_CAPS_LOCK, SERVICE_INTERFACE,
+    OwnedBusMessage, IC_INTERFACE, SERVICE_INTERFACE,
 };
 use crate::ibus_portal::context::IbusContext;
 use crate::ibus_portal::ibus;
@@ -485,13 +484,6 @@ impl IbusContext {
             return r;
         }
 
-        let policy = this.state.borrow().policy;
-        if policy.bypass_ime {
-            let taken: c_int = 0;
-            // SAFETY: Replying with `"b"` matching `IC_VTABLE`.
-            return unsafe { sd_bus_reply_method_return(m, c"b".as_ptr(), taken) };
-        }
-
         let Some(portal) = this.portal.upgrade() else {
             // SAFETY: Replying with `"b"` matching `IC_VTABLE`.
             return unsafe { sd_bus_reply_method_return(m, c"b".as_ptr(), 0i32) };
@@ -500,62 +492,14 @@ impl IbusContext {
             // SAFETY: Replying with `"b"` matching `IC_VTABLE`.
             return unsafe { sd_bus_reply_method_return(m, c"b".as_ptr(), 0i32) };
         };
-        if !this.is_focused_in(&portal) {
-            portal.focus_context(&ctx_rc);
-        }
-
-        let app = portal.app();
-        app.with_core_mut(|c| {
-            if c.field() != policy.field || c.field_learning() != policy.learning {
-                c.set_field(policy.field, policy.learning);
-            }
-        });
-
-        let k = ibus::key_from_ibus(keyval, state);
-        let lang_before = app.with_core(|c| c.language());
-        let (has_surr, caps, has_pushed, surr_text, surr_cur, surr_anch) = {
-            let st = this.state.borrow();
-            (
-                st.has_surrounding,
-                st.capabilities,
-                st.has_pushed_context,
-                st.surrounding_text.clone(),
-                st.surrounding_cursor,
-                st.surrounding_anchor,
-            )
-        };
-        if k.sym == KEY_BACKSPACE
-            && (k.mods & modifier::CTRL) != 0
-            && !k.release
-            && has_surr
-            && (caps & ibus::CAP_SURROUNDING_TEXT) != 0
-        {
-            let byte_off = ibus::utf8_byte_offset_for_code_points(&surr_text, surr_cur as usize);
-            this.invalidate_pushed_context();
-            app.with_core_mut(|c| c.set_context(&surr_text[..byte_off], "", surr_anch != surr_cur));
-        } else if !k.release && types_text(&k) && has_surr && !has_pushed {
-            this.forward_surrounding_context(true);
-        }
-        if !k.release && !is_modifier(k.sym) {
-            this.invalidate_pushed_context();
-        }
-
-        let sink: Rc<dyn FrontendSink> = ctx_rc.clone() as Rc<dyn FrontendSink>;
-        let taken_bool = app.process_key(&k, Some(&sink));
-        let lang_after = app.with_core(|c| c.language());
-        if lang_after != lang_before {
-            this.invalidate_pushed_context();
-            this.forward_surrounding_context(false);
-        } else if !k.release && !is_modifier(k.sym) && k.sym != KEY_CAPS_LOCK && !taken_bool {
-            let mut st = this.state.borrow_mut();
-            st.surrounding_text.clear();
-            st.surrounding_cursor = 0;
-            st.surrounding_anchor = 0;
-            st.has_surrounding = false;
-        }
+        let (taken_bool, need_request) = ctx_rc.process_key_event_inner(keyval, state);
         let taken: c_int = if taken_bool { 1 } else { 0 };
         // SAFETY: Replying with `"b"` matching `IC_VTABLE`.
-        unsafe { sd_bus_reply_method_return(m, c"b".as_ptr(), taken) }
+        let reply_rc = unsafe { sd_bus_reply_method_return(m, c"b".as_ptr(), taken) };
+        if need_request {
+            ctx_rc.maybe_request_surrounding_text();
+        }
+        reply_rc
     }
 
     unsafe extern "C" fn on_focus_in_call(
@@ -705,8 +649,7 @@ impl IbusContext {
         if r < 0 {
             return r;
         }
-        this.state.borrow_mut().capabilities = caps;
-        this.maybe_request_surrounding_text();
+        this.set_capabilities(caps);
         // SAFETY: Empty reply matching `IC_VTABLE`.
         unsafe { sd_bus_reply_method_return(m, c"".as_ptr()) }
     }

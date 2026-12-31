@@ -38,6 +38,9 @@ pub type SessionClock = Rc<dyn Fn() -> Instant>;
 
 pub const LATE_APP_ID_GRACE: Duration = Duration::from_millis(300);
 
+const MAX_OPTIMISTIC_SURROUNDING_BEFORE: usize = 4000;
+const MAX_OPTIMISTIC_SURROUNDING_AFTER: usize = 512;
+
 pub(crate) struct SessionState {
     pub(crate) active: bool,
     pub(crate) serial: u32,
@@ -87,6 +90,35 @@ impl SessionState {
             self.has_pushed_context = false;
             self.last_context = SurroundingContext::default();
         }
+    }
+
+    pub(crate) fn apply_optimistic_commit(&mut self, commit: &str) {
+        let len = self.surrounding_text.len();
+        let c = (self.surrounding_cursor as usize).min(len);
+        let a = (self.surrounding_anchor as usize).min(len);
+        let start = wayland::floor_char_boundary(&self.surrounding_text, c.min(a));
+        let mut end = c.max(a);
+        while end < len && !self.surrounding_text.is_char_boundary(end) {
+            end += 1;
+        }
+        self.surrounding_text.replace_range(start..end, commit);
+        let mut new_pos = start + commit.len();
+        if new_pos > MAX_OPTIMISTIC_SURROUNDING_BEFORE {
+            let mut trim = new_pos - MAX_OPTIMISTIC_SURROUNDING_BEFORE;
+            while trim < new_pos && !self.surrounding_text.is_char_boundary(trim) {
+                trim += 1;
+            }
+            self.surrounding_text.drain(..trim);
+            new_pos -= trim;
+        }
+        let max_len = new_pos + MAX_OPTIMISTIC_SURROUNDING_AFTER;
+        if self.surrounding_text.len() > max_len {
+            let end_trunc =
+                wayland::floor_char_boundary(&self.surrounding_text, max_len).max(new_pos);
+            self.surrounding_text.truncate(end_trunc);
+        }
+        self.surrounding_cursor = new_pos as u32;
+        self.surrounding_anchor = new_pos as u32;
     }
 }
 
@@ -366,6 +398,7 @@ impl WaylandImSession {
             return;
         }
         self.cancel_repeat();
+        self.invalidate_pushed_context();
         let mut has_composition = {
             let st = self.state.borrow();
             st.client_preedit_visible || !st.last_client_preedit.text.is_empty()
@@ -401,9 +434,18 @@ impl WaylandImSession {
     }
 
     pub fn on_content_type(&self, hint: u32, purpose: u32) {
-        let mut st = self.state.borrow_mut();
-        st.content_hint = hint;
-        st.content_purpose = purpose;
+        let apply_immediately = {
+            let mut st = self.state.borrow_mut();
+            st.content_hint = hint;
+            st.content_purpose = purpose;
+            let next = wayland::content_policy_from_text_input(hint, purpose);
+            let is_password = next.bypass_ime || next.field == Field::Password;
+            let cur_is_password = st.policy.bypass_ime || st.policy.field == Field::Password;
+            is_password || (!next.learning && !cur_is_password)
+        };
+        if apply_immediately {
+            self.apply_content_policy();
+        }
     }
 
     pub fn on_commit_state(&self, serial: u32) {
