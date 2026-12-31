@@ -124,6 +124,18 @@ fn bug1_lm_respects_explicit_apostrophe_boundaries_and_preedit() {
             !cands.iter().any(|c| c.contains('切')),
             "touch={touch} zhegeqi'ehenkeai leaked boundary-crossing 切: {cands:?}"
         );
+
+        // 5. Trailing apostrophe `xi'an'` still enforces `xi'an` boundary (never merges to 先).
+        let (pre, cands) = query_with_preedit(&mut *eng, "xi'an'", 6);
+        assert!(
+            pre == "xi an" || pre == "xi an'",
+            "touch={touch} xi'an' unexpected preedit {pre:?}: cands={cands:?}"
+        );
+        assert_eq!(cands[0], "西安", "touch={touch} xi'an': {cands:?}");
+        assert!(
+            !cands.iter().any(|c| c == "先"),
+            "touch={touch} xi'an' merged across apostrophe into 先: {cands:?}"
+        );
     }
 }
 

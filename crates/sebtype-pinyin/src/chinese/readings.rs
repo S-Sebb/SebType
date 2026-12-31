@@ -629,22 +629,36 @@ impl Readings {
                 r.off_row[j] = r.off_row[j].min(cand);
             }
         };
-        let excess_global = |r: &mut Row, lo: usize, hi: usize, after_quote: bool| {
-            let ctb = &tb[lo..hi];
-            let start_j = if after_quote { 2 } else { 1 };
-            for j in start_j..=ctb.len() {
-                if is_disabled_fuzzy_extra_in(ctb, j) {
-                    continue;
+        let excess_global =
+            |r: &mut Row, lo: usize, hi: usize, after_quote: bool, cap_end: bool| {
+                let ctb = &tb[lo..hi];
+                let start_j = if after_quote { 2 } else { 1 };
+                let end_j = if cap_end {
+                    ctb.len().saturating_sub(1)
+                } else {
+                    ctb.len()
+                };
+                for j in start_j..=end_j {
+                    if is_disabled_fuzzy_extra_in(ctb, j) {
+                        continue;
+                    }
+                    let gj = lo + j;
+                    let cand = off(r, gj - 1, extra_in(ctb, j));
+                    r.off_row[gj] = r.off_row[gj].min(cand);
                 }
-                let gj = lo + j;
-                let cand = off(r, gj - 1, extra_in(ctb, j));
-                r.off_row[gj] = r.off_row[gj].min(cand);
-            }
-        };
+            };
 
         let mut at = blank_len(n);
         at.in_row[0] = 0;
-        excess_global(&mut at, chunk_ranges[0].0, chunk_ranges[0].1, false);
+        // When explicit `'` boundaries exist, cap initial `excess` before chunk 0's end so at
+        // least one character must match inside chunk 0 instead of skipping the whole first chunk.
+        excess_global(
+            &mut at,
+            chunk_ranges[0].0,
+            chunk_ranges[0].1,
+            false,
+            chunk_ranges.len() > 1,
+        );
 
         for (char_idx, c) in text.chars().enumerate() {
             let mut next = blank_len(n);
@@ -663,7 +677,7 @@ impl Readings {
                         }
                     }
                     for (k, &(lo, hi)) in chunk_ranges.iter().enumerate() {
-                        excess_global(&mut next, lo, hi, k > 0);
+                        excess_global(&mut next, lo, hi, k > 0, false);
                     }
                 }
                 Some(rd) => {
@@ -798,7 +812,7 @@ impl Readings {
                         }
                     }
                     for (k, &(lo, hi)) in chunk_ranges.iter().enumerate() {
-                        excess_global(&mut next, lo, hi, k > 0);
+                        excess_global(&mut next, lo, hi, k > 0, false);
                     }
                 }
             }
@@ -1158,6 +1172,19 @@ mod tests {
         // Doubled-letter slip inside a post-apostrophe chunk still recovers cleanly.
         let m_xiaan = r.match_text_with_limit("西安", "xi'aan", 0, false, 2);
         assert_eq!(m_xiaan.edits, 1, "xi'aan vs 西安: {m_xiaan:?}");
+
+        // Initial excess must never skip an entire first chunk before `'`.
+        let mut r2 = test_readings(&[("安", &["an"]), ("这", &["zhe"]), ("个", &["ge"])]);
+        let m_aan = r2.match_text_with_limit("安", "a'an", 0, true, 2);
+        assert!(
+            m_aan.edits > 2,
+            "a'an must not skip chunk 0 to match 安: {m_aan:?}"
+        );
+        let m_xzhege = r2.match_text_with_limit("这个", "x'zhege", 0, true, 2);
+        assert!(
+            m_xzhege.edits > 2,
+            "x'zhege must not skip chunk 0 to match 这个: {m_xzhege:?}"
+        );
 
         // j/q/x/y + v normalizes to u so ju/jue/xue match with 0 edits and nv/nve cannot hijack.
         assert_eq!(normalize_jqxy_v("jv"), "ju");

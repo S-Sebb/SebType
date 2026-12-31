@@ -44,6 +44,13 @@ pub(super) fn normalize_worker_context<F: Fn(&str) -> String>(raw: &str, t2s: &F
     }
 }
 
+pub(super) fn model_letters_for_input(input: &str) -> String {
+    normalize_jqxy_v(input)
+        .chars()
+        .filter(|&c| c != '\'')
+        .collect()
+}
+
 pub(super) fn worker_loop(
     rime: Arc<Mutex<Box<dyn Engine>>>,
     dict: Option<Arc<PinyinDict>>,
@@ -170,7 +177,7 @@ pub(super) fn worker_loop(
         let model_letters = if !canon_syls.is_empty() {
             canon_syls.concat()
         } else {
-            normalize_jqxy_v(&raw_letters)
+            model_letters_for_input(&job.input)
         };
 
         let has_dump = dump.is_some();
@@ -405,8 +412,17 @@ fn finish_dump<F: Fn(&str) -> String>(
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_worker_context;
+    use super::{model_letters_for_input, normalize_worker_context};
     use std::cell::Cell;
+
+    #[test]
+    fn model_letters_normalizes_jqxy_v_before_stripping_apostrophes() {
+        assert_eq!(model_letters_for_input("x'v"), "xv");
+        assert_eq!(model_letters_for_input("j'v"), "jv");
+        assert_eq!(model_letters_for_input("xv"), "xu");
+        assert_eq!(model_letters_for_input("xvesheng"), "xuesheng");
+        assert_eq!(model_letters_for_input("x'xvesheng"), "xxuesheng");
+    }
 
     #[test]
     fn normalize_worker_context_skips_ascii_and_converts_non_ascii() {
