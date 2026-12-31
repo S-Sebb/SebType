@@ -30,20 +30,42 @@ class CandidateBarHintsTest {
         assertEquals("~tf", refreshed.comments[32])
         assertTrue(refreshed.learned[32])
         assertFalse(full.learned[31])
+        val sparse = NativeCandidatePage(full.candidates, emptyArray(), BooleanArray(0)).withUpdatedPrefix(state)
+        assertEquals("", sparse.comments[32])
+        assertFalse(sparse.learned[32])
         assertFalse(CandidateDetails(emptyList(), booleanArrayOf(true))
             .matchesPrefix(CandidateDetails(emptyList(), BooleanArray(0)), 1))
+    }
+
+    @Test fun longHintsEllipsizeAtReadableScaleAndTinyCellsFallBackToDotOnly() {
+        fun layout(width: Float, learned: Boolean) =
+            candidateHint("環境依存文字", learned, width, 1f) { text, scale -> text.length * 10f * scale }
+
+        val hint = layout(46f, true)!!
+        assertEquals("環境依…", hint.comment)
+        assertEquals(0.75f, hint.scale, 0f)
+        assertEquals(0.8f, layout(63f, true)!!.scale, 0.001f)
+        for (width in listOf(8f, 15f)) {
+            assertNull(layout(width, false))
+            val dot = layout(width, true)!!
+            assertEquals("", dot.comment)
+            assertEquals(0f, dot.labelOffset, 0f)
+            assertEquals(1f, dot.scale, 0f)
+            assertNotNull(dot.dotX)
+        }
+        assertEquals("", layout(20f, true)!!.comment)
     }
 
     @Test fun hintAndDotFitBelowChipWithoutMovingPlainLabels() {
         for (dp in listOf(1f, 1.2f, 3.6f)) {
             val width = 46 * dp
-            assertNull(candidateHint("", false, width, dp, 0f))
-            val dot = candidateHint("", true, width, dp, 0f)!!
+            assertNull(candidateHint("", false, width, dp) { _, _ -> error("empty hint") })
+            val dot = candidateHint("", true, width, dp) { _, _ -> error("empty hint") }!!
             assertEquals(0f, dot.labelOffset, 0f)
             assertTrue(dot.dotY - 1.8f * dp > 13 * dp)
             assertTrue(dot.dotY + 1.8f * dp < 20 * dp)
-            for (measured in listOf(16 * dp, 100 * dp)) {
-                val hint = candidateHint("khlg", true, width, dp, measured)!!
+            for (measured in listOf(16 * dp, 40 * dp)) {
+                val hint = candidateHint("khlg", true, width, dp) { _, scale -> measured * scale }!!
                 assertTrue(hint.commentX >= -width / 2 + 3 * dp)
                 assertTrue(hint.commentX + measured * hint.scale < hint.dotX!! - 1.8f * dp)
                 assertTrue(hint.dotX + 1.8f * dp < width / 2 - dp)

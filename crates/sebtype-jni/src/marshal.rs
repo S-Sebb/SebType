@@ -11,7 +11,7 @@ use crate::jni_sys::{
     JintArray, Jlong, JlongArray, JniEnv, Jobject, JobjectArray, Jsize, Jstring, JNI_FALSE,
     JNI_TRUE,
 };
-use crate::state::INITIAL_CANDIDATES;
+use crate::state::{INITIAL_CANDIDATES, MAX_CANDIDATES};
 use crate::utf::{preedit_cursor_utf16, utf16_to_string, utf8_eq_utf16, with_utf16};
 
 #[inline]
@@ -455,10 +455,17 @@ unsafe fn candidate_arrays(
             return None;
         }
         if n > 0 {
-            let flags: Vec<Jboolean> = candidates
-                .iter()
-                .map(|c| Jboolean::from(c.learned))
-                .collect();
+            let mut stack = [JNI_FALSE; MAX_CANDIDATES as usize];
+            let mut heap;
+            let flags = if n <= stack.len() {
+                &mut stack[..n]
+            } else {
+                heap = vec![JNI_FALSE; n];
+                &mut heap[..]
+            };
+            for (flag, candidate) in flags.iter_mut().zip(candidates) {
+                *flag = Jboolean::from(candidate.learned);
+            }
             (fns.set_boolean_array_region)(env, learned.as_raw(), 0, n as Jsize, flags.as_ptr());
             if jni_has_exception(env) {
                 return None;

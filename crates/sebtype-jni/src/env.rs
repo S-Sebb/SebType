@@ -51,6 +51,7 @@ pub(crate) fn set_base_vm_handles(env: *mut JniEnv, handles: BaseVmHandles) {
             let fns = &*(*env).functions;
             (fns.delete_global_ref)(env, extra.string_class);
             (fns.delete_global_ref)(env, extra.native_state_class);
+            (fns.delete_global_ref)(env, extra.page_class);
         }
     }
 }

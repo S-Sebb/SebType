@@ -2395,11 +2395,12 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
 
 internal fun NativeCandidatePage.withUpdatedPrefix(state: NativeState): NativeCandidatePage {
     val prefix = CandidateDetails(state.candidateComments.asList(), state.candidateLearned)
-    if (prefix.matchesPrefix(CandidateDetails(comments.asList(), learned), state.candidates.size)) return this
+    val existing = CandidateDetails(comments.asList(), learned)
+    if (prefix.matchesPrefix(existing, state.candidates.size)) return this
     return NativeCandidatePage(
         candidates,
-        Array(candidates.size) { if (it < state.candidates.size) prefix.comment(it) else comments[it] },
-        BooleanArray(candidates.size) { if (it < state.candidates.size) prefix.learned(it) else learned[it] },
+        Array(candidates.size) { if (it < state.candidates.size) prefix.comment(it) else existing.comment(it) },
+        BooleanArray(candidates.size) { if (it < state.candidates.size) prefix.learned(it) else existing.learned(it) },
     )
 }
 

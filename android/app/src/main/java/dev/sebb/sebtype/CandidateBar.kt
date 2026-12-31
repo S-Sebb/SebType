@@ -528,8 +528,11 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                     minOf(maxOf(0f, r.width() / 2 - slotInset), maxOf(24 * dp, w / 2 + (SLOT_PAD_DP - 5) * dp))
                 } else candidateChipHalfWidth(r.width(), d.naturalWidth, w, dp)
                 val offset = d.hint?.labelOffset ?: 0f
-                if (tag == 0) PixelFrame.CHIP.draw(canvas, r.centerX() - half, r.top + 7 * dp + offset,
-                    r.centerX() + half, r.bottom - 7 * dp + offset, px)
+                if (tag == 0) {
+                    val inset = if (offset < 0f) 8 * dp else 7 * dp
+                    PixelFrame.CHIP.draw(canvas, r.centerX() - half, r.top + inset + offset,
+                        r.centerX() + half, r.bottom - inset + offset, px)
+                }
                 // A thin line between candidates; English's slots have one before the middle and the right one,
                 // and paged modes omit a leading line on the first candidate of each page.
                 val page = pageWidth()
