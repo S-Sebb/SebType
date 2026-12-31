@@ -4,7 +4,7 @@
 #
 #   data/en-dict/build.sh [OUTPUT_DICT]   AOSP's en_US words (#244), by default into data/en-dict/en_US.dict
 #
-# Also writes the word list as text, out/en_US_wordlist.combined.gz, to read or diff. Needs cargo and hunspell.
+# Also writes the word list as text, out/en_US_wordlist.combined.gz, to read or diff. Needs cargo.
 # Bumping a source: change its URL and sha256 here, rebuild, and run data/en-dict/test.sh for the
 # before/after benchmark.
 set -euo pipefail
@@ -29,7 +29,6 @@ if ! command -v cargo >/dev/null 2>&1 && [[ -x $HOME/.cargo/bin/cargo ]]; then
   export PATH="$HOME/.cargo/bin:$PATH"
 fi
 command -v cargo >/dev/null 2>&1 || { echo "build: cargo missing from PATH (install Rust or add \$HOME/.cargo/bin to PATH)" >&2; exit 1; }
-command -v hunspell >/dev/null || { echo "build: hunspell missing" >&2; exit 1; }
 
 fetch() { # url sha256 [name] [decode command] -> prints cached path
   local f=$cache/${3:-$(basename "$1")}

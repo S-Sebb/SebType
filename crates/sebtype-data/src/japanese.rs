@@ -308,15 +308,49 @@ pub fn compile_boundary_def(
     Ok((prefix_pen, suffix_pen))
 }
 
+fn normalize_fullwidth_ascii(s: &str) -> String {
+    s.chars()
+        .map(|ch| {
+            let cp = ch as u32;
+            if (0xFF10..=0xFF19).contains(&cp)
+                || (0xFF21..=0xFF3A).contains(&cp)
+                || (0xFF41..=0xFF5A).contains(&cp)
+            {
+                char::from_u32(cp - 0xFEE0).unwrap_or(ch)
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
+fn sudachi_display_surface(row: &[String]) -> &str {
+    let raw = row[0].as_str();
+    for idx in [4usize, 12usize] {
+        if let Some(cand) = row.get(idx) {
+            if !cand.is_empty() && cand != raw && cand.eq_ignore_ascii_case(raw) {
+                return cand.as_str();
+            }
+        }
+    }
+    raw
+}
+
 type SegmenterTable = (Vec<u16>, Vec<u16>, usize, usize, Vec<u8>);
 type SegmenterRule = (Option<HashSet<usize>>, Option<HashSet<usize>>, bool);
 type JmdictEntries = (
     HashSet<(String, String)>,
     HashSet<(String, String)>,
+    HashSet<(String, String)>,
+    HashSet<(String, String)>,
     Vec<(String, String, bool)>,
 );
-type SudachiCandidate = (String, u16, u16, i32, String);
+type SudachiCandidate = (String, u16, u16, i32, String, i32);
 type SourceInfoTuple = (String, String, String, Option<String>, Option<String>);
+
+/// JMdict word IDs are assigned chronologically; entries at or above this threshold
+/// capture modern post-2015 vocabulary (e.g. 生成AI, 大規模言語モデル, オンライン会議, 深層学習).
+const JMDICT_MODERN_ID: u32 = 2_800_000;
 
 pub fn compile_segmenter_def(path: &Path, features: &[String]) -> Result<SegmenterTable, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("read({}): {e}", path.display()))?;
@@ -746,10 +780,30 @@ fn load_jmdict(zip_path: &Path) -> Result<JmdictEntries, String> {
 
     let mut common_pairs = HashSet::new();
     let mut uk_kanji_pairs = HashSet::new();
-    let mut extra_entries = Vec::new();
+    let mut all_pairs = HashSet::new();
+    let mut modern_pairs = HashSet::new();
+    let mut extra_common = Vec::new();
+    let mut extra_other = Vec::new();
+
+    const SKIP_ENTRY_TAGS: &[&str] = &["sK", "sk", "oK", "ok", "iK", "ik", "rK", "rk"];
+    const SKIP_SENSE_MISC: &[&str] = &["arch", "obs"];
+
+    let has_skip_tag = |item: &Value| {
+        item.get("tags")
+            .and_then(|v| v.as_array())
+            .is_some_and(|tags| {
+                tags.iter()
+                    .any(|t| t.as_str().is_some_and(|s| SKIP_ENTRY_TAGS.contains(&s)))
+            })
+    };
 
     if let Some(words) = data.get("words").and_then(|v| v.as_array()) {
         for word in words {
+            let is_modern = word
+                .get("id")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<u32>().ok())
+                .is_some_and(|id| id >= JMDICT_MODERN_ID);
             let kanji_list = word
                 .get("kanji")
                 .and_then(|v| v.as_array())
@@ -771,53 +825,86 @@ fn load_jmdict(zip_path: &Path) -> Result<JmdictEntries, String> {
                     .and_then(|v| v.as_array())
                     .is_some_and(|m| m.iter().any(|x| x.as_str() == Some("uk")))
             };
+            let is_deprecated = !senses.is_empty()
+                && senses.iter().all(|s| {
+                    s.get("misc").and_then(|v| v.as_array()).is_some_and(|m| {
+                        m.iter()
+                            .any(|x| x.as_str().is_some_and(|t| SKIP_SENSE_MISC.contains(&t)))
+                    })
+                });
             let is_uk = !senses.is_empty() && senses.iter().all(has_uk);
             let first_uk = !senses.is_empty() && has_uk(&senses[0]);
 
             for k in kana_list {
                 let r_raw = k.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                let r_hira = katakana_to_hiragana(r_raw);
+                let r_norm = normalize_fullwidth_ascii(r_raw);
+                let r_hira = katakana_to_hiragana(&r_norm);
                 if encode_reading(&r_hira).is_none() {
                     continue;
                 }
                 let r_common = k.get("common").and_then(|v| v.as_bool()).unwrap_or(false);
+                let r_skip = has_skip_tag(k);
                 let applies: HashSet<&str> =
                     match k.get("appliesToKanji").and_then(|v| v.as_array()) {
                         Some(arr) => arr.iter().filter_map(|x| x.as_str()).collect(),
                         None => HashSet::from(["*"]),
                     };
                 if r_common {
-                    common_pairs.insert((r_hira.clone(), r_raw.to_string()));
-                    if r_raw != r_hira {
-                        extra_entries.push((r_hira.clone(), r_raw.to_string(), true));
+                    common_pairs.insert((r_hira.clone(), r_norm.clone()));
+                    all_pairs.insert((r_hira.clone(), r_norm.clone()));
+                    if r_norm != r_hira {
+                        extra_common.push((r_hira.clone(), r_norm.clone(), true));
                     } else if is_uk || first_uk {
-                        extra_entries.push((r_hira.clone(), r_hira.clone(), true));
+                        extra_common.push((r_hira.clone(), r_hira.clone(), true));
+                    }
+                } else if !r_skip && !is_deprecated && (r_norm != r_hira || kanji_list.is_empty()) {
+                    let pair = (r_hira.clone(), r_norm.clone());
+                    all_pairs.insert(pair.clone());
+                    if is_modern && (kanji_list.is_empty() || is_uk || first_uk) {
+                        modern_pairs.insert(pair);
+                    }
+                    if kanji_list.is_empty() || is_uk || first_uk {
+                        extra_other.push((r_hira.clone(), r_norm.clone(), false));
                     }
                 }
                 for kj in kanji_list {
-                    let surf = kj.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                    if surf.is_empty() {
+                    let raw_surf = kj.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                    if raw_surf.is_empty() {
                         continue;
                     }
-                    if !applies.contains("*") && !applies.contains(surf) {
+                    if !applies.contains("*") && !applies.contains(raw_surf) {
                         continue;
                     }
+                    let surf = normalize_fullwidth_ascii(raw_surf);
                     let k_common =
                         kj.get("common").and_then(|v| v.as_bool()).unwrap_or(false) && r_common;
                     if k_common {
-                        common_pairs.insert((r_hira.clone(), surf.to_string()));
+                        common_pairs.insert((r_hira.clone(), surf.clone()));
+                        all_pairs.insert((r_hira.clone(), surf.clone()));
+                        extra_common.push((r_hira.clone(), surf.clone(), true));
+                    } else if !r_skip && !has_skip_tag(kj) && !is_deprecated {
+                        let pair = (r_hira.clone(), surf.clone());
+                        all_pairs.insert(pair.clone());
+                        if is_modern {
+                            modern_pairs.insert(pair);
+                        }
+                        extra_other.push((r_hira.clone(), surf.clone(), false));
                     }
-                    if (is_uk || first_uk) && has_kanji(surf) {
-                        uk_kanji_pairs.insert((r_hira.clone(), surf.to_string()));
-                    }
-                    if k_common {
-                        extra_entries.push((r_hira.clone(), surf.to_string(), true));
+                    if (is_uk || first_uk) && has_kanji(&surf) {
+                        uk_kanji_pairs.insert((r_hira.clone(), surf));
                     }
                 }
             }
         }
     }
-    Ok((common_pairs, uk_kanji_pairs, extra_entries))
+    extra_common.extend(extra_other);
+    Ok((
+        common_pairs,
+        uk_kanji_pairs,
+        all_pairs,
+        modern_pairs,
+        extra_common,
+    ))
 }
 
 /// Minimal RFC 4180 CSV parser (matches Python `csv.reader` on SudachiDict CSV files).
@@ -884,10 +971,11 @@ fn load_sudachi_entries(
     zip_paths: &[PathBuf],
     canon_pos: &CanonPos,
     existing_pairs: &HashSet<(String, String)>,
+    jmdict_all: &HashSet<(String, String)>,
     corpus_pair: &HashMap<(String, String), i64>,
     max_additions: usize,
 ) -> Result<Vec<SudachiCandidate>, String> {
-    let mut candidates: HashMap<(String, String, u16), i32> = HashMap::new();
+    let mut candidates: HashMap<(String, String, u16), (i32, i32)> = HashMap::new();
     for zp in zip_paths {
         let (_name, raw) = zip_read_file(zp, None)?;
         let text = String::from_utf8(raw)
@@ -899,7 +987,8 @@ fn load_sudachi_entries(
             if row[1] == "-1" || row[2] == "-1" {
                 continue;
             }
-            let surface = &row[0];
+            let raw_surface = &row[0];
+            let surface = sudachi_display_surface(&row);
             let Ok(scost) = row[3].parse::<i32>() else {
                 continue;
             };
@@ -918,63 +1007,77 @@ fn load_sudachi_entries(
             if encode_reading(&reading).is_none() {
                 continue;
             }
-            if existing_pairs.contains(&(reading.clone(), surface.clone())) {
+            let pair = (reading.clone(), surface.to_string());
+            if existing_pairs.contains(&pair) {
                 continue;
             }
             let Some(pos_id) = map_sudachi_pos(&pos6, canon_pos) else {
                 continue;
             };
             let ccnt = corpus_pair
-                .get(&(reading.clone(), surface.clone()))
+                .get(&pair)
                 .copied()
+                .or_else(|| {
+                    (surface != raw_surface.as_str())
+                        .then(|| {
+                            corpus_pair
+                                .get(&(reading.clone(), raw_surface.clone()))
+                                .copied()
+                        })
+                        .flatten()
+                })
                 .unwrap_or(0);
-            if scost > 9500 && ccnt < 3 {
+            let in_jmdict = jmdict_all.contains(&pair);
+            if scost > 9500 && ccnt < 3 && !in_jmdict {
                 continue;
             }
             let mut mozc_cost = (4500.0 + scost as f64 * 0.38).round_ties_even() as i32;
             mozc_cost = mozc_cost.clamp(4800, 8200);
+            if in_jmdict && scost > 9500 {
+                mozc_cost = mozc_cost.min(7000);
+            }
             if ccnt >= 15 && !is_pure_ascii_alpha(surface) {
                 let boost = (260.0 * (1.0 + ccnt as f64 / 15.0).ln()).min(1800.0) as i32;
                 mozc_cost = (mozc_cost - boost).max(3400);
-            } else if pos6.get(1).copied() == Some("固有名詞") && ccnt < 15 {
+            } else if pos6.get(1).copied() == Some("固有名詞") && ccnt < 15 && scost > 4000 {
                 mozc_cost = (mozc_cost + 900).clamp(7400, 9500);
             }
             if is_pure_ascii_alpha(surface) {
                 mozc_cost = (mozc_cost + 1800).min(12000);
             }
-            let key = (reading, surface.clone(), pos_id);
+            let key = (reading, surface.to_string(), pos_id);
             candidates
                 .entry(key)
                 .and_modify(|prev| {
-                    if mozc_cost < *prev {
-                        *prev = mozc_cost;
+                    if mozc_cost < prev.0 {
+                        prev.0 = mozc_cost;
+                    }
+                    if scost < prev.1 {
+                        prev.1 = scost;
                     }
                 })
-                .or_insert(mozc_cost);
+                .or_insert((mozc_cost, scost));
         }
     }
 
-    let mut ranked: Vec<((String, String, u16), i32)> = candidates.into_iter().collect();
+    type RankedSudachiEntry = ((String, String, u16), (i32, i32));
+    let mut ranked: Vec<RankedSudachiEntry> = candidates.into_iter().collect();
     ranked.sort_by(|a, b| {
-        let adj_a = a.1
-            - if corpus_pair
-                .get(&(a.0 .0.clone(), a.0 .1.clone()))
-                .copied()
-                .unwrap_or(0)
-                >= 3
-            {
+        let pair_a = (a.0 .0.clone(), a.0 .1.clone());
+        let pair_b = (b.0 .0.clone(), b.0 .1.clone());
+        let adj_a = a.1 .0
+            - if corpus_pair.get(&pair_a).copied().unwrap_or(0) >= 3 {
                 2000
+            } else if jmdict_all.contains(&pair_a) {
+                1000
             } else {
                 0
             };
-        let adj_b = b.1
-            - if corpus_pair
-                .get(&(b.0 .0.clone(), b.0 .1.clone()))
-                .copied()
-                .unwrap_or(0)
-                >= 3
-            {
+        let adj_b = b.1 .0
+            - if corpus_pair.get(&pair_b).copied().unwrap_or(0) >= 3 {
                 2000
+            } else if jmdict_all.contains(&pair_b) {
+                1000
             } else {
                 0
             };
@@ -988,7 +1091,9 @@ fn load_sudachi_entries(
     Ok(ranked
         .into_iter()
         .take(max_additions)
-        .map(|((reading, surface, pos_id), cost)| (reading, pos_id, pos_id, cost, surface))
+        .map(|((reading, surface, pos_id), (cost, scost))| {
+            (reading, pos_id, pos_id, cost, surface, scost)
+        })
         .collect())
 }
 
@@ -1798,11 +1903,14 @@ pub fn build_japanese(opts: &JaBuildOptions) -> Result<(), String> {
     let user_pos_entries =
         load_user_pos_def(&opts.mozc_data.join("rules/user_pos.def"), &features)?;
 
-    let (jmdict_common, jmdict_uk_kanji, jmdict_extras) = load_jmdict(&fetched["jmdict"])?;
+    let (jmdict_common, jmdict_uk_kanji, jmdict_all, jmdict_modern, jmdict_extras) =
+        load_jmdict(&fetched["jmdict"])?;
     eprintln!(
-        "Loaded JMdict: {} common pairs, {} uk-kanji pairs",
+        "Loaded JMdict: {} common pairs, {} uk-kanji pairs, {} modern pairs, {} total pairs",
         jmdict_common.len(),
-        jmdict_uk_kanji.len()
+        jmdict_uk_kanji.len(),
+        jmdict_modern.len(),
+        jmdict_all.len()
     );
 
     let corpus = load_corpus_counts(opts.corpus_counts.as_deref())?;
@@ -2040,6 +2148,7 @@ pub fn build_japanese(opts: &JaBuildOptions) -> Result<(), String> {
         ],
         &canon_pos,
         &existing_pairs,
+        &jmdict_all,
         &corpus.uni_pair,
         opts.max_sudachi,
     )?;
@@ -2048,8 +2157,13 @@ pub fn build_japanese(opts: &JaBuildOptions) -> Result<(), String> {
         sudachi_added.len()
     );
     let sudachi_added_count = sudachi_added.len();
-    for (reading, lid, rid, cost, surf) in sudachi_added {
-        existing_pairs.insert((reading.clone(), surf.clone()));
+    let mut protected_low_scost_proper: HashSet<(String, String)> = HashSet::new();
+    for (reading, lid, rid, cost, surf, scost) in sudachi_added {
+        let pair = (reading.clone(), surf.clone());
+        if scost <= 4000 && features[lid as usize].starts_with("名詞,固有名詞,") {
+            protected_low_scost_proper.insert(pair.clone());
+        }
+        existing_pairs.insert(pair);
         ranked_entries
             .entry((reading, surf, lid, rid))
             .and_modify(|prev| {
@@ -2060,11 +2174,11 @@ pub fn build_japanese(opts: &JaBuildOptions) -> Result<(), String> {
             .or_insert(cost);
     }
 
-    // 7. Merge missing common JMdict entries
+    // 7. Merge missing JMdict entries (common first, then non-common at higher cost)
     let mut jmdict_added = 0usize;
     let noun_id = canon_pos.noun_general;
     for (reading, surf, is_common) in jmdict_extras {
-        if !is_common {
+        if surf.is_empty() || surf.chars().count() > 24 || surf.chars().any(|c| (c as u32) < 0x21) {
             continue;
         }
         let pair = (reading.clone(), surf.clone());
@@ -2072,10 +2186,16 @@ pub fn build_japanese(opts: &JaBuildOptions) -> Result<(), String> {
             continue;
         }
         existing_pairs.insert(pair);
-        let cost = if is_all_hiragana(&surf) || is_all_katakana(&surf) {
-            5600
+        let cost = if is_common {
+            if is_all_hiragana(&surf) || is_all_katakana(&surf) {
+                5600
+            } else {
+                6200
+            }
+        } else if is_all_hiragana(&surf) || is_all_katakana(&surf) {
+            6800
         } else {
-            6200
+            7000
         };
         let key = (reading, surf, noun_id, noun_id);
         if let std::collections::hash_map::Entry::Vacant(v) = ranked_entries.entry(key) {
@@ -2083,7 +2203,7 @@ pub fn build_japanese(opts: &JaBuildOptions) -> Result<(), String> {
             jmdict_added += 1;
         }
     }
-    eprintln!("Merged {jmdict_added} supplementary common entries from JMdict");
+    eprintln!("Merged {jmdict_added} supplementary entries from JMdict");
 
     // 8. Select final entry budget
     let always_list: Vec<(String, String, u16, u16, i32)> = always_entries
@@ -2101,11 +2221,17 @@ pub fn build_japanese(opts: &JaBuildOptions) -> Result<(), String> {
             let pair = (r.clone(), s.clone());
             if jmdict_common.contains(&pair) {
                 adj -= 800;
+            } else if jmdict_modern.contains(&pair) {
+                adj -= 1800;
+            } else if jmdict_all.contains(&pair) {
+                adj -= 350;
             }
             let ccnt = corpus.uni_pair.get(&pair).copied().unwrap_or(0);
             if ccnt >= 2 {
                 adj -= (500.0 * (1.0 + ccnt as f64).ln()).min(3000.0) as i32;
-            } else if features[*lid as usize].starts_with("名詞,固有名詞,") {
+            } else if features[*lid as usize].starts_with("名詞,固有名詞,")
+                && !protected_low_scost_proper.contains(&pair)
+            {
                 adj += 450;
             }
             adj
@@ -2358,8 +2484,8 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
     let mut cache_dir = default_cache_dir();
     let mut mozc_data: Option<PathBuf> = None;
     let mut corpus_counts: Option<PathBuf> = None;
-    let mut max_entries = 480_000usize;
-    let mut max_sudachi = 80_000usize;
+    let mut max_entries = 560_000usize;
+    let mut max_sudachi = 120_000usize;
     let mut max_bigrams = 150_000usize;
     let mut offline = false;
     let mut dump_corpus_counts: Option<PathBuf> = None;
@@ -2466,4 +2592,34 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
         max_bigrams,
         offline,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_fullwidth_ascii_preserves_japanese_punctuation() {
+        assert_eq!(normalize_fullwidth_ascii("生成ＡＩ"), "生成AI");
+        assert_eq!(normalize_fullwidth_ascii("Ｗｅｂ３．０"), "Web3．0");
+        assert_eq!(normalize_fullwidth_ascii("すごい！"), "すごい！");
+        assert_eq!(normalize_fullwidth_ascii("（例）"), "（例）");
+    }
+
+    #[test]
+    fn sudachi_display_surface_uses_ascii_cased_variant() {
+        let mut row = vec![String::new(); 13];
+        row[0] = "生成ai".into();
+        row[4] = "生成AI".into();
+        row[12] = "生成AI".into();
+        assert_eq!(sudachi_display_surface(&row), "生成AI");
+
+        // When row[4] differs beyond ASCII case, fall back to row[0] unless row[12] matches.
+        row[4] = "生成エーアイ".into();
+        row[12] = "生成AI".into();
+        assert_eq!(sudachi_display_surface(&row), "生成AI");
+
+        row[12] = "生成エーアイ".into();
+        assert_eq!(sudachi_display_surface(&row), "生成ai");
+    }
 }

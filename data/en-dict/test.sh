@@ -38,7 +38,7 @@ fetch() { # url sha256 name [decode command] -> cached path
 if ! command -v cargo >/dev/null 2>&1 && [[ -x $HOME/.cargo/bin/cargo ]]; then
   export PATH="$HOME/.cargo/bin:$PATH"
 fi
-for c in cargo hunspell curl; do command -v $c >/dev/null || { echo "preflight: $c missing"; exit 1; }; done
+for c in cargo curl; do command -v $c >/dev/null || { echo "preflight: $c missing"; exit 1; }; done
 [[ -f $dict ]] || { echo "preflight: $dict missing"; exit 1; }
 mkdir -p "$cache"
 # AOSP LatinIME's own English dictionary (Apache-2.0), at the commit build.sh's word list comes from

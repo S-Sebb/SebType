@@ -1,6 +1,6 @@
 //! Builds SebType's English main dictionary from AOSP's word list, wordfreq, and SCOWL.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -371,13 +371,254 @@ pub fn run_piped_command(
     Ok(output)
 }
 
-fn run_hunspell(args: &[&str], words: &[String], hunspell_dir: &Path) -> Result<String, String> {
-    let dict_arg = format!("{}/en_US-large", hunspell_dir.display());
-    let mut cmd = Command::new("hunspell");
-    cmd.arg("-d").arg(&dict_arg).args(args);
-    let output = run_piped_command(&mut cmd, words.join("\n").into_bytes())
-        .map_err(|e| format!("hunspell {e}"))?;
-    String::from_utf8(output.stdout).map_err(|e| format!("hunspell stdout invalid UTF-8: {e}"))
+#[derive(Clone, Debug)]
+enum CondAtom {
+    Any,
+    Char(char),
+    Set(Vec<char>, bool),
+}
+
+impl CondAtom {
+    fn matches(&self, ch: char) -> bool {
+        match self {
+            CondAtom::Any => true,
+            CondAtom::Char(c) => *c == ch,
+            CondAtom::Set(chars, negated) => {
+                let hit = chars.contains(&ch);
+                if *negated {
+                    !hit
+                } else {
+                    hit
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct AffixRule {
+    strip: String,
+    add: String,
+    cond: Vec<CondAtom>,
+}
+
+#[derive(Clone, Debug)]
+struct AffixGroup {
+    cross_product: bool,
+    rules: Vec<AffixRule>,
+}
+
+fn parse_cond(raw: &str) -> Result<Vec<CondAtom>, String> {
+    if raw == "." {
+        return Ok(vec![CondAtom::Any]);
+    }
+    let mut atoms = Vec::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '[' {
+            let negated = if chars.peek() == Some(&'^') {
+                chars.next();
+                true
+            } else {
+                false
+            };
+            let mut set = Vec::new();
+            let mut closed = false;
+            for sc in chars.by_ref() {
+                if sc == ']' {
+                    closed = true;
+                    break;
+                }
+                set.push(sc);
+            }
+            if !closed {
+                return Err(format!("unclosed '[' in affix condition {raw:?}"));
+            }
+            atoms.push(CondAtom::Set(set, negated));
+        } else if c == '.' {
+            atoms.push(CondAtom::Any);
+        } else {
+            atoms.push(CondAtom::Char(c));
+        }
+    }
+    Ok(atoms)
+}
+
+fn cond_matches_prefix(cond: &[CondAtom], stem: &str) -> bool {
+    let mut chars = stem.chars();
+    for atom in cond {
+        match chars.next() {
+            Some(c) if atom.matches(c) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn cond_matches_suffix(cond: &[CondAtom], stem: &str) -> bool {
+    let mut chars = stem.chars().rev();
+    for atom in cond.iter().rev() {
+        match chars.next() {
+            Some(c) if atom.matches(c) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+struct ScowlAff {
+    prefixes: HashMap<char, AffixGroup>,
+    suffixes: HashMap<char, AffixGroup>,
+    only_in_compound: Option<char>,
+}
+
+fn parse_scowl_aff(aff_text: &str) -> Result<ScowlAff, String> {
+    let mut prefixes: HashMap<char, AffixGroup> = HashMap::new();
+    let mut suffixes: HashMap<char, AffixGroup> = HashMap::new();
+    let mut only_in_compound: Option<char> = None;
+
+    for raw in aff_text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.is_empty() {
+            continue;
+        }
+        match parts[0] {
+            "ONLYINCOMPOUND" if parts.len() >= 2 => {
+                only_in_compound = parts[1].chars().next();
+            }
+            "PFX" | "SFX" if parts.len() >= 4 => {
+                let is_pfx = parts[0] == "PFX";
+                let flag = parts[1]
+                    .chars()
+                    .next()
+                    .ok_or_else(|| format!("empty affix flag in {line:?}"))?;
+                let target = if is_pfx { &mut prefixes } else { &mut suffixes };
+                if parts.len() == 4 && matches!(parts[2], "Y" | "N") {
+                    target.insert(
+                        flag,
+                        AffixGroup {
+                            cross_product: parts[2] == "Y",
+                            rules: Vec::new(),
+                        },
+                    );
+                } else if parts.len() >= 5 {
+                    let strip = if parts[2] == "0" {
+                        String::new()
+                    } else {
+                        parts[2].to_string()
+                    };
+                    let add_raw = parts[3].split('/').next().unwrap_or(parts[3]);
+                    let add = if add_raw == "0" {
+                        String::new()
+                    } else {
+                        add_raw.to_string()
+                    };
+                    let cond = parse_cond(parts[4])?;
+                    if let Some(group) = target.get_mut(&flag) {
+                        group.rules.push(AffixRule { strip, add, cond });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(ScowlAff {
+        prefixes,
+        suffixes,
+        only_in_compound,
+    })
+}
+
+fn load_scowl_index(hunspell_dir: &Path) -> Result<HashMap<String, HashSet<String>>, String> {
+    let aff_path = hunspell_dir.join("en_US-large.aff");
+    let dic_path = hunspell_dir.join("en_US-large.dic");
+    let aff_text =
+        fs::read_to_string(&aff_path).map_err(|e| format!("read({}): {e}", aff_path.display()))?;
+    let dic_text =
+        fs::read_to_string(&dic_path).map_err(|e| format!("read({}): {e}", dic_path.display()))?;
+    let aff = parse_scowl_aff(&aff_text)?;
+
+    let mut index: HashMap<String, HashSet<String>> = HashMap::new();
+    for line in dic_text.lines().skip(1) {
+        let trimmed = line.trim_end_matches('\r');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (stem, flags_str) = match trimmed.split_once('/') {
+            Some((s, f)) => (s, f),
+            None => (trimmed, ""),
+        };
+        if stem.is_empty() {
+            continue;
+        }
+        if aff.only_in_compound.is_some_and(|c| flags_str.contains(c)) {
+            continue;
+        }
+        let stem_is_all_upper = stem.len() >= 2
+            && stem.chars().any(|c| c.is_ascii_alphabetic())
+            && stem == stem.to_uppercase();
+        let insert = |idx: &mut HashMap<String, HashSet<String>>, form: String| {
+            idx.entry(form).or_default().insert(stem.to_string());
+        };
+        insert(&mut index, stem.to_string());
+
+        let mut pfx_forms: Vec<(String, bool, usize)> = Vec::new();
+        let mut sfx_forms: Vec<(String, bool, usize)> = Vec::new();
+
+        for fl in flags_str.chars() {
+            if let Some(group) = aff.prefixes.get(&fl) {
+                for rule in &group.rules {
+                    if !stem.starts_with(&rule.strip) || !cond_matches_prefix(&rule.cond, stem) {
+                        continue;
+                    }
+                    let add = if stem_is_all_upper {
+                        rule.add.to_uppercase()
+                    } else {
+                        rule.add.clone()
+                    };
+                    let form = format!("{add}{}", &stem[rule.strip.len()..]);
+                    insert(&mut index, form);
+                    pfx_forms.push((add, group.cross_product, rule.strip.len()));
+                }
+            }
+            if let Some(group) = aff.suffixes.get(&fl) {
+                for rule in &group.rules {
+                    if !stem.ends_with(&rule.strip) || !cond_matches_suffix(&rule.cond, stem) {
+                        continue;
+                    }
+                    let add = if stem_is_all_upper && rule.add != "'s" && rule.add != "s" {
+                        rule.add.to_uppercase()
+                    } else {
+                        rule.add.clone()
+                    };
+                    let end = stem.len() - rule.strip.len();
+                    let form = format!("{}{add}", &stem[..end]);
+                    insert(&mut index, form);
+                    sfx_forms.push((add, group.cross_product, rule.strip.len()));
+                }
+            }
+        }
+
+        for (p_add, p_cross, p_strip) in &pfx_forms {
+            if !p_cross {
+                continue;
+            }
+            for (s_add, s_cross, s_strip) in &sfx_forms {
+                if !s_cross {
+                    continue;
+                }
+                if p_strip + s_strip <= stem.len() {
+                    let mid = &stem[*p_strip..stem.len() - s_strip];
+                    insert(&mut index, format!("{p_add}{mid}{s_add}"));
+                }
+            }
+        }
+    }
+    Ok(index)
 }
 
 fn scowl_spellings(
@@ -388,71 +629,70 @@ fn scowl_spellings(
     let dic_text =
         fs::read_to_string(&dic_path).map_err(|e| format!("read({}): {e}", dic_path.display()))?;
     let mut mixed: HashMap<String, String> = HashMap::new();
+    let mut upper_stems: HashSet<String> = HashSet::new();
     for line in dic_text.split('\n').skip(1) {
-        let stem = line.split('/').next().unwrap_or("");
+        let stem = line.split('/').next().unwrap_or("").trim_end_matches('\r');
         let lower = stem.to_lowercase();
-        if stem != lower && stem != capitalize_python(stem) && stem != stem.to_uppercase() {
+        let upper = stem.to_uppercase();
+        if stem != lower && stem == upper && stem.chars().any(|c| c.is_ascii_alphabetic()) {
+            upper_stems.insert(stem.to_string());
+        } else if stem != lower && stem != capitalize_python(stem) && stem != upper {
             mixed.entry(lower).or_insert_with(|| stem.to_string());
         }
     }
 
-    let mut forms_list: Vec<Vec<String>> = Vec::with_capacity(words.len());
-    let mut unique_forms: BTreeSet<String> = BTreeSet::new();
+    let index = load_scowl_index(hunspell_dir)?;
+    let mut out = BTreeMap::new();
     for w in words {
         let mut fs = vec![w.clone(), capitalize_python(w)];
         if let Some(m) = mixed.get(w) {
             fs.push(m.clone());
         }
+        let upper = w.to_uppercase();
+        if upper != *w && upper_stems.contains(&upper) {
+            fs.push(upper);
+        }
         for f in &fs {
-            unique_forms.insert(f.clone());
-        }
-        forms_list.push(fs);
-    }
-
-    let query_forms: Vec<String> = unique_forms.into_iter().collect();
-    let good_stdout = run_hunspell(&["-G"], &query_forms, hunspell_dir)?;
-    let good: HashSet<String> = good_stdout.split_whitespace().map(String::from).collect();
-
-    let mut spelling: Vec<(String, String)> = Vec::new();
-    for fs in &forms_list {
-        if let Some(found) = fs.iter().find(|f| good.contains(*f)) {
-            spelling.push((fs[0].clone(), found.clone()));
-        }
-    }
-
-    let sp_values: Vec<String> = spelling.iter().map(|(_, s)| s.clone()).collect();
-    let stem_stdout = run_hunspell(&["-s"], &sp_values, hunspell_dir)?;
-    let mut stems_map: HashMap<String, HashSet<String>> = HashMap::new();
-    for line in stem_stdout.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let mut parts = trimmed.split_whitespace();
-        let Some(form) = parts.next() else {
-            continue;
-        };
-        let rest: Vec<String> = parts.map(String::from).collect();
-        let entry = stems_map.entry(form.to_string()).or_default();
-        if rest.is_empty() {
-            entry.insert(form.to_string());
-        } else {
-            for r in rest {
-                entry.insert(r);
+            if let Some(stems) = index.get(f) {
+                out.insert(w.clone(), (f.clone(), stems.clone()));
+                break;
             }
         }
     }
+    Ok(out)
+}
 
-    let mut out = BTreeMap::new();
-    for (w, s) in spelling {
-        let st = stems_map.remove(&s).unwrap_or_else(|| {
-            let mut set = HashSet::new();
-            set.insert(s.clone());
-            set
-        });
-        out.insert(w, (s, st));
+fn parse_extra_words(text: &str) -> Result<Vec<(String, u8)>, String> {
+    let mut out = Vec::new();
+    for (idx, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let word = parts
+            .next()
+            .ok_or_else(|| format!("extra-words line {}: missing word", idx + 1))?;
+        let freq_s = parts
+            .next()
+            .ok_or_else(|| format!("extra-words line {}: missing freq for {word:?}", idx + 1))?;
+        if !is_plain_word(word) {
+            return Err(format!(
+                "extra-words line {}: non-plain word {word:?}",
+                idx + 1
+            ));
+        }
+        let freq: u8 = freq_s
+            .parse()
+            .map_err(|e| format!("extra-words line {}: invalid freq {freq_s:?}: {e}", idx + 1))?;
+        out.push((word.to_string(), freq));
     }
     Ok(out)
+}
+
+fn load_extra_words(path: &Path) -> Result<Vec<(String, u8)>, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("read({}): {e}", path.display()))?;
+    parse_extra_words(&text)
 }
 
 pub fn build_en_dict(
@@ -460,6 +700,26 @@ pub fn build_en_dict(
     wordfreq_path: &Path,
     hunspell_dir: &Path,
     offensive_path: &Path,
+    out_dict: &Path,
+    out_combined: &Path,
+) -> Result<(), String> {
+    build_en_dict_with_extra(
+        base_path,
+        wordfreq_path,
+        hunspell_dir,
+        offensive_path,
+        None,
+        out_dict,
+        out_combined,
+    )
+}
+
+pub fn build_en_dict_with_extra(
+    base_path: &Path,
+    wordfreq_path: &Path,
+    hunspell_dir: &Path,
+    offensive_path: &Path,
+    extra_words_path: Option<&Path>,
     out_dict: &Path,
     out_combined: &Path,
 ) -> Result<(), String> {
@@ -591,16 +851,39 @@ pub fn build_en_dict(
         );
     }
 
+    let mut extra_added = 0usize;
+    if let Some(extra_path) = extra_words_path {
+        let mut existing_lower: HashSet<String> = words.keys().map(|k| k.to_lowercase()).collect();
+        for (w, freq) in load_extra_words(extra_path)? {
+            let lower = w.to_lowercase();
+            if !existing_lower.insert(lower.clone()) {
+                continue;
+            }
+            let flagged = offensive.contains(&lower);
+            words.insert(
+                w,
+                WordEntry {
+                    freq,
+                    not_a_word: false,
+                    offensive: flagged,
+                    shortcuts: Vec::new(),
+                },
+            );
+            extra_added += 1;
+        }
+    }
+
     let reweighted = base
         .iter()
         .filter(|(w, bv)| words.get(*w) != Some(*bv))
         .count();
     eprintln!(
-        "base words {}, reweighted {}, added {} ({} marked offensive), total {}",
+        "base words {}, reweighted {}, added {} ({} marked offensive), extra {}, total {}",
         base.len(),
         reweighted,
         added.len(),
         added_offensive,
+        extra_added,
         words.len()
     );
 
@@ -902,12 +1185,20 @@ fn evaluate_bench(d: &HashMap<String, u8>, toks: &[String], typos: &[String]) ->
 pub fn run_cli(args: &[String]) -> Result<(), String> {
     let mut positional: Vec<String> = Vec::new();
     let mut offensive_path: Option<PathBuf> = None;
+    let mut extra_words_path: Option<PathBuf> = None;
+    let mut no_extra_words = false;
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--offensive" {
             i += 1;
             let val = args.get(i).ok_or("--offensive requires a path")?;
             offensive_path = Some(PathBuf::from(val));
+        } else if args[i] == "--extra-words" {
+            i += 1;
+            let val = args.get(i).ok_or("--extra-words requires a path")?;
+            extra_words_path = Some(PathBuf::from(val));
+        } else if args[i] == "--no-extra-words" {
+            no_extra_words = true;
         } else {
             positional.push(args[i].clone());
         }
@@ -915,16 +1206,27 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
     }
     if positional.len() != 5 {
         return Err(
-            "usage: sebtype-data en-dict [--offensive FILE] BASE WORDFREQ_MSGPACK_GZ SCOWL_HUNSPELL_DIR OUT_DICT OUT_COMBINED_GZ"
+            "usage: sebtype-data en-dict [--offensive FILE] [--extra-words FILE | --no-extra-words] BASE WORDFREQ_MSGPACK_GZ SCOWL_HUNSPELL_DIR OUT_DICT OUT_COMBINED_GZ"
                 .to_string(),
         );
     }
     let off = offensive_path.unwrap_or_else(|| repo_root().join("data/en-dict/offensive.txt"));
-    build_en_dict(
+    let default_extra = repo_root().join("data/en-dict/modern_words.txt");
+    let extra = if no_extra_words {
+        None
+    } else if extra_words_path.is_some() {
+        extra_words_path
+    } else if default_extra.is_file() {
+        Some(default_extra)
+    } else {
+        None
+    };
+    build_en_dict_with_extra(
         Path::new(&positional[0]),
         Path::new(&positional[1]),
         Path::new(&positional[2]),
         &off,
+        extra.as_deref(),
         Path::new(&positional[3]),
         Path::new(&positional[4]),
     )
@@ -953,5 +1255,33 @@ mod tests {
         assert!(decode_msgpack(&[0x82, 0x01, 0x02], 0).is_err());
         // str32 claiming u32::MAX bytes
         assert!(decode_msgpack(&[0xDB, 0xFF, 0xFF, 0xFF, 0xFF], 0).is_err());
+    }
+
+    #[test]
+    fn scowl_aff_matches_suffix_and_prefix_rules() {
+        let aff = "\
+ONLYINCOMPOUND c
+PFX A Y 1
+PFX A 0 re .
+SFX S Y 2
+SFX S y ies [^aeiou]y
+SFX S 0 s [^sxzhy]
+";
+        let parsed = parse_scowl_aff(aff).unwrap();
+        assert_eq!(parsed.only_in_compound, Some('c'));
+        let s = &parsed.suffixes[&'S'].rules[0];
+        assert!(cond_matches_suffix(&s.cond, "try"));
+        assert!(!cond_matches_suffix(&s.cond, "play"));
+        let p = &parsed.prefixes[&'A'].rules[0];
+        assert!(cond_matches_prefix(&p.cond, "try"));
+    }
+
+    #[test]
+    fn parse_extra_words_parses_comments_and_rejects_bad_entries() {
+        assert_eq!(
+            parse_extra_words("# comment\n\nChatGPT 95\nunfollow 76\n").unwrap(),
+            vec![("ChatGPT".to_string(), 95), ("unfollow".to_string(), 76)]
+        );
+        assert!(parse_extra_words("bad-word 50\n").is_err());
     }
 }
