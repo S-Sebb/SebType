@@ -2005,3 +2005,126 @@ fn touch_single_segment_shared_prefix_stays_pruned_without_context() {
         "standalone single-segment touch words sharing '観光' must remain pruned without context"
     );
 }
+
+// 22. Right-hand (`after`) cursor context disambiguates homophones in PC conversion and touch
+//     prediction (e.g. `|で食べる` -> `箸`, `|を渡る` -> `橋`), while selection & non-text fields
+//     clear `after`.
+#[test]
+fn right_hand_after_context_disambiguates_hashi_and_respects_privacy() {
+    let dict = repo_ja_dict();
+    assert!(dict.exists(), "data/japanese/ja.dict missing");
+    let td = TempDir::new("ja_model_after_ctx");
+
+    // PC conversion with real ja.dict + japanese.sblm
+    {
+        let jp = JapanesePaths {
+            dict_file: dict.to_string_lossy().into_owned(),
+            user_dir: td.path.join("pc").to_string_lossy().into_owned(),
+            touch: false,
+            ..Default::default()
+        };
+        let mp = JapaneseModelPaths {
+            model: ja_model_path(),
+            threads: 2,
+            synchronous: true,
+            next_words: false,
+            field_text: true,
+            ..Default::default()
+        };
+        let mut eng = with_japanese_model(make_japanese(&jp), mp, None);
+        assert!(eng.available());
+        eng.apply_settings(&Settings::default(), false);
+
+        // `ctx |で食べる|0` + `hashi` + `Space` -> `箸` outranks `橋`.
+        eng.set_context("", "で食べる", false);
+        type_ascii(eng.as_mut(), "hashi");
+        eng.key(&Key::press(K_SPACE, 0));
+        let cands_eat: Vec<String> = eng.candidates(10).into_iter().map(|c| c.text).collect();
+        let pos_chopsticks_eat = cands_eat.iter().position(|t| t == "箸");
+        let pos_bridge_eat = cands_eat.iter().position(|t| t == "橋");
+        assert!(
+            matches!((pos_chopsticks_eat, pos_bridge_eat), (Some(a), Some(b)) if a < b),
+            "expected 箸 before 橋 for '|で食べる', got {cands_eat:?}"
+        );
+        eng.clear();
+
+        // `ctx |を渡る|0` + `hashi` + `Space` -> `橋` outranks `箸`.
+        eng.set_context("", "を渡る", false);
+        type_ascii(eng.as_mut(), "hashi");
+        eng.key(&Key::press(K_SPACE, 0));
+        let cands_cross: Vec<String> = eng.candidates(10).into_iter().map(|c| c.text).collect();
+        let pos_bridge_cross = cands_cross.iter().position(|t| t == "橋");
+        let pos_chopsticks_cross = cands_cross.iter().position(|t| t == "箸");
+        assert!(
+            matches!((pos_bridge_cross, pos_chopsticks_cross), (Some(a), Some(b)) if a < b),
+            "expected 橋 before 箸 for '|を渡る', got {cands_cross:?}"
+        );
+        eng.clear();
+
+        // Selection active -> `after` is ignored and behaves like standalone empty-after.
+        eng.set_context("", "で食べる", true);
+        type_ascii(eng.as_mut(), "hashi");
+        eng.key(&Key::press(K_SPACE, 0));
+        let cands_sel: Vec<String> = eng.candidates(10).into_iter().map(|c| c.text).collect();
+        eng.clear();
+
+        eng.set_context("", "", false);
+        type_ascii(eng.as_mut(), "hashi");
+        eng.key(&Key::press(K_SPACE, 0));
+        let cands_plain: Vec<String> = eng.candidates(10).into_iter().map(|c| c.text).collect();
+        assert_eq!(cands_sel[0], cands_plain[0]);
+        eng.clear();
+
+        // Non-text field clears `after` and never leaks it back into Field::Text.
+        eng.set_context("", "で食べる", false);
+        eng.set_field(Field::Password);
+        eng.set_field(Field::Text);
+        type_ascii(eng.as_mut(), "hashi");
+        eng.key(&Key::press(K_SPACE, 0));
+        let cands_after_pw: Vec<String> = eng.candidates(10).into_iter().map(|c| c.text).collect();
+        assert_eq!(cands_after_pw[0], cands_plain[0]);
+        eng.clear();
+    }
+
+    // Touch mode with real ja.dict + japanese.sblm
+    {
+        let jp = JapanesePaths {
+            dict_file: dict.to_string_lossy().into_owned(),
+            user_dir: td.path.join("touch").to_string_lossy().into_owned(),
+            touch: true,
+            ..Default::default()
+        };
+        let mp = JapaneseModelPaths {
+            model: ja_model_path(),
+            threads: 2,
+            synchronous: true,
+            next_words: true,
+            field_text: true,
+            ..Default::default()
+        };
+        let mut eng = with_japanese_model(make_japanese(&jp), mp, None);
+        assert!(eng.available());
+        eng.apply_settings(&Settings::default(), false);
+
+        eng.set_context("", "で食べる", false);
+        type_ascii(eng.as_mut(), "hashi");
+        let t_eat: Vec<String> = eng.candidates(10).into_iter().map(|c| c.text).collect();
+        let pos_chop_eat = t_eat.iter().position(|t| t == "箸");
+        let pos_br_eat = t_eat.iter().position(|t| t == "橋");
+        assert!(
+            matches!((pos_chop_eat, pos_br_eat), (Some(a), Some(b)) if a < b),
+            "touch: expected 箸 before 橋 for '|で食べる', got {t_eat:?}"
+        );
+        eng.clear();
+
+        eng.set_context("", "を渡る", false);
+        type_ascii(eng.as_mut(), "hashi");
+        let t_cross: Vec<String> = eng.candidates(10).into_iter().map(|c| c.text).collect();
+        let pos_br_cross = t_cross.iter().position(|t| t == "橋");
+        let pos_chop_cross = t_cross.iter().position(|t| t == "箸");
+        assert!(
+            matches!((pos_br_cross, pos_chop_cross), (Some(a), Some(b)) if a < b),
+            "touch: expected 橋 before 箸 for '|を渡る', got {t_cross:?}"
+        );
+    }
+}

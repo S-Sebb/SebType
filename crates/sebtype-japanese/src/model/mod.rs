@@ -23,8 +23,8 @@ use crate::engine::{JapaneseEngine, ModelBridge};
 
 use self::async_lm::worker_loop;
 use self::state::{
-    is_modifier_key, is_non_text_field, tail_utf8_chars, Item, WorkerResult, WorkerShared,
-    LM_CONTEXT_CHARS,
+    extract_after_suffix, is_modifier_key, is_non_text_field, tail_utf8_chars, Item, WorkerResult,
+    WorkerShared, LM_CONTEXT_CHARS,
 };
 
 mod ks {
@@ -236,6 +236,7 @@ pub struct JapaneseModel {
     recent_scope: String,
     context: String,
     lm_context: String,
+    after_context: String,
     commit: String,
 
     // Engine-thread state
@@ -307,6 +308,7 @@ impl JapaneseModel {
             recent_scope: String::new(),
             context: String::new(),
             lm_context: String::new(),
+            after_context: String::new(),
             commit: String::new(),
             rev: 0,
             shown: Vec::new(),
@@ -401,12 +403,14 @@ impl Engine for JapaneseModel {
             } else if no_mod && (k.sym == ks::RETURN || k.sym == ks::KP_ENTER) {
                 self.context.clear();
                 self.lm_context.clear();
+                self.after_context.clear();
             } else if no_mod && (0x20..0x7f).contains(&k.sym) {
                 let s = (k.sym as u8 as char).to_string();
                 self.remember(&s);
             } else {
                 self.context.clear();
                 self.lm_context.clear();
+                self.after_context.clear();
             }
             let ctx = self.context.clone();
             self.base.as_engine_mut().set_context(&ctx, "", false);
@@ -503,6 +507,7 @@ impl Engine for JapaneseModel {
         if !self.paths.field_text {
             self.context.clear();
             self.lm_context.clear();
+            self.after_context.clear();
         }
         self.invalidate_shown();
         let is_touch = self
@@ -748,6 +753,7 @@ impl Engine for JapaneseModel {
         if is_non_text_field(field) {
             self.context.clear();
             self.lm_context.clear();
+            self.after_context.clear();
             let mut st = self.shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
             st.result = WorkerResult::default();
             st.result_rev = None;
@@ -776,6 +782,7 @@ impl Engine for JapaneseModel {
 
     fn set_context(&mut self, before: &str, after: &str, selection: bool) {
         let prev_context = self.context.clone();
+        let prev_after = self.after_context.clone();
         self.base
             .as_engine_mut()
             .set_context(before, after, selection);
@@ -786,7 +793,15 @@ impl Engine for JapaneseModel {
         };
         self.trim_context();
         self.lm_context = tail_utf8_chars(&self.context, LM_CONTEXT_CHARS);
-        if is_non_text_field(self.field) || self.context != prev_context {
+        self.after_context = if is_non_text_field(self.field) || selection {
+            String::new()
+        } else {
+            extract_after_suffix(after)
+        };
+        if is_non_text_field(self.field)
+            || self.context != prev_context
+            || self.after_context != prev_after
+        {
             self.invalidate_shown();
         }
         let is_touch = self
@@ -863,6 +878,7 @@ impl Engine for JapaneseModel {
         self.base.as_engine_mut().forget();
         self.context.clear();
         self.lm_context.clear();
+        self.after_context.clear();
         {
             let mut st = self.shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
             st.result = WorkerResult::default();

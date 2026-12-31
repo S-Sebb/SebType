@@ -5,7 +5,8 @@
 use std::mem;
 
 use sebtype_core::{
-    modifier, Candidate, Edit, Engine, Field, Key, Keys, Page, Preedit, Segment, Settings,
+    is_modifier, modifier, Candidate, Edit, Engine, Field, Key, Keys, Page, Preedit, Segment,
+    Settings,
 };
 
 use crate::lattice::JaCandidate;
@@ -39,6 +40,9 @@ impl Engine for JapaneseEngine {
             return false;
         }
         if (k.mods & modifier::SUPER) != 0 {
+            return false;
+        }
+        if !self.touch && is_modifier(k.sym) {
             return false;
         }
         let before = mem::take(&mut self.before);

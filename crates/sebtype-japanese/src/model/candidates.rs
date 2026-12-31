@@ -348,6 +348,7 @@ impl JapaneseModel {
                     kind: JobKind::Prime,
                     rev: self.rev,
                     context: eff_ctx,
+                    after: String::new(),
                     typed: String::new(),
                     reading: String::new(),
                     kana_len: 0,
@@ -383,7 +384,7 @@ impl JapaneseModel {
             } else {
                 String::new()
             };
-            let has_ja_ctx = has_japanese_text(&eff_ctx);
+            let has_ja_ctx = has_japanese_text(&eff_ctx) || !self.after_context.is_empty();
             let mut k = score_count(&self.paths, false);
             if self.paths.score_count <= 0 && (k_len <= 5 || (has_ja_ctx && k_len <= 6)) {
                 k = k.max(5);
@@ -492,6 +493,7 @@ impl JapaneseModel {
                 kind: JobKind::Conversion,
                 rev: self.rev,
                 context: eff_ctx,
+                after: self.after_context.clone(),
                 typed: reading.clone(),
                 reading,
                 kana_len: k_len,
@@ -560,6 +562,7 @@ impl JapaneseModel {
                 kind: JobKind::List,
                 rev: self.rev,
                 context: self.effective_lm_context(),
+                after: self.after_context.clone(),
                 typed,
                 reading: reading.clone(),
                 kana_len: k_len,
@@ -643,7 +646,7 @@ impl JapaneseModel {
                 }
             }
 
-            let has_touch_ja_ctx = has_japanese_text(&job.context);
+            let has_touch_ja_ctx = has_japanese_text(&job.context) || !job.after.is_empty();
             let default_touch_margin = if !has_touch_ja_ctx {
                 DEFAULT_SCORE_COST_WINDOW_TOUCH
             } else if k_len <= 6 {
@@ -708,6 +711,7 @@ impl JapaneseModel {
                 kind: JobKind::NextWords,
                 rev: self.rev,
                 context: self.effective_lm_context(),
+                after: String::new(),
                 typed: String::new(),
                 reading: String::new(),
                 kana_len: 0,
@@ -734,6 +738,7 @@ impl JapaneseModel {
                     kind: JobKind::Prime,
                     rev: self.rev,
                     context: eff_ctx,
+                    after: String::new(),
                     typed: String::new(),
                     reading: String::new(),
                     kana_len: 0,

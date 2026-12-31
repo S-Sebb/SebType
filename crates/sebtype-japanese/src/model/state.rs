@@ -44,6 +44,7 @@ pub(super) const CONTEXT_BYTES: usize = 1200;
 pub(super) const LM_CONTEXT_CHARS: usize = 320;
 pub(super) const LM_CONTEXT_KEEP_CHARS: usize = 192;
 pub(super) const LM_CONTEXT_MAX_CHARS: usize = 320;
+pub(super) const LM_AFTER_MAX_CHARS: usize = 8;
 pub(super) const SESSION_BOOST: f32 = 2.0;
 pub(super) const MAX_SCORE_KANA: usize = 60;
 pub(super) const RE_LOOKUP_CANDIDATES: i32 = 40;
@@ -60,6 +61,20 @@ pub(super) fn is_japanese_char(c: u32) -> bool {
 
 pub(super) fn has_japanese_text(s: &str) -> bool {
     s.chars().any(|c| is_japanese_char(c as u32))
+}
+
+/// Extracts up to `LM_AFTER_MAX_CHARS` leading Japanese characters from right-hand (`after`)
+/// cursor context, stopping at the first punctuation/whitespace/non-Japanese clause break.
+/// Returns an empty string when `after` does not start with Japanese text.
+pub(super) fn extract_after_suffix(after: &str) -> String {
+    let mut out = String::new();
+    for ch in after.chars().take(LM_AFTER_MAX_CHARS) {
+        if !is_japanese_char(ch as u32) {
+            break;
+        }
+        out.push(ch);
+    }
+    out
 }
 
 pub(super) fn all_japanese_text(s: &str) -> bool {
@@ -518,6 +533,7 @@ pub(super) struct Job {
     pub(super) kind: JobKind,
     pub(super) rev: u64,
     pub(super) context: String,
+    pub(super) after: String,
     pub(super) typed: String,
     pub(super) reading: String,
     pub(super) kana_len: usize,

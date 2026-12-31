@@ -2005,6 +2005,16 @@ impl RomajiBuffer {
             }
             if best_len > 0 {
                 let mut raw_consumed = self.pending[..best_len].to_owned();
+                if best_len == 2
+                    && raw_consumed == "ww"
+                    && !self.pending.as_bytes().get(2).is_some_and(|b| {
+                        matches!(b, b'a' | b'i' | b'u' | b'e' | b'o' | b'y' | b'h')
+                    })
+                {
+                    let lit = self.pending.remove(0).to_string();
+                    self.insert_atom(lit.clone(), lit, false);
+                    continue;
+                }
                 if !best_next.is_empty() && raw_consumed.len() >= best_next.len() {
                     raw_consumed.truncate(raw_consumed.len() - best_next.len());
                 }
@@ -2029,17 +2039,19 @@ impl RomajiBuffer {
         if self.pending.is_empty() {
             return;
         }
-        if let Some(table) = self.table.clone() {
-            let m = table.lookup(&self.pending);
-            if m.has_exact {
-                let mut raw_consumed = self.pending.clone();
-                if !m.next.is_empty() && raw_consumed.len() >= m.next.len() {
-                    raw_consumed.truncate(raw_consumed.len() - m.next.len());
+        if !self.pending.bytes().all(|b| b == b'w') {
+            if let Some(table) = self.table.clone() {
+                let m = table.lookup(&self.pending);
+                if m.has_exact {
+                    let mut raw_consumed = self.pending.clone();
+                    if !m.next.is_empty() && raw_consumed.len() >= m.next.len() {
+                        raw_consumed.truncate(raw_consumed.len() - m.next.len());
+                    }
+                    let output = m.output.to_owned();
+                    let next = m.next.to_owned();
+                    self.emit_string_as_atoms(&raw_consumed, &output, false);
+                    self.pending = next;
                 }
-                let output = m.output.to_owned();
-                let next = m.next.to_owned();
-                self.emit_string_as_atoms(&raw_consumed, &output, false);
-                self.pending = next;
             }
         }
         if self.pending == "n" {
@@ -2127,7 +2139,7 @@ impl RomajiBuffer {
         if !self.pending.is_empty() {
             if finalize_for_query && self.pending == "n" {
                 out.push('ん');
-            } else if finalize_for_query {
+            } else if finalize_for_query && !self.pending.bytes().all(|b| b == b'w') {
                 if let Some(ref table) = self.table {
                     let m = table.lookup(&self.pending);
                     if m.has_exact {
@@ -2194,9 +2206,34 @@ impl RomajiBuffer {
     pub fn raw_slice(&self, start_atom: usize, end_atom: usize) -> String {
         let end = end_atom.min(self.atoms.len());
         let start = start_atom.min(end);
+        let split_tail_start = if start < end && self.atoms.get(end).is_some_and(|a| a.continuation)
+        {
+            let mut j = end;
+            while j > start {
+                j -= 1;
+                if !self.atoms[j].continuation {
+                    break;
+                }
+            }
+            if !self.atoms[j].continuation && !self.atoms[j].raw.is_empty() && !self.atoms[j].latin
+            {
+                j
+            } else {
+                end
+            }
+        } else {
+            end
+        };
         let mut out = String::new();
         let mut has_lead = false;
-        Self::push_raw_atoms(&self.atoms[start..end], &mut out, &mut has_lead);
+        Self::push_raw_atoms(
+            &self.atoms[start..split_tail_start],
+            &mut out,
+            &mut has_lead,
+        );
+        for a in &self.atoms[split_tail_start..end] {
+            out.push_str(&a.hira);
+        }
         out
     }
 
