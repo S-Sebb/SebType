@@ -241,7 +241,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         Engines.configure(this)
         Engines.setUpChineseAhead(this)
         Engines.onChange = {
-            if (views) {
+            if (views && inputShown) {
                 chineseContextIfMissed()
                 wubiContextIfMissed()
             }
@@ -250,14 +250,16 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             if (views) refresh()
         }
         Engines.onJapanesePrepared = {
-            if (views) japaneseContextIfMissed()
+            if (views && inputShown) japaneseContextIfMissed()
         }
         // From English's worker: the model's strip for the word being typed (#310), or next words for the
         // text so far. In 26-key QWERTY the word's letters are in the field already; in 9-key T9 the LM's
         // re-ranking may change the top candidate shown in the preedit (#739).
         NativeCore.onEnglishReady = Runnable {
+            if (!inputShown || lang != ENGLISH) return@Runnable
+            val session = inputSession
             post({ state().recorded() }) {
-                if (views && lang == ENGLISH)
+                if (inputShown && session == inputSession && views && lang == ENGLISH)
                     show(it, applyText = it.preedit.isEmpty() || (englishNineKey && it.preedit != state?.preedit))
             }
         }
@@ -265,7 +267,13 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         // PinyinEngine's list showed already; only the list changes. A callback can come after it stopped (idle,
         // a reinstall): chineseState() then gives null and, unlike state(), doesn't start it again.
         NativeCore.onChineseReady = Runnable {
-            post({ chineseState() }) { if (it != null && views && lang == CHINESE) show(it, applyText = false) }
+            if (!inputShown || lang != CHINESE) return@Runnable
+            val session = inputSession
+            post({ chineseState() }) {
+                if (it != null && inputShown && session == inputSession && views && lang == CHINESE) {
+                    show(it, applyText = false)
+                }
+            }
         }
         // From 日本語's model (#565): its reranking, beam candidates, or next words after a commit.
         NativeCore.onJapaneseReady = Runnable {
@@ -548,7 +556,9 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
 
     override fun onStartInput(info: EditorInfo, restarting: Boolean) {
         super.onStartInput(info, restarting)
+        val wasComposing = composing
         inputSession++
+        deferredContext.reset(inputSession)
         cancelDeleteCjkSync()
         if (views) bar.removeCallbacks(listWaitOver)
         // A search ends with its field.
@@ -557,7 +567,10 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         kind = FieldKind.of(info)
         editor.start(info, kind)
         val (scope, namedScope) = activeScope(info)
-        NativeCore.post { setScope(scope, namedScope) }
+        NativeCore.post {
+            if (wasComposing && !restarting) clear().recorded()
+            setScope(scope, namedScope)
+        }
         keys.forget()
         waiting.cancel()
         layoutRefreshQueued = false
@@ -567,6 +580,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         extraCandidatesGen = -1
         extraCandidates = null
         loadingMoreGen = -1
+        if (views && !restarting) strip.preedit = ""
     }
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
@@ -637,10 +651,14 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     override fun onFinishInput() {
         super.onFinishInput()
         inputSession++
+        deferredContext.reset(inputSession)
         cancelDeleteCjkSync()
         if (views) bar.removeCallbacks(listWaitOver)
         resetMultiTap()
         NativeCore.drain() // the results still to come land in this field
+        keys.forget()
+        waiting.cancel()
+        layoutRefreshQueued = false
         if (composing) NativeCore.post { clear().recorded() }
         NativeCore.post { setScope("", false) }
         editor.finishComposing()
@@ -701,18 +719,31 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
      * English reads the text around the cursor again, after it changed other than by its keys: the results
      * asked for before are dropped, and the keys they were for follow the read ([Keys.reread]).
      */
-    private fun englishContext(): Unit = keys.reread {
+    private fun englishContext(clearPendingTurn: Boolean = false): Unit = keys.reread {
+        val session = inputSession
         val around = aroundForEngine()
+        val selection = englishContextSelection(around, editor.selStart, editor.selEnd)
         post({
-            // No word reopened where it couldn't be placed (#280): as with a selection, the engine reopens none
-            setContext(around.before, around.after, !around.reopen)
-            engineText.read(around.before)
+            if (clearPendingTurn && !engineComposing) {
+                key(NativeCore.XK_Delete, 0)
+            }
+            if (!around.blind) {
+                // No word reopened where it couldn't be placed (#280): as with a selection, the engine reopens none,
+                // except on readable fallback editors cleared to empty cursor (0, 0) so Core flushes pending_turn.
+                setContext(around.before, around.after, selection)
+                engineText.read(around.before)
+            }
             state().recorded()
         }) {
+            if (session != inputSession) return@post
             // The app changed the text since, with its update still to come
             show(it)
         }
     }
+
+    // Fields entered while 中文 / 五笔 / 日本語 wasn't ready (initial setup or restart after idle stop)
+    // track deferred context delivery per session/epoch so stale callbacks cannot clear a newer field.
+    private val deferredContext = DeferredContextState()
 
     /**
      * 中文's model reads the text before the cursor for its next words and its ranking, after it changed other
@@ -724,7 +755,20 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         clearPendingTurn: Boolean = false,
         clearMissed: Boolean = false,
     ) {
+        val session = inputSession
+        val epoch = deferredContext.currentEpoch()
         val around = aroundForEngine()
+        if (around.blind) {
+            if (clearPendingTurn) {
+                post({
+                    if (!running(CHINESE)) return@post null
+                    if (!engineComposing) key(NativeCore.XK_Delete, 0)
+                    null
+                }) {}
+            }
+            if (clearMissed) deferredContext.markDelivered(session, epoch, CHINESE, lang)
+            return
+        }
         post({
             if (!running(CHINESE)) return@post null
             // On delete / direct-edit paths, never let an empty field flush deleted or unsent text
@@ -732,39 +776,36 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             if ((clearPendingTurn || (!allowFlushTurn && around.before.isEmpty())) && !engineComposing) {
                 key(NativeCore.XK_Delete, 0)
             }
-            setContext(around.before, around.after, false)
+            setContext(around.before, around.after, around.hasSelection)
             state()
         }) {
+            if (session != inputSession || epoch != deferredContext.currentEpoch()) return@post
             if (it != null) {
-                if (clearMissed && this.lang == CHINESE) chineseNeedsContext = false
+                deferredContext.markDelivered(session, epoch, CHINESE, this.lang)
                 show(it, applyText = false)
             }
         }
     }
 
-    // The field was entered while 中文 wasn't ready (its first setup, or a restart after the idle stop), so Rime
-    // never got its text.
-    private var chineseNeedsContext = false
-
     /**
      * 中文 is ready now in a field entered before it was: Rime gets the field's text as it is now, ahead of
      * anything else sent to it (the strip's refresh, the next key), so the model ranks and predicts from it.
-     * Non-starting: [chineseNeedsContext] stays true if 中文 is not running yet (e.g. idle-stopped).
+     * Non-starting: deferred flag stays true if 中文 is not running yet (e.g. idle-stopped).
      */
     private fun chineseContextIfMissed() {
-        if (!chineseNeedsContext || lang != CHINESE || !toEngine) return
+        if (!deferredContext.needs(inputSession, CHINESE) || lang != CHINESE || !toEngine) return
         chineseContext(clearMissed = true)
     }
 
     /**
      * Delivers missed context unconditionally right before a key that is about to wake/use 中文
-     * (matching [japaneseNeedsContext] in [type]), so an idle-stopped engine receives context ahead of the key.
+     * (matching [deferredContext] for 日本語 in [type]), so an idle-stopped engine receives context ahead of the key.
      */
     private fun chineseContextBeforeKey() {
-        if (!chineseNeedsContext || lang != CHINESE || !toEngine) return
-        chineseNeedsContext = false
+        if (lang != CHINESE || !toEngine || !deferredContext.consumeBeforeKey(inputSession, CHINESE)) return
         val around = aroundForEngine()
-        NativeCore.post { setContext(around.before, around.after, false) }
+        if (around.blind) return
+        NativeCore.post { setContext(around.before, around.after, around.hasSelection) }
     }
 
     private fun wubiContext(
@@ -772,34 +813,46 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         clearPendingTurn: Boolean = false,
         clearMissed: Boolean = false,
     ) {
+        val session = inputSession
+        val epoch = deferredContext.currentEpoch()
         val around = aroundForEngine()
+        if (around.blind) {
+            if (clearPendingTurn) {
+                post({
+                    if (!running(WUBI)) return@post null
+                    if (!engineComposing) key(NativeCore.XK_Delete, 0)
+                    null
+                }) {}
+            }
+            if (clearMissed) deferredContext.markDelivered(session, epoch, WUBI, lang)
+            return
+        }
         post({
             if (!running(WUBI)) return@post null
             if ((clearPendingTurn || (!allowFlushTurn && around.before.isEmpty())) && !engineComposing) {
                 key(NativeCore.XK_Delete, 0)
             }
-            setContext(around.before, around.after, false)
+            setContext(around.before, around.after, around.hasSelection)
             state()
         }) {
+            if (session != inputSession || epoch != deferredContext.currentEpoch()) return@post
             if (it != null) {
-                if (clearMissed && this.lang == WUBI) wubiNeedsContext = false
+                deferredContext.markDelivered(session, epoch, WUBI, this.lang)
                 show(it, applyText = false)
             }
         }
     }
 
-    private var wubiNeedsContext = false
-
     private fun wubiContextIfMissed() {
-        if (!wubiNeedsContext || lang != WUBI || !toEngine) return
+        if (!deferredContext.needs(inputSession, WUBI) || lang != WUBI || !toEngine) return
         wubiContext(clearMissed = true)
     }
 
     private fun wubiContextBeforeKey() {
-        if (!wubiNeedsContext || lang != WUBI || !toEngine) return
-        wubiNeedsContext = false
+        if (lang != WUBI || !toEngine || !deferredContext.consumeBeforeKey(inputSession, WUBI)) return
         val around = aroundForEngine()
-        NativeCore.post { setContext(around.before, around.after, false) }
+        if (around.blind) return
+        NativeCore.post { setContext(around.before, around.after, around.hasSelection) }
     }
 
     /**
@@ -807,8 +860,25 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
      * than by what 日本語 committed. Only a running engine is told: asking a stopped one would start it on the
      * keys' thread instead of [Engines.prepareJapanese]'s background thread.
      */
-    private fun japaneseContext(allowFlushTurn: Boolean = true, clearPendingTurn: Boolean = false) {
+    private fun japaneseContext(
+        allowFlushTurn: Boolean = true,
+        clearPendingTurn: Boolean = false,
+        clearMissed: Boolean = false,
+    ) {
+        val session = inputSession
+        val epoch = deferredContext.currentEpoch()
         val around = aroundForEngine()
+        if (around.blind) {
+            if (clearPendingTurn) {
+                post({
+                    if (!running(JAPANESE)) return@post null
+                    if (!engineComposing) key(NativeCore.XK_Delete, 0)
+                    null
+                }) {}
+            }
+            if (clearMissed) deferredContext.markDelivered(session, epoch, JAPANESE, lang)
+            return
+        }
         post({
             if (!running(JAPANESE)) return@post null
             // On delete / direct-edit paths, never let an empty field flush deleted or unsent text
@@ -816,19 +886,20 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             if ((clearPendingTurn || (!allowFlushTurn && around.before.isEmpty())) && !engineComposing) {
                 key(NativeCore.XK_Delete, 0)
             }
-            setContext(around.before, around.after, false)
+            setContext(around.before, around.after, around.hasSelection)
             state()
         }) {
-            if (it != null) show(it, applyText = false)
+            if (session != inputSession || epoch != deferredContext.currentEpoch()) return@post
+            if (it != null) {
+                deferredContext.markDelivered(session, epoch, JAPANESE, this.lang)
+                show(it, applyText = false)
+            }
         }
     }
 
-    private var japaneseNeedsContext = false
-
     private fun japaneseContextIfMissed() {
-        if (!japaneseNeedsContext || lang != JAPANESE || !toEngine) return
-        japaneseNeedsContext = false
-        japaneseContext()
+        if (!deferredContext.needs(inputSession, JAPANESE) || lang != JAPANESE || !toEngine) return
+        japaneseContext(clearMissed = true)
     }
 
     /**
@@ -910,6 +981,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
 
     /** The current language for this field: core/'s engine, its field kind, the keys. */
     private fun enterLanguage() {
+        val session = inputSession
         val lang = lang
         val field = field()
         val learning = kind.learns && !incognito
@@ -918,16 +990,15 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         // the cursor is at. Its edits are checked against the field first (#280).
         editor.checked = lang == ENGLISH
         val around = aroundForEngine()
-        val before = if (lang == ENGLISH && toEngine) around.before else null
+        val before = if (lang == ENGLISH && toEngine && !around.blind) around.before else null
+        val englishSelection = englishContextSelection(around, editor.selStart, editor.selEnd)
         // 中文's, 五笔's and 日本語's models read it too, from a running engine only: asking a stopped one would start it here (#351).
-        val chineseBefore = if (lang == CHINESE && toEngine) around.before else null
+        val chineseBefore = if (lang == CHINESE && toEngine && !around.blind) around.before else null
+        val wubiBefore = if (lang == WUBI && toEngine && !around.blind) around.before else null
+        val japaneseBefore = if (lang == JAPANESE && toEngine && !around.blind) around.before else null
         // Unlike 日本語, toEngine is false while Engines.chinese != READY; keep this true on non-pad fields so
         // Engines.onChange delivers context once setup finishes, and clear it only once running(CHINESE) gets it.
-        chineseNeedsContext = lang == CHINESE && kind.pad == null
-        val wubiBefore = if (lang == WUBI && toEngine) around.before else null
-        wubiNeedsContext = lang == WUBI && kind.pad == null
-        val japaneseBefore = if (lang == JAPANESE && toEngine) around.before else null
-        japaneseNeedsContext = lang == JAPANESE && toEngine
+        val epoch = deferredContext.enter(session, lang, nonPad = kind.pad == null, toEngine = toEngine)
         post({
             clear()
             selectLanguage(lang)
@@ -935,15 +1006,15 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             setScope(scope, namedScope)
             // Nothing typed in the new field: the next letter's capital reads no word left from the last one
             engineText.enter(before.orEmpty())
-            before?.let { setContext(it, around.after, !around.reopen) }
+            before?.let { setContext(it, around.after, englishSelection) }
             var zhContextSent = false
             if (chineseBefore != null && running(CHINESE)) {
-                setContext(chineseBefore, around.after, false)
+                setContext(chineseBefore, around.after, around.hasSelection)
                 zhContextSent = true
             }
             var wbContextSent = false
             if (wubiBefore != null && running(WUBI)) {
-                setContext(wubiBefore, around.after, false)
+                setContext(wubiBefore, around.after, around.hasSelection)
                 wbContextSent = true
             }
             // A new field (or 日本語 again) starts on あ (#38). KanaKanjiEngine starts on あ by itself; asking a
@@ -952,7 +1023,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             if (lang == JAPANESE && running(JAPANESE)) {
                 setAlternate(false)
                 if (japaneseBefore != null) {
-                    setContext(japaneseBefore, around.after, false)
+                    setContext(japaneseBefore, around.after, around.hasSelection)
                     jaContextSent = true
                 }
             }
@@ -962,10 +1033,11 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
                 Triple(zhContextSent, wbContextSent, jaContextSent),
             )
         }) { (recomposed, sent) ->
+            if (session != inputSession || epoch != deferredContext.currentEpoch()) return@post
             val (zhContextSent, wbContextSent, jaContextSent) = sent
-            if (zhContextSent && this.lang == CHINESE) chineseNeedsContext = false
-            if (wbContextSent && this.lang == WUBI) wubiNeedsContext = false
-            if (jaContextSent && this.lang == JAPANESE) japaneseNeedsContext = false
+            if (zhContextSent) deferredContext.markDelivered(session, epoch, CHINESE, this.lang)
+            if (wbContextSent) deferredContext.markDelivered(session, epoch, WUBI, this.lang)
+            if (jaContextSent) deferredContext.markDelivered(session, epoch, JAPANESE, this.lang)
             if (recomposed != null) show(recomposed)
         }
         keysSent = null
@@ -1120,8 +1192,10 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
                 } else {
                     val fetched = editor.textBeforeOrNull(SHIFT_CONTEXT)
                     autoShift(fetched)
-                    val before = fetched.orEmpty().dropLast(state?.preedit?.length ?: 0)
-                    NativeCore.post { engineText.read(before) }
+                    if (fetched != null) {
+                        val before = fetched.dropLast(state?.preedit?.length ?: 0)
+                        NativeCore.post { engineText.read(before) }
+                    }
                 }
             } else {
                 autoShift()
@@ -1153,10 +1227,9 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         // READY can reach this key before Engines.onChange does, or 中文/五笔 may be idle-stopped.
         chineseContextBeforeKey()
         wubiContextBeforeKey()
-        if (lang == JAPANESE && japaneseNeedsContext) {
-            japaneseNeedsContext = false
+        if (lang == JAPANESE && deferredContext.consumeBeforeKey(inputSession, JAPANESE)) {
             val around = aroundForEngine()
-            NativeCore.post { setContext(around.before, around.after, false) }
+            if (!around.blind) NativeCore.post { setContext(around.before, around.after, around.hasSelection) }
         }
         // Long-press popup alternates, Chinese sidebar punctuation, the dedicated '$' on =\<, and '.' on the
         // digits pad commit literally after flushing any active composition so '-' never pages candidates,
@@ -1168,8 +1241,8 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
                 val st = if (engineComposing) flush().recorded() else null
                 // Clear stale numeric-separator state synchronously on the engine thread before a rapid
                 // follow-up '.' can run (e.g. '1' -> '$' -> '。' must produce '1$。', not '1$.').
-                if (around != null && st == null && running(curLang)) {
-                    setContext(around.before + text, around.after, false)
+                if (around != null && !around.blind && st == null && running(curLang)) {
+                    setContext(around.before + text, around.after, around.hasSelection)
                 }
                 st
             }) { st ->
@@ -1472,7 +1545,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             editor.selectWordsBefore(words, done)
             if (done) autoShift()
             // English reads the text the words went from (#280)
-            if (done && english && toEngine) englishContext()
+            if (done && english && toEngine) englishContext(clearPendingTurn = words > 0)
             else if (done) syncCjkContext(clearPendingTurn = true)
         }
     }
@@ -2043,7 +2116,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             }
             Action.UNDO -> finishTyping(undo = true) { editor.undo(false) }
             Action.REDO -> finishTyping { editor.undo(true) }
-            Action.SELECT_ALL, Action.CUT, Action.COPY, Action.PASTE -> finishTyping {
+            Action.SELECT_ALL, Action.CUT, Action.COPY, Action.PASTE -> finishTyping(clearPendingTurn = action == Action.CUT) {
                 editor.menuAction(when (action) {
                     Action.SELECT_ALL -> android.R.id.selectAll
                     Action.CUT -> android.R.id.cut
@@ -2066,7 +2139,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
      * 日本語's [undo] goes to Mozc instead ([endTyping], #379); [then] (the app's undo) only if Mozc's isn't written
      * ([Editor.engineUndo]). Any other edit in 日本語 ends Mozc's undo: it would delete by where its commit was.
      */
-    private fun finishTyping(undo: Boolean = false, then: () -> Unit) = waiting.switch { finish ->
+    private fun finishTyping(undo: Boolean = false, clearPendingTurn: Boolean = false, then: () -> Unit) = waiting.switch { finish ->
         resetMultiTap()
         // As the keys typed before it left the language and field: it may run after them (#351)
         val language = lang
@@ -2079,7 +2152,12 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
                 EndTyping.FLUSH -> flush()
                 EndTyping.CLEAR -> clear()
                 EndTyping.UNDO -> undo()
-            }?.recorded().also { if (language == JAPANESE && !undo) clear().recorded() }
+            }?.recorded().also {
+                if (language == JAPANESE && !undo) clear().recorded()
+                if (clearPendingTurn && running(language) && !engineComposing) {
+                    key(NativeCore.XK_Delete, 0)
+                }
+            }
         }) { st ->
             // Nothing, if the field, language or search changed meanwhile
             finish {
@@ -2323,6 +2401,107 @@ internal fun shouldRetainExpandedCandidates(
         if (prevExpanded[i] != nextPrefix[i]) return false
     }
     return true
+}
+
+/**
+ * Computes the `selection` flag for English `NativeCore.setContext`.
+ *
+ * When [around.reopen] is true, the editor reported exact cursor position with no selection, so `false`
+ * permits word reopening and turn flushing. On fallback editors where `reopen` is false, we still pass
+ * `false` when the field is readable (`!around.blind`), genuinely empty (`before` and `after` empty),
+ * has no active selection, and cursor is at `(0, 0)` (e.g. app Send button cleared the compose box) so
+ * `Core::set_context` flushes `pending_turn` into `RecentContext`.
+ */
+internal fun englishContextSelection(around: Editor.Around, selStart: Int, selEnd: Int): Boolean {
+    if (around.reopen) return false
+    val emptyCursorAtStart = !around.blind && !around.hasSelection &&
+        around.before.isEmpty() && around.after.isEmpty() &&
+        selStart == 0 && selEnd == 0
+    return !emptyCursorAtStart
+}
+
+/**
+ * Tracks deferred CJK surrounding-text delivery (`*NeedsContext`) across input sessions and language
+ * switches so stale async engine callbacks from a previous field or language can never clear the
+ * active field's pending-context flag.
+ */
+internal class DeferredContextState {
+    private var session: Int = 0
+    private var epoch: Int = 0
+    var chinese: Boolean = false
+        private set
+    var wubi: Boolean = false
+        private set
+    var japanese: Boolean = false
+        private set
+
+    /** Resets all pending flags when a field session starts or finishes. */
+    fun reset(newSession: Int) {
+        session = newSession
+        epoch++
+        chinese = false
+        wubi = false
+        japanese = false
+    }
+
+    /**
+     * Marks deferred context state when entering [lang] in [newSession]. Returns the current [epoch]
+     * token to pass back to [markDelivered] when the async engine callback finishes.
+     */
+    fun enter(newSession: Int, lang: Int, nonPad: Boolean, toEngine: Boolean): Int {
+        session = newSession
+        epoch++
+        chinese = lang == CHINESE && nonPad
+        wubi = lang == WUBI && nonPad
+        japanese = lang == JAPANESE && toEngine
+        return epoch
+    }
+
+    /** Snapshot of the current monotonic epoch for async `*Context` calls. */
+    fun currentEpoch(): Int = epoch
+
+    /** Whether [lang] still needs deferred context in [activeSession]. */
+    fun needs(activeSession: Int, lang: Int): Boolean {
+        if (activeSession != session) return false
+        return when (lang) {
+            CHINESE -> chinese
+            WUBI -> wubi
+            JAPANESE -> japanese
+            else -> false
+        }
+    }
+
+    /**
+     * Clears the deferred flag for [targetLang] only if the callback's [callbackSession] and
+     * [callbackEpoch] still match the active session/language entry and [currentLang] == [targetLang].
+     */
+    fun markDelivered(
+        callbackSession: Int,
+        callbackEpoch: Int,
+        targetLang: Int,
+        currentLang: Int,
+    ): Boolean {
+        if (callbackSession != session || callbackEpoch != epoch || currentLang != targetLang) {
+            return false
+        }
+        when (targetLang) {
+            CHINESE -> chinese = false
+            WUBI -> wubi = false
+            JAPANESE -> japanese = false
+        }
+        return true
+    }
+
+    /** Consumes and clears the deferred flag synchronously right before a key press wakes [lang]. */
+    fun consumeBeforeKey(activeSession: Int, lang: Int): Boolean {
+        if (!needs(activeSession, lang)) return false
+        when (lang) {
+            CHINESE -> chinese = false
+            WUBI -> wubi = false
+            JAPANESE -> japanese = false
+        }
+        return true
+    }
 }
 
 /**

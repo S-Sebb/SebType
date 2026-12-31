@@ -1134,4 +1134,84 @@ class EditorTest {
         }
         assertTrue(fallbackSpaces.capsMode())
     }
+
+    /** #963: Editor.around() distinguishes unreadable (blind) editors from genuinely empty fields and tracks active selections. */
+    @Test
+    fun aroundDistinguishesBlindFromEmptyAndTracksSelection() {
+        fun editorFor(field: Field?): Editor = Editor(null, field?.connection).apply {
+            start(EditorInfo().apply {
+                inputType = InputType.TYPE_CLASS_TEXT
+                initialSelStart = field?.cursor ?: -1
+                initialSelEnd = field?.end ?: -1
+            }, FieldKind.of(null))
+        }
+
+        // Null InputConnection -> blind = true for both CJK and English reads
+        val noIc = editorFor(null)
+        val noIcCjk = noIc.around(needPosition = false)
+        assertTrue(noIcCjk.blind)
+        assertEquals("", noIcCjk.before)
+        assertFalse(noIcCjk.hasSelection)
+        val noIcEn = noIc.around(needPosition = true)
+        assertTrue(noIcEn.blind)
+        assertTrue(englishContextSelection(noIcEn, 0, 0))
+
+        // Unreadable/blind InputConnection (getTextBeforeCursor returns null) -> blind = true
+        val blindField = Field("hello", 5, Extract.NONE, blind = true)
+        val blindEditor = editorFor(blindField)
+        val blindCjk = blindEditor.around(needPosition = false)
+        assertTrue(blindCjk.blind)
+        assertEquals("", blindCjk.before)
+        val blindEn = blindEditor.around(needPosition = true)
+        assertTrue(blindEn.blind)
+        assertTrue(englishContextSelection(blindEn, 0, 0))
+
+        // Fallback editor (no getSurroundingText/getExtractedText) with genuinely empty field at (0, 0) -> blind = false, flushes pending_turn
+        val emptyFallback = Field("", 0, Extract.NONE, blind = false)
+        val emptyFallbackEditor = editorFor(emptyFallback)
+        val emptyCjk = emptyFallbackEditor.around(needPosition = false)
+        assertFalse(emptyCjk.blind)
+        assertEquals("", emptyCjk.before)
+        assertFalse(emptyCjk.hasSelection)
+        val emptyEn = emptyFallbackEditor.around(needPosition = true)
+        assertFalse(emptyEn.blind)
+        assertFalse(emptyEn.reopen)
+        assertFalse(emptyEn.hasSelection)
+        assertFalse(englishContextSelection(emptyEn, emptyFallbackEditor.selStart, emptyFallbackEditor.selEnd))
+
+        // Fallback editor with Select All (0, 5) has empty before/after but active selection -> selection = true (suppresses flush)
+        val selectedFallback = Field("hello", 0, Extract.NONE, blind = false).also { it.end = 5 }
+        val selectedFallbackEditor = editorFor(selectedFallback)
+        val selectedCjk = selectedFallbackEditor.around(needPosition = false)
+        assertFalse(selectedCjk.blind)
+        assertTrue(selectedCjk.hasSelection)
+        val selectedEn = selectedFallbackEditor.around(needPosition = true)
+        assertFalse(selectedEn.blind)
+        assertTrue(selectedEn.hasSelection)
+        assertTrue(englishContextSelection(selectedEn, selectedFallbackEditor.selStart, selectedFallbackEditor.selEnd))
+
+        // Fallback editor with cursor at (0, 0) before non-empty text -> selection = true (no broken reopen or flush)
+        val startOfTextFallback = Field("hello", 0, Extract.NONE, blind = false)
+        val startOfTextEditor = editorFor(startOfTextFallback)
+        val startOfTextEn = startOfTextEditor.around(needPosition = true)
+        assertFalse(startOfTextEn.blind)
+        assertEquals("", startOfTextEn.before)
+        assertEquals("hello", startOfTextEn.after)
+        assertTrue(englishContextSelection(startOfTextEn, startOfTextEditor.selStart, startOfTextEditor.selEnd))
+
+        // Readable whole-text editor: empty cursor allows reopen/flush; active selection suppresses both
+        val wholeEmpty = editorFor(Field("", 0, Extract.WHOLE))
+        val wholeEmptyEn = wholeEmpty.around(needPosition = true)
+        assertFalse(wholeEmptyEn.blind)
+        assertTrue(wholeEmptyEn.reopen)
+        assertFalse(wholeEmptyEn.hasSelection)
+        assertFalse(englishContextSelection(wholeEmptyEn, wholeEmpty.selStart, wholeEmpty.selEnd))
+
+        val wholeSelected = editorFor(Field("hello", 0, Extract.WHOLE).also { it.end = 5 })
+        val wholeSelectedEn = wholeSelected.around(needPosition = true)
+        assertFalse(wholeSelectedEn.blind)
+        assertFalse(wholeSelectedEn.reopen)
+        assertTrue(wholeSelectedEn.hasSelection)
+        assertTrue(englishContextSelection(wholeSelectedEn, wholeSelected.selStart, wholeSelected.selEnd))
+    }
 }
