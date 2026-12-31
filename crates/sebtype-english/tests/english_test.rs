@@ -4104,6 +4104,8 @@ fn round1_review_tech_session_single_lower_honorifics_apostrophe_mentions_and_la
             default_clock(),
         );
         core.focus_app("app.code", false);
+        core.set_scope("app.code", true);
+        assert_eq!(core.active_scope(), "app.code");
         let type_through_core = |core: &mut Core, s: &str| -> String {
             let mut out = String::new();
             for ch in s.chars() {
@@ -4119,6 +4121,15 @@ fn round1_review_tech_session_single_lower_honorifics_apostrophe_mentions_and_la
         assert_eq!(type_through_core(&mut core, "foo_teh "), "foo_teh ");
         assert_eq!(type_through_core(&mut core, "foo-teh "), "foo-teh ");
         assert_eq!(type_through_core(&mut core, "@teh "), "@teh ");
+        // Confirm Core actually recorded `"teh"` into RecentContext (proving the engine guard
+        // is what prevents SessionCache shielding, not an inactive scope).
+        assert!(
+            core.recent_context()
+                .matching_entries("app.code", "teh", 8, Some(Lang::English))
+                .iter()
+                .any(|m| m.text == "teh"),
+            "expected Core to record technical `teh` into RecentContext"
+        );
 
         // Same turn: standalone `teh ` still autocorrects to `the `.
         assert_eq!(type_through_core(&mut core, "teh "), "the ");
@@ -4132,6 +4143,36 @@ fn round1_review_tech_session_single_lower_honorifics_apostrophe_mentions_and_la
         let _ = core.take_commit();
         core.set_context("", "", false);
         assert_eq!(type_through_core(&mut core, "teh "), "the ");
+
+        // Case-sensitive suppression: committing technical lowercase `foo_qxz ` must NOT suppress
+        // a genuinely committed standalone case variant `Qxz ` from SessionCache prefix recall.
+        let _ = core.key(&Key::press(keysym::RETURN, 0));
+        let _ = core.take_commit();
+        core.set_context("", "", false);
+        assert_eq!(type_through_core(&mut core, "foo_qxz "), "foo_qxz ");
+        assert_eq!(type_through_core(&mut core, "Qxz "), "Qxz ");
+        // New turn: typing prefix `qx` still recalls `Qxz` from SessionCache despite `foo_qxz`.
+        let _ = core.key(&Key::press(keysym::RETURN, 0));
+        let _ = core.take_commit();
+        core.set_context("", "", false);
+        for ch in "qx".chars() {
+            let _ = core.key(&Key::press(char_sym(ch), 0));
+            core.settle();
+        }
+        let cands = core.candidates(30);
+        assert!(
+            cands.iter().any(|c| c.text == "Qxz"),
+            "standalone Qxz wrongly suppressed by technical foo_qxz: {cands:?}"
+        );
+        core.clear();
+
+        // Likewise, after technical `foo_teh `, a genuinely committed standalone `Teh` still
+        // shields `Teh` in SessionCache (stays `Teh `, not `The `), while `foo_teh` alone never
+        // shielded lowercase `teh ` above.
+        core.recent_context()
+            .record_commit("app.code", "Teh", "teh", Lang::English);
+        core.set_context("", "", false);
+        assert_eq!(type_through_core(&mut core, "Teh "), "Teh ");
     }
 
     let mut f = EnglishFixture::new("round1_review_fixes", true);

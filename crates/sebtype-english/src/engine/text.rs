@@ -461,12 +461,13 @@ pub(super) fn is_intentional_mixed_case(cps: &[u32]) -> bool {
     is_camel_case(cps) || is_apostrophe_proper_name(cps)
 }
 
-/// Whether `lower_word` appears in `live_ctx` / `recent_text` exclusively inside technical/code
-/// tokens (tokens containing a tech delimiter or digit, e.g. `foo_teh`, `foo-teh`, `@teh`) and
-/// never as a standalone prose word. Returns `false` if the word does not appear in either text
-/// buffer (e.g. direct `SessionCache` injection).
+/// Whether `exact_word` (case-sensitive, matching `RecentContext::matching_entries`'s `m.text`)
+/// appears in `live_ctx` / `recent_text` exclusively inside technical/code tokens (tokens
+/// containing a tech delimiter or digit, e.g. `foo_teh`, `foo-teh`, `@teh`) and never as a
+/// standalone prose word. Returns `false` if the word does not appear in either text buffer
+/// (e.g. direct `SessionCache` injection or a genuinely committed standalone case variant).
 pub(super) fn word_only_in_tech_tokens(
-    lower_word: &str,
+    exact_word: &str,
     live_ctx: &str,
     recent_text: &str,
 ) -> bool {
@@ -483,7 +484,7 @@ pub(super) fn word_only_in_tech_tokens(
             }
             let has_tech = tok.as_bytes().iter().copied().any(is_tech_restraint_before);
             if !has_tech {
-                if lower_case_word(&ascii_apostrophes_str(tok)) == lower_word {
+                if ascii_apostrophes_str(tok) == exact_word {
                     return false;
                 }
                 continue;
@@ -492,7 +493,7 @@ pub(super) fn word_only_in_tech_tokens(
                 .split(|c: char| !(c.is_alphabetic() || ascii_apostrophe(c as u32) == b'\'' as u32))
             {
                 let seg = seg.trim_matches(['\'', '\u{2019}']);
-                if !seg.is_empty() && lower_case_word(&ascii_apostrophes_str(seg)) == lower_word {
+                if !seg.is_empty() && ascii_apostrophes_str(seg) == exact_word {
                     saw_tech = true;
                 }
             }

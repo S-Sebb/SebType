@@ -83,21 +83,22 @@ impl EnglishEngine {
         if trimmed.len() < 2 {
             return;
         }
-        let lower = lower_case_word(trimmed);
-        if !suppressed && !self.session_suppressed.contains_key(&lower) {
+        let key = trimmed.to_owned();
+        if !suppressed && !self.session_suppressed.contains_key(&key) {
             return;
         }
-        if self.session_suppressed.contains_key(&lower) {
+        if self.session_suppressed.contains_key(&key) {
             let live = self.recent.as_ref().is_some_and(|r| {
-                r.session_weights(&self.recent_scope, Some(Lang::English))
-                    .contains_key(&lower)
+                r.matching_entries(&self.recent_scope, &key, 8, Some(Lang::English))
+                    .iter()
+                    .any(|e| ascii_apostrophes_str(&e.text) == key)
             });
             if !live {
-                self.session_suppressed.remove(&lower);
+                self.session_suppressed.remove(&key);
             }
         }
         if suppressed {
-            *self.session_suppressed.entry(lower).or_insert(0) += 1;
+            *self.session_suppressed.entry(key).or_insert(0) += 1;
         }
     }
 

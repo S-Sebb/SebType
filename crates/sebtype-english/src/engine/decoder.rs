@@ -218,21 +218,27 @@ impl EnglishEngine {
             self.session_suppressed.clear();
         } else {
             self.session_suppressed
-                .retain(|k, _| session_boosts.contains_key(k));
+                .retain(|k, _| session_boosts.contains_key(&lower_case_word(k)));
             if !self.session_suppressed.is_empty() {
                 if let Some(ref recent) = self.recent {
-                    for (wl, &sup) in &self.session_suppressed {
-                        if !session_boosts.contains_key(wl) {
+                    let mut checked_lower: Vec<String> = Vec::new();
+                    for k in self.session_suppressed.keys() {
+                        let wl = lower_case_word(k);
+                        if !session_boosts.contains_key(&wl) || checked_lower.contains(&wl) {
                             continue;
                         }
-                        let total_exact: u32 = recent
-                            .matching_entries(&self.recent_scope, wl, 8, Some(Lang::English))
+                        checked_lower.push(wl.clone());
+                        let any_unsuppressed = recent
+                            .matching_entries(&self.recent_scope, &wl, 8, Some(Lang::English))
                             .into_iter()
-                            .filter(|e| lower_case_word(&ascii_apostrophes_str(&e.text)) == *wl)
-                            .map(|e| e.count)
-                            .sum();
-                        if total_exact <= sup {
-                            session_boosts.remove(wl);
+                            .filter(|e| lower_case_word(&ascii_apostrophes_str(&e.text)) == wl)
+                            .any(|e| {
+                                let exact = ascii_apostrophes_str(&e.text);
+                                let sup = self.session_suppressed.get(&exact).copied().unwrap_or(0);
+                                e.count > sup
+                            });
+                        if !any_unsuppressed {
+                            session_boosts.remove(&wl);
                         }
                     }
                 }
@@ -313,14 +319,16 @@ impl EnglishEngine {
                     }
                     // Skip words that only entered SessionCache via technical/code delimiter tokens
                     // (`foo_teh`, `foo-teh`, `@teh`) so they never shield later prose typos.
-                    let sup = self.session_suppressed.get(&wl).copied().unwrap_or(0);
+                    // Keyed case-sensitively to match `RecentContext::matching_entries`'s `m.text`
+                    // so technical `foo_teh` does not suppress a genuine standalone `Teh`.
+                    let sup = self.session_suppressed.get(&w).copied().unwrap_or(0);
                     if m.count <= sup {
                         continue;
                     }
                     let recent_text = recent_text_cache.get_or_insert_with(|| {
                         recent.recent_text(&self.recent_scope, CONTEXT_CHARS)
                     });
-                    if word_only_in_tech_tokens(&wl, &self.context, recent_text) {
+                    if word_only_in_tech_tokens(&w, &self.context, recent_text) {
                         continue;
                     }
                     // Never allow one-shot arbitrary mixed-case typos (`TeH`, `HeLo`, `WrOlD`) or
