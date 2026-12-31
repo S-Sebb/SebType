@@ -472,6 +472,7 @@ fn popup_reuse_page_word_and_palettes() {
         assert!(contrast(p.text, p.back) >= 4.5);
         assert!(contrast(p.cand_text, p.back) >= 4.5);
         assert!(contrast(p.comment, p.back) >= 4.5);
+        assert!(contrast(p.learned, p.back) >= 4.5);
         assert!(contrast(p.hilite_text, p.hilite_back) >= 4.5);
         assert!(contrast(p.cand_hilite_text, p.cand_hilite_back) >= 4.5);
         assert!(contrast(p.faint, p.back) >= 3.0);
@@ -532,6 +533,7 @@ fn popup_reuse_page_word_and_palettes() {
         assert_eq!(system_palette(&dark_too).back, c.window);
     }
     let picnic = picnic_palette();
+    assert!(contrast(picnic.learned, picnic.back) >= 4.5);
     assert_eq!(picnic.text, 0x4a2f22);
     assert_eq!(picnic.back, 0xfff7e8);
     assert_eq!(picnic.border, 0x5b331c);
@@ -914,6 +916,10 @@ fn learned_dot_fits_between_word_and_comment_in_every_mode() {
                 let c = &l.cells[i];
                 let dot = c.marker_box(l.scale);
                 assert_eq!(dot.r - dot.l, 4.0);
+                assert_eq!(
+                    (dot.t + dot.b) * 0.5,
+                    (c.text_box.t + c.text_box.b) * 0.5 - 4.0
+                );
                 assert!(c.label_box.r <= c.text_box.l && c.text_box.r < dot.l);
                 assert!(c.comment.is_empty() || dot.r < c.comment_box.l);
                 let pill = l.highlight_box(i);

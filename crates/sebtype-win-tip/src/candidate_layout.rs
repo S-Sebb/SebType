@@ -197,7 +197,12 @@ impl LayoutCell {
         if !self.learned || self.text_box.is_empty() || right > self.all.r + 0.01 {
             return LayoutBox::default();
         }
-        let top = ((self.text_box.t + self.text_box.b - size) * 0.5).round();
+        if self.all.b - self.text_box.t < size {
+            return LayoutBox::default();
+        }
+        // Raise by one diameter so the marker reads as a superscript, not punctuation.
+        let centered = ((self.text_box.t + self.text_box.b - size) * 0.5).round();
+        let top = (centered - size).clamp(self.text_box.t, self.all.b - size);
         LayoutBox::new(right - size, top, right, top + size)
     }
 
