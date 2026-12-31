@@ -2687,11 +2687,17 @@ fn set_scope_invalidates_cached_context_across_apps_while_preserving_rebind() {
         Arc::new(|| TimePoint::from_secs(5000)),
     );
 
+    // Initial scope establishment on a fresh Core (no prior scope or live context) must NOT emit
+    // a spurious set_context/sync_context call to an already-loaded engine.
+    assert!(core.engine(Lang::Chinese).is_some());
+    let zh = Arc::clone(&spies.lock().unwrap()[&Lang::Chinese]);
+    core.set_scope("win-pid:100", true);
+    assert_eq!(zh.lock().unwrap().set_context_calls, 0);
+    assert_eq!(zh.lock().unwrap().sync_context_calls, 0);
+
     // Windows-style PID scope change (without focus_app) must clear the currently active engine
     // immediately AND never replay App A's context into App B on language switch.
-    core.set_scope("win-pid:100", true);
     core.set_context("App A secret", "", false);
-    let zh = Arc::clone(&spies.lock().unwrap()[&Lang::Chinese]);
     assert_eq!(zh.lock().unwrap().before, "App A secret");
     core.select_language(Lang::Japanese);
     let _ = core.candidates(1);

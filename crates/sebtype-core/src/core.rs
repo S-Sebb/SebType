@@ -337,12 +337,15 @@ impl Core {
         // Genuine scope ownership changes/revocations invalidate cached live context so a language
         // switch in another app/PID cannot replay the prior app's text. Preserve the snapshot only
         // when settling or rebinding an initially unscoped same-field Wayland session whose `app`
-        // already matches `next_scope`.
+        // already matches `next_scope`, and skip redundant clearing on initial scope establishment
+        // when no prior scope or live context exists.
+        let had_live = self.has_live_context();
+        let had_prior_scope = !self.scope.is_empty();
         let settling_same_app =
-            self.scope.is_empty() && !next_scope.is_empty() && self.app == next_scope;
+            !had_prior_scope && !next_scope.is_empty() && self.app == next_scope;
         self.scope = next_scope.to_owned();
         self.sync_recent_context();
-        if !settling_same_app {
+        if !settling_same_app && (had_live || had_prior_scope) {
             self.invalidate_cached_context();
             let lang = self.lang;
             if self.engines.contains_key(&lang) {
