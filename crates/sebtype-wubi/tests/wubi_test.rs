@@ -3931,3 +3931,363 @@ fn dynamic_freq_ignores_hybrid_pinyin_picks_duplicate_rows_and_preserves_4key_su
     assert_eq!(ranked[2].text, "稀词甲");
     e.clear();
 }
+
+#[test]
+fn wave1_tab_quotes_lone_z_mid_code_edit_and_apostrophe_cursor() {
+    struct AposAndEmojiPinyin {
+        raw: String,
+    }
+    impl Engine for AposAndEmojiPinyin {
+        fn key(&mut self, k: &Key) -> bool {
+            if !k.release && ((b'a' as u32..=b'z' as u32).contains(&k.sym) || k.sym == b'\'' as u32)
+            {
+                self.raw.push(k.sym as u8 as char);
+                return true;
+            }
+            false
+        }
+        fn take_commit(&mut self) -> String {
+            String::new()
+        }
+        fn preedit(&mut self) -> Preedit {
+            let mut p = Preedit::default();
+            if !self.raw.is_empty() {
+                let shown = self.raw.replace('\'', " ");
+                p.segments.push(Segment::new(shown, true, true));
+            }
+            p
+        }
+        fn composing(&mut self) -> bool {
+            !self.raw.is_empty()
+        }
+        fn flush(&mut self) {
+            self.raw.clear();
+        }
+        fn clear(&mut self) {
+            self.raw.clear();
+        }
+        fn latin(&mut self) -> bool {
+            false
+        }
+        fn set_latin(&mut self, _: bool) {}
+        fn alternate(&mut self) -> bool {
+            false
+        }
+        fn set_alternate(&mut self, _: bool) {}
+        fn candidates(&mut self, _max: i32) -> Vec<Candidate> {
+            match self.raw.as_str() {
+                "xi'an" => vec![Candidate::new("西安")],
+                "xi'an'yue" => vec![Candidate::new("西安月")],
+                "nihao" => vec![Candidate::new("你好"), Candidate::new("👋")],
+                "wubi" => vec![Candidate::new("无比")],
+                _ => Vec::new(),
+            }
+        }
+        fn to_traditional(&self, s: &str) -> String {
+            s.replace('体', "體")
+        }
+        fn to_simplified(&self, s: &str) -> String {
+            s.replace('體', "体")
+        }
+    }
+
+    let dir = TempDir::new("wave1_editing");
+    let mut b = make_standard_wubi_fixture();
+    b.add("wubi", "五毕", 40000);
+    b.add("wubi", "五币", 35000);
+    // Wildcard entries matching `zh`, `zzh`, `zab`, `zaf`.
+    b.add("gh", "工上", 30000);
+    b.add("aah", "工目", 25000);
+    b.add("aab", "工子", 25000);
+    b.add("aaf", "工十", 25000);
+    let dict_path = write_temp_file(dir.path(), "wb86.dict", &b.build());
+    let mut e = make_wubi(WubiPaths {
+        dict_file: dict_path,
+        user_dir: dir.path().join("user").to_string_lossy().into_owned(),
+        pinyin_fallback: Some(Box::new(AposAndEmojiPinyin { raw: String::new() })),
+        ..Default::default()
+    });
+
+    // 1. Tab / KP_Tab / Shift+Tab / ISO_Left_Tab during active composition are consumed and move highlight without leaking `\t`.
+    type_str(&mut *e, "khlg");
+    assert_eq!(e.highlighted(), 0);
+    assert!(e.key(&Key::press(keysym::TAB, 0)));
+    assert_eq!(e.highlighted(), 1);
+    assert!(e.key(&Key::press(keysym::TAB, modifier::SHIFT)));
+    assert_eq!(e.highlighted(), 0);
+    assert!(e.key(&Key::press(0xff89, 0))); // KP_Tab
+    assert_eq!(e.highlighted(), 1);
+    assert!(e.key(&Key::press(0xfe20, 0))); // ISO_Left_Tab
+    assert_eq!(e.highlighted(), 0);
+    assert!(e.composing());
+    assert_eq!(e.take_commit(), "");
+    e.clear();
+
+    // Lone `z` + Tab is also consumed without leaking `\t`.
+    type_str(&mut *e, "z");
+    assert!(e.key(&Key::press(keysym::TAB, 0)));
+    assert!(e.composing());
+    assert_eq!(e.take_commit(), "");
+
+    // 2. Lone `z` + Shift+A commits `z` (never silently dropped) and returns false for `A`.
+    assert!(!e.key(&Key::press(b'A' as u32, modifier::SHIFT)));
+    assert!(!e.composing());
+    assert_eq!(e.take_commit(), "z");
+
+    // 3. Smart-quote parity reconciles on idle BackSpace and Return.
+    assert!(e.key(&Key::press(b'"' as u32, 0)));
+    assert_eq!(e.take_commit(), "“");
+    assert!(!e.key(&Key::press(K_BACKSPACE, 0)));
+    assert!(e.key(&Key::press(b'"' as u32, 0)));
+    assert_eq!(e.take_commit(), "“");
+
+    assert!(e.key(&Key::press(b'"' as u32, 0)));
+    assert_eq!(e.take_commit(), "”");
+    assert!(!e.key(&Key::press(K_BACKSPACE, 0)));
+    assert!(e.key(&Key::press(b'"' as u32, 0)));
+    assert_eq!(e.take_commit(), "”");
+
+    assert!(!e.key(&Key::press(keysym::RETURN, 0)));
+    assert!(e.key(&Key::press(b'"' as u32, 0)));
+    assert_eq!(e.take_commit(), "“");
+
+    assert!(e.key(&Key::press(b'\'' as u32, 0)));
+    assert_eq!(e.take_commit(), "‘");
+    assert!(!e.key(&Key::press(K_BACKSPACE, 0)));
+    assert!(e.key(&Key::press(b'\'' as u32, 0)));
+    assert_eq!(e.take_commit(), "‘");
+
+    // Popping a closing quote when its opening quote is not present in `context_before`
+    // (e.g., trimmed beyond MAX_CONTEXT_BYTES) restores open parity so the next quote closes.
+    let long_tail = format!("{}”", "a".repeat(1200));
+    e.set_context(&long_tail, "", false);
+    assert!(!e.key(&Key::press(K_BACKSPACE, 0)));
+    assert!(e.key(&Key::press(b'"' as u32, 0)));
+    assert_eq!(
+        e.take_commit(),
+        "”",
+        "popping closing double quote without earlier opening quote must restore closing parity"
+    );
+
+    let long_sq_tail = format!("{}’", "a".repeat(1200));
+    e.set_context(&long_sq_tail, "", false);
+    assert!(!e.key(&Key::press(K_BACKSPACE, 0)));
+    assert!(e.key(&Key::press(b'\'' as u32, 0)));
+    assert_eq!(
+        e.take_commit(),
+        "’",
+        "popping closing single quote without earlier opening quote must restore closing parity"
+    );
+    e.clear();
+
+    // 4. Mid-code 4-key edit (`khlg` + Left×2 + `x`) stays in Wubi.
+    type_str(&mut *e, "khlg");
+    e.key(&Key::press(keysym::LEFT, 0));
+    e.key(&Key::press(keysym::LEFT, 0));
+    assert!(e.key(&Key::press(b'x' as u32, 0)));
+    assert_eq!(e.input(), "khlg");
+    assert_eq!(e.candidates(2)[0].text, "中国");
+    assert_eq!(e.preedit().text(), "khlg");
+    assert_eq!(e.preedit().cursor, 2);
+    e.clear();
+
+    // 5. preedit() cursor mapping over `'` does not drift when Pinyin renders `'` as `' '`.
+    type_str(&mut *e, "xi'an'yue");
+    assert_eq!(e.preedit().text(), "xi an yue");
+    assert_eq!(e.preedit().cursor, 0);
+    let expected_offsets = [8, 7, 6, 5, 4, 3, 2, 1, 0];
+    for exp in expected_offsets {
+        e.key(&Key::press(keysym::LEFT, 0));
+        assert_eq!(
+            e.preedit().cursor,
+            exp,
+            "cursor drifted for xi'an'yue with shown='{}'",
+            e.preedit().text()
+        );
+    }
+    e.clear();
+
+    // Also verify `zxi'an` where `shown` has both a synthetic `z ` prefix space and `' -> ' '`.
+    type_str(&mut *e, "zxi'an");
+    assert_eq!(e.preedit().text(), "z xi an");
+    assert_eq!(e.preedit().cursor, 0);
+    for exp in [6, 5, 4, 3, 1, 0] {
+        e.key(&Key::press(keysym::LEFT, 0));
+        assert_eq!(
+            e.preedit().cursor,
+            exp,
+            "cursor drifted for zxi'an with shown='{}'",
+            e.preedit().text()
+        );
+    }
+    e.clear();
+
+    // 6. Hybrid 2-3 char `z` wildcards (`zh`, `zzh`, `zab`, `zaf`) are not hijacked as Pinyin.
+    for (pat, expected) in [
+        ("zh", "工上"),
+        ("zzh", "工目"),
+        ("zab", "工子"),
+        ("zaf", "工十"),
+    ] {
+        type_str(&mut *e, pat);
+        let cands = e.candidates(5);
+        assert!(
+            cands.iter().any(|c| c.text == expected),
+            "wildcard {pat} expected {expected}, got {cands:?}"
+        );
+        e.clear();
+    }
+
+    // 7. `z`-prefixed Pinyin fallback filters emoji consistently with `is_all_han`.
+    type_str(&mut *e, "znihao");
+    let znh = e.candidates(5);
+    assert_eq!(
+        znh.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
+        vec!["你好"],
+        "emoji must be filtered from z-prefixed Pinyin fallback: {znh:?}"
+    );
+    e.clear();
+
+    // 8. 5th key respects explicitly highlighted Pinyin fallback candidate.
+    type_str(&mut *e, "wubi");
+    let wb_cands = e.candidates(5);
+    let py_idx = wb_cands
+        .iter()
+        .position(|c| c.text == "无比")
+        .expect("无比 Pinyin fallback candidate");
+    for _ in 0..py_idx {
+        e.key(&Key::press(keysym::DOWN, 0));
+    }
+    assert_eq!(e.highlighted(), py_idx as i32);
+    e.key(&Key::press(b'k' as u32, 0));
+    assert_eq!(e.take_commit(), "无比");
+    assert_eq!(e.input(), "k");
+    e.clear();
+
+    // 9. Partial S2T/T2S conversion chains into pinyin_fallback instead of short-circuiting.
+    assert_eq!(e.to_traditional("国体"), "國體");
+    assert_eq!(e.to_simplified("國體"), "国体");
+}
+
+#[test]
+fn wave1_field_gating_dynfreq_suffix_max_my_words_dedup_and_flush_norm() {
+    let dir = TempDir::new("wave1_fields_dynfreq");
+    let user_dir = dir.path().join("user");
+    fs::create_dir_all(&user_dir).unwrap();
+
+    let mut b = make_standard_wubi_fixture();
+    b.add("tmwy", "微信", 40000);
+    b.add("tmwy", "笍", 14918);
+    b.add("ntcy", "发", 45000);
+    b.add("ntcy", "發", 30000);
+    let dict_path = write_temp_file(dir.path(), "wb86.dict", &b.build());
+
+    // Traditional My Word `五筆` collides with Simplified dict entry `五笔` on `ggtt`.
+    fs::write(
+        user_dir.join("zh_my_words.tsv"),
+        "五筆\twu bi\t1000\n五笔\twu bi\t500\n",
+    )
+    .unwrap();
+
+    let lm_contexts = Arc::new(Mutex::new(Vec::<String>::new()));
+    let lm_contexts_c = Arc::clone(&lm_contexts);
+    let mut e = make_wubi(WubiPaths {
+        dict_file: dict_path,
+        user_dir: user_dir.to_string_lossy().into_owned(),
+        lm_score: Some(Box::new(move |ctx, texts| {
+            lm_contexts_c.lock().unwrap().push(ctx.to_owned());
+            vec![-5.0; texts.len()]
+        })),
+        ..Default::default()
+    });
+
+    // 1. Field::Number and Field::Phone never compose, leak context, or trigger LM.
+    for field in [Field::Number, Field::Phone] {
+        e.set_field(Field::Text);
+        e.set_context("前文", "", false);
+        e.set_field(field);
+        e.set_context("12345", "", false);
+        assert!(!e.key(&Key::press(b'k' as u32, 0)));
+        assert!(!e.composing());
+        assert!(e.candidates(5).is_empty());
+        e.set_field(Field::Text);
+        lm_contexts.lock().unwrap().clear();
+        type_str(&mut *e, "khlg");
+        let _ = e.candidates(3);
+        assert!(
+            lm_contexts.lock().unwrap().is_empty(),
+            "field {field:?} must clear context and not leak into subsequent LM calls"
+        );
+        e.clear();
+    }
+
+    // 2. Simplified mode deduplicates Traditional My Word `五筆` against `五笔` (both dict and My Word),
+    //    while keeping distinct dict entries `发`/`發` on `ntcy`.
+    type_str(&mut *e, "ggtt");
+    let ggtt = e.candidates(10);
+    assert_eq!(
+        ggtt.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
+        vec!["五筆", "来来往往", "开玩笑"],
+        "Traditional My Word must dedup against Simplified dict/My Word entries: {ggtt:?}"
+    );
+    // 3. flush() normalizes Traditional My Word text via to_simplified before pushing context.
+    lm_contexts.lock().unwrap().clear();
+    e.flush();
+    assert_eq!(e.take_commit(), "五筆");
+    type_str(&mut *e, "khlg");
+    let _ = e.candidates(3);
+    assert!(
+        lm_contexts.lock().unwrap().iter().any(|c| c == "五笔"),
+        "flush() must push Simplified context, got {:?}",
+        *lm_contexts.lock().unwrap()
+    );
+    e.clear();
+
+    type_str(&mut *e, "ntcy");
+    let ntcy = e.candidates(5);
+    assert_eq!(
+        ntcy.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
+        vec!["发", "發"],
+        "distinct dict entries must stay separate in Simplified mode: {ntcy:?}"
+    );
+    e.clear();
+
+    // 4. 4-key dynamic_freq suffix_max: rare static `笍` (commits=1) must NOT jump above both
+    //    high-freq static `微信` (40000) and novel learned `新词二` (commits=2).
+    let dyn_on = Settings {
+        wubi_dynamic_freq: Some(true),
+        ..Settings::default()
+    };
+    let learned_path = user_dir.join("wb86_learned.tsv");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    fs::write(
+        &learned_path,
+        format!("# SebType wb86_learned 1\ntmwy\t新词二\t2\t{now}\t0\n"),
+    )
+    .unwrap();
+    e.reload();
+    e.apply_settings(&dyn_on, true);
+
+    // Pick rare static collision `笍` once (commits=1).
+    type_str(&mut *e, "tmwy");
+    let idx = e
+        .candidates(5)
+        .iter()
+        .position(|c| c.text == "笍")
+        .expect("笍 candidate");
+    e.select_at(idx as i32);
+    assert_eq!(e.take_commit(), "笍");
+
+    type_str(&mut *e, "tmwy");
+    let ranked = e.candidates(5);
+    let order: Vec<&str> = ranked.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(
+        order,
+        vec!["新词二", "笍", "微信"],
+        "rare static collision picked once must not jump above both 微信 and 2-commit 新词二: {order:?}"
+    );
+    e.clear();
+}

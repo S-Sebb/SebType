@@ -27,6 +27,27 @@ impl PunctuationState {
         self.single_quote_open = false;
     }
 
+    /// Reconciles quote parity after popping a single character from `context_before`.
+    pub(super) fn reconcile_after_pop(&mut self, popped: char, remaining_before: &str) {
+        match popped {
+            '“' | '”' => {
+                self.double_quote_open = remaining_before
+                    .chars()
+                    .rev()
+                    .find(|&c| c == '“' || c == '”')
+                    .map_or(popped == '”', |c| c == '“');
+            }
+            '‘' | '’' => {
+                self.single_quote_open = remaining_before
+                    .chars()
+                    .rev()
+                    .find(|&c| c == '‘' || c == '’')
+                    .map_or(popped == '’', |c| c == '‘');
+            }
+            _ => {}
+        }
+    }
+
     /// Reconciles quote parity from incoming surrounding `before` text.
     /// When `before` explicitly contains `“`/`”` (or `‘`/`’`), updates that quote's state
     /// unconditionally from the last quote character; otherwise preserves it when `continuous`
