@@ -8,7 +8,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use sebtype_core::{Core, Field, Key, Keys, Lang, PersonalWord, Settings};
+use sebtype_core::{Candidate, Core, Field, Key, Keys, Lang, PersonalWord, Settings};
 use sebtype_pinyin::PinyinPaths;
 
 use crate::chinese::Java_dev_sebb_sebtype_core_NativeCore_setWubiDict;
@@ -125,6 +125,7 @@ struct MockJniState {
     get_string_length_calls: usize,
     fail_static_method_name: Option<&'static str>,
     new_object_calls: usize,
+    candidate_args: Option<[usize; 3]>,
     mock_http_response: Option<Vec<u8>>,
     fail_call_object_method: bool,
 }
@@ -164,6 +165,7 @@ unsafe extern "C" fn mock_find_class(_env: *mut JniEnv, name: *const c_char) -> 
             | "dev/sebb/sebtype/core/NativeClient"
             | "dev/sebb/sebtype/core/NativeHttpTransport"
             | "java/lang/String"
+            | "dev/sebb/sebtype/core/NativeCandidatePage"
             | "dev/sebb/sebtype/core/NativeState" => st.alloc_local(MockObj::Class),
             _ => {
                 st.pending_exception = true;
@@ -220,6 +222,13 @@ unsafe extern "C" fn mock_new_object_a(
         let mut st = m.borrow_mut();
         st.assert_no_pending("NewObjectA");
         st.new_object_calls += 1;
+        let slots = match _mid as usize {
+            0x102 => [11, 16, 17],
+            0x103 => [0, 1, 2],
+            _ => return st.alloc_local(MockObj::StateObj),
+        };
+        // SAFETY: these indices are object arguments in the two signatures below.
+        st.candidate_args = Some(slots.map(|i| MockJniState::idx(unsafe { (*_args.add(i)).l })));
         st.alloc_local(MockObj::StateObj)
     })
 }
@@ -233,7 +242,12 @@ unsafe extern "C" fn mock_get_method_id(
     MOCK.with(|m| {
         let st = m.borrow();
         st.assert_no_pending("GetMethodID");
-        0x101 as JmethodId
+        // SAFETY: JNI method signatures are NUL-terminated.
+        match unsafe { CStr::from_ptr(_sig) }.to_bytes() {
+            b"(ZLjava/lang/String;IIIZII[Ljava/lang/String;[ZI[Ljava/lang/String;II[Ljava/lang/String;Z[Ljava/lang/String;[Z)V" => 0x102 as JmethodId,
+            b"([Ljava/lang/String;[Ljava/lang/String;[Z)V" => 0x103 as JmethodId,
+            _ => 0x101 as JmethodId,
+        }
     })
 }
 
@@ -949,6 +963,8 @@ fn build_state_and_jstring_array_bail_on_oom_without_calling_further_jni() {
         string_class: 0x2 as Jclass,
         native_state_class: 0x3 as Jclass,
         native_state_init: 0x4 as JmethodId,
+        page_class: 0x5 as Jclass,
+        page_init: 0x6 as JmethodId,
     };
     // SAFETY: Mock `JniEnv` and synthetic `VmHandles` are used only by the mock vtable.
     let state_obj = unsafe { build_state_with_handles(&mut env, &mut core, true, &handles) };
@@ -962,19 +978,136 @@ fn build_state_and_jstring_array_bail_on_oom_without_calling_further_jni() {
 }
 
 #[test]
+fn candidate_metadata_survives_state_cap_and_expansion() {
+    struct Suggestions;
+    impl sebtype_core::Engine for Suggestions {
+        fn candidates(&mut self, max: i32) -> Vec<Candidate> {
+            (0..max)
+                .map(|i| Candidate {
+                    text: format!("路{i}"),
+                    comment: match i % 3 {
+                        0 => "khlg",
+                        1 => "~tf",
+                        _ => "",
+                    }
+                    .into(),
+                    learned: i % 5 == 0,
+                    ..Default::default()
+                })
+                .collect()
+        }
+        fn key(&mut self, _: &Key) -> bool {
+            false
+        }
+        fn take_commit(&mut self) -> String {
+            String::new()
+        }
+        fn preedit(&mut self) -> sebtype_core::Preedit {
+            Default::default()
+        }
+        fn composing(&mut self) -> bool {
+            true
+        }
+        fn flush(&mut self) {}
+        fn clear(&mut self) {}
+        fn latin(&mut self) -> bool {
+            false
+        }
+        fn set_latin(&mut self, _: bool) {}
+        fn alternate(&mut self) -> bool {
+            false
+        }
+        fn set_alternate(&mut self, _: bool) {}
+    }
+    reset_mock();
+    let vtable = make_mock_vtable();
+    let mut env = JniEnv { functions: &vtable };
+    let h = unsafe { init_base_vm_handles(ptr::null_mut(), &mut env) }.unwrap();
+    let mut core = Core::with_default_clock(
+        Box::new(|_| Some(Box::new(Suggestions))),
+        Settings::default(),
+    );
+    let all = core.candidates(128);
+    for count in [32, 128] {
+        let obj = unsafe {
+            if count == 32 {
+                build_state_with_handles(&mut env, &mut core, true, &h)
+            } else {
+                crate::marshal::build_candidate_page(&mut env, &all, &h)
+            }
+        };
+        assert!(!obj.is_null());
+        unsafe { mock_delete_local_ref(&mut env, obj) };
+        MOCK.with(|m| {
+            let mut st = m.borrow_mut();
+            assert_eq!(st.live_locals, 0);
+            let [labels, comments, learned] = st.candidate_args.take().unwrap();
+            let strings = |idx: usize| {
+                let Some(MockObj::ObjArray(values)) = &st.objects[idx] else {
+                    panic!()
+                };
+                values
+                    .iter()
+                    .map(|v| {
+                        let Some(MockObj::Str(s)) = &st.objects[v.unwrap()] else {
+                            panic!()
+                        };
+                        String::from_utf16(s).unwrap()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let expected = &all[..count];
+            assert_eq!(
+                strings(labels),
+                expected
+                    .iter()
+                    .map(|c| &c.text)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                strings(comments),
+                expected
+                    .iter()
+                    .map(|c| &c.comment)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            );
+            let Some(MockObj::BoolArray(flags)) = &st.objects[learned] else {
+                panic!()
+            };
+            assert_eq!(
+                *flags,
+                expected
+                    .iter()
+                    .map(|c| u8::from(c.learned))
+                    .collect::<Vec<_>>()
+            );
+        });
+    }
+    // OOM partway through the comments must release both string arrays.
+    MOCK.with(|m| {
+        let mut st = m.borrow_mut();
+        st.fail_new_string_on_call = Some(st.new_string_calls + all.len() + 2);
+    });
+    assert!(unsafe { crate::marshal::build_candidate_page(&mut env, &all, &h) }.is_null());
+    MOCK.with(|m| assert_eq!(m.borrow().live_locals, 0));
+}
+
+#[test]
 fn init_vm_handles_bails_and_frees_refs_on_missing_callback_method() {
     reset_mock();
     let vtable = make_mock_vtable();
     let mut env = JniEnv { functions: &vtable };
 
     // 1. Base VM handle initialization must NOT touch NativeCore or NativeIme (no <clinit> cycle),
-    //    and succeeds with exactly 2 global refs (String + NativeState) and 0 leaked local refs.
+    //    and succeeds with exactly 3 global refs (String + NativeState + NativeCandidatePage) and 0 leaked local refs.
     let base = unsafe { init_base_vm_handles(ptr::null_mut(), &mut env) };
     assert!(base.is_some());
     MOCK.with(|m| {
         let st = m.borrow();
         assert_eq!(st.live_locals, 0);
-        assert_eq!(st.live_globals, 2);
+        assert_eq!(st.live_globals, 3);
     });
 
     // 2. Core callback initialization frees its global ref on missing callback method.

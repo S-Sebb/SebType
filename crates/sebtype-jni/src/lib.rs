@@ -45,7 +45,7 @@ pub use crate::lifecycle::{
     Java_dev_sebb_sebtype_core_NativeCore_forgetError,
     Java_dev_sebb_sebtype_core_NativeCore_initNativeCore,
     Java_dev_sebb_sebtype_core_NativeCore_key, Java_dev_sebb_sebtype_core_NativeCore_keyAt,
-    Java_dev_sebb_sebtype_core_NativeCore_moreCandidates,
+    Java_dev_sebb_sebtype_core_NativeCore_moreCandidatesWithMeta,
     Java_dev_sebb_sebtype_core_NativeCore_moveCursor,
     Java_dev_sebb_sebtype_core_NativeCore_running, Java_dev_sebb_sebtype_core_NativeCore_save,
     Java_dev_sebb_sebtype_core_NativeCore_selectCandidate,

@@ -10,7 +10,7 @@ use crate::jni_sys::{
     JavaVm, Jclass, JmethodId, JniEnv, Jobject, JNI_FALSE, JNI_OK, JNI_VERSION_1_6,
 };
 
-/// Process-global JNI class/method handles that depend ONLY on `java.lang.String` and
+/// Process-global JNI class/method handles that depend ONLY on `java.lang.String`, `NativeCandidatePage` and
 /// `NativeState`, safe to resolve during `JNI_OnLoad` without triggering `NativeCore` or
 /// `NativeIme` class initialization (preventing `<clinit>` AB-BA deadlocks).
 pub(crate) struct BaseVmHandles {
@@ -18,6 +18,8 @@ pub(crate) struct BaseVmHandles {
     pub(crate) string_class: Jclass,
     pub(crate) native_state_class: Jclass,
     pub(crate) native_state_init: JmethodId,
+    pub(crate) page_class: Jclass,
+    pub(crate) page_init: JmethodId,
 }
 
 // SAFETY: `JavaVM*`, JNI global refs, and `jmethodID`s are process-global and thread-safe in JNI.
@@ -49,6 +51,7 @@ pub(crate) fn set_base_vm_handles(env: *mut JniEnv, handles: BaseVmHandles) {
             let fns = &*(*env).functions;
             (fns.delete_global_ref)(env, extra.string_class);
             (fns.delete_global_ref)(env, extra.native_state_class);
+            (fns.delete_global_ref)(env, extra.page_class);
         }
     }
 }

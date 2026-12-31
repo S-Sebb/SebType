@@ -23,6 +23,9 @@ class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit)
     /** Scratch paint for shrinking an overlong candidate to fit its row without clipping (#821) */
     private val fittedText = Paint(text)
     private val line = Paint().apply { color = Picnic.OUTLINE }
+    private val hints = CandidateHints(text, density)
+    private var details = CandidateDetails(emptyList(), BooleanArray(0))
+    private var drawnHints = emptyArray<CandidateHint?>()
     private var candidates = emptyList<String>()
     private var from = 0
     private var quoted = -1
@@ -35,13 +38,17 @@ class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit)
     private val fontMetrics = Paint.FontMetrics()
 
     /** [from]: the first one not in the bar; [quoted]: index drawn in quotes (English literal word when corrected) */
-    fun show(candidates: List<String>, from: Int, quoted: Int = -1) {
+    fun show(candidates: List<String>, from: Int, quoted: Int = -1,
+             comments: List<String> = emptyList(), learned: BooleanArray = BooleanArray(0)) {
+        val next = CandidateDetails(comments, learned)
         val start = from.coerceAtLeast(0)
-        if (this.candidates == candidates && this.from == start && this.quoted == quoted &&
+        val same = this.candidates == candidates
+        if (same && details.matchesPrefix(next, candidates.size) && this.from == start && this.quoted == quoted &&
             (items.isNotEmpty() || start >= candidates.size)) return
         val keepScroll = this.from == start && this.quoted == quoted &&
-            this.candidates.isNotEmpty() && candidates.size > this.candidates.size &&
-            isPrefixMatch(this.candidates, candidates)
+            (same || (this.candidates.isNotEmpty() && candidates.size > this.candidates.size &&
+                isPrefixMatch(this.candidates, candidates)))
+        details = next
         this.candidates = candidates
         this.from = start
         this.quoted = quoted
@@ -109,6 +116,10 @@ class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit)
             // Keep full untruncated label on Item for TalkBack and accessibility; drawItem uses drawnLabels.
             out += Item(RectF(cell.left, cell.top, cell.right, cell.bottom), cell.label, "android.widget.TextView", tag = start + idx)
         }
+        drawnHints = Array(laidOut.size) { i ->
+            val cell = laidOut[i]
+            hints.layout(details, start + i, cell.right - cell.left)
+        }
         textSizes = sizes
         drawnLabels = drawn
         showRightDividers = dividers
@@ -132,7 +143,9 @@ class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit)
         val paint = if (size < text.textSize) fittedText.apply { textSize = size } else text
         paint.getFontMetrics(fontMetrics)
         val baseline = r.centerY() - (fontMetrics.ascent + fontMetrics.descent) * 0.5f
-        canvas.drawText(label, r.centerX(), baseline, paint)
+        val hint = drawnHints.getOrNull(local)
+        canvas.drawText(label, r.centerX(), baseline + (hint?.labelOffset ?: 0f), paint)
+        if (hint != null) hints.draw(canvas, hint, r.centerX(), r.centerY())
     }
 }
 

@@ -3,7 +3,7 @@
 
 use std::ptr;
 
-use sebtype_core::{Core, Field, KeyRect, Keys, Lang, Layout, PersonalWord};
+use sebtype_core::{Candidate, Core, Field, KeyRect, Keys, Lang, Layout, PersonalWord};
 
 use crate::env::{try_base_vm_handles, BaseVmHandles, LocalRef};
 use crate::jni_sys::{
@@ -11,7 +11,7 @@ use crate::jni_sys::{
     JintArray, Jlong, JlongArray, JniEnv, Jobject, JobjectArray, Jsize, Jstring, JNI_FALSE,
     JNI_TRUE,
 };
-use crate::state::INITIAL_CANDIDATES;
+use crate::state::{INITIAL_CANDIDATES, MAX_CANDIDATES};
 use crate::utf::{preedit_cursor_utf16, utf16_to_string, utf8_eq_utf16, with_utf16};
 
 #[inline]
@@ -426,6 +426,77 @@ pub(crate) unsafe fn extract_layout(
     })
 }
 
+/// Both snapshots use the same slice for all three arrays, including the initial 32-item cap.
+/// # Safety
+/// The current thread owns `env` and `h` contains valid JVM handles.
+unsafe fn candidate_arrays(
+    env: *mut JniEnv,
+    candidates: &[Candidate],
+    h: &BaseVmHandles,
+) -> Option<[LocalRef; 3]> {
+    // SAFETY: valid handles per caller, with each local guarded before the next JNI call.
+    unsafe {
+        let n = candidates.len();
+        let labels = to_jstring_array_ref(
+            env,
+            n,
+            candidates.iter().map(|c| c.text.as_str()),
+            h.string_class,
+        )?;
+        let comments = to_jstring_array_ref(
+            env,
+            n,
+            candidates.iter().map(|c| c.comment.as_str()),
+            h.string_class,
+        )?;
+        let fns = &*(*env).functions;
+        let learned = LocalRef::from_raw(env, (fns.new_boolean_array)(env, n as Jsize))?;
+        if jni_has_exception(env) {
+            return None;
+        }
+        if n > 0 {
+            let mut stack = [JNI_FALSE; MAX_CANDIDATES as usize];
+            let mut heap;
+            let flags = if n <= stack.len() {
+                &mut stack[..n]
+            } else {
+                heap = vec![JNI_FALSE; n];
+                &mut heap[..]
+            };
+            for (flag, candidate) in flags.iter_mut().zip(candidates) {
+                *flag = Jboolean::from(candidate.learned);
+            }
+            (fns.set_boolean_array_region)(env, learned.as_raw(), 0, n as Jsize, flags.as_ptr());
+            if jni_has_exception(env) {
+                return None;
+            }
+        }
+        Some([labels, comments, learned])
+    }
+}
+
+/// # Safety
+/// The current thread owns `env` and `h` contains valid JVM handles.
+pub(crate) unsafe fn build_candidate_page(
+    env: *mut JniEnv,
+    candidates: &[Candidate],
+    h: &BaseVmHandles,
+) -> Jobject {
+    // SAFETY: constructor and arguments match NativeCandidatePage; arrays remain live until return.
+    unsafe {
+        let Some(arrays) = candidate_arrays(env, candidates, h) else {
+            return ptr::null_mut();
+        };
+        let args = arrays.each_ref().map(|a| JValue::obj(a.as_raw()));
+        let raw = ((*(*env).functions).new_object_a)(env, h.page_class, h.page_init, args.as_ptr());
+        let result = LocalRef::from_raw(env, raw);
+        if jni_has_exception(env) {
+            return ptr::null_mut();
+        }
+        result.map_or(ptr::null_mut(), LocalRef::into_raw)
+    }
+}
+
 /// Builds a `dev.sebb.sebtype.core.NativeState` object from the current [`Core`] snapshot.
 /// Returns null on OOM / pending Java exception, leaving all intermediate local refs released.
 ///
@@ -500,12 +571,8 @@ pub(crate) unsafe fn build_state_with_handles(
             }
         }
 
-        let Some(jcands) = to_jstring_array_ref(
-            env,
-            cand_count,
-            all_cands.iter().take(cand_count).map(|c| c.text.as_str()),
-            h.string_class,
-        ) else {
+        let Some([jcands, comments, learned]) = candidate_arrays(env, &all_cands[..cand_count], h)
+        else {
             return ptr::null_mut();
         };
 
@@ -522,7 +589,7 @@ pub(crate) unsafe fn build_state_with_handles(
             return ptr::null_mut();
         };
 
-        let args: [JValue; 16] = [
+        let args: [JValue; 18] = [
             JValue::bool(taken),
             JValue::obj(jcommit.as_raw()),
             JValue::int(edit.delete_before),
@@ -539,6 +606,8 @@ pub(crate) unsafe fn build_state_with_handles(
             JValue::int(list_held),
             JValue::obj(jprefixes.as_raw()),
             JValue::bool(has_more),
+            JValue::obj(comments.as_raw()),
+            JValue::obj(learned.as_raw()),
         ];
 
         let raw_obj = (fns.new_object_a)(
@@ -550,6 +619,8 @@ pub(crate) unsafe fn build_state_with_handles(
         // Drop intermediate local refs explicitly before checking the returned object.
         drop(jprefixes);
         drop(jcommit);
+        drop(learned);
+        drop(comments);
         drop(jcands);
         drop(jhighlighted);
         drop(jsegments);
