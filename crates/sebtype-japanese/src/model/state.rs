@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
-use sebtype_core::{Candidate, LIST_WAIT};
+use sebtype_core::{Candidate, Field, LIST_WAIT};
 
 use crate::dict::{
     append_utf8, encode_reading, is_hiragana, is_kanji, is_katakana, katakana_to_hiragana,
@@ -99,6 +99,11 @@ pub(super) fn has_ascii_alpha(s: &str) -> bool {
     s.bytes().any(|b| b.is_ascii_alphabetic())
 }
 
+#[inline]
+pub(super) fn is_non_text_field(field: Field) -> bool {
+    field != Field::Text
+}
+
 pub(super) fn is_modifier_key(sym: u32) -> bool {
     (0xffe1..=0xffee).contains(&sym)
 }
@@ -144,6 +149,16 @@ fn split_reading_kana_prefix(reading: &str) -> (String, &str) {
 }
 
 #[inline]
+fn is_small_ka_ke(ch: char) -> bool {
+    matches!(ch, 'ゕ' | 'ゖ' | 'ヵ' | 'ヶ')
+}
+
+#[inline]
+fn is_kanji_like(ch: char) -> bool {
+    is_kanji(ch as u32) || is_small_ka_ke(ch)
+}
+
+#[inline]
 fn is_hira_or_prolong(ch: char) -> bool {
     let cp = ch as u32;
     is_hiragana(cp) || cp == 0x30FC
@@ -161,17 +176,8 @@ fn kana_kanji_alignment_plausible(c_norm: &str, r_kana: &str, allow_prefix: bool
     cur[0] = true;
     for &ch in &c_chars {
         let mut next = vec![false; m + 1];
-        if is_hira_or_prolong(ch) {
-            for r in 0..m {
-                if cur[r] && r_chars[r] == ch {
-                    next[r + 1] = true;
-                }
-            }
-            if allow_prefix && cur[m] {
-                next[m] = true;
-            }
-        } else if is_kanji(ch as u32) {
-            // A kanji character consumes >= 1 kana mora.
+        if is_kanji_like(ch) {
+            // A kanji character (or ヶ/ヵ compound counter) consumes >= 1 kana mora.
             let mut seen_true = false;
             for r in 0..=m {
                 if seen_true {
@@ -179,6 +185,15 @@ fn kana_kanji_alignment_plausible(c_norm: &str, r_kana: &str, allow_prefix: bool
                 }
                 if cur[r] {
                     seen_true = true;
+                }
+            }
+            if allow_prefix && cur[m] {
+                next[m] = true;
+            }
+        } else if is_hira_or_prolong(ch) {
+            for r in 0..m {
+                if cur[r] && r_chars[r] == ch {
+                    next[r + 1] = true;
                 }
             }
             if allow_prefix && cur[m] {
@@ -232,11 +247,14 @@ impl<'a> DictMatchCtx<'a> {
         let c_rest = &self.c_norm[c_byte..];
         let ch = c_rest.chars().next().unwrap();
 
-        // 1. Literal kana char match
-        if is_hira_or_prolong(ch)
-            && self.r_kana[self.r_offsets[r_pos]..].starts_with(ch)
-            && self.dfs(r_pos + 1, c_idx + 1)
-        {
+        // 1. Literal kana char match (or ヶ/ヵ matching か/が in compounds)
+        let r_rest = &self.r_kana[self.r_offsets[r_pos]..];
+        let literal_kana_match = if is_small_ka_ke(ch) {
+            r_rest.starts_with(ch) || r_rest.starts_with('か') || r_rest.starts_with('が')
+        } else {
+            is_hira_or_prolong(ch) && r_rest.starts_with(ch)
+        };
+        if literal_kana_match && self.dfs(r_pos + 1, c_idx + 1) {
             return true;
         }
 
@@ -299,7 +317,7 @@ impl<'a> DictMatchCtx<'a> {
                 depth: 0,
             });
             let mut head = 0usize;
-            while head < q.len() && q.len() < MAX_VISITED {
+            while head < q.len() {
                 let target = q[head].target;
                 let depth = q[head].depth;
                 let read = q[head].read.clone();
@@ -312,9 +330,7 @@ impl<'a> DictMatchCtx<'a> {
                             continue;
                         }
                         let surf_norm = katakana_to_hiragana(&surf);
-                        if !surf_norm.is_empty()
-                            && (c_rest.starts_with(&surf_norm) || surf_norm.starts_with(c_rest))
-                        {
+                        if !surf_norm.is_empty() && c_rest.starts_with(&surf_norm) {
                             return true;
                         }
                     }
@@ -411,13 +427,13 @@ pub(super) fn generated_reading_consistent(
 
     let (r_kana, r_rest) = split_reading_kana_prefix(reading);
     if r_kana.is_empty() {
-        return true;
+        return false;
     }
     let eff_prefix = allow_prefix || !r_rest.is_empty();
     let c_norm = katakana_to_hiragana(cand);
 
     // 1. Pure-kana candidate (no kanji): must match or extend the typed kana reading directly.
-    if !has_kanji_text(cand) {
+    if !has_kanji_text(cand) && !cand.chars().any(is_small_ka_ke) {
         if !c_norm.chars().all(|c| is_hira_or_prolong(c) || c == '・') {
             return false;
         }
@@ -431,7 +447,7 @@ pub(super) fn generated_reading_consistent(
     // 2. Mixed kanji+kana leading/trailing kana invariants.
     let lead_kana: String = c_norm
         .chars()
-        .take_while(|&c| is_hira_or_prolong(c))
+        .take_while(|&c| is_hira_or_prolong(c) && !is_small_ka_ke(c))
         .collect();
     if !lead_kana.is_empty() {
         let lead_ok = if eff_prefix {
@@ -447,7 +463,7 @@ pub(super) fn generated_reading_consistent(
         let trail_rev: String = c_norm
             .chars()
             .rev()
-            .take_while(|&c| is_hira_or_prolong(c))
+            .take_while(|&c| is_hira_or_prolong(c) && !is_small_ka_ke(c))
             .collect();
         if !trail_rev.is_empty() {
             let trail_kana: String = trail_rev.chars().rev().collect();
@@ -684,5 +700,105 @@ pub(super) fn beam_width(paths: &JapaneseModelPaths, touch: bool) -> i32 {
         DEFAULT_BEAM_TOUCH
     } else {
         DEFAULT_BEAM_PC
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    fn load_real_ja_dict() -> JaDict {
+        let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/japanese/ja.dict");
+        let mut d = JaDict::new();
+        assert!(
+            d.open_file(&p, 0, 0),
+            "failed to open real ja.dict at {}",
+            p.display()
+        );
+        d
+    }
+
+    #[test]
+    fn generated_reading_consistent_edge_cases() {
+        let dict = load_real_ja_dict();
+
+        // 1. Truncated kanji reverse-prefix must be rejected: `しんかん` cannot validate `新`
+        //    via `新幹線`, while full `新幹線` passes.
+        assert!(!generated_reading_consistent(
+            "新",
+            "しんかん",
+            true,
+            Some(&dict)
+        ));
+        assert!(generated_reading_consistent(
+            "新幹線",
+            "しんかん",
+            true,
+            Some(&dict)
+        ));
+
+        // 2. Leading non-kana readings must not bypass the filter for unrelated continuations.
+        assert!(!generated_reading_consistent(
+            "だし",
+            "1がつ",
+            true,
+            Some(&dict)
+        ));
+        assert!(!generated_reading_consistent(
+            "でした",
+            "「あした",
+            true,
+            Some(&dict)
+        ));
+        assert!(!generated_reading_consistent("だし", "1がつ", true, None));
+        assert!(!generated_reading_consistent(
+            "でした",
+            "「あした",
+            true,
+            None
+        ));
+
+        // 3. ヶ/ヵ counter compounds pass both structural alignment and full-dict verification.
+        assert!(generated_reading_consistent(
+            "一ヶ月",
+            "いっかげつ",
+            true,
+            None
+        ));
+        assert!(generated_reading_consistent(
+            "一ヶ月",
+            "いっかげつ",
+            false,
+            None
+        ));
+        assert!(generated_reading_consistent(
+            "一ヶ月",
+            "いっかげつ",
+            true,
+            Some(&dict)
+        ));
+        assert!(generated_reading_consistent(
+            "霞ヶ関",
+            "かすみがせき",
+            true,
+            None
+        ));
+        assert!(generated_reading_consistent(
+            "霞ヶ関",
+            "かすみがせき",
+            true,
+            Some(&dict)
+        ));
+
+        // 4. BFS must check all already-queued nodes (e.g. later depth-1 children under a dense
+        //    prefix like `しん` whose subtree hits MAX_VISITED=400 while expanding earlier siblings).
+        assert!(generated_reading_consistent(
+            "神話",
+            "しん",
+            true,
+            Some(&dict)
+        ));
     }
 }

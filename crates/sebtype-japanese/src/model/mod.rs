@@ -23,7 +23,8 @@ use crate::engine::{JapaneseEngine, ModelBridge};
 
 use self::async_lm::worker_loop;
 use self::state::{
-    is_modifier_key, tail_utf8_chars, Item, WorkerResult, WorkerShared, LM_CONTEXT_CHARS,
+    is_modifier_key, is_non_text_field, tail_utf8_chars, Item, WorkerResult, WorkerShared,
+    LM_CONTEXT_CHARS,
 };
 
 mod ks {
@@ -390,6 +391,7 @@ impl Engine for JapaneseModel {
             && !taken
             && !was_composing
             && !self.paths.field_text
+            && !is_non_text_field(self.field)
             && !is_modifier_key(k.sym)
         {
             let no_mod = (k.mods & (modifier::CTRL | modifier::ALT | modifier::SUPER)) == 0;
@@ -743,14 +745,14 @@ impl Engine for JapaneseModel {
         let prev_field = self.field;
         self.base.as_engine_mut().set_field(field);
         self.field = field;
-        if field == Field::Password {
+        if is_non_text_field(field) {
             self.context.clear();
             self.lm_context.clear();
             let mut st = self.shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
             st.result = WorkerResult::default();
             st.result_rev = None;
         }
-        if field != prev_field || field == Field::Password {
+        if field != prev_field || is_non_text_field(field) {
             self.invalidate_shown();
         }
         let is_touch = self
@@ -777,14 +779,14 @@ impl Engine for JapaneseModel {
         self.base
             .as_engine_mut()
             .set_context(before, after, selection);
-        self.context = if self.field == Field::Password {
+        self.context = if is_non_text_field(self.field) {
             String::new()
         } else {
             before.to_owned()
         };
         self.trim_context();
         self.lm_context = tail_utf8_chars(&self.context, LM_CONTEXT_CHARS);
-        if self.field == Field::Password || self.context != prev_context {
+        if is_non_text_field(self.field) || self.context != prev_context {
             self.invalidate_shown();
         }
         let is_touch = self

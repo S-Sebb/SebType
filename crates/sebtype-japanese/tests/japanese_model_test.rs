@@ -1844,3 +1844,164 @@ fn pc_full_sentence_internal_japanese_prefix_widens_viterbi_window_and_budget() 
         );
     }
 }
+
+// 20. Non-text fields (Plain/Phone/Number/Password) never leak touch next-word candidates/picks
+//     and never leak desktop raw keystrokes into JapaneseModel context/lm_context.
+#[test]
+fn non_text_fields_guard_touch_context_picks_and_desktop_context_leak() {
+    let td = TempDir::new("ja_model_non_text_fields");
+    let dict_path = write_fixture_dict(&td.path);
+
+    // (a) Touch mode: set_context with a learned bigram prefix in Plain/Phone/Number/Password
+    //     does NOT populate next-word candidates or let select_at(0) commit anything.
+    {
+        let jp = JapanesePaths {
+            dict_file: dict_path.clone(),
+            user_dir: td.path.join("u_touch").to_string_lossy().into_owned(),
+            touch: true,
+            ..Default::default()
+        };
+        let mp = JapaneseModelPaths {
+            model: ja_model_path(),
+            threads: 2,
+            synchronous: true,
+            next_words: true,
+            field_text: true,
+            ..Default::default()
+        };
+        let mut eng = with_japanese_model(make_japanese(&jp), mp, None);
+        assert!(eng.available());
+        eng.apply_settings(&Settings::default(), true);
+
+        // Learn transition "今日" -> "天気".
+        type_ascii(eng.as_mut(), "kyou");
+        let idx = eng
+            .candidates(10)
+            .iter()
+            .position(|c| c.text == "今日")
+            .unwrap() as i32;
+        eng.select_at(idx);
+        assert_eq!(eng.take_commit(), "今日");
+        type_ascii(eng.as_mut(), "tenki");
+        let idx = eng
+            .candidates(10)
+            .iter()
+            .position(|c| c.text == "天気")
+            .unwrap() as i32;
+        eng.select_at(idx);
+        assert_eq!(eng.take_commit(), "天気");
+
+        // Sanity check: in Field::Text, setting context "今日" surfaces next-word candidates.
+        eng.set_context("今日", "", false);
+        assert!(!eng.candidates(10).is_empty());
+
+        for field in [Field::Plain, Field::Phone, Field::Number, Field::Password] {
+            eng.set_field(field);
+            eng.set_context("今日", "", false);
+            assert!(
+                eng.candidates(10).is_empty(),
+                "non-text field {field:?} must not populate touch next-word candidates"
+            );
+            eng.select_at(0);
+            assert!(
+                eng.take_commit().is_empty(),
+                "non-text field {field:?} must not allow pick() to commit"
+            );
+        }
+    }
+
+    // (b) Desktop JapaneseModel (field_text: false): typing a phone number in Field::Phone or
+    //     email in Field::Plain must NOT leak into context/lm_context after returning to Field::Text.
+    {
+        let last_dump = Arc::new(Mutex::new(None::<JapaneseRankDump>));
+        let dump_cb = Arc::clone(&last_dump);
+        let jp = JapanesePaths {
+            dict_file: dict_path,
+            user_dir: td.path.join("u_pc").to_string_lossy().into_owned(),
+            touch: false,
+            ..Default::default()
+        };
+        let mp = JapaneseModelPaths {
+            model: ja_model_path(),
+            threads: 2,
+            synchronous: true,
+            next_words: false,
+            field_text: false,
+            on_dump: Some(Arc::new(move |d| {
+                *dump_cb.lock().unwrap() = Some(d.clone());
+            })),
+            ..Default::default()
+        };
+        let mut eng = with_japanese_model(make_japanese(&jp), mp, None);
+        assert!(eng.available());
+        eng.apply_settings(&Settings::default(), true);
+
+        for (field, secret_sample) in [
+            (Field::Phone, "090-1234-5678"),
+            (Field::Plain, "alice@example.com"),
+            (Field::Number, "314159"),
+            (Field::Password, "hunter2"),
+        ] {
+            eng.set_field(Field::Text);
+            eng.set_context("今日はいい", "", false);
+            eng.set_field(field);
+            for b in secret_sample.bytes() {
+                assert!(!eng.key(&Key::press(b as u32, 0)));
+            }
+            eng.set_field(Field::Text);
+            *last_dump.lock().unwrap() = None;
+            type_ascii(eng.as_mut(), "kiku");
+            eng.key(&Key::press(K_SPACE, 0));
+            let dump = last_dump.lock().unwrap().clone().expect("dump missing");
+            assert!(
+                dump.context.is_empty(),
+                "context leaked after {field:?}: {:?}",
+                dump.context
+            );
+            eng.clear();
+        }
+    }
+}
+
+// 21. Touch mode does not widen the Viterbi cost window for standalone single-segment words
+//     merely because they share a 2-character Japanese prefix.
+#[test]
+fn touch_single_segment_shared_prefix_stays_pruned_without_context() {
+    let td = TempDir::new("ja_model_touch_single_seg_prune");
+    let mut b = MiniJaDictBuilder::new_model_fixture();
+    b.add_entry("かんこうちく", "観光地区", 1, 1, 2500);
+    b.add_entry("かんこうちく", "観光地帯", 1, 1, 3700);
+    let dict_path = td.path.join("shared_pref.dict");
+    fs::write(&dict_path, b.build()).unwrap();
+
+    let dump = Arc::new(Mutex::new(None::<JapaneseRankDump>));
+    let cb = Arc::clone(&dump);
+    let jp = JapanesePaths {
+        dict_file: dict_path.to_string_lossy().into_owned(),
+        user_dir: td.path.join("user").to_string_lossy().into_owned(),
+        touch: true,
+        ..Default::default()
+    };
+    let mp = JapaneseModelPaths {
+        model: ja_model_path(),
+        threads: 2,
+        synchronous: true,
+        next_words: true,
+        field_text: true,
+        on_dump: Some(Arc::new(move |d| {
+            *cb.lock().unwrap() = Some(d.clone());
+        })),
+        ..Default::default()
+    };
+    let mut eng = with_japanese_model(make_japanese(&jp), mp, None);
+    assert!(eng.available());
+    eng.apply_settings(&Settings::default(), false);
+
+    type_ascii(eng.as_mut(), "kannkouchik");
+    *dump.lock().unwrap() = None;
+    type_ascii(eng.as_mut(), "u");
+    assert!(
+        dump.lock().unwrap().is_none(),
+        "standalone single-segment touch words sharing '観光' must remain pruned without context"
+    );
+}

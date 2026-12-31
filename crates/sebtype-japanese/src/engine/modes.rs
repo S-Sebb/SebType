@@ -1,7 +1,7 @@
 //! Mode transforms (F6–F10 / Muhenkan), mode keys, and PC/touch keystroke handling for
 //! [`JapaneseEngine`]. Apache-2.0, SebType.
 
-use sebtype_core::{modifier, Engine, Field, Key, Keys};
+use sebtype_core::{modifier, Engine, Key, Keys};
 
 use crate::dict::append_utf8;
 use crate::lattice::{BunsetsuSegment, JaCandidate};
@@ -226,10 +226,7 @@ impl JapaneseEngine {
     }
 
     pub(super) fn handle_pc_key(&mut self, k: &Key, before: &str) -> bool {
-        if matches!(
-            self.field,
-            Field::Password | Field::Number | Field::Phone | Field::Plain
-        ) {
+        if Self::is_non_text_field(self.field) {
             return false;
         }
         if self.handle_mode_key(k) {
@@ -814,11 +811,7 @@ impl JapaneseEngine {
     }
 
     pub(super) fn handle_touch_key(&mut self, k: &Key) -> bool {
-        if matches!(
-            self.field,
-            Field::Password | Field::Phone | Field::Number | Field::Plain
-        ) || self.keys != Keys::Kana
-        {
+        if Self::is_non_text_field(self.field) || self.keys != Keys::Kana {
             if k.sym == ks::SPACE {
                 self.commit.push(' ');
                 return true;

@@ -1,8 +1,6 @@
 //! Surrounding-text context synchronization and previous-word POS/entry resolution for
 //! [`JapaneseEngine`]. Apache-2.0, SebType.
 
-use sebtype_core::Field;
-
 use crate::dict::{encode_reading, is_hiragana, is_katakana, next_codepoint, TRIE_LEAF_BIT};
 use crate::lattice::PrevContext;
 use crate::store::POS_NOUN;
@@ -25,7 +23,7 @@ impl JapaneseEngine {
     }
 
     pub(super) fn prev_ctx(&self) -> PrevContext<'_> {
-        if self.field == Field::Password {
+        if Self::is_non_text_field(self.field) {
             return PrevContext::default();
         }
         if self.last_committed_surface.is_empty()

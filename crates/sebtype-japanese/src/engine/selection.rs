@@ -532,13 +532,9 @@ impl Engine for JapaneseEngine {
 
     fn set_field(&mut self, field: Field) {
         self.field = field;
-        if matches!(
-            field,
-            Field::Password | Field::Number | Field::Phone | Field::Plain
-        ) {
-            if field == Field::Password {
-                self.before.clear();
-            }
+        if Self::is_non_text_field(field) {
+            self.before.clear();
+            self.selection = false;
             self.clear();
         }
     }
@@ -559,12 +555,22 @@ impl Engine for JapaneseEngine {
     }
 
     fn set_context(&mut self, before: &str, _after: &str, selection: bool) {
-        self.before = if self.field == Field::Password {
-            String::new()
-        } else {
-            before.to_owned()
-        };
-        self.selection = self.field != Field::Password && selection;
+        if Self::is_non_text_field(self.field) {
+            self.before.clear();
+            self.selection = false;
+            self.last_committed_surface.clear();
+            self.last_committed_rid = 0;
+            self.last_committed_entry_id = u32::MAX;
+            self.last_committed_from_own_commit = false;
+            self.last_synced_before.clear();
+            self.has_synced_before = false;
+            if self.touch {
+                self.touch_list.clear();
+            }
+            return;
+        }
+        self.before = before.to_owned();
+        self.selection = selection;
         self.sync_prev_context_from_before();
     }
 

@@ -3608,3 +3608,90 @@ fn ja_store_remove_learned_prunes_bigrams_and_ctrl_delete_works_with_learning_of
         );
     }
 }
+
+#[test]
+fn ja_store_remove_learned_reconciles_disk_bigrams_across_concurrent_stores() {
+    let tmp = TempDir::new("ja_remove_bigrams_conc");
+    let udir = tmp.path.join("user");
+    let ts = 1_750_000_000i64;
+    let clk = Arc::new(move || ts);
+
+    let mut store_a = JaStore::new();
+    store_a.init(
+        udir.to_string_lossy().into_owned(),
+        "",
+        None,
+        Some(clk.clone()),
+    );
+    store_a.learn("わたし", "渡し", true, None);
+    store_a.learn("かぶ", "株", true, None);
+    store_a.save();
+
+    // Store B independently saves an unrelated bigram ("東京" -> "駅") AND a disk-only bigram
+    // referencing "渡し" ("今日" -> "渡し") while Store A's in-memory bigrams has neither.
+    let mut store_b = JaStore::new();
+    store_b.init(
+        udir.to_string_lossy().into_owned(),
+        "",
+        None,
+        Some(clk.clone()),
+    );
+    store_b.learn_transition("東京", "駅", true, None);
+    store_b.learn_transition("今日", "渡し", true, None);
+    store_b.save();
+
+    // Store A forgets "渡し": must prune disk-only "今日" -> "渡し" AND preserve Store B's "東京" -> "駅".
+    assert!(store_a.remove_learned("わたし", "渡し"));
+
+    let mut verify1 = JaStore::new();
+    verify1.init(
+        udir.to_string_lossy().into_owned(),
+        "",
+        None,
+        Some(clk.clone()),
+    );
+    assert!(verify1.lookup_exact("わたし").is_empty());
+    assert!(
+        verify1.lookup_next("今日", 5).is_empty(),
+        "disk-only bigram referencing forgotten surface must be pruned"
+    );
+    let tokyo_next: Vec<String> = verify1
+        .lookup_next("東京", 5)
+        .into_iter()
+        .map(|m| m.surface)
+        .collect();
+    assert_eq!(
+        tokyo_next,
+        vec!["駅"],
+        "unrelated bigram saved by concurrent Store B must survive"
+    );
+
+    // Also verify when Store A has an in-memory bigram referencing "株" while Store B saved
+    // a new unrelated bigram ("大阪" -> "城") on disk.
+    store_a.learn_transition("私", "株", true, None);
+    store_b.learn_transition("大阪", "城", true, None);
+    store_b.save();
+
+    assert!(store_a.remove_learned("かぶ", "株"));
+
+    let mut verify2 = JaStore::new();
+    verify2.init(udir.to_string_lossy().into_owned(), "", None, Some(clk));
+    assert!(verify2.lookup_exact("かぶ").is_empty());
+    assert!(verify2.lookup_next("私", 5).is_empty());
+    assert_eq!(
+        verify2
+            .lookup_next("大阪", 5)
+            .into_iter()
+            .map(|m| m.surface)
+            .collect::<Vec<_>>(),
+        vec!["城"]
+    );
+    assert_eq!(
+        verify2
+            .lookup_next("東京", 5)
+            .into_iter()
+            .map(|m| m.surface)
+            .collect::<Vec<_>>(),
+        vec!["駅"]
+    );
+}

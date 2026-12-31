@@ -712,6 +712,7 @@ pub(super) fn rank_list(
     }
 
     let mut generated: Vec<Text> = Vec::new();
+    let mut generated_accepted: Vec<bool> = Vec::new();
     if run_gen {
         let max_chars = if allow_prefix {
             (job.kana_len + 6).min(11)
@@ -722,17 +723,21 @@ pub(super) fn rank_list(
         if rev_now.load(AtomicOrd::Relaxed) != job.rev {
             return Ok(Vec::new());
         }
+        generated_accepted.reserve(generated.len());
         for (gi, g) in generated.iter().enumerate() {
             let dup = pool.iter().any(|s| s.item.candidate.text == g.text);
             let ok_len = generated_length_plausible(&g.text, job.kana_len, allow_prefix);
             let ok_kata = !job.katakana_mode || is_katakana_text(&g.text);
-            let ok_read = generated_reading_consistent(
-                &g.text,
-                &job.reading,
-                allow_prefix,
-                job.dict.as_deref(),
-            );
-            if !dup && ok_len && ok_kata && ok_read && g.log_prob.is_finite() {
+            let ok_read = ok_len
+                && ok_kata
+                && generated_reading_consistent(
+                    &g.text,
+                    &job.reading,
+                    allow_prefix,
+                    job.dict.as_deref(),
+                );
+            generated_accepted.push(ok_read);
+            if !dup && ok_read && g.log_prob.is_finite() {
                 let mut pen = o_pen + if gi > 0 { 0.8 } else { 0.0 };
                 let g_chars = utf8_char_count(&g.text);
                 if job.kana_len >= 3 {
@@ -813,20 +818,13 @@ pub(super) fn rank_list(
             });
         }
         for (i, g) in generated.iter().enumerate() {
-            let ok_len = generated_length_plausible(&g.text, job.kana_len, allow_prefix)
-                && (!job.katakana_mode || is_katakana_text(&g.text))
-                && generated_reading_consistent(
-                    &g.text,
-                    &job.reading,
-                    allow_prefix,
-                    job.dict.as_deref(),
-                );
+            let accepted = generated_accepted.get(i).copied().unwrap_or(false);
             d.generated.push(JapaneseRankGenCandidate {
                 index: i as i32,
                 text: g.text.clone(),
                 cond: g.log_prob,
                 plain: plain_scores.get(&g.text).copied().unwrap_or(0.0),
-                accepted: ok_len,
+                accepted,
             });
         }
     }

@@ -10,7 +10,7 @@ use crate::dict::{has_kana_text, hiragana_to_katakana, is_katakana_text, utf8_ch
 use crate::lattice::BunsetsuSegment;
 
 use super::state::{
-    all_japanese_text, beam_width, has_ascii_alpha, has_japanese_text, is_japanese_char,
+    all_japanese_text, beam_width, has_ascii_alpha, has_japanese_text, is_non_text_field,
     kana_count, score_count, tail_utf8_chars, Item, Job, JobKind, WorkerShared, CONTEXT_BYTES,
     DEFAULT_CTX_SCORE_COST_WINDOW_LONG_PC, DEFAULT_CTX_SCORE_COST_WINDOW_LONG_TOUCH,
     DEFAULT_CTX_SCORE_COST_WINDOW_SHORT_PC, DEFAULT_CTX_SCORE_COST_WINDOW_SHORT_TOUCH,
@@ -48,19 +48,6 @@ fn internal_ja_prefix_diff_kana(sa: &[BunsetsuSegment], sb: &[BunsetsuSegment]) 
     Some(diff_kana)
 }
 
-fn shared_ja_prefix_chars(a: &str, b: &str) -> usize {
-    let mut count = 0usize;
-    for (ca, cb) in a.chars().zip(b.chars()) {
-        if ca != cb {
-            break;
-        }
-        if is_japanese_char(ca as u32) {
-            count += 1;
-        }
-    }
-    count
-}
-
 impl JapaneseModel {
     pub(super) fn invalidate_shown(&mut self) {
         self.shown.clear();
@@ -74,7 +61,7 @@ impl JapaneseModel {
     }
 
     pub(super) fn remember(&mut self, committed: &str) {
-        if committed.is_empty() || self.field == Field::Password {
+        if committed.is_empty() || is_non_text_field(self.field) {
             return;
         }
         self.context.push_str(committed);
@@ -260,7 +247,7 @@ impl JapaneseModel {
     }
 
     pub(super) fn pick(&mut self, index: i32) {
-        if index < 0 || self.field == Field::Password {
+        if index < 0 || is_non_text_field(self.field) {
             return;
         }
         let now_composing = self.base.as_engine_mut().composing();
@@ -664,6 +651,11 @@ impl JapaneseModel {
             } else {
                 DEFAULT_CTX_SCORE_COST_WINDOW_LONG_TOUCH
             };
+            let touch_win_margin = if self.paths.confidence_margin > 0 {
+                self.paths.confidence_margin
+            } else {
+                default_touch_margin
+            };
             if self.base.has_bridge() && k_len >= 6 && job.base_costs.len() >= 2 {
                 let mut ct = vec![job.base_texts[0].clone()];
                 let mut ci = vec![job.base_indices[0]];
@@ -671,19 +663,6 @@ impl JapaneseModel {
                 let mut cl = vec![job.base_learned[0]];
                 let mut cm = vec![job.base_my_word[0]];
                 for i in 1..job.base_texts.len() {
-                    let touch_win_margin = if self.paths.confidence_margin > 0 {
-                        self.paths.confidence_margin
-                    } else if has_touch_ja_ctx {
-                        default_touch_margin
-                    } else if shared_ja_prefix_chars(&job.base_texts[0], &job.base_texts[i]) >= 2 {
-                        if k_len <= 6 {
-                            DEFAULT_CTX_SCORE_COST_WINDOW_SHORT_TOUCH
-                        } else {
-                            DEFAULT_CTX_SCORE_COST_WINDOW_LONG_TOUCH
-                        }
-                    } else {
-                        DEFAULT_SCORE_COST_WINDOW_TOUCH
-                    };
                     if job.base_costs[i] - job.base_costs[0] <= touch_win_margin
                         || job.session_weights.contains_key(&job.base_texts[i])
                     {

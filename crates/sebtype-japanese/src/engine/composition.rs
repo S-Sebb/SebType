@@ -10,13 +10,13 @@ use crate::store::{LearnUndoRecord, TransitionUndoRecord};
 use super::{JapaneseEngine, State, UndoSnapshot};
 
 impl JapaneseEngine {
+    #[inline]
+    pub(super) fn is_non_text_field(field: Field) -> bool {
+        field != Field::Text
+    }
+
     pub(super) fn can_learn(&self) -> bool {
-        self.learning
-            && !self.no_history
-            && !matches!(
-                self.field,
-                Field::Password | Field::Number | Field::Phone | Field::Plain
-            )
+        self.learning && !self.no_history && !Self::is_non_text_field(self.field)
     }
 
     pub(super) fn reset_composition(&mut self) {
