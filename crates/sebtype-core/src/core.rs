@@ -340,11 +340,15 @@ impl Core {
         // already matches `next_scope`.
         let settling_same_app =
             self.scope.is_empty() && !next_scope.is_empty() && self.app == next_scope;
-        if !settling_same_app {
-            self.invalidate_cached_context();
-        }
         self.scope = next_scope.to_owned();
         self.sync_recent_context();
+        if !settling_same_app {
+            self.invalidate_cached_context();
+            let lang = self.lang;
+            if self.engines.contains_key(&lang) {
+                self.apply_context_to(lang, false);
+            }
+        }
     }
 
     pub fn clear_pending_turn(&mut self) {
@@ -354,6 +358,10 @@ impl Core {
     pub fn clear_recent_context(&mut self) {
         self.recent.clear_all();
         self.pending_turn.clear();
+    }
+
+    fn has_live_context(&self) -> bool {
+        !self.context_before.is_empty() || !self.context_after.is_empty() || self.context_selection
     }
 
     fn reset_cached_context(&mut self) {
@@ -370,6 +378,41 @@ impl Core {
         self.context_selection = false;
         if self.context_gen > 0 || !self.engines.is_empty() {
             self.context_gen = self.context_gen.wrapping_add(1).max(1);
+        }
+    }
+
+    fn trim_cached_context_before(&mut self, delete_chars: i32) {
+        if self.field == Field::Password || self.context_gen == 0 || delete_chars <= 0 {
+            return;
+        }
+        for _ in 0..delete_chars {
+            if self.context_before.is_empty() {
+                break;
+            }
+            RecentContext::pop_last_utf8_char(&mut self.context_before);
+        }
+        self.context_selection = false;
+        self.context_gen = self.context_gen.wrapping_add(1).max(1);
+        if self.engines.contains_key(&self.lang) {
+            self.engine_context_gen.insert(self.lang, self.context_gen);
+        }
+    }
+
+    fn append_cached_context(&mut self, text: &str) {
+        if self.field == Field::Password || self.context_gen == 0 || text.is_empty() {
+            return;
+        }
+        self.context_selection = false;
+        self.context_before.push_str(text);
+        if self.context_before.len() > RecentContext::MAX_TURN_BYTES_PER_SCOPE {
+            self.context_before = RecentContext::utf8_tail(
+                &self.context_before,
+                RecentContext::MAX_TURN_BYTES_PER_SCOPE,
+            );
+        }
+        self.context_gen = self.context_gen.wrapping_add(1).max(1);
+        if self.engines.contains_key(&self.lang) {
+            self.engine_context_gen.insert(self.lang, self.context_gen);
         }
     }
 
@@ -433,8 +476,11 @@ impl Core {
         lang != self.settings.languages[0] && self.settings.languages.contains(&lang)
     }
 
-    /// Ensures the engine for `lang` is started, returning a mutable reference if available.
-    pub fn engine(&mut self, lang: Lang) -> Option<&mut (dyn Engine + 'static)> {
+    fn ensure_engine(
+        &mut self,
+        lang: Lang,
+        sync_cached: bool,
+    ) -> Option<&mut (dyn Engine + 'static)> {
         if !self.engines.contains_key(&lang) {
             let mut e = (self.factory)(lang)?;
             e.apply_settings(
@@ -449,15 +495,20 @@ impl Core {
                 e.set_layout(&self.layout);
             }
             self.engines.insert(lang, e);
-            if self.context_gen > 0
-                && self.context_before.is_empty()
-                && self.context_after.is_empty()
-                && !self.context_selection
-            {
-                self.engine_context_gen.insert(lang, self.context_gen);
+            if self.context_gen > 0 {
+                if !self.has_live_context() {
+                    self.engine_context_gen.insert(lang, self.context_gen);
+                } else if sync_cached && lang == self.lang {
+                    self.apply_context_to(lang, false);
+                }
             }
         }
         self.engines.get_mut(&lang).map(|b| b.as_mut())
+    }
+
+    /// Ensures the engine for `lang` is started, returning a mutable reference if available.
+    pub fn engine(&mut self, lang: Lang) -> Option<&mut (dyn Engine + 'static)> {
+        self.ensure_engine(lang, true)
     }
 
     pub fn running(&mut self, lang: Lang) -> Option<&mut (dyn Engine + 'static)> {
@@ -518,6 +569,7 @@ impl Core {
                 }
                 RecentContext::pop_last_utf8_char(&mut self.pending_turn);
             }
+            self.trim_cached_context_before(ed.delete_before);
         }
         if ed.recompose && ed.compose_before > 0 {
             for _ in 0..ed.compose_before {
@@ -526,6 +578,7 @@ impl Core {
                 }
                 RecentContext::pop_last_utf8_char(&mut self.pending_turn);
             }
+            self.trim_cached_context_before(ed.compose_before);
         }
         if !ed.is_empty() {
             self.edit = ed;
@@ -545,7 +598,11 @@ impl Core {
     }
 
     fn observe_commit(&mut self, committed: &str, reading: &str, record_session: bool) {
-        if committed.is_empty() || !self.can_record_recent() {
+        if committed.is_empty() {
+            return;
+        }
+        self.append_cached_context(committed);
+        if !self.can_record_recent() {
             return;
         }
         let now = (self.clock)();
@@ -659,15 +716,11 @@ impl Core {
             self.recent_other = lang;
             self.own_other = true;
         }
-        if self.context_gen > 0 {
-            let is_loaded = self.engines.contains_key(&lang);
-            let stale = self.engine_context_gen.get(&lang).copied() != Some(self.context_gen);
-            let has_live = !self.context_before.is_empty()
-                || !self.context_after.is_empty()
-                || self.context_selection;
-            if (is_loaded && stale) || (!is_loaded && has_live && self.ensure_current()) {
-                self.apply_context_to(lang, false);
-            }
+        if self.context_gen > 0
+            && self.engines.contains_key(&lang)
+            && self.engine_context_gen.get(&lang).copied() != Some(self.context_gen)
+        {
+            self.apply_context_to(lang, false);
         }
         self.notice = true;
         self.warned = false;
@@ -824,8 +877,12 @@ impl Core {
         if app == self.scope || matches_focused {
             self.scope.clear();
             self.pending_turn.clear();
-            self.invalidate_cached_context();
             self.sync_recent_context();
+            self.invalidate_cached_context();
+            let lang = self.lang;
+            if self.engines.contains_key(&lang) {
+                self.apply_context_to(lang, false);
+            }
         }
         if app == self.app {
             self.app.clear();
@@ -1093,7 +1150,7 @@ impl Core {
         self.context_selection = store_selection;
         self.context_gen = self.context_gen.wrapping_add(1).max(1);
         let lang = self.lang;
-        if !self.ensure_current() {
+        if self.ensure_engine(lang, false).is_none() {
             return;
         }
         self.apply_context_to(lang, true);
@@ -1111,6 +1168,7 @@ impl Core {
         self.collect_edit_from(lang);
         let c = self.engines.get_mut(&lang).unwrap().take_commit();
         self.commit.push_str(&c);
+        self.append_cached_context(&c);
         true
     }
 
@@ -1367,9 +1425,13 @@ impl Core {
             } else if !was_composing {
                 if plain && k.sym == keysym::BACK_SPACE {
                     RecentContext::pop_last_utf8_char(&mut self.pending_turn);
+                    self.trim_cached_context_before(1);
                 } else if plain && (0x20..0x7f).contains(&k.sym) {
+                    let ch = k.sym as u8 as char;
+                    let mut buf = [0u8; 4];
+                    self.append_cached_context(ch.encode_utf8(&mut buf));
                     if self.can_record_recent() {
-                        self.pending_turn.push(k.sym as u8 as char);
+                        self.pending_turn.push(ch);
                         if self.pending_turn.len() > RecentContext::MAX_TURN_BYTES_PER_SCOPE {
                             self.pending_turn = RecentContext::utf8_tail(
                                 &self.pending_turn,
@@ -1502,6 +1564,7 @@ impl Core {
         self.observe_commit(&unf, "", false);
         self.flush_pending_turn();
         self.clear();
+        self.invalidate_cached_context();
     }
 
     pub fn unfinished(&mut self) -> String {
@@ -1519,6 +1582,7 @@ impl Core {
         self.swallow.clear();
         if let Some(e) = self.engines.get_mut(&self.lang) {
             e.clear();
+            self.engine_context_gen.remove(&self.lang);
         }
     }
 

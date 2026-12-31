@@ -2339,7 +2339,11 @@ fn compose_context_deduplicates_partial_suffix_prefix_overlaps() {
         RecentContext::compose_context("wait...", "...what", 64),
         "wait...\n...what"
     );
-    // Exact UTF-8 byte capping after deduplication.
+    // Exact UTF-8 byte capping after deduplication (both live >= max_bytes and overlap > 0 branch).
+    assert_eq!(
+        RecentContext::compose_context("今天去北京\n明天开会", "明天开会讨论项目", 29),
+        "京\n明天开会讨论项目"
+    );
     assert_eq!(
         RecentContext::compose_context("今天去北京\n明天开会", "明天开会讨论项目", 18),
         "开会讨论项目"
@@ -2583,13 +2587,19 @@ fn language_switch_syncs_stale_context_lazily_without_waking_inactive_engines() 
         Arc::new(move || *now_clone.lock().unwrap()),
     );
 
-    // 1. Set context in Chinese, then switch to uninitialized Japanese -> Japanese gets live context.
+    // 1. Set context in Chinese, then switch to unloaded Japanese -> MUST NOT cold-start Japanese.
     core.set_context("旧上下文", "后文", false);
     let zh = Arc::clone(&spies.lock().unwrap()[&Lang::Chinese]);
     assert_eq!(zh.lock().unwrap().before, "旧上下文");
     assert_eq!(zh.lock().unwrap().set_context_calls, 1);
 
     core.select_language(Lang::Japanese);
+    assert!(
+        !spies.lock().unwrap().contains_key(&Lang::Japanese),
+        "switch_to must not cold-start unloaded engines"
+    );
+    // Starting Japanese on demand receives cached context via sync_context (not set_context).
+    let _ = core.candidates(1);
     let ja = Arc::clone(&spies.lock().unwrap()[&Lang::Japanese]);
     assert_eq!(ja.lock().unwrap().before, "旧上下文");
     assert_eq!(ja.lock().unwrap().after, "后文");
@@ -2629,7 +2639,7 @@ fn language_switch_syncs_stale_context_lazily_without_waking_inactive_engines() 
     assert!(ja.lock().unwrap().selection);
     assert_eq!(ja.lock().unwrap().sync_context_calls, ja_sync_before + 1);
 
-    // 5. Password field and forget() never leak cached text across language switches.
+    // 5. Password field and forget() never leak cached text across language switches (including unloaded engines).
     core.set_field(Field::Password, false);
     core.set_context("hunter2", "pw_tail", true);
     core.select_language(Lang::Chinese);
@@ -2642,6 +2652,20 @@ fn language_switch_syncs_stale_context_lazily_without_waking_inactive_engines() 
     core.forget();
     core.select_language(Lang::Japanese);
     assert!(ja.lock().unwrap().before.is_empty());
+
+    // 6. Unloaded engine selected before set_field(Password) never cold-starts under Field::Text
+    //    and receives empty context once started after set_field(Password).
+    core.stop(Lang::Japanese);
+    spies.lock().unwrap().remove(&Lang::Japanese);
+    core.select_language(Lang::Chinese);
+    core.set_context("before password", "", false);
+    core.select_language(Lang::Japanese);
+    assert!(!spies.lock().unwrap().contains_key(&Lang::Japanese));
+    core.set_field(Field::Password, false);
+    let _ = core.candidates(1);
+    let ja_pw = Arc::clone(&spies.lock().unwrap()[&Lang::Japanese]);
+    assert_eq!(ja_pw.lock().unwrap().field, Field::Password);
+    assert!(ja_pw.lock().unwrap().before.is_empty());
 }
 
 #[test]
@@ -2663,17 +2687,28 @@ fn set_scope_invalidates_cached_context_across_apps_while_preserving_rebind() {
         Arc::new(|| TimePoint::from_secs(5000)),
     );
 
-    // Windows-style PID scope change (without focus_app) must NOT replay App A's context into App B.
+    // Windows-style PID scope change (without focus_app) must clear the currently active engine
+    // immediately AND never replay App A's context into App B on language switch.
     core.set_scope("win-pid:100", true);
     core.set_context("App A secret", "", false);
+    let zh = Arc::clone(&spies.lock().unwrap()[&Lang::Chinese]);
+    assert_eq!(zh.lock().unwrap().before, "App A secret");
     core.select_language(Lang::Japanese);
+    let _ = core.candidates(1);
     let ja = Arc::clone(&spies.lock().unwrap()[&Lang::Japanese]);
     assert_eq!(ja.lock().unwrap().before, "App A secret");
     core.select_language(Lang::Chinese);
     core.set_context("App A newer", "", false);
+    assert_eq!(zh.lock().unwrap().before, "App A newer");
 
-    // Another PID takes over via set_scope() alone.
+    // Another PID takes over via set_scope() alone: active Chinese engine clears immediately
+    // WITHOUT switching languages, and switching to Japanese also clears Japanese.
     core.set_scope("win-pid:200", true);
+    assert!(
+        zh.lock().unwrap().before.is_empty(),
+        "active engine retained prior PID context after set_scope: {:?}",
+        zh.lock().unwrap().before
+    );
     core.select_language(Lang::Japanese);
     assert!(
         ja.lock().unwrap().before.is_empty(),
@@ -2681,11 +2716,12 @@ fn set_scope_invalidates_cached_context_across_apps_while_preserving_rebind() {
         ja.lock().unwrap().before
     );
 
-    // Revoking scope to unnamed ("") also invalidates cached context.
+    // Revoking scope to unnamed ("") also clears active engine immediately and invalidates cached context.
     core.set_context("App B text", "", false);
+    assert_eq!(ja.lock().unwrap().before, "App B text");
     core.set_scope("", false);
+    assert!(ja.lock().unwrap().before.is_empty());
     core.select_language(Lang::Chinese);
-    let zh = Arc::clone(&spies.lock().unwrap()[&Lang::Chinese]);
     assert!(zh.lock().unwrap().before.is_empty());
 
     // Wayland-style late app_id settlement via rebind_app() + set_scope() keeps same-field context.
@@ -2693,6 +2729,7 @@ fn set_scope_invalidates_cached_context_across_apps_while_preserving_rebind() {
     core.set_context("same field live", "", false);
     core.rebind_app("org.gnome.TextEditor");
     core.set_scope("org.gnome.TextEditor", true);
+    assert_eq!(zh.lock().unwrap().before, "same field live");
     core.select_language(Lang::Japanese);
     assert_eq!(ja.lock().unwrap().before, "same field live");
 
@@ -2700,8 +2737,74 @@ fn set_scope_invalidates_cached_context_across_apps_while_preserving_rebind() {
     core.focus_app("org.kde.kate", false);
     core.set_context("kate field live", "", false);
     core.set_scope("org.kde.kate", true);
-    core.select_language(Lang::Chinese);
     assert_eq!(zh.lock().unwrap().before, "kate field live");
+    core.select_language(Lang::Japanese);
+    assert_eq!(ja.lock().unwrap().before, "kate field live");
+}
+
+#[test]
+fn focus_out_invalidates_cached_context_while_clear_preserves_same_field_switch() {
+    let spies: Arc<Mutex<BTreeMap<Lang, Arc<Mutex<ContextSpyState>>>>> =
+        Arc::new(Mutex::new(BTreeMap::new()));
+    let spies_clone = Arc::clone(&spies);
+    let settings = Settings {
+        languages: vec![Lang::Chinese, Lang::Japanese],
+        ..Settings::default()
+    };
+    let mut core = Core::new(
+        Box::new(move |l| {
+            let st = Arc::new(Mutex::new(ContextSpyState {
+                clear_wipes_context: true,
+                ..Default::default()
+            }));
+            spies_clone.lock().unwrap().insert(l, Arc::clone(&st));
+            Some(Box::new(ContextSpyEngine { state: st }))
+        }),
+        settings,
+        Arc::new(|| TimePoint::from_secs(5500)),
+    );
+
+    // 1. Same-app Field 1 -> focus_out() -> Field 2 language switch must NOT leak Field 1 text.
+    core.focus_app("com.notes.app", false);
+    core.set_scope("com.notes.app", true);
+    core.set_context("field 1 secret", "", false);
+    core.select_language(Lang::Japanese);
+    let _ = core.candidates(1);
+    let ja = Arc::clone(&spies.lock().unwrap()[&Lang::Japanese]);
+    assert_eq!(ja.lock().unwrap().before, "field 1 secret");
+    core.select_language(Lang::Chinese);
+    core.set_context("field 1 updated", "", false);
+
+    core.focus_out();
+    core.select_language(Lang::Japanese);
+    assert!(
+        ja.lock().unwrap().before.is_empty(),
+        "Field 1 context leaked across focus_out into Field 2: {:?}",
+        ja.lock().unwrap().before
+    );
+
+    // 2. Unscoped App A (scope == "") -> focus_out() -> set_scope("", false) -> App B switch must NOT leak.
+    core.set_scope("", false);
+    core.set_context("unscoped app A", "", false);
+    core.focus_out();
+    core.set_scope("", false);
+    core.select_language(Lang::Chinese);
+    let zh = Arc::clone(&spies.lock().unwrap()[&Lang::Chinese]);
+    assert!(
+        zh.lock().unwrap().before.is_empty(),
+        "unscoped App A context leaked across focus_out: {:?}",
+        zh.lock().unwrap().before
+    );
+
+    // 3. Windows-style Op::Language (`core.clear(); core.select_language(lang);`) within the same
+    //    field still preserves live context across the switch and restores it on round-trip.
+    core.set_context("same field before switch", "", false);
+    core.clear();
+    assert!(zh.lock().unwrap().before.is_empty());
+    core.select_language(Lang::Japanese);
+    assert_eq!(ja.lock().unwrap().before, "same field before switch");
+    core.select_language(Lang::Chinese);
+    assert_eq!(zh.lock().unwrap().before, "same field before switch");
 }
 
 #[test]
@@ -2727,23 +2830,29 @@ fn switch_round_trip_restores_context_after_clear_and_never_emits_reopen_edit() 
         Arc::new(|| TimePoint::from_secs(6000)),
     );
 
-    // 1. Wubi round-trip: Wubi -> Japanese -> Wubi without intervening set_context restores context.
-    core.set_context("五笔上下文", "", false);
+    // 1. Wubi round-trip with commit: set_context("prefix ") -> commit "世界" -> Japanese -> Wubi
+    //    without intervening set_context restores "prefix 世界" (not outdated "prefix ").
+    core.set_context("prefix ", "", false);
     let wb = Arc::clone(&spies.lock().unwrap()[&Lang::Wubi]);
-    assert_eq!(wb.lock().unwrap().before, "五笔上下文");
+    assert_eq!(wb.lock().unwrap().before, "prefix ");
+    wb.lock().unwrap().commit = "世界".to_owned();
+    assert!(core.key(&Key::press(b' ' as u32, 0)));
+    assert_eq!(core.take_commit(), "世界");
 
     core.select_language(Lang::Japanese);
-    // Outgoing Wubi's clear() erased its context_before.
+    // Outgoing Wubi's clear() erased its context_before, and Japanese is not cold-started until used.
     assert!(wb.lock().unwrap().before.is_empty());
+    assert!(!spies.lock().unwrap().contains_key(&Lang::Japanese));
+    let _ = core.candidates(1);
     let ja = Arc::clone(&spies.lock().unwrap()[&Lang::Japanese]);
-    assert_eq!(ja.lock().unwrap().before, "五笔上下文");
+    assert_eq!(ja.lock().unwrap().before, "prefix 世界");
 
-    // Switching back to Wubi without another host set_context restores "五笔上下文".
+    // Switching back to Wubi without another host set_context restores "prefix 世界".
     core.select_language(Lang::Wubi);
-    assert_eq!(wb.lock().unwrap().before, "五笔上下文");
+    assert_eq!(wb.lock().unwrap().before, "prefix 世界");
 
-    // 2. Switching to English uses sync_context (no reopen edit, pending_turn untouched),
-    //    while explicit host set_context still calls set_context and emits reopen edit.
+    // 2. Switching to English uses sync_context on demand (no cold-start, no reopen edit,
+    //    pending_turn untouched), while explicit host set_context still calls set_context and emits reopen edit.
     core.set_scope("com.chat.app", true);
     wb.lock().unwrap().commit = "hello".to_owned();
     assert!(core.key(&Key::press(b' ' as u32, 0)));
@@ -2751,6 +2860,8 @@ fn switch_round_trip_restores_context_after_clear_and_never_emits_reopen_edit() 
     core.set_context("hello", "", false);
 
     core.select_language(Lang::English);
+    assert!(!spies.lock().unwrap().contains_key(&Lang::English));
+    let _ = core.candidates(1);
     let en = Arc::clone(&spies.lock().unwrap()[&Lang::English]);
     assert_eq!(en.lock().unwrap().before, "hello");
     assert_eq!(en.lock().unwrap().sync_context_calls, 1);

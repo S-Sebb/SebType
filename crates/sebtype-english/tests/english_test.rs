@@ -3031,10 +3031,13 @@ fn switching_to_english_syncs_context_without_reopening_or_stale_edit() {
     assert_eq!(core.take_commit(), "hello");
     core.set_context("hello", "", false);
 
-    // Switching from Chinese into English must NOT invoke reopen(0) or queue a stale recompose Edit.
+    // Switching from Chinese into English must NOT cold-start English, and once started on demand
+    // must NOT invoke reopen(0) or queue a stale recompose Edit.
     core.select_language(Lang::English);
-    assert!(core.take_edit().is_empty());
+    assert!(core.running(Lang::English).is_none());
     assert!(core.preedit().text().is_empty());
+    assert!(core.running(Lang::English).is_some());
+    assert!(core.take_edit().is_empty());
 
     // Subsequent empty field update flushes the untouched "hello" pending_turn (not stripped by reopen).
     core.set_context("", "", false);
