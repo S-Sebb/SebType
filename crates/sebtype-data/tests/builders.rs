@@ -833,6 +833,242 @@ fn chinese_tw_variants_jp_shinjitai_trad_only_and_secondary_penalties() {
 }
 
 #[test]
+fn chinese_thuocl_normalization_modern_vocab_and_tail_pruning() {
+    // 1. load_thuocl_normalized: strips UTF-8 BOM, normalizes each file independently,
+    // and caps extreme single-file outliers (`版权`).
+    let tmp = temp_test_dir("zh-thuocl-modern");
+    let diming_path = tmp.join("THUOCL_diming.txt");
+    let law_path = tmp.join("THUOCL_law.txt");
+    let chengyu_path = tmp.join("THUOCL_chengyu.txt");
+
+    // Simulate BOM on line 1 (`中国`) plus background words so the per-file cap takes effect.
+    let mut diming_lines = vec!["\u{feff}中国\t1932582".to_string()];
+    let mut law_lines = vec!["版权\t13204281".to_string(), "证券\t5744085".to_string()];
+    let mut chengyu_lines = vec!["坚定不移\t54113".to_string()];
+    let sample_chars: Vec<char> =
+        "一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥"
+            .chars()
+            .collect();
+    for i in 0..400usize {
+        let c1 = sample_chars[i % sample_chars.len()];
+        let c2 = sample_chars[(i / sample_chars.len()) % sample_chars.len()];
+        let c3 = sample_chars[(i * 7 + 3) % sample_chars.len()];
+        diming_lines.push(format!("地{c1}{c2}{c3}\t5000"));
+        law_lines.push(format!("法{c1}{c2}{c3}\t200000"));
+        chengyu_lines.push(format!("成{c1}{c2}{c3}\t1000"));
+    }
+    fs::write(&diming_path, diming_lines.join("\n")).unwrap();
+    fs::write(&law_path, law_lines.join("\n")).unwrap();
+    fs::write(&chengyu_path, chengyu_lines.join("\n")).unwrap();
+
+    let (raw, norm) =
+        chinese::load_thuocl_normalized(&[diming_path, law_path, chengyu_path]).unwrap();
+    assert_eq!(
+        raw.get("中国").copied(),
+        Some(1_932_582),
+        "BOM-prefixed 中国 on line 1 must be parsed"
+    );
+    let total_norm: f64 = norm.values().sum();
+    assert!(
+        (total_norm - 1.0).abs() < 1e-6,
+        "normalized THUOCL distribution must sum to 1.0, got {total_norm}"
+    );
+    let p_copyright = norm["版权"];
+    let p_idiom = norm["坚定不移"];
+    assert!(
+        p_copyright < 0.005,
+        "per-file capping must prevent 版权 ({p_copyright}) from taking excessive mass"
+    );
+    assert!(
+        (p_copyright / p_idiom) < 2.0,
+        "per-file normalization must keep law (版权={p_copyright}) and chengyu (坚定不移={p_idiom}) on comparable scales"
+    );
+
+    // 2. load_modern_vocab: parses checked-in modern_vocab.tsv, validates all #961 probes,
+    // and rejects malformed rows.
+    let (floors, readings) =
+        chinese::load_modern_vocab(&repo_root().join("data/chinese/modern_vocab.tsv")).unwrap();
+    assert!(
+        floors.len() >= 1000,
+        "modern_vocab.tsv should contain broad modern coverage, got {}",
+        floors.len()
+    );
+    for probe in [
+        "已读",
+        "未读",
+        "免打扰",
+        "语音条",
+        "视频号",
+        "单休",
+        "考公",
+        "秋招",
+        "春招",
+        "仅退款",
+        "避坑",
+        "平替",
+        "网约车司机",
+        "打卡地",
+        "蒜香排骨",
+        "生椰拿铁",
+        "冰美式",
+        "满减券",
+        "后端",
+        "插混",
+        "纯电",
+        "智驾",
+        "埋点",
+        "灰度发布",
+        "蓝绿部署",
+        "链路追踪",
+        "提测",
+        "番剧",
+        "社牛",
+        "显眼包",
+        "情绪价值",
+        "吃瓜",
+        "踩坑",
+        "真香",
+        "白嫖",
+        "干饭人",
+        "松弛感",
+        "班味",
+        "早八",
+        "饭搭子",
+        "盒马",
+        "得物",
+        "霸王茶姬",
+        "词库",
+        "尾款",
+        "双休",
+        "代驾",
+        "算力",
+        "收藏夹",
+        "拉黑",
+        "调休",
+        "顺风车",
+        "内卷",
+        "破防",
+    ] {
+        assert!(
+            floors.contains_key(probe),
+            "modern_vocab.tsv missing #961 probe {probe}"
+        );
+        assert!(
+            readings.contains_key(probe),
+            "modern_vocab.tsv missing explicit reading for {probe}"
+        );
+    }
+
+    let bad_tsv = tmp.join("bad_modern.tsv");
+    fs::write(&bad_tsv, "测试\t9\tce shi\n").unwrap();
+    assert!(chinese::load_modern_vocab(&bad_tsv).is_err());
+    fs::write(&bad_tsv, "测试\t2\tce\n").unwrap();
+    assert!(chinese::load_modern_vocab(&bad_tsv).is_err());
+    fs::write(&bad_tsv, "测试\t2\tce shi\n测试\t3\tce shi\n").unwrap();
+    assert!(
+        chinese::load_modern_vocab(&bad_tsv).is_err(),
+        "duplicate modern_vocab entry must return an error"
+    );
+    let _ = fs::remove_dir_all(&tmp);
+
+    // 3. corpus_only_multi_survives: prunes noisy pmi_sfx & typo tail while keeping real words.
+    assert!(!chinese::corpus_only_multi_survives(
+        "轮作费",
+        3,
+        3,
+        2.336e-10
+    ));
+    assert!(!chinese::corpus_only_multi_survives(
+        "迁坟款",
+        3,
+        3,
+        2.336e-10
+    ));
+    assert!(!chinese::corpus_only_multi_survives(
+        "违章费",
+        3,
+        3,
+        2.336e-10
+    ));
+    assert!(!chinese::corpus_only_multi_survives(
+        "租凭", 2, 19, 1.042e-8
+    ));
+    assert!(chinese::corpus_only_multi_survives(
+        "手抓饼",
+        3,
+        7,
+        2.054e-7
+    ));
+    assert!(chinese::corpus_only_multi_survives(
+        "金意庵",
+        3,
+        7,
+        7.495e-9
+    ));
+    assert!(chinese::corpus_only_multi_survives("彭侯", 2, 14, 1.499e-8));
+    assert!(chinese::corpus_only_multi_survives(
+        "中国大陆",
+        4,
+        75_368,
+        1.517e-4
+    ));
+    assert!(chinese::corpus_only_multi_survives(
+        "文物保护单位",
+        6,
+        35_322,
+        3.842e-5
+    ));
+
+    // 4. Checked-in data/chinese/zh.dict sanity: de-skewed top-50 and modern probes present.
+    let mut prod = PinyinDict::new();
+    let checked_in = fs::read(repo_root().join("data/chinese/zh.dict")).unwrap();
+    assert!(prod.open_buffer(checked_in));
+    assert!(prod.verify_checksum());
+    let mut multis: Vec<(i16, String)> = Vec::new();
+    let mut seen_probes = std::collections::HashSet::new();
+    let probe_set: std::collections::HashSet<&str> = [
+        "生椰拿铁",
+        "免打扰",
+        "仅退款",
+        "灰度发布",
+        "智驾",
+        "霸王茶姬",
+        "语音条",
+        "视频号",
+    ]
+    .into_iter()
+    .collect();
+    for wid in 0..prod.word_count() {
+        let text = prod.word_text(wid);
+        if text.chars().count() >= 2 {
+            if probe_set.contains(text.as_str()) {
+                seen_probes.insert(text.clone());
+            }
+            let q8 = (prod.word_unigram(wid) * 256.0).round() as i16;
+            multis.push((q8, text));
+        }
+    }
+    assert_eq!(
+        seen_probes.len(),
+        probe_set.len(),
+        "missing probes in zh.dict: {:?}",
+        probe_set
+            .iter()
+            .filter(|&&p| !seen_probes.contains(p))
+            .collect::<Vec<_>>()
+    );
+    multis.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let top50: std::collections::HashSet<&str> =
+        multis.iter().take(50).map(|(_, w)| w.as_str()).collect();
+    for skewed in ["版权", "证券", "房地产", "制度"] {
+        assert!(
+            !top50.contains(skewed),
+            "{skewed} must not appear in top-50 multi-char words of zh.dict"
+        );
+    }
+}
+
+#[test]
 fn util_zip_and_tar_roundtrip() {
     // 1. Build a 2-entry ZIP (entry 0 stored, entry 1 deflated)
     let payload0 = b"stored-hello-world";

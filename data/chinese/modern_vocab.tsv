@@ -1,0 +1,1134 @@
+# SebType curated modern mainland Mandarin vocabulary (2015-2026).
+# License: Apache-2.0 (authored for SebType; zero GPL).
+# Format: word<TAB>tier[<TAB>primary reading[<TAB>alt reading...]]
+#
+# Tiers define a minimum probability floor (never demoting higher corpus/jieba frequency):
+#   1 = high-frequency everyday modern core (floor 2.5e-5)
+#   2 = common daily / workplace / consumer / lifestyle / tech (floor 1.2e-5)
+#   3 = standard modern domain / slang / brand / homophone-aware (floor 5.0e-6)
+#   4 = niche / specialized / longer compound / sensitive homophone (floor 1.0e-6)
+
+# === Messaging, Social Media, Apps & Digital Life ===
+已读	2	yi du
+未读	4	wei du
+免打扰	2	mian da rao
+语音条	2	yu yin tiao
+视频号	2	shi pin hao
+收藏夹	1	shou cang jia
+拉黑	1	la hei
+拍一拍	2	pai yi pai
+朋友圈	1	peng you quan
+发朋友圈	2	fa peng you quan
+刷朋友圈	2	shua peng you quan
+短视频	1	duan shi pin
+刷视频	2	shua shi pin
+直播间	1	zhi bo jian
+直播带货	2	zhi bo dai huo
+带货	2	dai huo
+连麦	2	lian mai
+上麦	3	shang mai
+点赞	1	dian zan
+投币	3	tou bi
+一键三连	2	yi jian san lian
+热搜	1	re sou
+上热搜	2	shang re sou
+热榜	2	re bang
+种草	2	zhong cao
+拔草	2	ba cao
+探店	2	tan dian
+打卡	1	da ka
+打卡地	2	da ka di
+出片	2	chu pian
+小红书	1	xiao hong shu
+抖音	1	dou yin
+快手	2	kuai shou
+哔哩哔哩	2	bi li bi li
+微信支付	1	wei xin zhi fu
+支付宝	1	zhi fu bao
+小程序	1	xiao cheng xu
+公众号	1	gong zhong hao
+服务号	3	fu wu hao
+订阅号	3	ding yue hao
+表情包	1	biao qing bao
+斗图	3	dou tu
+群聊	1	qun liao
+拉群	2	la qun
+退群	2	tui qun
+进群	2	jin qun
+群公告	2	qun gong gao
+群接龙	2	qun jie long
+扫一扫	1	sao yi sao
+付款码	1	fu kuan ma
+收款码	1	shou kuan ma
+乘车码	2	cheng che ma
+健康码	2	jian kang ma
+行程码	3	xing cheng ma
+电子发票	1	dian zi fa piao
+截屏	2	jie ping
+录屏	2	lu ping
+投屏	2	tou ping
+分屏	2	fen ping
+息屏	3	xi ping
+熄屏	3	xi ping
+亮屏	4	liang ping
+锁屏	2	suo ping
+横屏	2	heng ping
+竖屏	2	shu ping
+清缓存	2	qing huan cun
+闪退	2	shan tui
+卡顿	2	ka dun
+掉帧	2	diao zhen
+断流	3	duan liu
+断触	3	duan chu
+弹窗	2	tan chuang
+开屏广告	2	kai ping guang gao
+实名认证	2	shi ming ren zheng
+刷脸	2	shua lian
+人脸识别	1	ren lian shi bie
+指纹解锁	2	zhi wen jie suo
+面容解锁	2	mian rong jie suo
+账号注销	3	zhang hao zhu xiao
+网暴	2	wang bao
+水军	2	shui jun
+控评	3	kong ping
+防沉迷	2	fang chen mi
+青少年模式	3	qing shao nian mo shi
+静音模式	2	jing yin mo shi
+深色模式	2	shen se mo shi
+暗黑模式	2	an hei mo shi
+护眼模式	2	hu yan mo shi
+飞行模式	2	fei xing mo shi
+省电模式	2	sheng dian mo shi
+勿扰模式	2	wu rao mo shi
+流量包	2	liu liang bao
+开热点	2	kai re dian
+连热点	3	lian re dian
+没信号	2	mei xin hao
+满格	3	man ge
+长按	2	chang an
+双击	2	shuang ji
+右滑	3	you hua
+左滑	4	zuo hua
+上滑	3	shang hua
+下拉刷新	2	xia la shua xin
+私信	1	si xin
+弹幕	2	dan mu
+回关	3	hui guan
+取关	2	qu guan
+互关	3	hu guan
+置顶	2	zhi ding
+撤回	2	che hui
+已读不回	2	yi du bu hui
+秒回	2	miao hui
+网抑云	4	wang yi yun
+云盘	2	yun pan
+网盘	1	wang pan
+夸克	3	kua ke
+百度网盘	2	bai du wang pan
+阿里云盘	2	a li yun pan
+扫码登录	2	sao ma deng lu
+验证码	1	yan zheng ma
+双因素认证	3	shuang yin su ren zheng
+隐私设置	2	yin si she zhi
+账号异常	2	zhang hao yi chang
+封号	2	feng hao
+限流	2	xian liu
+起号	4	qi hao
+掉粉	2	diao fen
+涨粉	2	zhang fen
+吸粉	3	xi fen
+破防了	2	po fang le
+刷屏	2	shua ping
+霸屏	3	ba ping
+翻墙	3	fan qiang
+科学上网	3	ke xue shang wang
+
+# === Workplace, Career, Recruitment & Exams ===
+单休	1	dan xiu
+双休	1	shuang xiu
+大小周	2	da xiao zhou
+调休	1	tiao xiu
+年假	1	nian jia
+请年假	2	qing nian jia
+陪产假	2	pei chan jia
+育儿假	2	yu er jia
+带薪休假	2	dai xin xiu jia
+考公	1	kao gong
+考编	2	kao bian
+省考	2	sheng kao
+国考	2	guo kao
+事业编	2	shi ye bian
+上岸	1	shang an
+考研	2	kao yan
+保研	2	bao yan
+读研	2	du yan
+读博	2	du bo
+专硕	2	zhuan shuo
+学硕	2	xue shuo
+秋招	2	qiu zhao
+春招	2	chun zhao
+校招	2	xiao zhao
+社招	2	she zhao
+补录	3	bu lu
+调剂	2	tiao ji
+群面	3	qun mian
+终面	3	zhong mian
+一面	3	yi mian
+二面	3	er mian
+背调	2	bei diao
+试用期	1	shi yong qi
+转正	2	zhuan zheng
+定级	3	ding ji
+涨薪	4	zhang xin
+降薪	2	jiang xin
+裁员	1	cai yuan
+裸辞	2	luo ci
+跳槽	1	tiao cao
+内推	2	nei tui
+投简历	2	tou jian li
+改简历	3	gai jian li
+海投	3	hai tou
+实习生	1	shi xi sheng
+应届生	1	ying jie sheng
+往届生	2	wang jie sheng
+早八	2	zao ba
+晚八	4	wan ba
+早九晚五	2	zao jiu wan wu
+九九六	2	jiu jiu liu
+摸鱼	2	mo yu
+带薪摸鱼	2	dai xin mo yu
+划水	2	hua shui
+内卷	1	nei juan
+卷王	2	juan wang
+躺平	1	tang ping
+摆烂	1	bai lan
+班味	2	ban wei
+打工人	1	da gong ren
+社畜	2	she chu
+工位	2	gong wei
+工牌	2	gong pai
+打卡机	3	da ka ji
+补卡	2	bu ka
+缺卡	3	que ka
+居家办公	1	ju jia ban gong
+远程办公	1	yuan cheng ban gong
+混合办公	2	hun he ban gong
+线上会议	2	xian shang hui yi
+腾讯会议	1	teng xun hui yi
+飞书	1	fei shu
+钉钉	1	ding ding
+企业微信	1	qi ye wei xin
+周报	2	zhou bao
+日报	2	ri bao
+述职	3	shu zhi
+复盘	1	fu pan
+对齐	2	dui qi
+拉齐	3	la qi
+赋能	2	fu neng
+抓手	3	zhua shou
+闭环	2	bi huan
+排期	2	pai qi
+熬大夜	2	ao da ye
+团建	1	tuan jian
+年终奖	1	nian zhong jiang
+末位淘汰	2	mo wei tao tai
+画大饼	2	hua da bing
+甩锅	2	shuai guo
+背锅	2	bei guo
+接锅	3	jie guo
+提桶跑路	3	ti tong pao lu
+五险一金	1	wu xian yi jin
+六险二金	3	liu xian er jin
+专项附加扣除	2	zhuan xiang fu jia kou chu
+汇算清缴	2	hui suan qing jiao
+退税	1	tui shui
+补税	2	bu shui
+副业	1	fu ye
+灵活就业	2	ling huo jiu ye
+数字游民	3	shu zi you min
+自习室	2	zi xi shi
+付费自习室	3	fu fei zi xi shi
+网课	1	wang ke
+刷题	1	shua ti
+押题	2	ya ti
+模考	2	mo kao
+四六级	1	si liu ji
+教资	3	jiao zi
+法考	2	fa kao
+一建	3	yi jian
+二建	3	er jian
+注会	4	zhu kuai
+行测	2	xing ce
+申论	2	shen lun
+公基	3	gong ji
+政审	2	zheng shen
+进面	3	jin mian
+递补	3	di bu
+选调生	2	xuan diao sheng
+三支一扶	3	san zhi yi fu
+全职儿女	3	quan zhi er nv
+空窗期	2	kong chuang qi
+离职证明	2	li zhi zheng ming
+竞业协议	2	jing ye xie yi
+劳动仲裁	2	lao dong zhong cai
+加班费	1	jia ban fei
+打卡上班	2	da ka shang ban
+准点下班	2	zhun dian xia ban
+
+# === E-Commerce, Shopping, Logistics, Brands & Finance ===
+仅退款	2	jin tui kuan
+退货退款	2	tui huo tui kuan
+七天无理由	2	qi tian wu li you
+运费险	2	yun fei xian
+避坑	2	bi keng
+踩坑	2	cai keng
+排雷	3	pai lei
+平替	2	ping ti
+智商税	2	zhi shang shui
+割韭菜	2	ge jiu cai
+尾款	1	wei kuan
+付尾款	2	fu wei kuan
+满减	1	man jian
+满减券	2	man jian quan
+优惠券	1	you hui quan
+代金券	2	dai jin quan
+消费券	1	xiao fei quan
+神券	4	shen quan
+立减	2	li jian
+凑单	1	cou dan
+拼单	2	pin dan
+拼团	2	pin tuan
+砍一刀	2	kan yi dao
+百亿补贴	2	bai yi bu tie
+双十一	1	shuang shi yi
+双十二	2	shuang shi er
+六一八	2	liu yi ba
+年货节	2	nian huo jie
+加购	2	jia gou
+下单	1	xia dan
+秒杀	2	miao sha
+断货	2	duan huo
+补货	3	bu huo
+代购	1	dai gou
+海淘	2	hai tao
+保税仓	2	bao shui cang
+免税店	1	mian shui dian
+旗舰店	1	qi jian dian
+官方旗舰店	2	guan fang qi jian dian
+差评	1	cha ping
+好评	1	hao ping
+追评	4	zhui ping
+晒单	2	shai dan
+买家秀	2	mai jia xiu
+卖家秀	3	mai jia xiu
+开箱	2	kai xiang
+测评	1	ce ping
+横评	3	heng ping
+性价比	1	xing jia bi
+质价比	3	zhi jia bi
+品控	2	pin kong
+翻车	2	fan che
+闲鱼	3	xian yu
+转转	3	zhuan zhuan
+拼多多	1	pin duo duo
+淘宝	1	tao bao
+天猫	1	tian mao
+京东	1	jing dong
+唯品会	2	wei pin hui
+盒马	4	he ma
+盒马鲜生	2	he ma xian sheng
+得物	2	de wu
+山姆	2	shan mu
+胖东来	2	pang dong lai
+美团	1	mei tuan
+饿了么	1	e le me
+大众点评	1	da zhong dian ping
+携程	2	xie cheng
+飞猪	2	fei zhu
+去哪儿	2	qu na er
+同程	3	tong cheng
+菜鸟驿站	1	cai niao yi zhan
+取件码	1	qu jian ma
+寄快递	2	ji kuai di
+发快递	2	fa kuai di
+顺丰	1	shun feng
+中通	2	zhong tong
+圆通	2	yuan tong
+申通	4	shen tong
+韵达	2	yun da
+极兔	2	ji tu
+闪送	2	shan song
+跑腿	2	pao tui
+同城急送	3	tong cheng ji song
+次日达	2	ci ri da
+当日达	2	dang ri da
+小时达	2	xiao shi da
+半日达	3	ban ri da
+包邮	2	bao you
+到付	2	dao fu
+拒收	4	ju shou
+签收	2	qian shou
+自提	2	zi ti
+自提柜	2	zi ti gui
+丰巢	3	feng chao
+外卖	1	wai mai
+点外卖	1	dian wai mai
+外卖员	2	wai mai yuan
+骑手	2	qi shou
+配送费	2	pei song fei
+打包费	2	da bao fei
+起送价	2	qi song jia
+准时宝	3	zhun shi bao
+花呗	2	hua bei
+借呗	3	jie bei
+白条	2	bai tiao
+信用分	2	xin yong fen
+芝麻信用	2	zhi ma xin yong
+免押金	2	mian ya jin
+先用后付	2	xian yong hou fu
+分期免息	2	fen qi mian xi
+提前还贷	2	ti qian huan dai
+还房贷	2	huan fang dai
+二手房	1	er shou fang
+法拍房	2	fa pai fang
+学区房	1	xue qu fang
+精装房	2	jing zhuang fang
+毛坯房	2	mao pi fang
+烂尾楼	2	lan wei lou
+公摊	2	gong tan
+押一付三	2	ya yi fu san
+合租	1	he zu
+整租	2	zheng zu
+长租公寓	2	chang zu gong yu
+定投	2	ding tou
+套牢	2	tao lao
+解套	2	jie tao
+抄底	2	chao di
+追高	3	zhui gao
+踏空	3	ta kong
+港股	2	gang gu
+美股	3	mei gu
+国补	2	guo bu
+以旧换新	2	yi jiu huan xin
+买手店	2	mai shou dian
+奥莱	3	ao lai
+免运费	2	mian yun fei
+凑满减	2	cou man jian
+保价	3	bao jia
+价保	2	jia bao
+退差价	2	tui cha jia
+预售款	3	yu shou kuan
+现货直发	3	xian huo zhi fa
+极速退款	2	ji su tui kuan
+
+# === Food, Coffee, Tea, Home Appliances & Lifestyle ===
+蒜香排骨	2	suan xiang pai gu
+生椰拿铁	2	sheng ye na tie
+冰美式	2	bing mei shi
+热美式	3	re mei shi
+美式咖啡	2	mei shi ka fei
+拿铁	1	na tie
+燕麦拿铁	2	yan mai na tie
+厚乳拿铁	3	hou ru na tie
+澳白	3	ao bai
+冷萃	2	leng cui
+手冲	2	shou chong
+瑞幸	1	rui xing
+星巴克	1	xing ba ke
+库迪	2	ku di
+霸王茶姬	2	ba wang cha ji
+喜茶	2	xi cha
+奈雪	2	nai xue
+蜜雪冰城	1	mi xue bing cheng
+古茗	2	gu ming
+茶百道	2	cha bai dao
+茶颜悦色	2	cha yan yue se
+沪上阿姨	2	hu shang a yi
+书亦烧仙草	3	shu yi shao xian cao
+益禾堂	3	yi he tang
+柠季	3	ning ji
+轻乳茶	2	qing ru cha
+果茶	2	guo cha
+多肉葡萄	3	duo rou pu tao
+杨枝甘露	2	yang zhi gan lu
+芋泥波波	3	yu ni bo bo
+珍珠奶茶	1	zhen zhu nai cha
+去冰	2	qu bing
+少冰	4	shao bing
+正常冰	3	zheng chang bing
+热饮	2	re yin
+半糖	2	ban tang
+三分糖	2	san fen tang
+五分糖	2	wu fen tang
+七分糖	2	qi fen tang
+无糖	1	wu tang
+不另外加糖	3	bu ling wai jia tang
+椰果	2	ye guo
+西米	4	xi mi
+脆波波	3	cui bo bo
+奶盖	2	nai gai
+芝士奶盖	3	zhi shi nai gai
+轻食	3	qing shi
+减脂餐	2	jian zhi can
+健身餐	2	jian shen can
+低卡	2	di ka
+零糖	2	ling tang
+零卡	2	ling ka
+代糖	2	dai tang
+气泡水	2	qi pao shui
+元气森林	2	yuan qi sen lin
+螺蛳粉	1	luo si fen
+酸辣粉	2	suan la fen
+关东煮	2	guan dong zhu
+烤冷面	2	kao leng mian
+手抓饼	2	shou zhua bing
+煎饼果子	2	jian bing guo zi
+肉夹馍	2	rou jia mo
+麻辣烫	1	ma la tang
+麻辣香锅	2	ma la xiang guo
+串串香	2	chuan chuan xiang
+钵钵鸡	2	bo bo ji
+铁锅炖	2	tie guo dun
+小龙虾	1	xiao long xia
+撸串	2	lu chuan
+日料	2	ri liao
+韩料	2	han liao
+寿喜烧	2	shou xi shao
+酸菜鱼	2	suan cai yu
+水煮鱼	2	shui zhu yu
+毛血旺	2	mao xue wang
+口水鸡	2	kou shui ji
+黄焖鸡	2	huang men ji
+猪脚饭	2	zhu jiao fan
+隆江猪脚饭	3	long jiang zhu jiao fan
+煲仔饭	2	bao zai fan
+葱油拌面	2	cong you ban mian
+热干面	2	re gan mian
+油泼面	2	you po mian
+炸酱面	2	zha jiang mian
+过桥米线	2	guo qiao mi xian
+小笼包	1	xiao long bao
+灌汤包	2	guan tang bao
+冰粉	2	bing fen
+双皮奶	2	shuang pi nai
+提拉米苏	2	ti la mi su
+巴斯克	3	ba si ke
+可颂	2	ke song
+贝果	2	bei guo
+欧包	3	ou bao
+预制菜	1	yu zhi cai
+料理包	2	liao li bao
+空气炸锅	1	kong qi zha guo
+破壁机	2	po bi ji
+咖啡机	2	ka fei ji
+洗碗机	1	xi wan ji
+扫地机器人	1	sao di ji qi ren
+洗地机	2	xi di ji
+烘干机	2	hong gan ji
+除湿机	2	chu shi ji
+加湿器	2	jia shi qi
+投影仪	2	tou ying yi
+筋膜枪	2	jin mo qiang
+美容仪	2	mei rong yi
+电动牙刷	2	dian dong ya shua
+冲牙器	2	chong ya qi
+挂烫机	2	gua tang ji
+养生壶	2	yang sheng hu
+电压力锅	2	dian ya li guo
+露营	1	lu ying
+天幕	2	tian mu
+剧本杀	2	ju ben sha
+密室逃脱	2	mi shi tao tuo
+桌游	2	zhuo you
+脱口秀	1	tuo kou xiu
+音乐节	1	yin yue jie
+抢票	1	qiang piao
+实名购票	2	shi ming gou piao
+大麦	2	da mai
+猫眼	4	mao yan
+淘票票	2	tao piao piao
+医美	2	yi mei
+防晒霜	1	fang shai shuang
+精华液	2	jing hua ye
+卸妆水	2	xie zhuang shui
+洗面奶	1	xi mian nai
+护手霜	2	hu shou shuang
+粉底液	2	fen di ye
+气垫	2	qi dian
+定妆喷雾	3	ding zhuang pen wu
+植发	2	zhi fa
+发际线	2	fa ji xian
+发量	4	fa liang
+褪黑素	2	tui hei su
+护肝片	2	hu gan pian
+叶黄素	2	ye huang su
+益生菌	2	yi sheng jun
+蛋白粉	2	dan bai fen
+医保卡	2	yi bao ka
+复诊	2	fu zhen
+甲流	2	jia liu
+乙流	3	yi liu
+支原体	2	zhi yuan ti
+薄脆	3	bao cui
+冰糖葫芦	2	bing tang hu lu
+糖炒栗子	2	tang chao li zi
+烤红薯	2	kao hong shu
+蛋挞	2	dan ta
+脏脏包	3	zang zang bao
+芝士蛋糕	2	zhi shi dan gao
+毛巾卷	3	mao jin juan
+柠檬茶	2	ning meng cha
+鸭屎香	3	ya shi xiang
+生打椰	3	sheng da ye
+厚椰乳	3	hou ye ru
+冰博克	3	bing bo ke
+美式	2	mei shi
+挂耳咖啡	3	gua er ka fei
+冻干咖啡	3	dong gan ka fei
+速溶咖啡	2	su rong ka fei
+猫咖	2	mao ka
+狗咖	3	gou ka
+撸猫	2	lu mao
+吸猫	2	xi mao
+铲屎官	2	chan shi guan
+猫砂	2	mao sha
+猫粮	2	mao liang
+狗粮	2	gou liang
+冻干	4	dong gan
+驱虫	2	qu chong
+
+# === EV, Mobility, Transit & Travel ===
+网约车	1	wang yue che
+网约车司机	2	wang yue che si ji
+顺风车	1	shun feng che
+代驾	2	dai jia
+高德打车	2	gao de da che
+花小猪	3	hua xiao zhu
+曹操出行	3	cao cao chu xing
+享道出行	3	xiang dao chu xing
+哈啰	2	ha luo
+共享单车	1	gong xiang dan che
+共享电单车	2	gong xiang dian dan che
+共享充电宝	1	gong xiang chong dian bao
+插混	2	cha hun
+纯电	2	chun dian
+增程	2	zeng cheng
+混动	1	hun dong
+油电混动	2	you dian hun dong
+油车	2	you che
+电车	1	dian che
+新能源车	1	xin neng yuan che
+新能源汽车	1	xin neng yuan qi che
+绿牌	2	lv pai
+蓝牌	3	lan pai
+智驾	3	zhi jia
+高阶智驾	2	gao jie zhi jia
+辅助驾驶	1	fu zhu jia shi
+智能座舱	2	zhi neng zuo cang
+车机	2	che ji
+车机系统	2	che ji xi tong
+抬头显示	2	tai tou xian shi
+激光雷达	1	ji guang lei da
+毫米波雷达	2	hao mi bo lei da
+哨兵模式	2	shao bing mo shi
+代客泊车	2	dai ke bo che
+自动泊车	2	zi dong bo che
+循迹倒车	3	xun ji dao che
+车道保持	2	che dao bao chi
+自适应巡航	2	zi shi ying xun hang
+领航辅助	2	ling hang fu zhu
+城市领航	3	cheng shi ling hang
+高速领航	3	gao su ling hang
+主动刹车	2	zhu dong sha che
+盲区监测	2	mang qu jian ce
+透明底盘	3	tou ming di pan
+全景影像	2	quan jing ying xiang
+行车记录仪	1	xing che ji lu yi
+充电桩	1	chong dian zhuang
+快充	1	kuai chong
+超充	2	chao chong
+慢充	2	man chong
+家充桩	2	jia chong zhuang
+换电	2	huan dian
+换电站	2	huan dian zhan
+续航里程	1	xu hang li cheng
+纯电续航	2	chun dian xu hang
+综合续航	2	zong he xu hang
+续航焦虑	2	xu hang jiao lv
+里程焦虑	2	li cheng jiao lv
+补能	2	bu neng
+电耗	2	dian hao
+百公里电耗	3	bai gong li dian hao
+动能回收	2	dong neng hui shou
+单踏板	2	dan ta ban
+磷酸铁锂	2	lin suan tie li
+三元锂	2	san yuan li
+固态电池	2	gu tai dian chi
+刀片电池	2	dao pian dian chi
+麒麟电池	3	qi lin dian chi
+热泵空调	2	re beng kong tiao
+座椅通风	2	zuo yi tong feng
+座椅加热	2	zuo yi jia re
+座椅按摩	2	zuo yi an mo
+零重力座椅	3	ling zhong li zuo yi
+全景天幕	2	quan jing tian mu
+隐藏式门把手	3	yin cang shi men ba shou
+无框车门	2	wu kuang che men
+电吸门	3	dian xi men
+空气悬架	2	kong qi xuan jia
+比亚迪	1	bi ya di
+蔚来	1	wei lai
+小鹏	1	xiao peng
+问界	2	wen jie
+极氪	2	ji ke
+零跑	2	ling pao
+小米汽车	2	xiao mi qi che
+特斯拉	1	te si la
+岚图	4	lan tu
+阿维塔	2	a wei ta
+智界	3	zhi jie
+享界	3	xiang jie
+深蓝	3	shen lan
+腾势	3	teng shi
+方程豹	3	fang cheng bao
+仰望	3	yang wang
+领克	2	ling ke
+高德地图	1	gao de di tu
+百度地图	1	bai du di tu
+实时公交	2	shi shi gong jiao
+刷卡进站	3	shua ka jin zhan
+扫码乘车	2	sao ma cheng che
+地铁口	1	di tie kou
+换乘站	2	huan cheng zhan
+高铁站	1	gao tie zhan
+检票口	1	jian piao kou
+出站口	1	chu zhan kou
+进站口	2	jin zhan kou
+值机	2	zhi ji
+登机口	1	deng ji kou
+随身行李	2	sui shen xing li
+延误险	2	yan wu xian
+候补购票	2	hou bu gou piao
+民宿	1	min su
+青旅	3	qing lv
+特种兵旅游	2	te zhong bing lv you
+穷游	2	qiong you
+周边游	2	zhou bian you
+出境游	2	chu jing you
+免签	1	mian qian
+落地签	2	luo di qian
+过境免签	2	guo jing mian qian
+港澳通行证	2	gang ao tong xing zheng
+
+# === Software Engineering, Cloud, DevOps, AI & Hardware ===
+后端	1	hou duan
+前端	1	qian duan
+全栈	2	quan zhan
+客户端	1	ke hu duan
+服务端	1	fu wu duan
+移动端	1	yi dong duan
+运维	1	yun wei
+测试开发	2	ce shi kai fa
+测开	3	ce kai
+算法工程师	2	suan fa gong cheng shi
+架构师	2	jia gou shi
+产品经理	1	chan pin jing li
+交互设计	2	jiao hu she ji
+视觉设计	2	shi jue she ji
+数仓	2	shu cang
+数据湖	2	shu ju hu
+埋点	4	mai dian
+灰度发布	2	hui du fa bu
+蓝绿部署	2	lan lv bu shu
+金丝雀发布	3	jin si que fa bu
+滚动更新	2	gun dong geng xin
+回滚	2	hui gun
+链路追踪	2	lian lu zhui zong
+分布式追踪	3	fen bu shi zhui zong
+可观测性	2	ke guan ce xing
+监控告警	2	jian kong gao jing
+日志采集	2	ri zhi cai ji
+指标监控	2	zhi biao jian kong
+提测	3	ti ce
+体测	3	ti ce
+冒烟测试	2	mao yan ce shi
+回归测试	2	hui gui ce shi
+压测	2	ya ce
+压力测试	2	ya li ce shi
+单元测试	1	dan yuan ce shi
+集成测试	2	ji cheng ce shi
+联调	4	lian tiao
+排障	4	pai zhang
+合代码	3	he dai ma
+提需求	2	ti xu qiu
+需求评审	2	xu qiu ping shen
+技术评审	2	ji shu ping shen
+代码评审	2	dai ma ping shen
+发版	2	fa ban
+封版	4	feng ban
+热修复	2	re xiu fu
+热更新	2	re geng xin
+冷启动	2	leng qi dong
+热启动	2	re qi dong
+兜底	2	dou di
+降级	2	jiang ji
+熔断	2	rong duan
+削峰	4	xue feng	xiao feng
+解耦	2	jie ou
+幂等	2	mi deng
+幂等性	2	mi deng xing
+高可用	2	gao ke yong
+高并发	2	gao bing fa
+低延迟	2	di yan chi
+负载均衡	2	fu zai jun heng
+反向代理	2	fan xiang dai li
+微服务	1	wei fu wu
+单体应用	3	dan ti ying yong
+容器化	2	rong qi hua
+容器编排	2	rong qi bian pai
+扩缩容	2	kuo suo rong
+弹性伸缩	2	tan xing shen suo
+无服务器	2	wu fu wu qi
+云原生	2	yun yuan sheng
+公有云	2	gong you yun
+私有云	2	si you yun
+混合云	2	hun he yun
+阿里云	1	a li yun
+腾讯云	1	teng xun yun
+华为云	1	hua wei yun
+字节跳动	1	zi jie tiao dong
+火山引擎	2	huo shan yin qing
+对象存储	2	dui xiang cun chu
+消息队列	2	xiao xi dui lie
+缓存穿透	3	huan cun chuan tou
+缓存击穿	3	huan cun ji chuan
+缓存雪崩	3	huan cun xue beng
+读写分离	2	du xie fen li
+分库分表	2	fen ku fen biao
+主从复制	2	zhu cong fu zhi
+慢查询	2	man cha xun
+内存泄漏	2	nei cun xie lou
+空指针	2	kong zhi zhen
+序列化	2	xu lie hua
+反序列化	2	fan xu lie hua
+编解码	2	bian jie ma
+鉴权	3	jian quan
+单点登录	2	dan dian deng lu
+跨域	2	kua yu
+防抖	2	fang dou
+懒加载	2	lan jia zai
+预加载	2	yu jia zai
+服务端渲染	2	fu wu duan xuan ran
+组件库	2	zu jian ku
+脚手架	2	jiao shou jia
+词库	1	ci ku
+输入法	1	shu ru fa
+双拼	2	shuang pin
+语音输入	2	yu yin shu ru
+手写输入	2	shou xie shu ru
+算力	1	suan li
+大模型	1	da mo xing
+大语言模型	2	da yu yan mo xing
+多模态	2	duo mo tai
+智能体	2	zhi neng ti
+提示词	1	ti shi ci
+微调	2	wei tiao
+预训练	2	yu xun lian
+后训练	2	hou xun lian
+重训	3	chong xun
+调参	2	tiao can
+上下文窗口	2	shang xia wen chuang kou
+词元	4	ci yuan
+向量数据库	2	xiang liang shu ju ku
+检索增强	2	jian suo zeng qiang
+知识库	1	zhi shi ku
+工作流	2	gong zuo liu
+文生图	2	wen sheng tu
+文生视频	2	wen sheng shi pin
+图生视频	2	tu sheng shi pin
+语音合成	2	yu yin he cheng
+语音识别	1	yu yin shi bie
+端侧	2	duan ce
+端侧模型	2	duan ce mo xing
+本地部署	2	ben di bu shu
+开源模型	2	kai yuan mo xing
+闭源模型	3	bi yuan mo xing
+通义千问	2	tong yi qian wen
+文心一言	2	wen xin yi yan
+豆包	2	dou bao
+讯飞星火	3	xun fei xing huo
+智谱	4	zhi pu
+月之暗面	3	yue zhi an mian
+混元	3	hun yuan
+深度求索	2	shen du qiu suo
+显存	2	xian cun
+光追	2	guang zhui
+超分	3	chao fen
+帧率	2	zhen lv
+刷新率	2	shua xin lv
+高刷	2	gao shua
+高刷屏	2	gao shua ping
+高分屏	3	gao fen ping
+曲面屏	2	qu mian ping
+直屏	2	zhi ping
+折叠屏	1	zhe die ping
+三折叠	2	san zhe die
+挖孔屏	3	wa kong ping
+刘海屏	2	liu hai ping
+灵动岛	2	ling dong dao
+屏占比	2	ping zhan bi
+快充头	2	kuai chong tou
+氮化镓	2	dan hua jia
+磁吸	2	ci xi
+磁吸充电	2	ci xi chong dian
+无线充电	1	wu xian chong dian
+反向充电	2	fan xiang chong dian
+充电宝	1	chong dian bao
+拓展坞	2	tuo zhan wu
+机械键盘	1	ji xie jian pan
+客制化	2	ke zhi hua
+静音轴	3	jing yin zhou
+红轴	3	hong zhou
+茶轴	3	cha zhou
+磁轴	3	ci zhou
+无线鼠标	2	wu xian shu biao
+降噪耳机	1	jiang zao er ji
+主动降噪	2	zhu dong jiang zao
+通透模式	2	tong tou mo shi
+骨传导	2	gu chuan dao
+开放式耳机	2	kai fang shi er ji
+智能手表	1	zhi neng shou biao
+运动手环	2	yun dong shou huan
+手写笔	2	shou xie bi
+墨水屏	2	mo shui ping
+千兆宽带	2	qian zhao kuan dai
+光纤入户	2	guang xian ru hu
+光猫	4	guang mao
+固态硬盘	1	gu tai ying pan
+机械硬盘	2	ji xie ying pan
+内存条	2	nei cun tiao
+水冷	2	shui leng
+风冷	2	feng leng
+人体工学椅	2	ren ti gong xue yi
+升降桌	2	sheng jiang zhuo
+模组	2	mo zu
+重装	4	chong zhuang	zhong zhuang
+数智化	3	shu zhi hua
+
+# === Colloquial, Internet Slang, Gaming & ACG ===
+番剧	4	fan ju
+国漫	2	guo man
+日漫	2	ri man
+新番	4	xin fan
+追番	2	zhui fan
+补番	4	bu fan
+催更	2	cui geng
+断更	2	duan geng
+停更	2	ting geng
+烂尾	2	lan wei
+高开低走	2	gao kai di zou
+封神	2	feng shen
+神作	2	shen zuo
+名场面	2	ming chang mian
+剧透	3	ju tou
+防剧透	3	fang ju tou
+二创	2	er chuang
+手办	1	shou ban
+盲盒	1	mang he
+吃谷	3	chi gu
+痛包	3	tong bao
+漫展	2	man zhan
+抽卡	2	chou ka
+氪金	2	ke jin
+肝帝	4	gan di
+零氪	3	ling ke
+微氪	4	wei ke
+重氪	4	zhong ke
+欧皇	2	ou huang
+非酋	2	fei qiu
+大保底	2	da bao di
+小保底	3	xiao bao di
+开黑	1	kai hei
+上分	2	shang fen
+掉分	2	diao fen
+排位	2	pai wei
+组排	3	zu pai
+单排	2	dan pai
+五排	3	wu pai
+吃鸡	2	chi ji
+原神	1	yuan shen
+王者荣耀	1	wang zhe rong yao
+和平精英	2	he ping jing ying
+黑神话	2	hei shen hua
+社牛	2	she niu
+社恐	1	she kong
+显眼包	2	xian yan bao
+情绪价值	1	qing xu jia zhi
+吃瓜	1	chi gua
+吃瓜群众	2	chi gua qun zhong
+真香	2	zhen xiang
+真香定律	2	zhen xiang ding lv
+白嫖	2	bai piao
+干饭	2	gan fan
+干饭人	2	gan fan ren
+松弛感	1	song chi gan
+氛围感	1	fen wei gan
+仪式感	1	yi shi gan
+边界感	2	bian jie gan
+钝感力	2	dun gan li
+内耗	1	nei hao
+精神内耗	2	jing shen nei hao
+反内耗	3	fan nei hao
+破防	1	po fang
+绷不住	2	beng bu zhu
+人麻了	2	ren ma le
+笑死	1	xiao si
+笑不活了	2	xiao bu huo le
+绝绝子	2	jue jue zi
+离大谱	2	li da pu
+大无语	2	da wu yu
+下头	2	xia tou
+上头	2	shang tou
+劝退	2	quan tui
+安利	1	an li
+吃安利	3	chi an li
+入坑	2	ru keng
+退坑	2	tui keng
+脱坑	2	tuo keng
+回坑	3	hui keng
+出坑	3	chu keng
+塌房	2	ta fang
+社死	1	she si
+大型社死	2	da xing she si
+饭搭子	2	fan da zi
+旅游搭子	2	lv you da zi
+健身搭子	2	jian shen da zi
+学习搭子	2	xue xi da zi
+游戏搭子	2	you xi da zi
+搭子	4	da zi
+发小	2	fa xiao
+处对象	2	chu dui xiang
+催婚	2	cui hun
+恐婚	2	kong hun
+脱单	1	tuo dan
+恋爱脑	2	lian ai nao
+纯爱	2	chun ai
+双向奔赴	2	shuang xiang ben fu
+主打一个	2	zhu da yi ge
+属实	2	shu shi
+妥妥的	2	tuo tuo de
+放鸽子	2	fang ge zi
+划重点	2	hua zhong dian
+敲黑板	2	qiao hei ban
+省流	2	sheng liu
+太长不看	3	tai chang bu kan
+懂的都懂	2	dong de dou dong
+细品	3	xi pin
+回旋镖	2	hui xuan biao
+降维打击	2	jiang wei da ji
+天花板	1	tian hua ban
+扛把子	2	kang ba zi
+凡尔赛	2	fan er sai
+硬核	4	ying he
+干货	3	gan huo
+纯干货	2	chun gan huo
+宝藏女孩	3	bao zang nv hai
+宝藏男孩	3	bao zang nan hai
+显老	2	xian lao
+减龄	2	jian ling
+素颜	1	su yan
+伪素颜	2	wei su yan
+多巴胺	2	duo ba an
+美拉德	3	mei la de
+穿搭	2	chuan da
+显瘦	2	xian shou
+显高	2	xian gao
+显白	2	xian bai
+百搭	2	bai da
+踩雷	2	cai lei
+闭眼入	2	bi yan ru
+无脑冲	3	wu nao chong
+搞钱	2	gao qian
+暴富	2	bao fu
+水逆	3	shui ni
+锦鲤	2	jin li
+吸欧气	3	xi ou qi
+接好运	2	jie hao yun
+今日份	2	jin ri fen
+生活碎片	2	sheng huo sui pian
+精神状态	2	jing shen zhuang tai
+发疯文学	2	fa feng wen xue
+已老实	3	yi lao shi
+汗流浃背	2	han liu jia bei
+草台班子	2	cao tai ban zi
+偷感	3	tou gan
+活人感	2	huo ren gan
+少年感	2	shao nian gan
+破碎感	2	po sui gan
+故事感	3	gu shi gan
+宿命感	3	su ming gan
+高级感	1	gao ji gan
+卷不动	2	juan bu dong
+卷死了	2	juan si le
+躺不平	3	tang bu ping
+菜就多练	3	cai jiu duo lian
+没毛病	2	mei mao bing
+好家伙	1	hao jia huo
+整活	2	zheng huo
+整活儿	3	zheng huo er
+拿捏	1	na nie
+狠狠拿捏	2	hen hen na nie
+丝滑	1	si hua
+原地起飞	2	yuan di qi fei
+直接起飞	2	zhi jie qi fei
+一整个	2	yi zheng ge
+实打实	2	shi da shi
+妥妥	2	tuo tuo
+落灰	2	luo hui
+吃灰	2	chi hui
+碎碎念	2	sui sui nian
+小确幸	2	xiao que xing
+治愈系	2	zhi yu xi
+人间清醒	2	ren jian qing xing
+情绪稳定	1	qing xu wen ding
+有效沟通	2	you xiao gou tong
+无效社交	2	wu xiao she jiao
+极简主义	2	ji jian zhu yi
+断舍离	2	duan she li
+精致穷	3	jing zhi qiong
+月光族	2	yue guang zu
+低欲望	3	di yu wang
+消费降级	2	xiao fei jiang ji
+消费升级	2	xiao fei sheng ji
+反向旅游	2	fan xiang lv you
+特种兵	2	te zhong bing
+人工客服	2	ren gong ke fu
+转人工	2	zhuan ren gong
+提取码	2	ti qu ma
+核销码	2	he xiao ma
+团购券	2	tuan gou quan
+自动续费	1	zi dong xu fei
+取消续费	2	qu xiao xu fei
+飞书文档	2	fei shu wen dang
+腾讯文档	2	teng xun wen dang
+金山文档	2	jin shan wen dang
+播客	2	bo ke
+小宇宙	3	xiao yu zhou
+懂车帝	2	dong che di
+网易云	2	wang yi yun
+微信群	1	wei xin qun
+钉钉群	2	ding ding qun
+长按识别	2	chang an shi bie
+复制链接	2	fu zhi lian jie
+二等座	2	er deng zuo
+一等座	2	yi deng zuo
+商务座	2	shang wu zuo
+复兴号	2	fu xing hao
+拼夕夕	3	pin xi xi
+双非	3	shuang fei
+退押金	2	tui ya jin
+交房租	2	jiao fang zu
+充话费	2	chong hua fei
+提工单	2	ti gong dan
+写代码	2	xie dai ma
+改代码	2	gai dai ma

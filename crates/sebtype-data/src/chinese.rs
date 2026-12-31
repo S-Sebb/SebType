@@ -1160,8 +1160,29 @@ fn load_cedict(path: &Path) -> Result<(MultiPhraseReadingsMap, Vec<(String, Stri
     Ok((words, cn_en))
 }
 
-fn load_thuocl(paths: &[PathBuf]) -> Result<HashMap<String, i64>, String> {
-    let mut out: HashMap<String, i64> = HashMap::new();
+/// Maximum probability share any single word may take within one THUOCL file before
+/// per-file renormalization, preventing extreme single-file outliers (e.g. `版权` at ~9.6% of
+/// `THUOCL_law.txt` or `信鸽` at ~12% of `THUOCL_animal.txt`) from skewing the lexicon.
+pub const THUOCL_PER_FILE_WORD_CAP: f64 = 4.0e-3;
+
+/// Bounded THUOCL prior weight and per-word cap used when corpus counts are present so THUOCL
+/// provides lexicon admission and a realistic domain prior for concrete nouns, idioms, and
+/// unseen/low-count domain words without overwhelming balanced general corpus frequencies.
+pub const THUOCL_CORPUS_PRIOR_WEIGHT: f64 = 0.05;
+pub const THUOCL_CORPUS_PRIOR_CAP: f64 = 3.0e-5;
+
+pub type ThuoclLexicon = (HashMap<String, i64>, HashMap<String, f64>);
+pub type ModernVocabData = (HashMap<String, f64>, MultiPhraseReadingsMap);
+
+/// Loads THUOCL domain wordlists, stripping any leading UTF-8 BOM (`\u{feff}`), and returns both:
+/// 1. Raw maximum per-word counts across files (for admission thresholds / `dump-static-lexicon`)
+/// 2. Per-file normalized, per-word-capped probability distribution averaged equally across files
+///    (summing to 1.0 over non-empty files).
+pub fn load_thuocl_normalized(paths: &[PathBuf]) -> Result<ThuoclLexicon, String> {
+    let mut raw_out: HashMap<String, i64> = HashMap::new();
+    let mut norm_accum: HashMap<String, f64> = HashMap::new();
+    let mut non_empty_files = 0usize;
+
     for p in paths {
         let is_idiom = p
             .file_name()
@@ -1169,12 +1190,15 @@ fn load_thuocl(paths: &[PathBuf]) -> Result<HashMap<String, i64>, String> {
             .is_some_and(|n| n.contains("chengyu"));
         let min_freq = if is_idiom { 1 } else { 10 };
         let bytes = fs::read(p).map_err(|e| format!("read({}): {e}", p.display()))?;
-        let text = String::from_utf8_lossy(&bytes);
-        for raw in crate::util::split_lines(&text) {
+        let text_owned = String::from_utf8_lossy(&bytes);
+        let text = text_owned.strip_prefix('\u{feff}').unwrap_or(&text_owned);
+        let mut file_counts: HashMap<String, i64> = HashMap::new();
+        for raw in crate::util::split_lines(text) {
             let mut parts = raw.split_whitespace();
-            let Some(w) = parts.next() else {
+            let Some(raw_w) = parts.next() else {
                 continue;
             };
+            let w = raw_w.trim_start_matches('\u{feff}');
             let wlen = w.chars().count();
             if !all_han(w) || !(2..=8).contains(&wlen) {
                 continue;
@@ -1186,13 +1210,185 @@ fn load_thuocl(paths: &[PathBuf]) -> Result<HashMap<String, i64>, String> {
             if freq < min_freq {
                 continue;
             }
-            let cur = out.entry(w.to_string()).or_insert(0);
+            let fcur = file_counts.entry(w.to_string()).or_insert(0);
+            if freq > *fcur {
+                *fcur = freq;
+            }
+            let cur = raw_out.entry(w.to_string()).or_insert(0);
             if freq > *cur {
                 *cur = freq;
             }
         }
+
+        let file_sum: f64 = file_counts.values().map(|&v| v as f64).sum();
+        if file_sum <= 0.0 {
+            continue;
+        }
+        let capped_sum: f64 = file_counts
+            .values()
+            .map(|&v| (v as f64 / file_sum).min(THUOCL_PER_FILE_WORD_CAP))
+            .sum();
+        if capped_sum <= 0.0 {
+            continue;
+        }
+        non_empty_files += 1;
+        for (w, freq) in file_counts {
+            let p_capped = (freq as f64 / file_sum).min(THUOCL_PER_FILE_WORD_CAP);
+            *norm_accum.entry(w).or_insert(0.0) += p_capped / capped_sum;
+        }
     }
-    Ok(out)
+
+    if non_empty_files > 0 {
+        let denom = non_empty_files as f64;
+        for v in norm_accum.values_mut() {
+            *v /= denom;
+        }
+    }
+    Ok((raw_out, norm_accum))
+}
+
+fn load_thuocl(paths: &[PathBuf]) -> Result<HashMap<String, i64>, String> {
+    load_thuocl_normalized(paths).map(|(raw, _)| raw)
+}
+
+/// Probability floor associated with each tier in `data/chinese/modern_vocab.tsv`.
+pub fn modern_vocab_tier_floor(tier: u8) -> Option<f64> {
+    match tier {
+        1 => Some(2.5e-5),
+        2 => Some(1.2e-5),
+        3 => Some(5.0e-6),
+        4 => Some(1.0e-6),
+        _ => None,
+    }
+}
+
+/// Loads curated Apache-2.0 modern mainland Mandarin vocabulary (`word<TAB>tier[<TAB>reading...]`)
+/// returning per-word probability floors and explicit pinyin readings.
+pub fn load_modern_vocab(path: &Path) -> Result<ModernVocabData, String> {
+    let mut floors: HashMap<String, f64> = HashMap::new();
+    let mut readings: MultiPhraseReadingsMap = HashMap::new();
+    if !path.is_file() {
+        return Ok((floors, readings));
+    }
+    let text = fs::read_to_string(path).map_err(|e| format!("read({}): {e}", path.display()))?;
+    for (idx, raw) in text.lines().enumerate() {
+        let line = raw.trim().strip_prefix('\u{feff}').unwrap_or(raw.trim());
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 2 {
+            return Err(format!(
+                "{}:{}: expected word<TAB>tier[<TAB>reading...]",
+                path.display(),
+                idx + 1
+            ));
+        }
+        let word = parts[0].trim();
+        let wlen = word.chars().count();
+        if !all_han(word) || !(2..=8).contains(&wlen) {
+            return Err(format!(
+                "{}:{}: invalid modern_vocab word {:?}",
+                path.display(),
+                idx + 1,
+                word
+            ));
+        }
+        let tier: u8 = parts[1].trim().parse().map_err(|e| {
+            format!(
+                "{}:{}: invalid tier {:?}: {e}",
+                path.display(),
+                idx + 1,
+                parts[1]
+            )
+        })?;
+        let floor = modern_vocab_tier_floor(tier).ok_or_else(|| {
+            format!(
+                "{}:{}: unsupported tier {} for {:?}",
+                path.display(),
+                idx + 1,
+                tier,
+                word
+            )
+        })?;
+        if floors.contains_key(word) {
+            return Err(format!(
+                "{}:{}: duplicate modern_vocab word {:?}",
+                path.display(),
+                idx + 1,
+                word
+            ));
+        }
+        floors.insert(word.to_string(), floor);
+        let mut rlist: Vec<Vec<&'static str>> = Vec::new();
+        for col in &parts[2..] {
+            let col = col.trim();
+            if col.is_empty() {
+                continue;
+            }
+            let syls: Option<Vec<&'static str>> = col.split_whitespace().map(strip_tone).collect();
+            match syls {
+                Some(s) if s.len() == wlen => {
+                    if !rlist.contains(&s) {
+                        rlist.push(s);
+                    }
+                }
+                _ => {
+                    return Err(format!(
+                        "{}:{}: invalid pinyin reading {:?} for {:?}",
+                        path.display(),
+                        idx + 1,
+                        col,
+                        word
+                    ));
+                }
+            }
+        }
+        if !rlist.is_empty() {
+            readings.insert(word.to_string(), rlist);
+        }
+    }
+    Ok((floors, readings))
+}
+
+/// Suffix characters heavily over-represented in noisy low-count `pmi_sfx` tail compounds
+/// (e.g. `轮作费`, `迁坟款`, `违章费`, `价位表`, `单质证`).
+const NOISY_CORPUS_ONLY_SUFFIXES: &str = "费款税证牌表箱单册卡券票";
+
+/// Admission filter for corpus-only multi-character phrases (not backed by `reading_overrides`,
+/// `modern_vocab`, `CC-CEDICT`, `THUOCL`, or `jieba`), pruning noisy low-evidence `pmi_sfx` and
+/// single-source tail bloat while keeping well-attested everyday compounds and proper nouns.
+pub fn corpus_only_multi_survives(
+    word: &str,
+    char_len: usize,
+    raw_count: i64,
+    corpus_prob: f64,
+) -> bool {
+    if !(2..=8).contains(&char_len) {
+        return false;
+    }
+    match char_len {
+        2 => {
+            (raw_count >= 12 && corpus_prob >= 1.2e-8) || (raw_count >= 5 && corpus_prob >= 8.0e-8)
+        }
+        3 => {
+            let noisy_sfx = word
+                .chars()
+                .last()
+                .is_some_and(|c| NOISY_CORPUS_ONLY_SUFFIXES.contains(c));
+            (raw_count >= 20 && corpus_prob >= 2.0e-8)
+                || (raw_count >= 5 && corpus_prob >= 8.0e-8)
+                || (!noisy_sfx
+                    && ((raw_count >= 7 && corpus_prob >= 5.0e-9)
+                        || (raw_count >= 10 && corpus_prob >= 7.0e-10)))
+        }
+        4 => {
+            (raw_count >= 20 && corpus_prob >= 2.0e-8) || (raw_count >= 8 && corpus_prob >= 1.0e-7)
+        }
+        _ => {
+            (raw_count >= 25 && corpus_prob >= 2.5e-8) || (raw_count >= 10 && corpus_prob >= 1.0e-7)
+        }
+    }
 }
 
 fn load_emoji(path: &Path) -> Result<Vec<(String, String)>, String> {
@@ -1494,7 +1690,7 @@ fn write_manifests(
         "==========================================================".to_string(),
         String::new(),
         "Output license: CC BY-SA 4.0 (0% GPL).".to_string(),
-        "Build script & reading_overrides.tsv license: Apache-2.0.".to_string(),
+        "Build script, reading_overrides.tsv & modern_vocab.tsv license: Apache-2.0.".to_string(),
         String::new(),
         "Pinned upstream sources:".to_string(),
     ];
@@ -1510,6 +1706,7 @@ fn write_manifests(
     let emoji_path = root.join("android/app/src/main/assets/emoji/emoji.txt");
     let en_dict_path = root.join("data/en-dict/en_US.dict");
     let ov_path = root.join("data/chinese/reading_overrides.tsv");
+    let modern_path = root.join("data/chinese/modern_vocab.tsv");
     let emoji_sha = sha256_file(&emoji_path).map_err(|e| format!("sha256 emoji.txt: {e}"))?;
     let en_sha = sha256_file(&en_dict_path).map_err(|e| format!("sha256 en_US.dict: {e}"))?;
     let ov_sha = sha256_file(&ov_path).map_err(|e| format!("sha256 reading_overrides.tsv: {e}"))?;
@@ -1525,6 +1722,15 @@ fn write_manifests(
         "  License: Apache-2.0".into(),
         format!("  SHA-256: {ov_sha}"),
     ]);
+    if modern_path.is_file() {
+        let modern_sha =
+            sha256_file(&modern_path).map_err(|e| format!("sha256 modern_vocab.tsv: {e}"))?;
+        lines.extend([
+            "- SebType modern_vocab.tsv (data/chinese/modern_vocab.tsv)".into(),
+            "  License: Apache-2.0".into(),
+            format!("  SHA-256: {modern_sha}"),
+        ]);
+    }
 
     if let Some(cc) = corpus_counts {
         let counts_sha = sha256_file(cc).map_err(|e| format!("sha256({}): {e}", cc.display()))?;
@@ -1646,6 +1852,7 @@ and SHA-256 checksums):
 - OpenCC dictionaries — Apache License 2.0 (Copyright Carbo Kuo)
 - Unicode CLDR emoji annotations — Unicode License v3
 - SebType reading_overrides.tsv — Apache License 2.0
+- SebType modern_vocab.tsv — Apache License 2.0
 - SebType non-LCCC Chinese LM train-split corpus counts & lexical discovery (when --corpus-counts is passed; see SOURCE.txt and tools/chinese-lm/SOURCES.md): Wikimedia Chinese dumps & Wikipedia 20231101.zh train-split titles (CC BY-SA 4.0), Tatoeba (CC BY 2.0 FR), OpenAssistant oasst2 / KdConv / HundredCV-Chat / synthetic-colloquial (Apache-2.0), Chinese Meetings (CC BY-SA 4.0)
 - SebType en_US.dict (data/en-dict/en_US.dict):
   - Words from AOSP LatinIME en_US word list (Copyright The Android Open Source Project, Apache-2.0;
@@ -1895,7 +2102,9 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
         .filter(|s| s.key.starts_with("thuocl_"))
         .map(|s| fetched[s.key].clone())
         .collect();
-    let thuocl_freq = load_thuocl(&thuocl_paths)?;
+    let (thuocl_freq, thuocl_norm) = load_thuocl_normalized(&thuocl_paths)?;
+    let (modern_floors, modern_readings) =
+        load_modern_vocab(&root.join("data/chinese/modern_vocab.tsv"))?;
 
     let mut corpus = load_corpus_counts(opts.corpus_counts.as_deref())?;
     if let Some(ref rec_path) = opts.extract_record {
@@ -1949,6 +2158,7 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
     collect_from(thuocl_freq.keys().collect(), &mut used_chars);
     collect_from(corpus.raw_uni.keys().collect(), &mut used_chars);
     collect_from(phrase_ov.keys().collect(), &mut used_chars);
+    collect_from(modern_floors.keys().collect(), &mut used_chars);
 
     let mut all_cr_cps: Vec<u32> = char_readings.keys().copied().collect();
     all_cr_cps.sort_unstable();
@@ -1983,6 +2193,7 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
     all_vocab.extend(cedict_words.keys().cloned());
     all_vocab.extend(thuocl_freq.keys().cloned());
     all_vocab.extend(phrase_ov.keys().cloned());
+    all_vocab.extend(modern_floors.keys().cloned());
     if has_corpus {
         for (w, &c) in &corpus.raw_uni {
             if w.chars().count() == 1 || c >= 3 {
@@ -2004,14 +2215,6 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
             s
         }
     };
-    let total_tf = {
-        let s = thuocl_freq.values().sum::<i64>() as f64;
-        if s == 0.0 {
-            1.0
-        } else {
-            s
-        }
-    };
 
     let mut single_raw: BTreeMap<String, (f64, i64, f64, f64, f64, bool)> = BTreeMap::new();
     let mut single_probs: BTreeMap<String, f64> = BTreeMap::new();
@@ -2021,29 +2224,38 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
         if !w.chars().all(|c| cp_to_cid.contains_key(&(c as u32))) {
             continue;
         }
+        let wlen = w.chars().count();
         let rc = corpus.raw_uni.get(&w).copied().unwrap_or(0);
         let cm = corpus.mix_uni.get(&w).copied().unwrap_or(0.0);
         let jf = jieba_freq.get(&w).copied().unwrap_or(0);
         let tf = thuocl_freq.get(&w).copied().unwrap_or(0);
         let in_cedict = cedict_words.contains_key(&w);
         let in_ov = phrase_ov.contains_key(&w);
+        let modern_floor = modern_floors.get(&w).copied();
         let p_j = jf as f64 / total_jf;
-        let p_t = tf as f64 / total_tf;
+        let p_t = thuocl_norm.get(&w).copied().unwrap_or(0.0);
         let p_dict = (if in_cedict { 1.0e-8 } else { 0.0 }) + (if in_ov { 3.0e-6 } else { 0.0 });
-        let (p_c, prob) = if has_corpus {
+        let (p_c, mut prob) = if has_corpus {
             let pc = cm / total_uni_mix;
-            (pc, 0.68 * pc + 0.26 * p_j + 0.06 * p_t + p_dict)
+            let p_t_prior = (THUOCL_CORPUS_PRIOR_WEIGHT * p_t).min(THUOCL_CORPUS_PRIOR_CAP);
+            (pc, 0.70 * pc + 0.26 * p_j + p_t_prior + p_dict)
         } else {
-            (0.0, 0.84 * p_j + 0.16 * p_t + p_dict)
+            (0.0, 0.88 * p_j + 0.12 * p_t + p_dict)
         };
-        if w.chars().count() == 1 {
+        if let Some(floor) = modern_floor {
+            if prob < floor {
+                prob = floor;
+            }
+        }
+        if wlen == 1 {
             single_raw.insert(w.clone(), (p_c, rc, p_j, p_t, p_dict, in_cedict));
             single_probs.insert(w, prob.max(1.0e-8));
         } else {
             if w.chars().any(|c| strict_jp_shinjitai.contains(&(c as u32))) {
                 continue;
             }
-            let survives = in_ov || in_cedict || tf >= 20 || jf >= 5 || rc >= 3;
+            let backed = in_ov || modern_floor.is_some() || in_cedict || tf >= 20 || jf >= 5;
+            let survives = backed || corpus_only_multi_survives(&w, wlen, rc, p_c);
             if !survives {
                 continue;
             }
@@ -2183,6 +2395,14 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
             );
         }
     }
+    for (sw, rlist) in &modern_readings {
+        if sw.chars().count() >= 2 && !rlist.is_empty() {
+            subword_readings.insert(
+                sw.clone(),
+                rlist[0].iter().map(|s| syl_to_id(s).unwrap()).collect(),
+            );
+        }
+    }
     for (sw, rlist) in &phrase_ov {
         if sw.chars().count() >= 2 && !rlist.is_empty() {
             subword_readings.insert(
@@ -2211,6 +2431,10 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
 
         let rlists: Vec<Vec<u16>> = if let Some(ov) = phrase_ov.get(w) {
             ov.iter()
+                .map(|r| r.iter().map(|s| syl_to_id(s).unwrap()).collect())
+                .collect()
+        } else if let Some(mr) = modern_readings.get(w) {
+            mr.iter()
                 .map(|r| r.iter().map(|s| syl_to_id(s).unwrap()).collect())
                 .collect()
         } else {
