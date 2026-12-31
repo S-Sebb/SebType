@@ -128,25 +128,12 @@ fn stem_except_last(s: &str) -> &str {
     }
 }
 
-fn rank_nine_key_job<F1: Fn(&str) -> String>(
-    model: &mut ZhLm,
+fn score_nine_key_candidates(
     job: &Job,
-    context: &str,
-    t2s: &F1,
-) -> Result<Vec<Item>, String> {
-    let texts: Vec<String> = job
-        .rime
-        .iter()
-        .map(|t| if job.traditional { t2s(t) } else { t.clone() })
-        .collect();
-    if texts.is_empty() {
-        return Ok(Vec::new());
-    }
-    let alone = !context.chars().any(han);
-    if alone && job.word {
-        return Ok(Vec::new());
-    }
-    let mut score = model.plain(context, &texts)?;
+    texts: &[String],
+    raw_plain: &[f32],
+    alone: bool,
+) -> Vec<(f32, Item)> {
     let has_real_word = job.rime_sentence.iter().any(|&s| !s);
     let plain_weight = if alone { PLAIN_WEIGHT } else { 0.75 };
     // When competing verified non-sentence exact full-span words of different character lengths
@@ -169,7 +156,7 @@ fn rank_nine_key_job<F1: Fn(&str) -> String>(
     let norm_len = (!alone && min_word_len < max_word_len && min_word_len < usize::MAX)
         .then_some(min_word_len as f32);
     let mut alt_split_ranks: HashMap<usize, i32> = HashMap::new();
-    let mut items = Vec::with_capacity(texts.len());
+    let mut scored = Vec::with_capacity(texts.len());
     for i in 0..texts.len() {
         let is_exact_word = job.rime_exact_word.get(i).copied().unwrap_or(false);
         let is_sentence = job.rime_sentence.get(i).copied().unwrap_or(false);
@@ -190,31 +177,57 @@ fn rank_nine_key_job<F1: Fn(&str) -> String>(
             }
             _ => 1.0,
         };
-        let mut sc = plain_weight * p_scale * score[i] - RANK_WEIGHT * (eff_rank as f32).ln_1p();
+        let mut sc =
+            plain_weight * p_scale * raw_plain[i] - RANK_WEIGHT * (eff_rank as f32).ln_1p();
         if has_real_word && is_sentence {
             sc -= SYNTHETIC_SENTENCE_PENALTY;
         }
-        if norm_len.is_some() && job.rime_learned.get(i).copied().unwrap_or(false) {
+        if norm_len.is_some() && is_exact_word && job.rime_learned.get(i).copied().unwrap_or(false)
+        {
             sc += LEARNED_NINE_KEY_BOOST;
         }
-        score[i] = sc;
         let mut cand = Candidate::new(job.rime[i].clone());
         cand.sentence = is_sentence;
-        items.push(Item {
-            candidate: cand,
-            rime: Some(job.rime_index[i]),
-            simplified: texts[i].clone(),
-            misread: false,
-            after_page1: false,
-            deferred: false,
-            page_end: false,
-            exact_split: is_exact_word && norm_len.is_some(),
-            code: String::new(),
-        });
+        scored.push((
+            sc,
+            Item {
+                candidate: cand,
+                rime: Some(job.rime_index[i]),
+                simplified: texts[i].clone(),
+                misread: false,
+                after_page1: false,
+                deferred: false,
+                page_end: false,
+                exact_split: is_exact_word && norm_len.is_some(),
+                code: String::new(),
+            },
+        ));
     }
-    let mut order: Vec<usize> = (0..items.len()).collect();
-    order.sort_by(|&a, &b| desc_f32(score[a], score[b]));
-    Ok(order.into_iter().map(|i| items[i].clone()).collect())
+    scored
+}
+
+fn rank_nine_key_job<F1: Fn(&str) -> String>(
+    model: &mut ZhLm,
+    job: &Job,
+    context: &str,
+    t2s: &F1,
+) -> Result<Vec<Item>, String> {
+    let texts: Vec<String> = job
+        .rime
+        .iter()
+        .map(|t| if job.traditional { t2s(t) } else { t.clone() })
+        .collect();
+    if texts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let alone = !context.chars().any(han);
+    if alone && job.word {
+        return Ok(Vec::new());
+    }
+    let raw_plain = model.plain(context, &texts)?;
+    let mut scored = score_nine_key_candidates(job, &texts, &raw_plain, alone);
+    scored.sort_by(|a, b| desc_f32(a.0, b.0));
+    Ok(scored.into_iter().map(|(_, item)| item).collect())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2381,5 +2394,66 @@ fn defer_dominated_clones(pool: &mut [ScoredItem], order: &[usize]) {
                 ));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nine_key_learned_boost_excludes_non_exact_candidates_under_competing_splits() {
+        let texts = vec![
+            "月".to_owned(),
+            "余额".to_owned(),
+            "遇到".to_owned(),
+            "与饿".to_owned(),
+        ];
+        let raw_plain = [-4.0f32, -4.0, -4.0, -4.0];
+        let job = Job {
+            rime: texts.clone(),
+            rime_index: vec![0, 1, 2, 3],
+            rime_sentence: vec![false, false, false, true],
+            rime_learned: vec![false, true, true, true],
+            rime_alt_split: vec![false, false, false, false],
+            rime_exact_word: vec![true, true, false, false],
+            ..Default::default()
+        };
+
+        let scored = score_nine_key_candidates(&job, &texts, &raw_plain, false);
+        assert_eq!(scored.len(), 4);
+
+        // Learned exact word (`余额`) receives damped `p_scale` + `LEARNED_NINE_KEY_BOOST`.
+        let expected_exact_learned = 0.75 * 0.5f32.powf(NINE_KEY_PLAIN_SCALE_EXP) * -4.0
+            - RANK_WEIGHT * 1.0f32.ln_1p()
+            + LEARNED_NINE_KEY_BOOST;
+        assert!(
+            (scored[1].0 - expected_exact_learned).abs() < 1e-5,
+            "learned exact word score mismatch: got {}, expected {}",
+            scored[1].0,
+            expected_exact_learned
+        );
+        assert!(scored[1].1.exact_split);
+
+        // Learned non-exact abbreviation (`遇到`) must NOT receive `p_scale` or `LEARNED_NINE_KEY_BOOST`.
+        let expected_abbr = 0.75 * -4.0 - RANK_WEIGHT * 2.0f32.ln_1p();
+        assert!(
+            (scored[2].0 - expected_abbr).abs() < 1e-5,
+            "learned non-exact abbr unexpectedly boosted: got {}, expected {}",
+            scored[2].0,
+            expected_abbr
+        );
+        assert!(!scored[2].1.exact_split);
+
+        // Learned synthetic sentence (`与饿`) must NOT receive `p_scale` or `LEARNED_NINE_KEY_BOOST`.
+        let expected_sent = 0.75 * -4.0 - RANK_WEIGHT * 3.0f32.ln_1p() - SYNTHETIC_SENTENCE_PENALTY;
+        assert!(
+            (scored[3].0 - expected_sent).abs() < 1e-5,
+            "learned synthetic sentence unexpectedly boosted: got {}, expected {}",
+            scored[3].0,
+            expected_sent
+        );
+        assert!(!scored[3].1.exact_split);
+        assert!(scored[3].1.candidate.sentence);
     }
 }
