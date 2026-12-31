@@ -96,6 +96,8 @@ pub struct Chinese {
     pub emoji: bool,
     pub fuzzy: Vec<bool>,
     pub page_size: i32,
+    pub wubi_pinyin_fallback: bool,
+    pub wubi_dynamic_freq: bool,
 }
 
 impl Default for Chinese {
@@ -106,6 +108,8 @@ impl Default for Chinese {
             emoji: true,
             fuzzy: vec![false; FUZZY.len()],
             page_size: DEFAULT_PAGE_SIZE,
+            wubi_pinyin_fallback: true,
+            wubi_dynamic_freq: false,
         }
     }
 }
@@ -137,6 +141,7 @@ pub fn load(dir: &Path) -> Chinese {
             })
             .collect(),
         page_size: page_size(&schema),
+        ..Chinese::default()
     }
 }
 

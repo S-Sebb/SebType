@@ -150,6 +150,8 @@ impl ControllerMirror {
         st.zh_traditional = self.chinese.traditional;
         st.zh_full_punct = self.chinese.full_width_punctuation;
         st.zh_emoji = self.chinese.emoji;
+        st.wubi_pinyin_fallback = self.chinese.wubi_pinyin_fallback;
+        st.wubi_dynamic_freq = self.chinese.wubi_dynamic_freq;
         st.page_size = self.chinese.page_size;
         st.learn = self.learn;
         st.ja_half_space = self.japanese.half_width_space;
@@ -1309,11 +1311,22 @@ impl Controller {
                         st.zh_traditional,
                         st.zh_full_punct,
                         st.zh_emoji,
+                        st.wubi_pinyin_fallback,
+                        st.wubi_dynamic_freq,
                         st.page_size,
                         st.fuzzy.iter().map(|f| f.on).collect::<Vec<_>>(),
                     ));
                 });
-                if let Ok((trad, punct, emoji, page_size, fuzzy)) = rx.recv() {
+                if let Ok((
+                    trad,
+                    punct,
+                    emoji,
+                    wubi_pinyin_fallback,
+                    wubi_dynamic_freq,
+                    page_size,
+                    fuzzy,
+                )) = rx.recv()
+                {
                     let c = {
                         let mut guard = lock_mirror(&m);
                         guard.chinese = rime::Chinese {
@@ -1322,6 +1335,8 @@ impl Controller {
                             emoji,
                             fuzzy,
                             page_size,
+                            wubi_pinyin_fallback,
+                            wubi_dynamic_freq,
                         };
                         guard.chinese.clone()
                     };
@@ -1936,6 +1951,34 @@ mod tests {
         rt.pointer_up(cx, cy);
         rt.frame(1.0 / 60.0);
         assert!(rt.state.events.contains(&UiEvent::CloseWindow));
+    }
+
+    #[test]
+    fn languages_page_wubi_switches_toggle_state_and_emit_zh_changed() {
+        let s = UiState::demo(FormFactor::Desktop, Locale::En, Page::Languages);
+        assert!(s.wubi_pinyin_fallback);
+        assert!(!s.wubi_dynamic_freq);
+        let mut rt = sebtype_ui::build_app(s, (940.0, 1200.0), "sebtype-configurator")
+            .headless_runtime((940.0, 1200.0), Env::new(false, 2.0));
+        rt.frame(0.0);
+
+        let (px, py) = rt
+            .find("wubi-pinyin-fallback-switch")
+            .expect("wubi-pinyin-fallback-switch");
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.wubi_pinyin_fallback);
+        assert_eq!(rt.state.drain_events(), vec![UiEvent::ZhChanged]);
+
+        let (dx, dy) = rt
+            .find("wubi-dynamic-freq-switch")
+            .expect("wubi-dynamic-freq-switch");
+        rt.pointer_down(dx, dy);
+        rt.pointer_up(dx, dy);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.wubi_dynamic_freq);
+        assert_eq!(rt.state.drain_events(), vec![UiEvent::ZhChanged]);
     }
 
     #[test]

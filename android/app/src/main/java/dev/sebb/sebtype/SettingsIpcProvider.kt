@@ -133,9 +133,12 @@ class SettingsIpcProvider : ContentProvider() {
                 val trad = extras?.getBoolean("traditional", false) ?: false
                 val punct = extras?.getBoolean("full_punct", true) ?: true
                 val emoji = extras?.getBoolean("emoji", true) ?: true
+                val wubiPinyinFallback = extras?.getBoolean("wubi_pinyin_fallback", true) ?: true
+                val wubiDynamicFreq = extras?.getBoolean("wubi_dynamic_freq", false) ?: false
                 val ok = changeConfBlocking(
                     ctx,
-                    "[Chinese]\nTraditional=$trad\nFullWidthPunctuation=$punct\nEmoji=$emoji\n",
+                    "[Chinese]\nTraditional=$trad\nFullWidthPunctuation=$punct\nEmoji=$emoji\n" +
+                        "[Wubi]\nPinyinFallback=$wubiPinyinFallback\nDynamicFreq=$wubiDynamicFreq\n",
                 )
                 out.putBoolean("ok", ok)
             }
@@ -631,6 +634,8 @@ class SettingsIpcProvider : ContentProvider() {
         o.put("zh_traditional", Engines.setting("Chinese", "Traditional") ?: false)
         o.put("zh_full_punct", Engines.setting("Chinese", "FullWidthPunctuation") ?: true)
         o.put("zh_emoji", Engines.setting("Chinese", "Emoji") ?: true)
+        o.put("wubi_pinyin_fallback", Engines.setting("Wubi", "PinyinFallback") ?: true)
+        o.put("wubi_dynamic_freq", Engines.setting("Wubi", "DynamicFreq") ?: false)
         o.put(
             "fuzzy",
             JSONArray(

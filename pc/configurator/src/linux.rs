@@ -2035,6 +2035,8 @@ mod tests {
             emoji: false,
             fuzzy: [vec![true], vec![false; rime::FUZZY.len() - 1]].concat(),
             page_size: 8,
+            wubi_pinyin_fallback: false,
+            wubi_dynamic_freq: true,
         };
         save_chinese_settings(&c).unwrap();
         assert_eq!(chinese_settings(), c);
@@ -2046,6 +2048,8 @@ mod tests {
         );
         assert!(conf_text.contains("Emoji=false"), "{conf_text}");
         assert!(conf_text.contains("Fuzzy=z_zh"), "{conf_text}");
+        assert!(conf_text.contains("PinyinFallback=false"), "{conf_text}");
+        assert!(conf_text.contains("DynamicFreq=true"), "{conf_text}");
         assert!(!conf_text.contains("Scheme="), "{conf_text}");
         assert!(conf_text.contains("PageSize=8"), "{conf_text}");
 

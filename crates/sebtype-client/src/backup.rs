@@ -134,5 +134,19 @@ mod tests {
                 ("zh".into(), false),
             ]
         );
+        // Legacy backups without Wubi mode keys get safe defaults (hybrid on, dynamic freq off).
+        assert!(b_wubi.chinese.wubi_pinyin_fallback);
+        assert!(!b_wubi.chinese.wubi_dynamic_freq);
+
+        // New backups round-trip non-default Wubi mode keys cleanly.
+        let mut b = Backup {
+            sebtype_configurator: 1,
+            ..Default::default()
+        };
+        b.chinese.wubi_pinyin_fallback = false;
+        b.chinese.wubi_dynamic_freq = true;
+        let round = parse_backup(&serde_json::to_string(&b).unwrap()).unwrap();
+        assert!(!round.chinese.wubi_pinyin_fallback);
+        assert!(round.chinese.wubi_dynamic_freq);
     }
 }

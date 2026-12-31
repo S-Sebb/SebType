@@ -349,6 +349,8 @@ object SettingsBridge {
                     putBoolean("traditional", obj.optBoolean("traditional", false))
                     putBoolean("full_punct", obj.optBoolean("full_punct", true))
                     putBoolean("emoji", obj.optBoolean("emoji", true))
+                    putBoolean("wubi_pinyin_fallback", obj.optBoolean("wubi_pinyin_fallback", true))
+                    putBoolean("wubi_dynamic_freq", obj.optBoolean("wubi_dynamic_freq", false))
                 }
                 scope.launch(prefsDispatcher) { SettingsIpc.call(app, "set_zh_settings", extras = b) }
             }
