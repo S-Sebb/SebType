@@ -133,14 +133,25 @@ pub(super) fn is_plausible_pinyin_prefix(s: &str) -> bool {
 }
 
 pub(super) fn is_leading_z_pinyin(s: &str) -> bool {
-    s.len() >= 2 && s.starts_with('z') && is_plausible_pinyin_prefix(s)
+    if s.len() < 2 || !s.starts_with('z') {
+        return false;
+    }
+    if s.len() <= 3 && !s.contains('\'') {
+        is_exact_pinyin(s)
+    } else {
+        is_plausible_pinyin_prefix(s)
+    }
 }
 
 pub(super) fn is_z_prefixed_pinyin(s: &str) -> bool {
-    s.len() >= 3
-        && s.starts_with('z')
-        && !is_plausible_pinyin_prefix(s)
-        && is_plausible_pinyin_prefix(&s[1..])
+    if s.len() < 3 || !s.starts_with('z') || is_leading_z_pinyin(s) {
+        return false;
+    }
+    if s.len() <= 3 && !s.contains('\'') {
+        is_exact_pinyin(&s[1..])
+    } else {
+        !is_plausible_pinyin_prefix(s) && is_plausible_pinyin_prefix(&s[1..])
+    }
 }
 
 #[cfg(test)]
@@ -203,11 +214,23 @@ mod tests {
         for s in ["zhongguo", "nihao", "zhao", "zuo", "xi'an"] {
             assert!(is_exact_pinyin(s), "expected exact pinyin: {s}");
         }
-        assert!(is_leading_z_pinyin("zhao"));
-        assert!(is_leading_z_pinyin("zhongguo"));
-        assert!(is_z_prefixed_pinyin("znihao"));
-        assert!(is_z_prefixed_pinyin("zxi'an"));
-        assert!(is_z_prefixed_pinyin("zxi'"));
+        for s in ["zhao", "zhong", "zhongguo", "zhon", "zang", "zeng"] {
+            assert!(is_leading_z_pinyin(s), "expected leading z pinyin: {s}");
+        }
+        for s in ["znihao", "zfa", "zxi'an", "zxi'"] {
+            assert!(is_z_prefixed_pinyin(s), "expected z-prefixed pinyin: {s}");
+        }
         assert!(!is_z_prefixed_pinyin("zfi'"));
+        // 2-3 char Wubi `z` wildcards must not be hijacked by greedy trailing-prefix matching.
+        for s in ["zh", "zzh", "zab", "zaf"] {
+            assert!(
+                !is_leading_z_pinyin(s),
+                "wildcard hijacked as leading z: {s}"
+            );
+            assert!(
+                !is_z_prefixed_pinyin(s),
+                "wildcard hijacked as z-prefixed: {s}"
+            );
+        }
     }
 }

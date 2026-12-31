@@ -53,11 +53,23 @@ impl WubiEngine {
     fn push_unique_cand(
         &self,
         seen: &mut HashSet<String>,
+        my_word_simp: &mut HashSet<String>,
         cands: &mut Vec<WubiCandidate>,
         c: WubiCandidate,
     ) {
         if c.text.is_empty() {
             return;
+        }
+        if !self.traditional {
+            if c.my_word {
+                if !my_word_simp.insert(self.to_simplified(&c.text)) {
+                    return;
+                }
+            } else if !my_word_simp.is_empty()
+                && my_word_simp.contains(&self.to_simplified(&c.text))
+            {
+                return;
+            }
         }
         let key = self.display_key(&c.text);
         if seen.insert(key) {
@@ -66,7 +78,10 @@ impl WubiEngine {
     }
 
     pub(super) fn effective_lm_context(&self) -> String {
-        if self.field != Field::Text || self.recent_scope.is_empty() {
+        if self.field != Field::Text {
+            return String::new();
+        }
+        if self.recent_scope.is_empty() {
             return self.context_before.clone();
         }
         let Some(ref recent) = self.recent else {
@@ -99,7 +114,7 @@ impl WubiEngine {
         if !self.pinyin_active() {
             return;
         }
-        let simp = if self.field == Field::Password {
+        let simp = if self.field != Field::Text {
             String::new()
         } else {
             self.effective_lm_context()
@@ -290,6 +305,7 @@ impl WubiEngine {
         self.cands_exhausted = false;
 
         let mut seen: HashSet<String> = HashSet::new();
+        let mut my_word_simp: HashSet<String> = HashSet::new();
         let mut cands: Vec<WubiCandidate> = Vec::new();
 
         // Case 1: Lone 'z' waits cleanly with an auxiliary hint.
@@ -307,7 +323,7 @@ impl WubiEngine {
             && !has_apos
             && is_valid_wubi_code(&self.raw_input)
         {
-            self.populate_pure_wubi(target, &mut seen, &mut cands);
+            self.populate_pure_wubi(target, &mut seen, &mut my_word_simp, &mut cands);
             return;
         }
 
@@ -322,7 +338,7 @@ impl WubiEngine {
             && self.raw_input.len() <= 4
             && is_valid_wubi_pattern(&self.raw_input)
         {
-            self.populate_wildcard(target, &mut seen, &mut cands);
+            self.populate_wildcard(target, &mut seen, &mut my_word_simp, &mut cands);
             return;
         }
 
@@ -346,7 +362,9 @@ impl WubiEngine {
                 py_exhausted = exh;
                 let raw_len = py_cands.len();
                 for pc in py_cands {
-                    self.push_unique_cand(&mut seen, &mut cands, pc);
+                    if is_all_han(&pc.text) {
+                        self.push_unique_cand(&mut seen, &mut my_word_simp, &mut cands, pc);
+                    }
                 }
                 if (cands.len() as i32) >= target
                     || py_exhausted
@@ -373,6 +391,7 @@ impl WubiEngine {
         &mut self,
         target: i32,
         seen: &mut HashSet<String>,
+        my_word_simp: &mut HashSet<String>,
         cands: &mut Vec<WubiCandidate>,
     ) {
         let user_exact = self.store.lookup_exact(&self.raw_input);
@@ -381,6 +400,7 @@ impl WubiEngine {
         for m in user_exact.iter().filter(|m| m.my_word) {
             self.push_unique_cand(
                 seen,
+                my_word_simp,
                 cands,
                 WubiCandidate {
                     text: m.text.clone(),
@@ -414,7 +434,12 @@ impl WubiEngine {
         let mut static_texts: HashSet<String> = HashSet::with_capacity(dict_raw.len());
         for m in dict_raw {
             let key = self.display_key(m.text);
-            if seen.contains(&key) {
+            if seen.contains(&key)
+                || (!self.traditional
+                    && !my_word_simp.is_empty()
+                    && my_word_simp.contains(&self.to_simplified(m.text)))
+            {
+                static_texts.insert(m.text.to_owned());
                 continue;
             }
             static_texts.insert(m.text.to_owned());
@@ -432,42 +457,43 @@ impl WubiEngine {
             ));
         }
 
-        if !boost_map.is_empty() {
-            let mut promoted: Vec<(WubiCandidate, u16, (i32, i64))> = Vec::new();
-            let mut unpicked: Vec<(WubiCandidate, u16)> = Vec::with_capacity(static_entries.len());
+        let mut promoted: Vec<(WubiCandidate, u16, (i32, i64))> = Vec::new();
+        let mut unpicked: Vec<(WubiCandidate, u16)> = if boost_map.is_empty() {
+            static_entries
+        } else {
+            let mut rest = Vec::with_capacity(static_entries.len());
             for (cand, freq) in static_entries {
                 if let Some(&stats) = boost_map.get(cand.text.as_str()) {
                     promoted.push((cand, freq, stats));
                 } else {
-                    unpicked.push((cand, freq));
+                    rest.push((cand, freq));
                 }
             }
             promoted.sort_by(|a, b| b.2 .0.cmp(&a.2 .0).then_with(|| b.2 .1.cmp(&a.2 .1)));
-            static_entries = promoted
-                .into_iter()
-                .map(|(c, f, stats)| (c, f.max(learned_effective_freq(stats.0))))
-                .chain(unpicked)
-                .collect();
-        }
+            rest
+        };
 
         let mut exact_pool: Vec<WubiCandidate> = if self.raw_input.len() == 4 {
-            // Suffix-max static frequency preserves manually table-prioritized rank-0 entries
-            // (e.g. `ggtt -> 五笔`) while letting novel learned words beat genuinely rare
-            // static collisions (e.g. `tmwy -> 微信` ahead of `笍`).
-            let mut suffix_max = vec![0u16; static_entries.len()];
+            // Compute suffix-max over `unpicked` static entries only so a promoted static entry
+            // placed at the front cannot have a later unpicked high-frequency entry mask its
+            // commit count in the bucket search.
+            let mut suffix_max = vec![0u16; unpicked.len()];
             let mut running = 0u16;
-            for i in (0..static_entries.len()).rev() {
-                running = running.max(static_entries[i].1);
+            for i in (0..unpicked.len()).rev() {
+                running = running.max(unpicked[i].1);
                 suffix_max[i] = running;
             }
-            let mut buckets: Vec<Vec<WubiCandidate>> = vec![Vec::new(); static_entries.len() + 1];
+            let min_promoted_commits = promoted.iter().map(|p| p.2 .0).min();
+            let mut front_items: Vec<(WubiCandidate, i32, i64)> = promoted
+                .into_iter()
+                .map(|(c, _f, (commits, last_time))| (c, commits, last_time))
+                .collect();
+            let mut buckets: Vec<Vec<WubiCandidate>> = vec![Vec::new(); unpicked.len() + 1];
             for m in user_exact.iter().filter(|m| !m.my_word) {
                 if static_texts.contains(&m.text) {
                     continue;
                 }
-                let eff_freq = learned_effective_freq(m.commits);
-                let pos = suffix_max.partition_point(|&s| s >= eff_freq);
-                buckets[pos].push(WubiCandidate {
+                let cand = WubiCandidate {
                     text: m.text.clone(),
                     comment: String::new(),
                     code: m.code.clone(),
@@ -475,30 +501,50 @@ impl WubiEngine {
                     my_word: false,
                     dynamic_boosted: false,
                     pinyin: None,
-                });
+                };
+                if min_promoted_commits.is_some_and(|mc| m.commits > mc) {
+                    front_items.push((cand, m.commits, m.last_time));
+                } else {
+                    let eff_freq = learned_effective_freq(m.commits);
+                    let pos = suffix_max.partition_point(|&s| s >= eff_freq);
+                    buckets[pos].push(cand);
+                }
             }
-            let mut merged = Vec::with_capacity(static_entries.len() + user_exact.len());
+            front_items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)));
+            let mut merged =
+                Vec::with_capacity(front_items.len() + unpicked.len() + user_exact.len());
             let mut pool_seen: HashSet<String> = HashSet::new();
-            let mut static_iter = static_entries.into_iter().map(|(c, _)| c);
+            let is_dup_my_word = |text: &str| {
+                !self.traditional
+                    && !my_word_simp.is_empty()
+                    && my_word_simp.contains(&self.to_simplified(text))
+            };
+            for (c, _, _) in front_items {
+                let key = self.display_key(&c.text);
+                if !seen.contains(&key) && !is_dup_my_word(&c.text) && pool_seen.insert(key) {
+                    merged.push(c);
+                }
+            }
+            let mut unpicked_iter = unpicked.drain(..).map(|(c, _)| c);
             for mut bucket in buckets {
                 for u in bucket.drain(..) {
                     let key = self.display_key(&u.text);
-                    if !seen.contains(&key) && pool_seen.insert(key) {
+                    if !seen.contains(&key) && !is_dup_my_word(&u.text) && pool_seen.insert(key) {
                         merged.push(u);
                     }
                 }
-                if let Some(s) = static_iter.next() {
+                if let Some(s) = unpicked_iter.next() {
                     let key = self.display_key(&s.text);
-                    if !seen.contains(&key) && pool_seen.insert(key) {
+                    if !seen.contains(&key) && !is_dup_my_word(&s.text) && pool_seen.insert(key) {
                         merged.push(s);
                     }
                 }
             }
             merged
         } else {
-            let mut pool = Vec::with_capacity(static_entries.len());
+            let mut pool = Vec::with_capacity(promoted.len() + unpicked.len());
             let mut pool_seen: HashSet<String> = HashSet::new();
-            for (s, _) in static_entries {
+            for (s, _) in promoted.into_iter().map(|(c, f, _)| (c, f)).chain(unpicked) {
                 let key = self.display_key(&s.text);
                 if !seen.contains(&key) && pool_seen.insert(key) {
                     pool.push(s);
@@ -509,7 +555,7 @@ impl WubiEngine {
 
         self.apply_lm_tie_break(&mut exact_pool);
         for c in exact_pool {
-            self.push_unique_cand(seen, cands, c);
+            self.push_unique_cand(seen, my_word_simp, cands, c);
         }
 
         // 2c. For 1..=3 key 简码, novel learned / user words stay after fixed short-code entries.
@@ -517,6 +563,7 @@ impl WubiEngine {
             for m in user_exact.iter().filter(|m| !m.my_word) {
                 self.push_unique_cand(
                     seen,
+                    my_word_simp,
                     cands,
                     WubiCandidate {
                         text: m.text.clone(),
@@ -544,7 +591,7 @@ impl WubiEngine {
                 let raw_len = py_cands.len();
                 for pc in py_cands {
                     if is_all_han(&pc.text) {
-                        self.push_unique_cand(seen, cands, pc);
+                        self.push_unique_cand(seen, my_word_simp, cands, pc);
                     }
                 }
                 if (cands.len() as i32) >= target
@@ -585,6 +632,7 @@ impl WubiEngine {
                     };
                     self.push_unique_cand(
                         seen,
+                        my_word_simp,
                         cands,
                         WubiCandidate {
                             text: m.text,
@@ -620,6 +668,7 @@ impl WubiEngine {
                         };
                         self.push_unique_cand(
                             seen,
+                            my_word_simp,
                             cands,
                             WubiCandidate {
                                 text: m.text.to_owned(),
@@ -650,6 +699,7 @@ impl WubiEngine {
         &mut self,
         target: i32,
         seen: &mut HashSet<String>,
+        my_word_simp: &mut HashSet<String>,
         cands: &mut Vec<WubiCandidate>,
     ) {
         let mut user_budget = (target as usize).saturating_add(seen.len()).max(8);
@@ -665,6 +715,7 @@ impl WubiEngine {
                 }
                 self.push_unique_cand(
                     seen,
+                    my_word_simp,
                     cands,
                     WubiCandidate {
                         text: m.text,
@@ -696,6 +747,7 @@ impl WubiEngine {
                     let code = unpack_code(m.code_key);
                     self.push_unique_cand(
                         seen,
+                        my_word_simp,
                         cands,
                         WubiCandidate {
                             text: m.text.to_owned(),
