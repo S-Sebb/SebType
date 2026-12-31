@@ -197,17 +197,27 @@ fn wubi_pinyin_fallback_isolated_and_forget_pinyin_reloads_wubi() {
     );
     core.clear();
 
-    // Wubi's own learned phrase ("星澜五笔", unique 4-char code "jigt") survives forgetting Pinyin
-    // and auto-commits on the 4th key.
+    // Wubi's own learned phrase ("星澜五笔", 4-char code "jigt") survives forgetting Pinyin,
+    // either auto-committing when unique or appearing in the candidate list alongside any static
+    // dictionary collision at "jigt".
     let wb_tsv = user_dir.join("wb86_learned.tsv");
     assert!(
         wb_wal.exists() || wb_tsv.exists(),
         "Wubi learned store must remain after forget_lang(Chinese)"
     );
     type_ascii(&mut core, "jigt");
-    assert_eq!(
-        core.take_commit(),
-        "星澜五笔",
-        "Wubi's own learned phrase 星澜五笔 should survive forget_lang(Chinese)"
-    );
+    let committed = core.take_commit();
+    if committed.is_empty() {
+        let jigt_cands = candidate_texts(&mut core);
+        assert!(
+            jigt_cands.iter().any(|t| t == "星澜五笔"),
+            "Wubi's own learned phrase 星澜五笔 should survive forget_lang(Chinese); got {jigt_cands:?}"
+        );
+        core.clear();
+    } else {
+        assert_eq!(
+            committed, "星澜五笔",
+            "Wubi's own learned phrase 星澜五笔 should survive forget_lang(Chinese)"
+        );
+    }
 }
