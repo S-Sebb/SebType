@@ -3191,6 +3191,90 @@ fn password_and_sensitive_content_type_lock_down_before_commit_state() {
 }
 
 #[test]
+fn late_app_id_settlement_preserves_sensitive_and_password_policy() {
+    let tmp = ScopedTempDir::new();
+    let app = SebTypeApp::new(ptr::null_mut(), test_app_opts(tmp.path()));
+    let sink = MockWaylandSink::new();
+    let now = Rc::new(RefCell::new(Instant::now()));
+    let clock = {
+        let now_c = now.clone();
+        Rc::new(move || *now_c.borrow())
+    };
+    let session = WaylandImSession::new(
+        app.clone(),
+        Rc::downgrade(&(sink.clone() as Rc<dyn WaylandContextSink>)),
+        Some(clock),
+    );
+
+    // 1. SENSITIVE_DATA + late app_id settlement within LATE_APP_ID_GRACE.
+    session.on_activate(false);
+    session.on_content_type(wayland::CONTENT_HINT_SENSITIVE_DATA, 0);
+    session.on_commit_state(1);
+    assert_eq!(app.with_core(|c| c.field()), Field::Text);
+    assert!(!app.with_core(|c| c.field_learning()));
+    assert!(app.with_core(|c| c.active_scope()).is_empty());
+
+    *now.borrow_mut() += Duration::from_millis(50);
+    session.set_active_app_id("firefox");
+    assert_eq!(app.with_core(|c| c.field()), Field::Text);
+    assert!(!app.with_core(|c| c.field_learning()));
+    assert!(app.with_core(|c| c.active_scope()).is_empty());
+    session.on_deactivate();
+
+    // 2. SENSITIVE_DATA + late app_id settlement AFTER LATE_APP_ID_GRACE (late_initial_settle == false).
+    session.on_activate(false);
+    session.on_content_type(wayland::CONTENT_HINT_SENSITIVE_DATA, 0);
+    session.on_commit_state(2);
+    *now.borrow_mut() += Duration::from_millis(500);
+    session.set_active_app_id("org.mozilla.firefox");
+    assert_eq!(app.with_core(|c| c.field()), Field::Text);
+    assert!(!app.with_core(|c| c.field_learning()));
+    assert!(app.with_core(|c| c.active_scope()).is_empty());
+    session.on_deactivate();
+
+    // 3. PASSWORD + late app_id settlement within LATE_APP_ID_GRACE.
+    session.on_activate(false);
+    session.on_content_type(0, wayland::CONTENT_PURPOSE_PASSWORD);
+    session.on_commit_state(3);
+    assert!(session.content_policy().bypass_ime);
+    assert_eq!(app.with_core(|c| c.field()), Field::Password);
+    assert!(!app.with_core(|c| c.field_learning()));
+    assert!(app.with_core(|c| c.active_scope()).is_empty());
+
+    *now.borrow_mut() += Duration::from_millis(50);
+    session.set_active_app_id("org.keepassxc.KeePassXC");
+    assert!(session.content_policy().bypass_ime);
+    assert_eq!(app.with_core(|c| c.field()), Field::Password);
+    assert!(!app.with_core(|c| c.field_learning()));
+    assert!(app.with_core(|c| c.active_scope()).is_empty());
+    sink.st.borrow_mut().forwarded_keys.clear();
+    session.on_key(100, 30, b'a' as u32, 0, wayland::KEY_STATE_PRESSED, true);
+    session.on_key(110, 30, b'a' as u32, 0, wayland::KEY_STATE_RELEASED, true);
+    assert_eq!(sink.st.borrow().forwarded_keys.len(), 2);
+    assert!(app.with_core_mut(|c| c.preedit().is_empty()));
+    assert!(app.with_core(|c| c.recent_context().is_empty()));
+    session.on_deactivate();
+
+    // 4. PASSWORD + late app_id settlement AFTER LATE_APP_ID_GRACE (late_initial_settle == false).
+    session.on_activate(false);
+    session.on_content_type(0, wayland::CONTENT_PURPOSE_PASSWORD);
+    session.on_commit_state(4);
+    *now.borrow_mut() += Duration::from_millis(500);
+    session.set_active_app_id("firefox");
+    assert!(session.content_policy().bypass_ime);
+    assert_eq!(app.with_core(|c| c.field()), Field::Password);
+    assert!(!app.with_core(|c| c.field_learning()));
+    assert!(app.with_core(|c| c.active_scope()).is_empty());
+    sink.st.borrow_mut().forwarded_keys.clear();
+    session.on_key(200, 30, b'a' as u32, 0, wayland::KEY_STATE_PRESSED, true);
+    session.on_key(210, 30, b'a' as u32, 0, wayland::KEY_STATE_RELEASED, true);
+    assert_eq!(sink.st.borrow().forwarded_keys.len(), 2);
+    assert!(app.with_core_mut(|c| c.preedit().is_empty()));
+    assert!(app.with_core(|c| c.recent_context().is_empty()));
+    session.on_deactivate();
+}
+
+#[test]
 fn cancel_composition_preserves_surrounding_for_language_switch() {
     let tmp = ScopedTempDir::new();
     let app = SebTypeApp::new(ptr::null_mut(), test_app_opts(tmp.path()));

@@ -158,6 +158,7 @@ pub type ChoreWork = Box<dyn FnOnce(&mut Core) + Send>;
 
 pub struct Core {
     factory: EngineFactory,
+    forget_unstarted: Option<Box<dyn FnMut(Lang) + Send>>,
     settings: Settings,
     clock: Clock,
     recent: Arc<RecentContext>,
@@ -206,6 +207,7 @@ impl Core {
         let recent = Arc::new(RecentContext::new(Arc::clone(&clock)));
         let mut core = Self {
             factory,
+            forget_unstarted: None,
             settings: Settings::default(),
             clock,
             recent,
@@ -385,7 +387,7 @@ impl Core {
     }
 
     fn trim_cached_context_before(&mut self, delete_chars: i32) {
-        if self.field == Field::Password || self.context_gen == 0 || delete_chars <= 0 {
+        if self.field != Field::Text || self.context_gen == 0 || delete_chars <= 0 {
             return;
         }
         for _ in 0..delete_chars {
@@ -402,7 +404,7 @@ impl Core {
     }
 
     fn apply_cached_context_backspace(&mut self) {
-        if self.field == Field::Password || self.context_gen == 0 {
+        if self.field != Field::Text || self.context_gen == 0 {
             return;
         }
         if self.context_selection {
@@ -417,7 +419,7 @@ impl Core {
     }
 
     fn append_cached_context(&mut self, text: &str) {
-        if self.field == Field::Password || self.context_gen == 0 || text.is_empty() {
+        if self.field != Field::Text || self.context_gen == 0 || text.is_empty() {
             return;
         }
         self.context_selection = false;
@@ -465,11 +467,25 @@ impl Core {
         }
     }
 
+    pub fn set_forget_unstarted(&mut self, f: impl FnMut(Lang) + Send + 'static) {
+        self.forget_unstarted = Some(Box::new(f));
+    }
+
     pub fn forget(&mut self) {
         self.clear_recent_context();
         self.reset_cached_context();
         for e in self.engines.values_mut() {
             e.forget();
+        }
+        if let Some(hook) = self.forget_unstarted.as_mut() {
+            for lang in [Lang::English, Lang::Chinese, Lang::Japanese, Lang::Wubi] {
+                if !self.engines.contains_key(&lang) {
+                    hook(lang);
+                }
+            }
+        }
+        if let Some(wb) = self.engines.get_mut(&Lang::Wubi) {
+            wb.reload();
         }
     }
 
@@ -791,6 +807,11 @@ impl Core {
         self.flush_pending_turn();
         self.app = app.to_owned();
         self.scope.clear();
+        let field_reset = !preserve_shift && (self.field != Field::Text || !self.field_learning);
+        if !preserve_shift {
+            self.field = Field::Text;
+            self.field_learning = true;
+        }
         self.sync_recent_context();
 
         let home = self.settings.languages[0];
@@ -811,8 +832,14 @@ impl Core {
         if let Some(e) = self.engines.get_mut(&self.lang) {
             e.clear();
         }
+        let learn = self.settings.learning && self.field_learning;
         for e in self.engines.values_mut() {
             e.sync_context("", "", false);
+            let _ = e.take_edit();
+            if field_reset {
+                e.set_field(self.field);
+                e.apply_settings(&self.settings, learn);
+            }
         }
         self.reset_cached_context();
         self.edit = Edit::default();
@@ -1081,23 +1108,34 @@ impl Core {
     }
 
     pub fn set_field(&mut self, field: Field, learning: bool) {
+        let prev_field = self.field;
+        let field_learning = learning && field != Field::Password;
         self.field = field;
-        self.field_learning = learning;
+        self.field_learning = field_learning;
         if !self.can_record_recent() {
             self.pending_turn.clear();
         }
-        if field == Field::Password {
-            self.reset_cached_context();
+        let clear_engine_ctx = matches!(field, Field::Plain | Field::Number | Field::Phone)
+            || (matches!(prev_field, Field::Plain | Field::Number | Field::Phone)
+                && field == Field::Text);
+        if field != Field::Text || clear_engine_ctx {
+            self.invalidate_cached_context();
         }
         let eff = self.effective_scope();
         let rc = Arc::clone(&self.recent);
-        let learn = self.settings.learning && learning;
-        for e in self.engines.values_mut() {
+        let learn = self.settings.learning && self.field_learning;
+        for (&lang, e) in self.engines.iter_mut() {
             // Push updated/revoked scope BEFORE set_field()/apply_settings() so engine transitions
             // never schedule LM work under a stale scope.
             e.set_recent_context(Some(Arc::clone(&rc)), &eff);
             e.set_field(field);
             e.apply_settings(&self.settings, learn);
+            if clear_engine_ctx {
+                e.reset_digit_separator();
+                e.sync_context("", "", false);
+                let _ = e.take_edit();
+                self.engine_context_gen.insert(lang, self.context_gen);
+            }
         }
     }
 
@@ -1156,7 +1194,7 @@ impl Core {
         if allow_flush_turn && before.is_empty() && !selection && !self.pending_turn.is_empty() {
             self.flush_pending_turn();
         }
-        let (store_before, store_after, store_selection) = if self.field == Field::Password {
+        let (store_before, store_after, store_selection) = if self.field != Field::Text {
             ("", "", false)
         } else {
             (before, after, selection)
@@ -1593,6 +1631,10 @@ impl Core {
         self.flush_pending_turn();
         self.clear();
         self.invalidate_cached_context();
+        let lang = self.lang;
+        if self.engines.contains_key(&lang) {
+            self.apply_context_to(lang, false);
+        }
     }
 
     pub fn unfinished(&mut self) -> String {
