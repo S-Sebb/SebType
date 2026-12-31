@@ -43,6 +43,7 @@ impl PinyinLattice {
         &self,
         full_arcs: &[&WordArc],
         full: &[DecodedCandidate],
+        deferred_texts: &HashSet<&str>,
         n: usize,
         prev_wid: Option<u32>,
         max_cands: usize,
@@ -55,13 +56,14 @@ impl PinyinLattice {
         if prev_wid.is_some() {
             let best_single_eff = full_arcs
                 .iter()
-                .filter(|a| a.exact_full && a.syl_count == 1)
+                .filter(|a| {
+                    a.exact_full && a.syl_count == 1 && !deferred_texts.contains(a.text.as_str())
+                })
                 .map(|a| self.start_arc_eff(a, prev_wid))
                 .fold(f32::NEG_INFINITY, f32::max);
-            for a in full_arcs
-                .iter()
-                .filter(|a| a.exact_full && a.syl_count >= 2)
-            {
+            for a in full_arcs.iter().filter(|a| {
+                a.exact_full && a.syl_count >= 2 && !deferred_texts.contains(a.text.as_str())
+            }) {
                 let bg = self.context_bigram_bonus(prev_wid, a.word_id, a.unigram);
                 let eff = self.start_arc_eff(a, prev_wid);
                 if bg >= 1.5 && eff > best_single_eff {
@@ -78,6 +80,9 @@ impl PinyinLattice {
             .iter()
             .filter(|a| a.exact_full && a.syl_count == 1)
         {
+            if deferred_texts.contains(a.text.as_str()) {
+                continue;
+            }
             let eff = self.start_arc_eff(a, prev_wid);
             if exact_emitted >= 6 || eff < COMMON_SINGLE_CHAR_FLOOR {
                 break;
@@ -92,6 +97,9 @@ impl PinyinLattice {
             .iter()
             .filter(|a| a.exact_full && a.syl_count >= 2)
         {
+            if deferred_texts.contains(a.text.as_str()) {
+                continue;
+            }
             push_unique(
                 out,
                 seen,
@@ -100,6 +108,9 @@ impl PinyinLattice {
             );
         }
         for a in full_arcs.iter().filter(|a| a.syl_count == 1) {
+            if deferred_texts.contains(a.text.as_str()) {
+                continue;
+            }
             let eff = self.start_arc_eff(a, prev_wid);
             if eff < COMMON_SINGLE_CHAR_FLOOR {
                 continue;
@@ -107,6 +118,9 @@ impl PinyinLattice {
             push_unique(out, seen, max_cands, a.to_candidate(n, eff));
         }
         for c in full.iter().filter(|c| !c.sentence && c.exact_full) {
+            if deferred_texts.contains(c.text.as_str()) {
+                continue;
+            }
             push_unique(out, seen, max_cands, c.clone());
         }
     }
@@ -464,6 +478,7 @@ impl PinyinLattice {
         &self,
         summary: &FullArcSummary<'_>,
         full: &[DecodedCandidate],
+        deferred_texts: &HashSet<&str>,
         n: usize,
         prev_wid: Option<u32>,
         max_cands: usize,
@@ -471,7 +486,10 @@ impl PinyinLattice {
         seen: &mut HashSet<String>,
     ) {
         let has_full_single_word = summary.has_exact_single_word || summary.has_slip_single_word;
-        if let Some(a) = summary.best_exact_single_word_arc {
+        if let Some(a) = summary
+            .best_exact_single_word_arc
+            .filter(|a| !deferred_texts.contains(a.text.as_str()))
+        {
             if self.fuzzy_mask == 0
                 && full.first().is_some_and(|f| {
                     f.sentence
@@ -495,6 +513,9 @@ impl PinyinLattice {
         for c in full {
             if out.len() >= HEAD_FULL_MULTI_WORDS {
                 break;
+            }
+            if deferred_texts.contains(c.text.as_str()) {
+                continue;
             }
             if has_exact_multi_syl_word
                 && self.fuzzy_mask == 0
@@ -532,6 +553,9 @@ impl PinyinLattice {
             if out.len() >= HEAD_FULL_MULTI_WORDS {
                 break;
             }
+            if deferred_texts.contains(a.text.as_str()) {
+                continue;
+            }
             if summary.has_exact_single_word && !a.exact_full {
                 continue;
             }
@@ -546,6 +570,9 @@ impl PinyinLattice {
             for a in &summary.full_arcs {
                 if out.len() >= HEAD_FULL_MULTI_WORDS {
                     break;
+                }
+                if deferred_texts.contains(a.text.as_str()) {
+                    continue;
                 }
                 push_unique(
                     out,

@@ -2070,9 +2070,12 @@ fn ambiguous_split_context_disambiguation_962() {
         );
         assert_full_before_partial(&mut *eng, "再", "jian", "learned jian 1-syl");
 
-        // 4. 9-key competing splits with learned `余额` (`983` = yue/yu'e).
+        // 4. 9-key competing splits: unlearned & learned `983`, neutral contexts, and `94`
+        //    abbreviation/synthetic non-override protection.
         if touch {
             eng.set_keys(Keys::NineKey, false);
+
+            // Learned `余额` on `983`: empty & finance keep `余额`, date contexts pick `月`.
             assert_eq!(
                 query_eng(&mut *eng, "", "983", 10)[0],
                 "余额",
@@ -2086,7 +2089,120 @@ fn ambiguous_split_context_disambiguation_962() {
             let nk_month = query_eng(&mut *eng, "下个", "983", 10);
             assert_eq!(nk_month[0], "月", "9-key learned month 983: {nk_month:?}");
             assert_full_before_partial(&mut *eng, "下个", "983", "9-key learned month 983");
+
+            // Learned `一` on `94` + Han context: non-exact 2-char abbreviations (`中国`/`以后`)
+            // and synthetic sentences must NOT unseat learned `一`.
+            eng.learn("yi", "一");
+            for ctx in ["我", "今天", "北京"] {
+                let list = query_eng(&mut *eng, ctx, "94", 10);
+                assert_eq!(
+                    list[0], "一",
+                    "9-key learned 一 on 94 must not be unseated by abbr/sentence for ctx={ctx}: {list:?}"
+                );
+            }
             eng.set_keys(Keys::Letters, false);
         }
+
+        // 5. Explicit apostrophe boundary (`xi'anyue` / `xi'an'yue`): must never cross `'`
+        //    to emit `先余额` (`xian yu e`).
+        for inp in ["xi'anyue", "xi'an'yue"] {
+            let list = query_eng(&mut *eng, "账户", inp, 10);
+            assert!(
+                !list.iter().any(|c| c == "先余额"),
+                "touch={touch} {inp} crossed explicit apostrophe to emit 先余额: {list:?}"
+            );
+        }
+
+        // 6. Degenerate `X+a`/`X+o` splits (`dajia`, `nihao`) with learned words + Han context:
+        //    synthetic LM generations (`打击啊`, `你哈哦`) must not bypass `guard_misread` or
+        //    override learned `大家` / `你好`.
+        eng.learn("da jia", "大家");
+        let dajia = query_eng(&mut *eng, "我觉得", "dajia", 10);
+        assert_eq!(dajia[0], "大家", "touch={touch} learned dajia: {dajia:?}");
+        assert!(
+            !dajia.iter().take(6).any(|c| c == "打击啊"),
+            "touch={touch} degenerate synthetic 打击啊 leaked onto Page 1: {dajia:?}"
+        );
+        eng.learn("ni hao", "你好");
+        let nihao = query_eng(&mut *eng, "我想说", "nihao", 10);
+        assert_eq!(nihao[0], "你好", "touch={touch} learned nihao: {nihao:?}");
+        assert!(
+            !nihao.iter().take(6).any(|c| c == "你哈哦"),
+            "touch={touch} degenerate synthetic 你哈哦 leaked onto Page 1: {nihao:?}"
+        );
+
+        // 7. Non-vacuous `#848`/`#760` check on `xianshi` (verified to have both full-span and partial).
+        eng.clear();
+        eng.set_context("这个", "", false);
+        type_str(&mut *eng, "xianshi");
+        let xs_cands = eng.candidates(32);
+        let mut saw_full = false;
+        let mut saw_partial = false;
+        for (i, c) in xs_cands.iter().enumerate() {
+            if c.partial {
+                saw_partial = true;
+            } else if c.text.chars().all(sebtype_pinyin::is_han) {
+                assert!(
+                    !saw_partial,
+                    "touch={touch} xianshi full-span '{}' at #{i} after partial prefix",
+                    c.text
+                );
+                saw_full = true;
+            }
+        }
+        assert!(
+            saw_full && saw_partial,
+            "touch={touch} expected both full-span and partial candidates on xianshi"
+        );
+    }
+
+    // 8. Unlearned neutral Han contexts (`他说`, `我看`) on QWERTY `yue`/`xian` and 9-key `983`
+    //    must stay 1-char instead of flipping to 2-char splits, while unlearned 9-key `983`
+    //    still picks `余额` under `账户` and `月` under `下个`.
+    let mut base_u = make_pinyin(&PinyinPaths {
+        dict_file: zh_dict(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: String::new(),
+        touch: true,
+    });
+    assert!(base_u.available());
+    let s = Settings {
+        page_size: 6,
+        fuzzy_pinyin: 0,
+        emoji: Some(false),
+        ..Settings::default()
+    };
+    base_u.apply_settings(&s, false);
+    let mut zh_paths = ChineseModelPaths {
+        model: zh_model(),
+        ..Default::default()
+    };
+    zh_paths.threads = 2;
+    zh_paths.synchronous = true;
+    let mut eng_u = with_chinese_model(base_u, zh_paths, None);
+    eng_u.apply_settings(&s, false);
+
+    for ctx in ["他说", "我看"] {
+        let yue_n = query_eng(&mut *eng_u, ctx, "yue", 8);
+        assert_eq!(
+            yue_n[0].chars().count(),
+            1,
+            "unlearned neutral QWERTY ctx={ctx} yue flipped to multi-char: {yue_n:?}"
+        );
+    }
+
+    eng_u.set_keys(Keys::NineKey, false);
+    let nk_fin = query_eng(&mut *eng_u, "账户", "983", 10);
+    assert_eq!(nk_fin[0], "余额", "unlearned 9-key finance 983: {nk_fin:?}");
+    let nk_date = query_eng(&mut *eng_u, "下个", "983", 10);
+    assert_eq!(nk_date[0], "月", "unlearned 9-key date 983: {nk_date:?}");
+    for ctx in ["他说", "我看"] {
+        let nk_n = query_eng(&mut *eng_u, ctx, "983", 10);
+        assert_eq!(
+            nk_n[0].chars().count(),
+            1,
+            "unlearned neutral 9-key ctx={ctx} 983 flipped to multi-char: {nk_n:?}"
+        );
     }
 }

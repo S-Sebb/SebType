@@ -154,16 +154,17 @@ impl PinyinLattice {
                         self.context_bigram_bonus(prev_wid, Some(wid), a_dict_uni)
                     });
                     let rival_has_strong_bigram = lattice[start0].iter().any(|b| {
-                        if b.next_pos as usize != n
-                            || !b.exact_full
-                            || b.learned
-                            || b.syl_count == a.syl_count
-                        {
+                        if b.next_pos as usize != n || !b.exact_full || b.syl_count == a.syl_count {
                             return false;
                         }
-                        let b_bg = self.context_bigram_bonus(prev_wid, b.word_id, b.unigram);
+                        let b_dict_uni = if b.learned {
+                            b.word_id.map_or(-12.0, |wid| dict.word_unigram(wid))
+                        } else {
+                            b.unigram
+                        };
+                        let b_bg = self.context_bigram_bonus(prev_wid, b.word_id, b_dict_uni);
                         (b_bg >= 1.5 && b_bg >= a_bg + 1.5)
-                            || (b_bg >= 0.5 && b_bg >= a_bg + 0.5 && b.unigram >= a_dict_uni + 2.0)
+                            || (b_bg >= 0.5 && b_bg >= a_bg + 0.5 && b_dict_uni >= a_dict_uni + 2.0)
                     });
                     if rival_has_strong_bigram {
                         deferred_learned.push(cand);
@@ -182,6 +183,9 @@ impl PinyinLattice {
             }
         }
 
+        let deferred_texts: HashSet<&str> =
+            deferred_learned.iter().map(|c| c.text.as_str()).collect();
+
         // 2. Emit full-span Viterbi/A* paths BEFORE any partial prefix.
         let has_exact_single_syl = dag[start0].iter().any(|sa| {
             sa.kind == ArcKind::Exact
@@ -191,16 +195,25 @@ impl PinyinLattice {
                     .get(sa.syl_id as usize)
                     .is_some_and(|&u| u > -12.0)
         });
-        let top_full_cp_len = full
-            .first()
-            .map_or(usize::MAX, |f| utf8_cp_count(&f.text).max(1));
-        let top_is_long_sent = full.first().is_some_and(|f| f.sentence) && top_full_cp_len >= 3;
+        let top_non_deferred = full
+            .iter()
+            .find(|f| !deferred_texts.contains(f.text.as_str()));
+        let top_full_cp_len =
+            top_non_deferred.map_or(usize::MAX, |f| utf8_cp_count(&f.text).max(1));
+        let top_is_long_sent = top_non_deferred.is_some_and(|f| f.sentence) && top_full_cp_len >= 3;
         let head_full = if !top_is_long_sent && has_exact_single_syl {
-            full.len().min(6)
+            6
         } else {
             full.len()
         };
-        for c in full.iter().take(head_full) {
+        let mut emitted_head = 0usize;
+        for c in &full {
+            if emitted_head >= head_full {
+                break;
+            }
+            if deferred_texts.contains(c.text.as_str()) {
+                continue;
+            }
             let c_len = utf8_cp_count(&c.text);
             if top_is_long_sent && c_len > top_full_cp_len {
                 continue;
@@ -208,6 +221,7 @@ impl PinyinLattice {
             if has_exact_single_syl && c_len >= 3 && !c.exact_full {
                 continue;
             }
+            let before = out.len();
             push_nine_key(
                 out,
                 &mut seen,
@@ -217,6 +231,9 @@ impl PinyinLattice {
                 &mut emitted_single_char_prefix,
                 c.clone(),
             );
+            if out.len() > before {
+                emitted_head += 1;
+            }
         }
         if !deferred_learned.is_empty() {
             let mut ins = 1usize.min(out.len());
@@ -225,6 +242,8 @@ impl PinyinLattice {
                     if pos > ins {
                         let moved = out.remove(pos);
                         out.insert(ins, moved);
+                        ins += 1;
+                    } else if pos == ins {
                         ins += 1;
                     }
                 } else if seen.insert(c.text.clone()) {

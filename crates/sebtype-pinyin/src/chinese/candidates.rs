@@ -8,7 +8,9 @@ use std::time::Instant;
 use sebtype_core::trace::TraceSection;
 use sebtype_core::{Candidate, Engine, Field, Keys, Lang, Preedit, RecentContext, LIST_WAIT};
 
-use super::readings::{exact_syllable_counts, is_canonical_syllable};
+use super::readings::{
+    exact_syllable_counts, preedit_matches_exact_input, preedit_matches_exact_nine_key,
+};
 use super::types::{
     active_preedit_text, han, is_latin_rime_first, locked_prefix_text, syllable_list, syllables,
     whole_input, whole_input_mask, ChineseRankDump, DumpRimeCandidate, Item, Job, BEAM,
@@ -37,7 +39,11 @@ impl Chinese {
         let Some(top) = model_top else {
             return true;
         };
-        if top.misread || top.candidate.partial || top.candidate.text.is_empty() {
+        if top.misread
+            || top.candidate.partial
+            || top.candidate.sentence
+            || top.candidate.text.is_empty()
+        {
             return true;
         }
         let top_len = top.candidate.text.chars().count();
@@ -45,13 +51,13 @@ impl Chinese {
         if top_len == rime0_len || !top.candidate.text.chars().all(han) {
             return true;
         }
-        if self.keys == Keys::NineKey {
-            return top.rime.is_none();
-        }
-        if exact_syllable_counts(active_input).count_ones() < 2 {
+        if top.rime.is_none() || !top.exact_split {
             return true;
         }
-        !top.exact_split
+        if self.keys != Keys::NineKey && exact_syllable_counts(active_input).count_ones() < 2 {
+            return true;
+        }
+        false
     }
 
     pub(super) fn effective_lm_context(&self) -> String {
@@ -977,6 +983,18 @@ impl Chinese {
                     !c.partial && whole_input(&c.text, n)
                 }
             };
+            let is_exact_word = |eng: &mut dyn Engine, idx: usize, c: &Candidate| -> bool {
+                if c.partial || c.sentence || c.text.is_empty() || !c.text.chars().all(han) {
+                    return false;
+                }
+                let pre_active = active_preedit_text(&eng.preedit_for(idx as i32));
+                let char_cnt = c.text.chars().count();
+                if job.nine_key {
+                    preedit_matches_exact_nine_key(&pre_active, &job.input, char_cnt)
+                } else {
+                    preedit_matches_exact_input(&pre_active, &job.input, char_cnt)
+                }
+            };
             let is_exact_alt_split = |eng: &mut dyn Engine, idx: usize, c: &Candidate| -> bool {
                 if !has_alt_exact_splits
                     || c.partial
@@ -986,10 +1004,8 @@ impl Chinese {
                 {
                     return false;
                 }
-                let psyls = syllable_list(&active_preedit_text(&eng.preedit_for(idx as i32)));
-                psyls.len() == c.text.chars().count()
-                    && psyls.iter().all(|s| is_canonical_syllable(s))
-                    && psyls.concat() == raw_letters
+                let pre_active = active_preedit_text(&eng.preedit_for(idx as i32));
+                preedit_matches_exact_input(&pre_active, &job.input, c.text.chars().count())
             };
             let pull_pure_sent =
                 !job.nine_key && rime_cands.first().is_some_and(|c| c.sentence) && n == 3;
@@ -997,70 +1013,129 @@ impl Chinese {
                 && rime_cands.first().is_some_and(|c| !c.sentence)
                 && has_han_ctx
                 && (2..=3).contains(&n);
+            let alt_cap = if has_han_ctx { 4usize } else { 2usize };
             let mut saw_partial = false;
+            let mut primary_pulled = 0usize;
             let mut alt_pulled = 0usize;
             for (i, rc) in rime_cands.iter().enumerate() {
                 if rc.partial {
                     saw_partial = true;
                 }
                 if is_whole(rc) {
+                    let exact_w = if job.nine_key || has_alt_exact_splits {
+                        is_exact_word(rime.as_mut(), i, rc)
+                    } else {
+                        !rc.sentence
+                    };
                     job.rime.push(rc.text.clone());
                     job.rime_index.push(i as i32);
                     job.rime_sentence.push(rc.sentence);
                     job.rime_learned.push(rc.learned);
                     job.rime_alt_split.push(false);
+                    job.rime_exact_word.push(exact_w);
                     job.rime_extra.push(pull_ctx_homophone && saw_partial);
-                } else if is_exact_alt_split(rime.as_mut(), i, rc) {
+                    primary_pulled += 1;
+                } else if alt_pulled < alt_cap && is_exact_alt_split(rime.as_mut(), i, rc) {
                     job.rime.push(rc.text.clone());
                     job.rime_index.push(i as i32);
                     job.rime_sentence.push(rc.sentence);
                     job.rime_learned.push(rc.learned);
                     job.rime_alt_split.push(true);
+                    job.rime_exact_word.push(true);
                     job.rime_extra.push(false);
                     alt_pulled += 1;
                 }
             }
-            let alt_cap = if has_han_ctx { 4usize } else { 2usize };
             let need_more_primary =
-                (pull_pure_sent || pull_ctx_homophone) && (job.rime.len() as i32) < scored;
-            let need_more_alt = has_alt_exact_splits && !job.nine_key && alt_pulled < alt_cap;
-            if need_more_primary || need_more_alt {
-                let fetch_more = if pull_ctx_homophone || need_more_alt {
+                (pull_pure_sent || pull_ctx_homophone) && (primary_pulled as i32) < scored;
+            let need_more_alt =
+                has_han_ctx && has_alt_exact_splits && !job.nine_key && alt_pulled < alt_cap;
+            // On short 9-key inputs with Han context (e.g. `983` = yue/yu'e, `9426` = xian/xi'an),
+            // 1-char homophones precede 2-char exact full-span words past slot `scored`; pull up to
+            // 3 verified alternate-length exact full-span words from the already-cached decode window.
+            let nine_key_base_len = if job.nine_key {
+                job.rime
+                    .iter()
+                    .enumerate()
+                    .find(|(idx, _)| job.rime_exact_word[*idx])
+                    .map(|(_, t)| t.chars().count())
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            let nine_key_has_alt = job.nine_key
+                && nine_key_base_len > 0
+                && job.rime.iter().enumerate().any(|(idx, t)| {
+                    job.rime_exact_word[idx] && t.chars().count() != nine_key_base_len
+                });
+            let need_more_nk_alt = has_han_ctx
+                && job.nine_key
+                && job.input.len() <= 5
+                && nine_key_base_len > 0
+                && !nine_key_has_alt;
+            if need_more_primary || need_more_alt || need_more_nk_alt {
+                let fetch_more = if need_more_nk_alt {
+                    36.max(scored + 24)
+                } else if pull_ctx_homophone || need_more_alt {
                     (scored + 14).max(24)
                 } else {
                     scored.max(14)
                 };
+                let mut nk_alt_pulled = 0usize;
                 let more = rime.candidates(fetch_more);
                 for (i, mc) in more.iter().enumerate().skip(rime_cands.len()) {
                     if mc.partial {
                         saw_partial = true;
                     }
                     let want_primary = (pull_pure_sent || pull_ctx_homophone)
-                        && (job.rime.len() as i32) < scored
+                        && (primary_pulled as i32) < scored
                         && is_whole(mc)
                         && (!pull_ctx_homophone || !mc.sentence);
                     let want_alt = need_more_alt
                         && alt_pulled < alt_cap
                         && !mc.partial
                         && is_exact_alt_split(rime.as_mut(), i, mc);
+                    let want_nk_alt = need_more_nk_alt
+                        && nk_alt_pulled < 3
+                        && !mc.partial
+                        && mc.text.chars().count() != nine_key_base_len
+                        && is_exact_word(rime.as_mut(), i, mc);
                     if want_primary {
+                        let exact_w = if has_alt_exact_splits {
+                            is_exact_word(rime.as_mut(), i, mc)
+                        } else {
+                            !mc.sentence
+                        };
                         job.rime.push(mc.text.clone());
                         job.rime_index.push(i as i32);
                         job.rime_sentence.push(mc.sentence);
                         job.rime_learned.push(mc.learned);
                         job.rime_alt_split.push(false);
+                        job.rime_exact_word.push(exact_w);
                         job.rime_extra.push(pull_ctx_homophone && saw_partial);
+                        primary_pulled += 1;
                     } else if want_alt {
                         job.rime.push(mc.text.clone());
                         job.rime_index.push(i as i32);
                         job.rime_sentence.push(mc.sentence);
                         job.rime_learned.push(mc.learned);
                         job.rime_alt_split.push(true);
+                        job.rime_exact_word.push(true);
                         job.rime_extra.push(false);
                         alt_pulled += 1;
+                    } else if want_nk_alt {
+                        job.rime.push(mc.text.clone());
+                        job.rime_index.push(i as i32);
+                        job.rime_sentence.push(mc.sentence);
+                        job.rime_learned.push(mc.learned);
+                        job.rime_alt_split.push(true);
+                        job.rime_exact_word.push(true);
+                        job.rime_extra.push(false);
+                        nk_alt_pulled += 1;
                     }
-                    if (!need_more_primary || (job.rime.len() as i32) >= scored)
+                    if (!need_more_primary || (primary_pulled as i32) >= scored)
                         && (!need_more_alt || alt_pulled >= alt_cap || mc.partial)
+                        && (!need_more_nk_alt || nk_alt_pulled >= 3 || mc.partial)
                     {
                         break;
                     }

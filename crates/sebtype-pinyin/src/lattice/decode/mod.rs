@@ -332,6 +332,9 @@ impl PinyinLattice {
             &mut seen,
         );
 
+        let deferred_texts: HashSet<&str> =
+            deferred_learned.iter().map(|c| c.text.as_str()).collect();
+
         let top_syls = full.first().map_or(0, |f| {
             f.preedit
                 .split([' ', '\''])
@@ -346,6 +349,7 @@ impl PinyinLattice {
             self.emit_common_single_syllable(
                 &summary.full_arcs,
                 &full,
+                &deferred_texts,
                 n,
                 prev_wid,
                 max_cands,
@@ -388,6 +392,9 @@ impl PinyinLattice {
                         if out.len() >= HEAD_FULL_MULTI_WORDS {
                             break;
                         }
+                        if deferred_texts.contains(a.text.as_str()) {
+                            continue;
+                        }
                         push_unique(
                             &mut out,
                             &mut seen,
@@ -397,7 +404,16 @@ impl PinyinLattice {
                     }
                 }
             } else {
-                self.emit_word_head(&summary, &full, n, prev_wid, max_cands, &mut out, &mut seen);
+                self.emit_word_head(
+                    &summary,
+                    &full,
+                    &deferred_texts,
+                    n,
+                    prev_wid,
+                    max_cands,
+                    &mut out,
+                    &mut seen,
+                );
             }
         }
 
@@ -410,6 +426,8 @@ impl PinyinLattice {
                     if pos > ins {
                         let moved = out.remove(pos);
                         out.insert(ins, moved);
+                        ins += 1;
+                    } else if pos == ins {
                         ins += 1;
                     }
                 } else if seen.insert(c.text.clone()) {
@@ -494,7 +512,6 @@ impl PinyinLattice {
                 &dag1,
                 &dag2,
                 &prefixes,
-                &full,
                 start0,
                 n,
                 pass2_won,
@@ -591,12 +608,17 @@ impl PinyinLattice {
                     self.context_bigram_bonus(prev_wid, Some(wid), a_dict_uni)
                 });
                 let rival_has_strong_bigram = full_arcs.iter().any(|b| {
-                    if !b.exact_full || b.learned || b.syl_count == a.syl_count {
+                    if !b.exact_full || b.syl_count == a.syl_count {
                         return false;
                     }
-                    let b_bg = self.context_bigram_bonus(prev_wid, b.word_id, b.unigram);
+                    let b_dict_uni = if b.learned {
+                        b.word_id.map_or(-12.0, |wid| dict.word_unigram(wid))
+                    } else {
+                        b.unigram
+                    };
+                    let b_bg = self.context_bigram_bonus(prev_wid, b.word_id, b_dict_uni);
                     (b_bg >= 1.5 && b_bg >= a_bg + 1.5)
-                        || (b_bg >= 0.5 && b_bg >= a_bg + 0.5 && b.unigram >= a_dict_uni + 2.0)
+                        || (b_bg >= 0.5 && b_bg >= a_bg + 0.5 && b_dict_uni >= a_dict_uni + 2.0)
                 });
                 if rival_has_strong_bigram {
                     deferred.push(cand);
