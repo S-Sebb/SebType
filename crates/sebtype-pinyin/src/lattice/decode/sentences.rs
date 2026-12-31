@@ -49,6 +49,26 @@ impl PinyinLattice {
         out: &mut Vec<DecodedCandidate>,
         seen: &mut HashSet<String>,
     ) {
+        // When preceding context bigram strongly favors a competing exact multi-syllable split
+        // (e.g. `账户` + `yue` -> `余额`) over all 1-char homophones, emit it ahead of the
+        // 1-char list while keeping neutral/no-context behavior unchanged.
+        if prev_wid.is_some() {
+            let best_single_eff = full_arcs
+                .iter()
+                .filter(|a| a.exact_full && a.syl_count == 1)
+                .map(|a| self.start_arc_eff(a, prev_wid))
+                .fold(f32::NEG_INFINITY, f32::max);
+            for a in full_arcs
+                .iter()
+                .filter(|a| a.exact_full && a.syl_count >= 2)
+            {
+                let bg = self.context_bigram_bonus(prev_wid, a.word_id, a.unigram);
+                let eff = self.start_arc_eff(a, prev_wid);
+                if bg >= 1.5 && eff > best_single_eff {
+                    push_unique(out, seen, max_cands, a.to_candidate(n, eff));
+                }
+            }
+        }
         // Group top common exact 1-char homophones first, then genuine exact multi-syllable
         // splits (e.g. `xi'an` -> `西安`), then remaining exact/fuzzy 1-char homophones.
         // Non-exact 2-char `Abbr`/`PartialLast` parses (`监管`, `建国`, `侠女`, `夏娜`, `第二`,

@@ -8,9 +8,9 @@ use sebtype_lm::zh_lm::{ZhLm, MAX_LETTERS};
 
 use super::readings::Readings;
 use super::types::{
-    desc_f32, han, max_typos_for_len, ChineseRankDump, DumpFixCandidate, DumpGenCandidate, Item,
-    Job, MatchResult, Shared, WorkerConfig, ALONE_OWN_PENALTY, ALONE_RANK_WEIGHT,
-    ARCHAIC_SINGLE_READING_THRESHOLD, ARCHAIC_SINGLE_READING_WEIGHT, BEAM,
+    desc_f32, han, max_typos_for_len, whole_input_mask, ChineseRankDump, DumpFixCandidate,
+    DumpGenCandidate, Item, Job, MatchResult, Shared, WorkerConfig, ALONE_OWN_PENALTY,
+    ALONE_RANK_WEIGHT, ARCHAIC_SINGLE_READING_THRESHOLD, ARCHAIC_SINGLE_READING_WEIGHT, BEAM,
     BLOWOUT_DIFF_LEN_COND_SLACK, BLOWOUT_DIFF_LEN_PARTIAL_COND_GAIN,
     BLOWOUT_DIFF_LEN_PARTIAL_PLAIN_GAIN, BLOWOUT_DIFF_LEN_PLAIN_GAIN,
     BLOWOUT_DIFF_LEN_STRONG_COND_GAIN, BLOWOUT_DIFF_LEN_STRONG_PLAIN_GAIN,
@@ -20,12 +20,12 @@ use super::types::{
     DISABLED_FUZZY_RESCUE_COND_GAP, DISABLED_FUZZY_RESCUE_PLAIN_GAP, EDIT_BLOWOUT_PLAIN_GAIN,
     EDIT_BLOWOUT_PLAIN_PER_CHAR, EDIT_BLOWOUT_TWO_EDIT_PLAIN_GAIN, EDIT_COND_FLOOR, EDIT_COND_GAP,
     EDIT_COND_PER_CHAR, EDIT_EXACT_PLAIN_PER_CHAR, EDIT_WEAK_PLAIN_GAIN, EXTRA_TAIL_MAX_RANK,
-    FIX_FLOOR, LEARNED_FIX_BOOST, LM_DOUBLE_FUZZY_CLAUSE_EXTRA, LM_EDIT_PENALTY,
-    LM_FUZZY_CLAUSE_PENALTY, LM_FUZZY_PENALTY, OBSCURE_EXACT_COND, OBSCURE_EXACT_PLAIN_PER_CHAR,
-    OWN_PLAIN_WEIGHT, OWN_RANK, PLAIN_TOP, PLAIN_WEIGHT, RANK_WEIGHT,
-    RARE_READING_PENALTY_THRESHOLD, RARE_READING_PENALTY_WEIGHT, REAL_WORD_GEN_PLAIN_MARGIN,
-    REAL_WORD_GEN_PLAIN_PER_CHAR, SENTENCE_CLONE_COND_MARGIN, SENTENCE_CLONE_LM_MARGIN,
-    SENTENCE_CLONE_PLAIN_MARGIN, SENTENCE_CLONE_PLAIN_PER_CHAR,
+    FIX_FLOOR, LEARNED_ALT_SPLIT_BOOST, LEARNED_FIX_BOOST, LEARNED_NINE_KEY_BOOST,
+    LM_DOUBLE_FUZZY_CLAUSE_EXTRA, LM_EDIT_PENALTY, LM_FUZZY_CLAUSE_PENALTY, LM_FUZZY_PENALTY,
+    OBSCURE_EXACT_COND, OBSCURE_EXACT_PLAIN_PER_CHAR, OWN_PLAIN_WEIGHT, OWN_RANK, PLAIN_TOP,
+    PLAIN_WEIGHT, RANK_WEIGHT, RARE_READING_PENALTY_THRESHOLD, RARE_READING_PENALTY_WEIGHT,
+    REAL_WORD_GEN_PLAIN_MARGIN, REAL_WORD_GEN_PLAIN_PER_CHAR, SENTENCE_CLONE_COND_MARGIN,
+    SENTENCE_CLONE_LM_MARGIN, SENTENCE_CLONE_PLAIN_MARGIN, SENTENCE_CLONE_PLAIN_PER_CHAR,
     SENTENCE_CLONE_SECONDARY_COND_MARGIN, SENTENCE_CLONE_SECONDARY_PLAIN_PER_CHAR, SESSION_BOOST,
     SYNTHETIC_SENTENCE_PENALTY, TWO_EDIT_COND_GAP, WORD_TOP_CLONE_SCORE_MARGIN,
 };
@@ -45,6 +45,7 @@ struct ScoredItem {
     is_extra_tail: bool,
     matched: MatchResult,
     plain: Option<f32>,
+    plain_scale: f32,
     plain_applied: bool,
 }
 
@@ -71,7 +72,9 @@ impl ScoredItem {
     #[inline]
     fn combined_score(&self) -> f32 {
         match self.plain {
-            Some(ps) if !self.plain_applied => self.score + self.plain_weight() * ps,
+            Some(ps) if !self.plain_applied => {
+                self.score + self.plain_weight() * self.plain_scale * ps
+            }
             _ => self.score,
         }
     }
@@ -80,7 +83,7 @@ impl ScoredItem {
     fn apply_plain_now(&mut self) {
         if !self.plain_applied {
             if let Some(ps) = self.plain {
-                self.score += self.plain_weight() * ps;
+                self.score += self.plain_weight() * self.plain_scale * ps;
                 self.plain_applied = true;
             }
         }
@@ -145,11 +148,35 @@ fn rank_nine_key_job<F1: Fn(&str) -> String>(
     let mut score = model.plain(context, &texts)?;
     let has_real_word = job.rime_sentence.iter().any(|&s| !s);
     let plain_weight = if alone { PLAIN_WEIGHT } else { 0.75 };
+    // When competing full-span words of different character lengths are scored together under
+    // context (e.g. 1-char `月` vs 2-char `余额` on `983`), normalize `plain` to the shortest
+    // real-word length so multi-char exact parses are not penalized for having more tokens.
+    let mut min_word_len = usize::MAX;
+    let mut max_word_len = 0usize;
+    if !alone {
+        for (i, t) in texts.iter().enumerate() {
+            if !job.rime_sentence.get(i).copied().unwrap_or(false) {
+                let len = t.chars().count();
+                if len > 0 {
+                    min_word_len = min_word_len.min(len);
+                    max_word_len = max_word_len.max(len);
+                }
+            }
+        }
+    }
+    let norm_len = (!alone && min_word_len < max_word_len && min_word_len < usize::MAX)
+        .then_some(min_word_len as f32);
     let mut items = Vec::with_capacity(texts.len());
     for i in 0..texts.len() {
-        let mut sc = plain_weight * score[i] - RANK_WEIGHT * (job.rime_index[i] as f32).ln_1p();
+        let len = texts[i].chars().count().max(1) as f32;
+        let p_scale = norm_len.map_or(1.0, |ref_len| (ref_len / len).min(1.0));
+        let mut sc =
+            plain_weight * p_scale * score[i] - RANK_WEIGHT * (job.rime_index[i] as f32).ln_1p();
         if has_real_word && job.rime_sentence.get(i).copied().unwrap_or(false) {
             sc -= SYNTHETIC_SENTENCE_PENALTY;
+        }
+        if !alone && job.rime_learned.get(i).copied().unwrap_or(false) {
+            sc += LEARNED_NINE_KEY_BOOST;
         }
         score[i] = sc;
         items.push(Item {
@@ -160,6 +187,7 @@ fn rank_nine_key_job<F1: Fn(&str) -> String>(
             after_page1: false,
             deferred: false,
             page_end: false,
+            exact_split: false,
             code: String::new(),
         });
     }
@@ -285,6 +313,7 @@ fn rank_long_plain_only<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
                 after_page1: false,
                 deferred: false,
                 page_end: false,
+                exact_split: false,
                 code: String::new(),
             },
         ));
@@ -570,17 +599,27 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
     let mut pool: Vec<ScoredItem> = Vec::new();
     let base_offset = job.rime_index.first().copied().unwrap_or(0);
     let mut prev_eff: i32 = -1;
+    let mut alt_split_ranks: HashMap<usize, i32> = HashMap::new();
     for i in 0..rime_count {
         let real_word = !job.rime_sentence.get(i).copied().unwrap_or(true);
         let extra_tail = job.rime_extra.get(i).copied().unwrap_or(false);
+        let is_alt_split = job.rime_alt_split.get(i).copied().unwrap_or(false);
+        let char_cnt = texts[i].chars().count();
         let eff_rank = if pure_synth {
             i as i32
+        } else if !alone && is_alt_split {
+            let split_rank = alt_split_ranks.entry(char_cnt).or_insert(0);
+            let r = job.rime_index[i].min(*split_rank + 1);
+            *split_rank += 1;
+            r
         } else if extra_tail {
             job.rime_index[i].min((prev_eff + 1).max(i as i32 + base_offset))
         } else {
             job.rime_index[i]
         };
-        prev_eff = eff_rank;
+        if !is_alt_split {
+            prev_eff = eff_rank;
+        }
         let m = readings.match_text_with_limit(
             &texts[i],
             raw_letters,
@@ -589,7 +628,6 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             max_typos,
         );
         let c = raw_score[i];
-        let char_cnt = texts[i].chars().count();
         let exempt_rare = real_word && char_cnt >= 2;
         let mut sc = c
             - rank_weight * (eff_rank as f32).ln_1p()
@@ -597,10 +635,16 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         if job.has_whole_word && !real_word {
             sc -= SYNTHETIC_SENTENCE_PENALTY;
         }
+        if !alone && job.has_alt_exact_splits && job.rime_learned.get(i).copied().unwrap_or(false) {
+            sc += LEARNED_ALT_SPLIT_BOOST;
+        }
         let sw = session_weight_of(&texts[i]);
         if sw > 0.0 {
             sc += SESSION_BOOST * sw;
         }
+        let exact_split = job.has_alt_exact_splits
+            && m.is_exact_or_enabled_fuzzy()
+            && whole_input_mask(&texts[i], job.exact_counts_mask);
         pool.push(ScoredItem {
             item: Item {
                 candidate: Candidate::new(job.rime[i].clone()),
@@ -610,6 +654,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
                 after_page1: false,
                 deferred: false,
                 page_end: false,
+                exact_split,
                 code: String::new(),
             },
             cond: c,
@@ -624,6 +669,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             is_extra_tail: extra_tail,
             matched: m,
             plain: None,
+            plain_scale: 1.0,
             plain_applied: false,
         });
     }
@@ -640,7 +686,13 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
                     fx.scored = true;
                 }
             }
-            let misread = guard_misread && !readings.spell(&pf.simp, spell_syls, job.fuzzy_mask);
+            let is_exact_alt = job.has_alt_exact_splits
+                && all_full_syls
+                && pf.matched.is_exact_or_enabled_fuzzy()
+                && whole_input_mask(&pf.simp, job.exact_counts_mask);
+            let misread = guard_misread
+                && !readings.spell(&pf.simp, spell_syls, job.fuzzy_mask)
+                && !is_exact_alt;
             let pool_idx = pool.len();
             fix_item_indices.push(pool_idx);
             if pf.is_primary {
@@ -653,6 +705,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             let pf_chars = pf.simp.chars().count();
             let mut it = make_own(&pf.simp, job.traditional, s2t);
             it.misread = misread;
+            it.exact_split = is_exact_alt;
             if pf_chars == 1 && pf.matched.rare_reading_penalty >= ARCHAIC_SINGLE_READING_THRESHOLD
             {
                 it.deferred = true;
@@ -679,6 +732,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
                 is_extra_tail: false,
                 matched: pf.matched,
                 plain: None,
+                plain_scale: 1.0,
                 plain_applied: false,
             });
         } else if let Some(fdi) = pf.dup_rime_idx.filter(|&i| i < raw_score.len()) {
@@ -712,6 +766,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
                 is_extra_tail: false,
                 matched: m,
                 plain: None,
+                plain_scale: 1.0,
                 plain_applied: false,
             });
         }
@@ -794,7 +849,12 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             all_full_syls,
             max_typos,
         );
-        let misread = guard_misread && !readings.spell(&g.text, spell_syls, job.fuzzy_mask);
+        let is_exact_alt = job.has_alt_exact_splits
+            && all_full_syls
+            && m.is_exact_or_enabled_fuzzy()
+            && whole_input_mask(&g.text, job.exact_counts_mask);
+        let misread =
+            guard_misread && !readings.spell(&g.text, spell_syls, job.fuzzy_mask) && !is_exact_alt;
         if let Some(d) = dump.as_deref_mut() {
             d.generated.push(DumpGenCandidate {
                 index: gi as i32,
@@ -823,6 +883,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         let g_chars = g.text.chars().count();
         let mut it = make_own(&g.text, job.traditional, s2t);
         it.misread = misread;
+        it.exact_split = is_exact_alt;
         if g_chars == 1 && m.rare_reading_penalty >= ARCHAIC_SINGLE_READING_THRESHOLD {
             it.deferred = true;
         }
@@ -848,8 +909,37 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
             is_extra_tail: false,
             matched: m,
             plain: None,
+            plain_scale: 1.0,
             plain_applied: false,
         });
+    }
+
+    // When competing real-word full-span exact parses of different syllable counts exist under
+    // Han context (e.g. 1-char `月` vs 2-char `余额`, or 2-char `显示` vs 3-char `西安市`),
+    // normalize `plain` to the shortest exact-split real-word length so multi-char exact words
+    // are not penalized by raw unnormalized token-sum log-prob. Never apply to synthetic
+    // sentences or standalone (`alone`) queries so long-sentence ranking is unaffected.
+    if !alone && job.has_alt_exact_splits {
+        let mut min_split_len = usize::MAX;
+        let mut max_split_len = 0usize;
+        for s in &pool {
+            if s.is_real_word && s.item.exact_split && !s.item.misread {
+                let len = s.item.simplified.chars().count();
+                if len > 0 {
+                    min_split_len = min_split_len.min(len);
+                    max_split_len = max_split_len.max(len);
+                }
+            }
+        }
+        if min_split_len < max_split_len && min_split_len < usize::MAX {
+            let ref_len = min_split_len as f32;
+            for s in &mut pool {
+                if s.is_real_word && s.item.exact_split && !s.item.misread {
+                    let len = s.item.simplified.chars().count().max(1) as f32;
+                    s.plain_scale = (ref_len / len).min(1.0);
+                }
+            }
+        }
     }
 
     let mut order: Vec<usize> = (0..pool.len()).collect();
@@ -881,8 +971,11 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
                 let f = &pool[fi];
                 !f.is_learned_fix && f.cond < best_clean_cond_pre - 4.0
             }));
+    let learned_alt_split_battle =
+        job.has_alt_exact_splits && !alone && job.rime_learned.iter().any(|&l| l);
     let top_cond_unambiguous = !job.dump
         && !has_any_spatial
+        && !learned_alt_split_battle
         && fixes_allow_skip_plain
         && (order.len() <= 1
             || ((job.word || rime_clean_count <= 1)
@@ -992,7 +1085,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
     if !top_cond_unambiguous {
         for &idx in order.iter().take(active_count) {
             if (!pool[idx].is_fix || pool[idx].also_generated)
-                && (check_clones || pool[idx].is_real_word)
+                && (check_clones || pool[idx].is_real_word || pool[idx].item.exact_split)
             {
                 let hopeless_synth = !job.dump
                     && !pool[idx].is_real_word
@@ -1021,7 +1114,7 @@ pub(super) fn rank_job<F1: Fn(&str) -> String, F2: Fn(&str) -> String>(
         let idx = plain_idx[j];
         let apply_plain = non_fix_head.contains(&idx) || fix_extra_plain.contains(&idx);
         if apply_plain {
-            pool[idx].score += pool[idx].plain_weight() * ps;
+            pool[idx].score += pool[idx].plain_weight() * pool[idx].plain_scale * ps;
             pool[idx].plain_applied = true;
         }
         if !ps.is_finite() {
@@ -1290,7 +1383,8 @@ fn promote_tail_candidates(
     };
     for pos in head_count..active_count {
         let r_idx = order[pos];
-        if pool[r_idx].is_real_word && pool[r_idx].plain.is_some() {
+        if (pool[r_idx].is_real_word || pool[r_idx].item.exact_split) && pool[r_idx].plain.is_some()
+        {
             promote_into_head(pool, order, pos);
         }
     }

@@ -314,13 +314,23 @@ impl PinyinLattice {
 
         let mut seen: HashSet<String> = HashSet::new();
 
-        // Pin exact full-span learned / My words at rank 0.
-        Self::emit_pinned_learned(&lattice1[start0], n, max_cands, &mut out, &mut seen);
-
         let compact = strip_quotes(active_input);
         let is_common_single_syl = self.is_common_exact_single_syllable(&dag1, start0, n);
         let summary =
             self.summarize_full_arcs(&lattice1[start0], &lattice2, start0, n, pass2_won, prev_wid);
+
+        // Pin exact full-span learned / My words at rank 0 unless preceding context bigram
+        // strongly favors a competing exact full-span parse of a different syllable count.
+        let deferred_learned = self.emit_pinned_learned(
+            dict,
+            &lattice1[start0],
+            &summary.full_arcs,
+            n,
+            prev_wid,
+            max_cands,
+            &mut out,
+            &mut seen,
+        );
 
         let top_syls = full.first().map_or(0, |f| {
             f.preedit
@@ -388,6 +398,29 @@ impl PinyinLattice {
                 }
             } else {
                 self.emit_word_head(&summary, &full, n, prev_wid, max_cands, &mut out, &mut seen);
+            }
+        }
+
+        // Insert any context-deferred learned full-span words right behind slot 0 so they remain
+        // immediately reachable at #2 while the context-favored competing exact split leads.
+        if !deferred_learned.is_empty() {
+            let mut ins = 1usize.min(out.len());
+            for c in deferred_learned {
+                if let Some(pos) = out.iter().position(|ex| ex.text == c.text) {
+                    if pos > ins {
+                        let moved = out.remove(pos);
+                        out.insert(ins, moved);
+                        ins += 1;
+                    }
+                } else if seen.insert(c.text.clone()) {
+                    out.insert(ins, c);
+                    ins += 1;
+                    if out.len() > max_cands {
+                        if let Some(removed) = out.pop() {
+                            seen.remove(&removed.text);
+                        }
+                    }
+                }
             }
         }
 
@@ -520,13 +553,18 @@ impl PinyinLattice {
         out
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_pinned_learned(
+        &self,
+        dict: &crate::dict::PinyinDict,
         start_arcs: &[WordArc],
+        full_arcs: &[&WordArc],
         n: usize,
+        prev_wid: Option<u32>,
         max_cands: usize,
         out: &mut Vec<DecodedCandidate>,
         seen: &mut HashSet<String>,
-    ) {
+    ) -> Vec<DecodedCandidate> {
         let mut pinned: Vec<&WordArc> = start_arcs
             .iter()
             .filter(|a| a.next_pos as usize == n && a.learned)
@@ -535,23 +573,39 @@ impl PinyinLattice {
             desc_f32(a.user_bonus - a.extra_cost, b.user_bonus - b.extra_cost)
                 .then_with(|| a.text.cmp(&b.text))
         });
+        let mut deferred = Vec::new();
         for a in pinned {
-            push_unique(
-                out,
-                seen,
-                max_cands,
-                DecodedCandidate {
-                    text: a.text.clone(),
-                    preedit: a.preedit.clone(),
-                    canonical_code: a.canonical_code.clone(),
-                    raw_end: n,
-                    score: a.unigram + a.user_bonus,
-                    learned: true,
-                    exact_full: a.exact_full,
-                    ..Default::default()
-                },
-            );
+            let cand = DecodedCandidate {
+                text: a.text.clone(),
+                preedit: a.preedit.clone(),
+                canonical_code: a.canonical_code.clone(),
+                raw_end: n,
+                score: a.unigram + a.user_bonus,
+                learned: true,
+                exact_full: a.exact_full,
+                ..Default::default()
+            };
+            if prev_wid.is_some() && !a.my_word && a.exact_full {
+                let a_dict_uni = a.word_id.map_or(-12.0, |wid| dict.word_unigram(wid));
+                let a_bg = a.word_id.map_or(0.0, |wid| {
+                    self.context_bigram_bonus(prev_wid, Some(wid), a_dict_uni)
+                });
+                let rival_has_strong_bigram = full_arcs.iter().any(|b| {
+                    if !b.exact_full || b.learned || b.syl_count == a.syl_count {
+                        return false;
+                    }
+                    let b_bg = self.context_bigram_bonus(prev_wid, b.word_id, b.unigram);
+                    (b_bg >= 1.5 && b_bg >= a_bg + 1.5)
+                        || (b_bg >= 0.5 && b_bg >= a_bg + 0.5 && b.unigram >= a_dict_uni + 2.0)
+                });
+                if rival_has_strong_bigram {
+                    deferred.push(cand);
+                    continue;
+                }
+            }
+            push_unique(out, seen, max_cands, cand);
         }
+        deferred
     }
 
     fn summarize_full_arcs<'a>(

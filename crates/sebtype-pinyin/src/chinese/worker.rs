@@ -31,6 +31,7 @@ pub(super) fn make_own<F: Fn(&str) -> String>(text: &str, traditional: bool, s2t
         after_page1: false,
         deferred: false,
         page_end: false,
+        exact_split: false,
         code: String::new(),
     }
 }

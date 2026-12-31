@@ -11,7 +11,7 @@ use sebtype_core::{fuzzy, Engine};
 use super::types::{MatchResult, Variant, RARE_READING_PENALTY_THRESHOLD};
 use crate::dict::PinyinDict;
 
-const CANONICAL_SYLLABLES: &str =
+pub(super) const CANONICAL_SYLLABLES: &str =
     "a ai an ang ao ba bai ban bang bao bei ben beng bi bian biao bie bin bing bo bu ca cai can cang cao ce cen \
      ceng cha chai chan chang chao che chen cheng chi chong chou chu chua chuai chuan chuang chui chun chuo ci \
      cong cou cu cuan cui cun cuo da dai dan dang dao de dei den deng di dia dian diao die ding diu dong dou du \
@@ -29,6 +29,70 @@ const CANONICAL_SYLLABLES: &str =
      xie xin xing xiong xiu xu xuan xue xun ya yan yang yao ye yi yin ying yo yong you yu yuan yue yun za zai zan \
      zang zao ze zei zen zeng zha zhai zhan zhang zhao zhe zhei zhen zheng zhi zhong zhou zhu zhua zhuai zhuan \
      zhuang zhui zhun zhuo zi zong zou zu zuan zui zun zuo";
+
+pub(super) fn is_canonical_syllable(s: &str) -> bool {
+    static SORTED: OnceLock<Vec<&'static str>> = OnceLock::new();
+    let table = SORTED.get_or_init(|| {
+        let mut v: Vec<&'static str> = CANONICAL_SYLLABLES.split(' ').collect();
+        v.sort_unstable();
+        v
+    });
+    table.binary_search(&s).is_ok()
+}
+
+/// Bitmask of all exact canonical full-syllable counts (`1..=63`) that cover `input`,
+/// respecting apostrophes `'` as mandatory syllable boundaries.
+pub(super) fn exact_syllable_counts(input: &str) -> u64 {
+    let mut total_mask = 1u64;
+    let mut any_chunk = false;
+    for chunk in input.split('\'').filter(|c| !c.is_empty()) {
+        any_chunk = true;
+        if !chunk.bytes().all(|b| b.is_ascii_lowercase()) {
+            return 0;
+        }
+        let len = chunk.len();
+        let mut dp = vec![0u64; len + 1];
+        dp[0] = 1u64;
+        for pos in 0..len {
+            let m = dp[pos];
+            if m == 0 {
+                continue;
+            }
+            for l in 1..=6.min(len - pos) {
+                let sub = &chunk[pos..pos + l];
+                // Exclude nasal interjections (`ng`, `hm`, `hng`) from splitting longer chunks
+                // (e.g. `yang` must never split into `ya` + `ng`); they only match standalone.
+                if l < len && matches!(sub, "ng" | "hm" | "hng") {
+                    continue;
+                }
+                if is_canonical_syllable(sub) {
+                    dp[pos + l] |= m << 1;
+                }
+            }
+        }
+        let chunk_mask = dp[len];
+        if chunk_mask == 0 {
+            return 0;
+        }
+        let mut next_mask = 0u64;
+        let mut cm = chunk_mask;
+        while cm != 0 {
+            let k = cm.trailing_zeros();
+            cm &= cm - 1;
+            if let Some(shifted) = total_mask.checked_shl(k) {
+                next_mask |= shifted;
+            }
+        }
+        total_mask = next_mask;
+        if total_mask == 0 {
+            return 0;
+        }
+    }
+    if !any_chunk {
+        return 0;
+    }
+    total_mask & !1u64
+}
 
 fn near_key(a: u8, b: u8) -> bool {
     static NEAR: OnceLock<[[bool; 26]; 26]> = OnceLock::new();
@@ -815,5 +879,22 @@ mod tests {
             m_jiansan.edits, 1,
             "expected 1-edit slip, got {m_jiansan:?}"
         );
+    }
+
+    #[test]
+    fn exact_syllable_counts_detects_ambiguous_splits_and_excludes_nasal_interjections() {
+        assert_eq!(exact_syllable_counts("yue"), (1 << 1) | (1 << 2));
+        assert_eq!(exact_syllable_counts("yu'e"), 1 << 2);
+        assert_eq!(exact_syllable_counts("xian"), (1 << 1) | (1 << 2));
+        assert_eq!(exact_syllable_counts("xi'an"), 1 << 2);
+        assert_eq!(exact_syllable_counts("jian"), (1 << 1) | (1 << 2));
+        assert_eq!(exact_syllable_counts("lian"), (1 << 1) | (1 << 2));
+        assert_eq!(exact_syllable_counts("xianshi"), (1 << 2) | (1 << 3));
+        assert_eq!(exact_syllable_counts("ceshi"), 1 << 2);
+        assert_eq!(exact_syllable_counts("hen"), 1 << 1);
+        assert_eq!(exact_syllable_counts("ng"), 1 << 1);
+        // `yang` must NOT split into `ya` + `ng`.
+        assert_eq!(exact_syllable_counts("mudiyouyang"), 1 << 4);
+        assert_eq!(exact_syllable_counts("ranh"), 0);
     }
 }

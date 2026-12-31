@@ -1903,3 +1903,190 @@ fn no_multichar_after_single_char_in_expanded_chinese_model_touch_and_pc() {
         }
     }
 }
+
+#[test]
+fn ambiguous_split_context_disambiguation_962() {
+    let assert_full_before_partial = |eng: &mut dyn Engine, ctx: &str, input: &str, label: &str| {
+        eng.clear();
+        eng.set_context(ctx, "", false);
+        type_str(eng, input);
+        let cands = eng.candidates(32);
+        assert!(!cands.is_empty(), "{label}: empty candidates");
+        let mut saw_partial = false;
+        for (i, c) in cands.iter().enumerate() {
+            if c.partial {
+                saw_partial = true;
+            } else if saw_partial && c.text.chars().all(sebtype_pinyin::is_han) {
+                panic!(
+                    "{label}: full-span Han candidate '{}' at #{i} appeared after partial prefix: {:?}",
+                    c.text,
+                    cands.iter().map(|x| (&x.text, x.partial)).collect::<Vec<_>>()
+                );
+            }
+        }
+    };
+
+    for touch in [true, false] {
+        let tmp = TempDir::new(if touch {
+            "split962_touch"
+        } else {
+            "split962_pc"
+        });
+        let mut base = make_pinyin(&PinyinPaths {
+            dict_file: zh_dict(),
+            dict_offset: 0,
+            dict_length: 0,
+            user_dir: tmp.str(),
+            touch,
+        });
+        assert!(base.available());
+        let s = Settings {
+            page_size: 6,
+            fuzzy_pinyin: 0,
+            emoji: Some(false),
+            ..Settings::default()
+        };
+        base.apply_settings(&s, true);
+
+        let mut zh_paths = ChineseModelPaths {
+            model: zh_model(),
+            ..Default::default()
+        };
+        zh_paths.threads = 2;
+        zh_paths.synchronous = true;
+        zh_paths.next_words = touch;
+        zh_paths.field_text = true;
+        let mut eng = with_chinese_model(base, zh_paths, None);
+        eng.apply_settings(&s, true);
+
+        // 1. Unlearned `yue`: empty context prefers `月`, month contexts prefer `月`,
+        //    finance contexts prefer `余额`.
+        let yue_empty = query_eng(&mut *eng, "", "yue", 10);
+        assert_eq!(yue_empty[0], "月", "touch={touch} empty yue: {yue_empty:?}");
+        for ctx in ["几", "这个", "下个", "一", "去年的"] {
+            let list = query_eng(&mut *eng, ctx, "yue", 10);
+            assert_eq!(
+                list[0], "月",
+                "touch={touch} unlearned month ctx={ctx} yue: {list:?}"
+            );
+            assert_eq!(eng.preedit().text(), "yue", "touch={touch} ctx={ctx}");
+        }
+        for ctx in ["账户", "银行卡", "微信钱包", "查询账户"] {
+            let list = query_eng(&mut *eng, ctx, "yue", 10);
+            assert_eq!(
+                list[0], "余额",
+                "touch={touch} unlearned finance ctx={ctx} yue: {list:?}"
+            );
+            assert_eq!(eng.preedit().text(), "yu e", "touch={touch} ctx={ctx}");
+        }
+        assert_full_before_partial(&mut *eng, "账户", "yue", "unlearned finance yue");
+        assert_full_before_partial(&mut *eng, "这个", "yue", "unlearned month yue");
+
+        // 2. Learned `余额`: empty & finance contexts keep `余额` at #1, while clear month/date
+        //    contexts rank `月` #1 and update preedit to `yue` instead of locking `yu e`.
+        eng.learn("yu e", "余额");
+        let yue_learned_empty = query_eng(&mut *eng, "", "yue", 10);
+        assert_eq!(
+            yue_learned_empty[0], "余额",
+            "touch={touch} learned empty yue: {yue_learned_empty:?}"
+        );
+        for ctx in ["账户", "银行卡", "微信钱包", "查询"] {
+            let list = query_eng(&mut *eng, ctx, "yue", 10);
+            assert_eq!(
+                list[0], "余额",
+                "touch={touch} learned finance ctx={ctx} yue: {list:?}"
+            );
+            assert_eq!(eng.preedit().text(), "yu e", "touch={touch} ctx={ctx}");
+        }
+        for ctx in ["几", "这个", "下个", "一", "去年的"] {
+            let list = query_eng(&mut *eng, ctx, "yue", 10);
+            assert_eq!(
+                list[0], "月",
+                "touch={touch} learned month ctx={ctx} yue: {list:?}"
+            );
+            assert_eq!(eng.preedit().text(), "yue", "touch={touch} ctx={ctx}");
+        }
+        assert_full_before_partial(&mut *eng, "这个", "yue", "learned month yue");
+        assert_full_before_partial(&mut *eng, "", "yue", "learned empty yue");
+
+        // 3. Competing splits: `xian`/`xi'an`, `lian`/`li'an`, `jian`/`ji'an` (both unlearned and
+        //    with the 2-syllable word learned).
+        let xian_city = query_eng(&mut *eng, "我去", "xian", 10);
+        assert_eq!(
+            xian_city[0], "西安",
+            "touch={touch} unlearned xian city: {xian_city:?}"
+        );
+        eng.learn("xi an", "西安");
+        assert_eq!(
+            query_eng(&mut *eng, "", "xian", 10)[0],
+            "西安",
+            "touch={touch} learned empty xian"
+        );
+        assert_eq!(
+            query_eng(&mut *eng, "我去", "xian", 10)[0],
+            "西安",
+            "touch={touch} learned city xian"
+        );
+        let xian_first = query_eng(&mut *eng, "你", "xian", 10);
+        assert_eq!(
+            xian_first[0], "先",
+            "touch={touch} learned xian 1-syl ctx: {xian_first:?}"
+        );
+        assert_full_before_partial(&mut *eng, "你", "xian", "learned xian 1-syl");
+
+        let lian_case = query_eng(&mut *eng, "警方决定", "lian", 10);
+        assert_eq!(
+            lian_case[0], "立案",
+            "touch={touch} unlearned lian case: {lian_case:?}"
+        );
+        eng.learn("li an", "立案");
+        assert_eq!(
+            query_eng(&mut *eng, "警方决定", "lian", 10)[0],
+            "立案",
+            "touch={touch} learned lian case"
+        );
+        let lian_face = query_eng(&mut *eng, "洗", "lian", 10);
+        assert_eq!(
+            lian_face[0], "脸",
+            "touch={touch} learned lian 1-syl ctx: {lian_face:?}"
+        );
+        assert_full_before_partial(&mut *eng, "洗", "lian", "learned lian 1-syl");
+
+        let jian_city = query_eng(&mut *eng, "江西", "jian", 10);
+        assert_eq!(
+            jian_city[0], "吉安",
+            "touch={touch} unlearned jian city: {jian_city:?}"
+        );
+        eng.learn("ji an", "吉安");
+        assert_eq!(
+            query_eng(&mut *eng, "江西", "jian", 10)[0],
+            "吉安",
+            "touch={touch} learned jian city"
+        );
+        let jian_see = query_eng(&mut *eng, "再", "jian", 10);
+        assert_eq!(
+            jian_see[0], "见",
+            "touch={touch} learned jian 1-syl ctx: {jian_see:?}"
+        );
+        assert_full_before_partial(&mut *eng, "再", "jian", "learned jian 1-syl");
+
+        // 4. 9-key competing splits with learned `余额` (`983` = yue/yu'e).
+        if touch {
+            eng.set_keys(Keys::NineKey, false);
+            assert_eq!(
+                query_eng(&mut *eng, "", "983", 10)[0],
+                "余额",
+                "9-key learned empty 983"
+            );
+            assert_eq!(
+                query_eng(&mut *eng, "账户", "983", 10)[0],
+                "余额",
+                "9-key learned finance 983"
+            );
+            let nk_month = query_eng(&mut *eng, "下个", "983", 10);
+            assert_eq!(nk_month[0], "月", "9-key learned month 983: {nk_month:?}");
+            assert_full_before_partial(&mut *eng, "下个", "983", "9-key learned month 983");
+            eng.set_keys(Keys::Letters, false);
+        }
+    }
+}

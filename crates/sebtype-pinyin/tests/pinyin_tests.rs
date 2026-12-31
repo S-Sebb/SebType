@@ -3538,3 +3538,68 @@ fn store_same_second_learn_seq_tiebreaker_and_newer_synced_wins() {
     assert_eq!(m[0].text, "试事");
     assert_eq!(m[0].seq, 0);
 }
+
+#[test]
+fn ambiguous_split_learned_pinning_respects_context_bigram_and_partial_prefix_order() {
+    let tmp = TempDir::new("split-962-base");
+    let mut eng = make_pinyin(&PinyinPaths {
+        dict_file: real_zh_dict_path().to_string_lossy().into_owned(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: tmp.str(),
+        touch: true,
+    });
+    assert!(eng.available());
+    let s = Settings {
+        page_size: 6,
+        emoji: Some(false),
+        ..Settings::default()
+    };
+    eng.apply_settings(&s, true);
+
+    eng.learn("yu e", "余额");
+
+    // Empty context preserves normal learned recall.
+    eng.clear();
+    eng.set_context("", "", false);
+    type_str(&mut *eng, "yue");
+    let empty_cands = eng.candidates(16);
+    assert_eq!(empty_cands[0].text, "余额");
+
+    // Finance context keeps `余额` first.
+    eng.clear();
+    eng.set_context("账户", "", false);
+    type_str(&mut *eng, "yue");
+    let fin_cands = eng.candidates(16);
+    assert_eq!(fin_cands[0].text, "余额");
+
+    // Strong month context bigram (`这个`, `下个`) lets `月` lead ahead of learned `余额`
+    // while keeping `余额` immediately reachable and partial prefixes strictly after full-span.
+    for ctx in ["这个", "下个"] {
+        eng.clear();
+        eng.set_context(ctx, "", false);
+        type_str(&mut *eng, "yue");
+        let cands = eng.candidates(32);
+        assert_eq!(
+            cands[0].text,
+            "月",
+            "base engine ctx={ctx} yue: {:?}",
+            cands.iter().take(6).map(|c| &c.text).collect::<Vec<_>>()
+        );
+        assert!(
+            cands.iter().take(3).any(|c| c.text == "余额"),
+            "learned 余额 should stay near top for ctx={ctx}"
+        );
+        let mut saw_partial = false;
+        for c in &cands {
+            if c.partial {
+                saw_partial = true;
+            } else if saw_partial && c.text.chars().all(sebtype_pinyin::is_han) {
+                panic!(
+                    "full-span '{}' appeared after partial prefix for ctx={ctx}",
+                    c.text
+                );
+            }
+        }
+    }
+}

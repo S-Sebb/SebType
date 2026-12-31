@@ -8,14 +8,52 @@ use std::time::Instant;
 use sebtype_core::trace::TraceSection;
 use sebtype_core::{Candidate, Engine, Field, Keys, Lang, Preedit, RecentContext, LIST_WAIT};
 
+use super::readings::{exact_syllable_counts, is_canonical_syllable};
 use super::types::{
-    active_preedit_text, han, keep_rime_first, locked_prefix_text, syllable_list, syllables,
-    whole_input, ChineseRankDump, DumpRimeCandidate, Item, Job, BEAM, CONTEXT_BYTES, MAX_FIXES,
-    SCORED, SCORED_CTX_SHORT, SCORED_CTX_TWO, SCORED_PC, SCORED_PC_CTX_SHORT, TEACH_CANDIDATES,
+    active_preedit_text, han, is_latin_rime_first, locked_prefix_text, syllable_list, syllables,
+    whole_input, whole_input_mask, ChineseRankDump, DumpRimeCandidate, Item, Job, BEAM,
+    CONTEXT_BYTES, MAX_FIXES, SCORED, SCORED_CTX_SHORT, SCORED_CTX_TWO, SCORED_PC,
+    SCORED_PC_CTX_SHORT, TEACH_CANDIDATES,
 };
 use super::Chinese;
 
 impl Chinese {
+    pub(super) fn should_keep_rime_first(
+        &self,
+        first_rime: &Candidate,
+        model_top: Option<&Item>,
+        active_input: &str,
+        locked_prefix: &str,
+    ) -> bool {
+        if is_latin_rime_first(first_rime) {
+            return true;
+        }
+        if !first_rime.learned {
+            return false;
+        }
+        if !self.effective_lm_context().chars().any(han) && !locked_prefix.chars().any(han) {
+            return true;
+        }
+        let Some(top) = model_top else {
+            return true;
+        };
+        if top.misread || top.candidate.partial || top.candidate.text.is_empty() {
+            return true;
+        }
+        let top_len = top.candidate.text.chars().count();
+        let rime0_len = first_rime.text.chars().count();
+        if top_len == rime0_len || !top.candidate.text.chars().all(han) {
+            return true;
+        }
+        if self.keys == Keys::NineKey {
+            return top.rime.is_none();
+        }
+        if exact_syllable_counts(active_input).count_ones() < 2 {
+            return true;
+        }
+        !top.exact_split
+    }
+
     pub(super) fn effective_lm_context(&self) -> String {
         if self.field != Field::Text || self.recent_scope.is_empty() {
             return self.context.clone();
@@ -365,10 +403,27 @@ impl Chinese {
         }
 
         let n_syls = syllables(&active_preedit_text(&pre_now));
+        let list_exact_mask = if self.keys != Keys::NineKey {
+            exact_syllable_counts(&active_inp_now)
+        } else {
+            0
+        };
+        let list_valid_mask = {
+            let base = if n_syls > 0 && n_syls < 64 {
+                1u64 << n_syls
+            } else {
+                0
+            };
+            if list_exact_mask.count_ones() >= 2 {
+                list_exact_mask | base
+            } else {
+                base
+            }
+        };
         let mut after: Option<usize> = None;
         if !misread.is_empty() {
             for (i, c) in rime.iter().enumerate().take(misread_after) {
-                if !c.partial && whole_input(&c.text, n_syls) {
+                if !c.partial && whole_input_mask(&c.text, list_valid_mask) {
                     after = Some(i);
                 } else if after.is_some() {
                     break;
@@ -528,6 +583,7 @@ impl Chinese {
                         after_page1: false,
                         deferred: true,
                         page_end: false,
+                        exact_split: false,
                         code: String::new(),
                     });
                 } else {
@@ -544,6 +600,7 @@ impl Chinese {
                             after_page1: false,
                             deferred: false,
                             page_end: false,
+                            exact_split: false,
                             code: String::new(),
                         },
                     );
@@ -594,7 +651,16 @@ impl Chinese {
         }
         items = deduped;
 
-        if model_present && !rime.is_empty() && keep_rime_first(&rime[0]) {
+        let locked_pfx_now = locked_prefix_text(&pre_now);
+        if model_present
+            && !rime.is_empty()
+            && self.should_keep_rime_first(
+                &rime[0],
+                items.first(),
+                &active_inp_now,
+                &locked_pfx_now,
+            )
+        {
             if let Some(at) = items.iter().position(|it| it.rime == Some(0)) {
                 items[..=at].rotate_right(1);
             }
@@ -822,6 +888,8 @@ impl Chinese {
                 } else {
                     SCORED_CTX_SHORT
                 };
+            } else if has_han_ctx && nine_key_input && job.input.len() <= 5 {
+                default_scored = SCORED_CTX_TWO;
             }
             let scored = if self.score_count > 0 {
                 self.score_count
@@ -883,6 +951,24 @@ impl Chinese {
             job.nine_key = nine_key_input;
             job.fuzzy_mask = rime.fuzzy_pinyin();
             job.syllables = syllable_list(&active_pre);
+            let raw_letters: String = job.input.chars().filter(|&c| c != '\'').collect();
+            let exact_mask = if !job.nine_key && alpha_input {
+                exact_syllable_counts(&job.input)
+            } else {
+                0
+            };
+            let has_alt_exact_splits = exact_mask.count_ones() >= 2;
+            let valid_counts_mask = {
+                let base = if n > 0 && n < 64 { 1u64 << n } else { 0 };
+                if has_alt_exact_splits {
+                    exact_mask | base
+                } else {
+                    base
+                }
+            };
+            job.exact_counts_mask = exact_mask;
+            job.has_alt_exact_splits = has_alt_exact_splits;
+
             let rime_cands = rime.candidates(scored);
             let is_whole = |c: &Candidate| -> bool {
                 if job.nine_key {
@@ -891,6 +977,20 @@ impl Chinese {
                     !c.partial && whole_input(&c.text, n)
                 }
             };
+            let is_exact_alt_split = |eng: &mut dyn Engine, idx: usize, c: &Candidate| -> bool {
+                if !has_alt_exact_splits
+                    || c.partial
+                    || c.sentence
+                    || !whole_input_mask(&c.text, exact_mask)
+                    || c.text.chars().count() == n
+                {
+                    return false;
+                }
+                let psyls = syllable_list(&active_preedit_text(&eng.preedit_for(idx as i32)));
+                psyls.len() == c.text.chars().count()
+                    && psyls.iter().all(|s| is_canonical_syllable(s))
+                    && psyls.concat() == raw_letters
+            };
             let pull_pure_sent =
                 !job.nine_key && rime_cands.first().is_some_and(|c| c.sentence) && n == 3;
             let pull_ctx_homophone = !job.nine_key
@@ -898,6 +998,7 @@ impl Chinese {
                 && has_han_ctx
                 && (2..=3).contains(&n);
             let mut saw_partial = false;
+            let mut alt_pulled = 0usize;
             for (i, rc) in rime_cands.iter().enumerate() {
                 if rc.partial {
                     saw_partial = true;
@@ -906,28 +1007,62 @@ impl Chinese {
                     job.rime.push(rc.text.clone());
                     job.rime_index.push(i as i32);
                     job.rime_sentence.push(rc.sentence);
+                    job.rime_learned.push(rc.learned);
+                    job.rime_alt_split.push(false);
                     job.rime_extra.push(pull_ctx_homophone && saw_partial);
+                } else if is_exact_alt_split(rime.as_mut(), i, rc) {
+                    job.rime.push(rc.text.clone());
+                    job.rime_index.push(i as i32);
+                    job.rime_sentence.push(rc.sentence);
+                    job.rime_learned.push(rc.learned);
+                    job.rime_alt_split.push(true);
+                    job.rime_extra.push(false);
+                    alt_pulled += 1;
                 }
             }
-            if (pull_pure_sent || pull_ctx_homophone) && (job.rime.len() as i32) < scored {
-                let fetch_more = if pull_ctx_homophone {
+            let alt_cap = if has_han_ctx { 4usize } else { 2usize };
+            let need_more_primary =
+                (pull_pure_sent || pull_ctx_homophone) && (job.rime.len() as i32) < scored;
+            let need_more_alt = has_alt_exact_splits && !job.nine_key && alt_pulled < alt_cap;
+            if need_more_primary || need_more_alt {
+                let fetch_more = if pull_ctx_homophone || need_more_alt {
                     (scored + 14).max(24)
                 } else {
                     scored.max(14)
                 };
                 let more = rime.candidates(fetch_more);
                 for (i, mc) in more.iter().enumerate().skip(rime_cands.len()) {
-                    if (job.rime.len() as i32) >= scored {
-                        break;
-                    }
                     if mc.partial {
                         saw_partial = true;
                     }
-                    if is_whole(mc) && (!pull_ctx_homophone || !mc.sentence) {
+                    let want_primary = (pull_pure_sent || pull_ctx_homophone)
+                        && (job.rime.len() as i32) < scored
+                        && is_whole(mc)
+                        && (!pull_ctx_homophone || !mc.sentence);
+                    let want_alt = need_more_alt
+                        && alt_pulled < alt_cap
+                        && !mc.partial
+                        && is_exact_alt_split(rime.as_mut(), i, mc);
+                    if want_primary {
                         job.rime.push(mc.text.clone());
                         job.rime_index.push(i as i32);
                         job.rime_sentence.push(mc.sentence);
+                        job.rime_learned.push(mc.learned);
+                        job.rime_alt_split.push(false);
                         job.rime_extra.push(pull_ctx_homophone && saw_partial);
+                    } else if want_alt {
+                        job.rime.push(mc.text.clone());
+                        job.rime_index.push(i as i32);
+                        job.rime_sentence.push(mc.sentence);
+                        job.rime_learned.push(mc.learned);
+                        job.rime_alt_split.push(true);
+                        job.rime_extra.push(false);
+                        alt_pulled += 1;
+                    }
+                    if (!need_more_primary || (job.rime.len() as i32) >= scored)
+                        && (!need_more_alt || alt_pulled >= alt_cap || mc.partial)
+                    {
+                        break;
                     }
                 }
             }
@@ -973,44 +1108,37 @@ impl Chinese {
                                 .or_insert(w);
                         }
                     }
-                    if !job.nine_key {
-                        let raw_letters: String =
-                            job.input.chars().filter(|&c| c != '\'').collect();
-                        if !raw_letters.is_empty() {
-                            for m in recent.matching_entries(
-                                &self.recent_scope,
-                                &raw_letters,
-                                6,
-                                Some(Lang::Chinese),
-                            ) {
-                                let simp = if job.traditional {
-                                    rime.to_simplified(&m.text)
+                    if !job.nine_key && !raw_letters.is_empty() {
+                        for m in recent.matching_entries(
+                            &self.recent_scope,
+                            &raw_letters,
+                            6,
+                            Some(Lang::Chinese),
+                        ) {
+                            let simp = if job.traditional {
+                                rime.to_simplified(&m.text)
+                            } else {
+                                m.text.clone()
+                            };
+                            if !whole_input_mask(&simp, valid_counts_mask) {
+                                continue;
+                            }
+                            job.session_weights
+                                .entry(simp.clone())
+                                .and_modify(|cur| *cur = cur.max(m.weight))
+                                .or_insert(m.weight);
+                            let already_in_rime = job.rime.iter().any(|rt| {
+                                let rs = if job.traditional {
+                                    rime.to_simplified(rt)
                                 } else {
-                                    m.text.clone()
+                                    rt.clone()
                                 };
-                                if !whole_input(&simp, n) {
-                                    continue;
-                                }
-                                job.session_weights
-                                    .entry(simp.clone())
-                                    .and_modify(|cur| *cur = cur.max(m.weight))
-                                    .or_insert(m.weight);
-                                let already_in_rime = job.rime.iter().any(|rt| {
-                                    let rs = if job.traditional {
-                                        rime.to_simplified(rt)
-                                    } else {
-                                        rt.clone()
-                                    };
-                                    rs == simp
-                                });
-                                let already_injected =
-                                    job.session_inject.iter().any(|si| si.0 == simp);
-                                if !already_in_rime
-                                    && !already_injected
-                                    && job.session_inject.len() < 3
-                                {
-                                    job.session_inject.push((simp, m.weight));
-                                }
+                                rs == simp
+                            });
+                            let already_injected = job.session_inject.iter().any(|si| si.0 == simp);
+                            if !already_in_rime && !already_injected && job.session_inject.len() < 3
+                            {
+                                job.session_inject.push((simp, m.weight));
                             }
                         }
                     }
@@ -1023,12 +1151,12 @@ impl Chinese {
                     job.page_size = rime.page_size();
                 }
                 let fetch = 13.max(self.dump_score_count).max(2 * job.page_size);
-                job.dump_rime = rime
-                    .candidates(fetch)
+                let dump_cands = rime.candidates(fetch);
+                job.dump_rime = dump_cands
                     .into_iter()
                     .enumerate()
                     .map(|(i, fc)| {
-                        let w = is_whole(&fc);
+                        let w = is_whole(&fc) || is_exact_alt_split(rime.as_mut(), i, &fc);
                         DumpRimeCandidate {
                             index: i as i32,
                             simplified: fc.text.clone(),
