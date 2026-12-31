@@ -687,6 +687,13 @@ impl Engine for EnglishEngine {
     }
 
     fn set_context(&mut self, before: &str, after: &str, selection: bool) {
+        self.sync_context(before, after, selection);
+        if !self.selection && self.reopen(0) {
+            self.decode_typed();
+        }
+    }
+
+    fn sync_context(&mut self, before: &str, after: &str, selection: bool) {
         self.reset_word();
         if self.field == Field::Password {
             self.context.clear();
@@ -698,9 +705,6 @@ impl Engine for EnglishEngine {
             self.selection = selection;
         }
         self.changed();
-        if !self.selection && self.reopen(0) {
-            self.decode_typed();
-        }
     }
 
     fn save(&mut self) {

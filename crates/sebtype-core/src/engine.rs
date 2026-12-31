@@ -170,6 +170,13 @@ pub trait Engine: Send {
 
     fn set_context(&mut self, _before: &str, _after: &str, _selection: bool) {}
 
+    /// Synchronizes cached field context (e.g. on language switch) without triggering speculative
+    /// editor mutations such as word reopening. Defaults to [`Engine::set_context`] for engines
+    /// whose `set_context` never emits edits.
+    fn sync_context(&mut self, before: &str, after: &str, selection: bool) {
+        self.set_context(before, after, selection);
+    }
+
     /// Shared RAM-only per-app recent turn history and session cache (#815).
     /// `scope` is empty when cross-turn context must not be read.
     fn set_recent_context(&mut self, _recent: Option<Arc<RecentContext>>, _scope: &str) {}
