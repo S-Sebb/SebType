@@ -27,6 +27,22 @@ impl PunctuationState {
         self.single_quote_open = false;
     }
 
+    /// Synchronizes quote parity from surrounding `before` text after a cursor jump or context change.
+    /// Sets each quote flag to `true` only if the last relevant curly quote in `before` is an opening
+    /// quote (`“` / `‘`); resets to `false` on empty or unquoted text.
+    pub(super) fn sync_quotes_from_context(&mut self, before: &str) {
+        self.double_quote_open = before
+            .chars()
+            .rev()
+            .find(|&c| c == '“' || c == '”')
+            .is_some_and(|c| c == '“');
+        self.single_quote_open = before
+            .chars()
+            .rev()
+            .find(|&c| c == '‘' || c == '’')
+            .is_some_and(|c| c == '‘');
+    }
+
     pub(super) fn mark_digit_committed(&mut self) {
         self.digit_sep = DigitSepState::AfterDigit;
     }

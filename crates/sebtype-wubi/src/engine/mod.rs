@@ -9,7 +9,8 @@ use std::mem;
 use std::sync::Arc;
 
 use sebtype_core::{
-    keysym, modifier, Candidate, Engine, Field, Key, Preedit, RecentContext, Segment, Settings,
+    is_modifier, keysym, modifier, Candidate, Engine, Field, Key, Preedit, RecentContext, Segment,
+    Settings,
 };
 
 use self::candidates::WubiCandidate;
@@ -217,6 +218,13 @@ impl WubiEngine {
         self.auto_phrase.commit_count += 1;
     }
 
+    fn has_my_word_simplified(&self, code: &str, simplified_text: &str) -> bool {
+        self.store.lookup_exact(code).iter().any(|m| {
+            m.my_word
+                && (m.text == simplified_text || self.to_simplified(&m.text) == simplified_text)
+        })
+    }
+
     fn flush_phrase_buffer(&mut self) {
         let phrase = mem::take(&mut self.auto_phrase.buf);
         let chars = self.auto_phrase.char_count;
@@ -240,13 +248,7 @@ impl WubiEngine {
         if code.len() != 4 || !is_valid_wubi_code(&code) {
             return;
         }
-        if self.is_dict_exact_entry(&code, &phrase)
-            || self
-                .store
-                .lookup_exact(&code)
-                .iter()
-                .any(|m| m.my_word && m.text == phrase)
-        {
+        if self.is_dict_exact_entry(&code, &phrase) || self.has_my_word_simplified(&code, &phrase) {
             return;
         }
         if let Some(pos) = self.auto_phrase.seen_once.iter().position(|p| p == &phrase) {
@@ -375,6 +377,9 @@ impl Engine for WubiEngine {
                 self.caps_lock = next_caps;
                 self.set_latin(next_caps || restore);
             }
+            return false;
+        }
+        if is_modifier(k.sym) {
             return false;
         }
         if self.plain || !self.dict.valid() || self.latin {
@@ -527,8 +532,9 @@ impl Engine for WubiEngine {
                 let mut next_raw = self.raw_input.clone();
                 next_raw.insert(self.cursor_pos, '\'');
                 let valid_apos = self.force_pinyin_mode
-                    || is_plausible_pinyin_prefix(&next_raw)
-                    || is_z_prefixed_pinyin(&next_raw);
+                    || (self.raw_input.len() >= 2
+                        && (is_plausible_pinyin_prefix(&next_raw)
+                            || is_z_prefixed_pinyin(&next_raw)));
                 if valid_apos {
                     if self.raw_input.len() < MAX_RAW_INPUT {
                         self.raw_input = next_raw;
@@ -919,7 +925,9 @@ impl Engine for WubiEngine {
             if learn_code.is_empty() {
                 learn_code = self.dict.encode_phrase(&cand.text);
             }
-            if is_valid_wubi_code(&learn_code) && !self.is_dict_exact_entry(&learn_code, &cand.text)
+            if is_valid_wubi_code(&learn_code)
+                && !self.is_dict_exact_entry(&learn_code, &cand.text)
+                && !self.has_my_word_simplified(&learn_code, &cand.text)
             {
                 self.store
                     .learn(&learn_code, &cand.text, true, Some(&self.dict));
@@ -988,6 +996,7 @@ impl Engine for WubiEngine {
     fn set_alternate(&mut self, on: bool) {
         if self.traditional != on {
             self.traditional = on;
+            self.highlighted = 0;
             self.invalidate();
         }
     }
@@ -1050,7 +1059,7 @@ impl Engine for WubiEngine {
         self.punct.reset_digit_separator();
     }
 
-    fn set_context(&mut self, before: &str, _after: &str, _selection: bool) {
+    fn set_context(&mut self, before: &str, _after: &str, selection: bool) {
         if before
             .as_bytes()
             .last()
@@ -1058,15 +1067,35 @@ impl Engine for WubiEngine {
         {
             self.reset_digit_separator();
         }
-        self.punct.reset_quotes();
-        self.discard_phrase_buffer();
-        self.context_before = if self.field == Field::Password {
+        let next = if self.field == Field::Password {
             String::new()
         } else {
-            self.to_simplified(before)
+            RecentContext::utf8_tail(&self.to_simplified(before), MAX_CONTEXT_BYTES)
         };
-        self.trim_context();
-        self.invalidate();
+        let continuous_echo = !selection
+            && !next.is_empty()
+            && (next == self.context_before
+                || (!self.context_before.is_empty()
+                    && (next.ends_with(&self.context_before)
+                        || self.context_before.ends_with(&next))));
+
+        if continuous_echo {
+            if !self.auto_phrase.buf.is_empty() && !next.ends_with(&self.auto_phrase.buf) {
+                self.discard_phrase_buffer();
+            }
+        } else {
+            if self.field == Field::Password {
+                self.punct.reset_quotes();
+            } else {
+                self.punct.sync_quotes_from_context(before);
+            }
+            self.discard_phrase_buffer();
+        }
+
+        if next != self.context_before {
+            self.context_before = next;
+            self.invalidate();
+        }
     }
 
     fn set_recent_context(&mut self, recent: Option<Arc<RecentContext>>, scope: &str) {
@@ -1097,7 +1126,10 @@ impl Engine for WubiEngine {
 
     fn apply_settings(&mut self, s: &Settings, learning: bool) {
         if let Some(t) = s.traditional {
-            self.traditional = t;
+            if self.traditional != t {
+                self.traditional = t;
+                self.highlighted = 0;
+            }
         }
         if let Some(fwp) = s.full_width_punctuation {
             self.full_width_punct = fwp;

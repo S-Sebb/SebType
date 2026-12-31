@@ -89,10 +89,6 @@ impl WubiEngine {
                 if let Some(rev) = self.dict.lookup_reverse(&trad) {
                     return rev.short_code;
                 }
-                let encoded = self.dict.encode_phrase(&trad);
-                if is_valid_wubi_code(&encoded) {
-                    return encoded;
-                }
             }
         }
         self.simplified_code_hint(simplified_text)
@@ -335,15 +331,35 @@ impl WubiEngine {
             } else {
                 (self.raw_input.clone(), false)
             };
-            let (py_cands, mut py_pre, py_exhausted) =
-                self.query_pinyin_fallback(&py_query, target + 4, true);
+            let mut budget = target + 4;
+            let mut prev_raw_len = 0usize;
+            let mut py_exhausted;
+            let mut py_pre = String::new();
+            loop {
+                let (py_cands, pre, exh) =
+                    self.query_pinyin_fallback(&py_query, budget, py_pre.is_empty());
+                if py_pre.is_empty() {
+                    py_pre = pre;
+                }
+                py_exhausted = exh;
+                let raw_len = py_cands.len();
+                for pc in py_cands {
+                    self.push_unique_cand(&mut seen, &mut cands, pc);
+                }
+                if (cands.len() as i32) >= target
+                    || py_exhausted
+                    || raw_len <= prev_raw_len
+                    || budget >= 1024
+                {
+                    break;
+                }
+                prev_raw_len = raw_len;
+                budget = (budget * 2).min(1024);
+            }
             if stripped_z && !py_pre.is_empty() {
                 py_pre = format!("z {py_pre}");
             }
             self.pinyin_preedit = py_pre;
-            for pc in py_cands {
-                self.push_unique_cand(&mut seen, &mut cands, pc);
-            }
             self.cands_exhausted = py_exhausted && (cands.len() as i32) < target;
             self.cands = cands;
         } else {
@@ -482,66 +498,105 @@ impl WubiEngine {
         let mut py_exhausted = true;
         if self.pinyin_fallback.is_some() && is_exact_pinyin(&self.raw_input) {
             let py_rem = (target - cands.len() as i32).max(0);
-            let py_budget = (py_rem + seen.len() as i32 + 4).max(self.page_size.max(8));
+            let mut py_budget = (py_rem + seen.len() as i32 + 4).max(self.page_size.max(8));
+            let mut prev_raw_len = 0usize;
             let raw = self.raw_input.clone();
-            let (py_cands, _, exh) = self.query_pinyin_fallback(&raw, py_budget, false);
-            py_exhausted = exh;
-            for pc in py_cands {
-                if is_all_han(&pc.text) {
-                    self.push_unique_cand(seen, cands, pc);
+            loop {
+                let (py_cands, _, exh) = self.query_pinyin_fallback(&raw, py_budget, false);
+                py_exhausted = exh;
+                let raw_len = py_cands.len();
+                for pc in py_cands {
+                    if is_all_han(&pc.text) {
+                        self.push_unique_cand(seen, cands, pc);
+                    }
                 }
+                if (cands.len() as i32) >= target
+                    || py_exhausted
+                    || raw_len <= prev_raw_len
+                    || py_budget >= 1024
+                {
+                    break;
+                }
+                prev_raw_len = raw_len;
+                py_budget = (py_budget * 2).min(1024);
             }
         }
 
         // 2e. Prefix completions for 1..=3 letter Wubi codes (showing "~suffix" hint).
+        // Grow raw lookup budgets iteratively so S2T dedup in Traditional mode never hides
+        // remaining candidates or truncates pagination.
         let mut prefix_exhausted = true;
         if self.raw_input.len() < 4 && py_exhausted && (cands.len() as i32) < target {
-            let rem = (target - cands.len() as i32) as usize;
             let raw_len = self.raw_input.len();
-            for m in self.store.lookup_prefix(&self.raw_input, rem + seen.len()) {
-                let hint = if m.code.len() > raw_len {
-                    format!("~{}", &m.code[raw_len..])
-                } else {
-                    String::new()
-                };
-                self.push_unique_cand(
-                    seen,
-                    cands,
-                    WubiCandidate {
-                        text: m.text,
-                        comment: hint,
-                        code: m.code,
-                        learned: m.learned,
-                        my_word: m.my_word,
-                        pinyin: None,
-                    },
-                );
-            }
-            let dict_budget = (target as usize) + seen.len();
-            let dict_pref = self.dict.lookup_prefix(&self.raw_input, dict_budget);
-            prefix_exhausted = dict_pref.len() < dict_budget;
-            for m in dict_pref {
-                if (cands.len() as i32) >= target {
+            let mut user_budget = ((target - cands.len() as i32) as usize)
+                .saturating_add(seen.len())
+                .max(8);
+            loop {
+                let user_pref = self.store.lookup_prefix(&self.raw_input, user_budget);
+                let user_exhausted = user_pref.len() < user_budget;
+                for m in user_pref {
+                    if (cands.len() as i32) >= target {
+                        break;
+                    }
+                    let hint = if m.code.len() > raw_len {
+                        format!("~{}", &m.code[raw_len..])
+                    } else {
+                        String::new()
+                    };
+                    self.push_unique_cand(
+                        seen,
+                        cands,
+                        WubiCandidate {
+                            text: m.text,
+                            comment: hint,
+                            code: m.code,
+                            learned: m.learned,
+                            my_word: m.my_word,
+                            pinyin: None,
+                        },
+                    );
+                }
+                if (cands.len() as i32) >= target || user_exhausted {
                     break;
                 }
-                let full_code = unpack_code(m.code_key);
-                let hint = if full_code.len() > raw_len {
-                    format!("~{}", &full_code[raw_len..])
-                } else {
-                    String::new()
-                };
-                self.push_unique_cand(
-                    seen,
-                    cands,
-                    WubiCandidate {
-                        text: m.text.to_owned(),
-                        comment: hint,
-                        code: full_code,
-                        learned: false,
-                        my_word: false,
-                        pinyin: None,
-                    },
-                );
+                user_budget = user_budget.saturating_mul(2);
+            }
+
+            if (cands.len() as i32) < target {
+                let mut dict_budget = (target as usize).saturating_add(seen.len()).max(8);
+                loop {
+                    let dict_pref = self.dict.lookup_prefix(&self.raw_input, dict_budget);
+                    prefix_exhausted = dict_pref.len() < dict_budget;
+                    for m in dict_pref {
+                        if (cands.len() as i32) >= target {
+                            break;
+                        }
+                        let full_code = unpack_code(m.code_key);
+                        let hint = if full_code.len() > raw_len {
+                            format!("~{}", &full_code[raw_len..])
+                        } else {
+                            String::new()
+                        };
+                        self.push_unique_cand(
+                            seen,
+                            cands,
+                            WubiCandidate {
+                                text: m.text.to_owned(),
+                                comment: hint,
+                                code: full_code,
+                                learned: false,
+                                my_word: false,
+                                pinyin: None,
+                            },
+                        );
+                    }
+                    if (cands.len() as i32) >= target || prefix_exhausted {
+                        break;
+                    }
+                    dict_budget = dict_budget.saturating_mul(2);
+                }
+            } else {
+                prefix_exhausted = false;
             }
         }
 
@@ -555,40 +610,62 @@ impl WubiEngine {
         seen: &mut HashSet<String>,
         cands: &mut Vec<WubiCandidate>,
     ) {
-        let wild_budget = (target as usize) + seen.len();
-        for m in self.store.lookup_wildcard(&self.raw_input, wild_budget) {
-            self.push_unique_cand(
-                seen,
-                cands,
-                WubiCandidate {
-                    text: m.text,
-                    comment: m.code.clone(),
-                    code: m.code,
-                    learned: m.learned,
-                    my_word: m.my_word,
-                    pinyin: None,
-                },
-            );
-        }
-        let dict_wild = self.dict.lookup_wildcard(&self.raw_input, wild_budget);
-        let wild_exhausted = dict_wild.len() < wild_budget;
-        for m in dict_wild {
-            if (cands.len() as i32) >= target {
+        let mut user_budget = (target as usize).saturating_add(seen.len()).max(8);
+        loop {
+            let user_wild = self.store.lookup_wildcard(&self.raw_input, user_budget);
+            let user_exhausted = user_wild.len() < user_budget;
+            for m in user_wild {
+                if (cands.len() as i32) >= target {
+                    break;
+                }
+                self.push_unique_cand(
+                    seen,
+                    cands,
+                    WubiCandidate {
+                        text: m.text,
+                        comment: m.code.clone(),
+                        code: m.code,
+                        learned: m.learned,
+                        my_word: m.my_word,
+                        pinyin: None,
+                    },
+                );
+            }
+            if (cands.len() as i32) >= target || user_exhausted {
                 break;
             }
-            let code = unpack_code(m.code_key);
-            self.push_unique_cand(
-                seen,
-                cands,
-                WubiCandidate {
-                    text: m.text.to_owned(),
-                    comment: code.clone(),
-                    code,
-                    learned: false,
-                    my_word: false,
-                    pinyin: None,
-                },
-            );
+            user_budget = user_budget.saturating_mul(2);
+        }
+
+        let mut wild_exhausted = false;
+        if (cands.len() as i32) < target {
+            let mut dict_budget = (target as usize).saturating_add(seen.len()).max(8);
+            loop {
+                let dict_wild = self.dict.lookup_wildcard(&self.raw_input, dict_budget);
+                wild_exhausted = dict_wild.len() < dict_budget;
+                for m in dict_wild {
+                    if (cands.len() as i32) >= target {
+                        break;
+                    }
+                    let code = unpack_code(m.code_key);
+                    self.push_unique_cand(
+                        seen,
+                        cands,
+                        WubiCandidate {
+                            text: m.text.to_owned(),
+                            comment: code.clone(),
+                            code,
+                            learned: false,
+                            my_word: false,
+                            pinyin: None,
+                        },
+                    );
+                }
+                if (cands.len() as i32) >= target || wild_exhausted {
+                    break;
+                }
+                dict_budget = dict_budget.saturating_mul(2);
+            }
         }
         self.cands_exhausted = wild_exhausted && (cands.len() as i32) < target;
         self.cands = mem::take(cands);

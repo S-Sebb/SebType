@@ -2771,3 +2771,505 @@ fn sequential_auto_phrase_two_sightings_and_safe_discards() {
         "existing static dictionary phrase must not be duplicated into wb86_learned.tsv"
     );
 }
+
+#[test]
+fn set_context_continuous_echo_preserves_quotes_and_auto_phrase_while_divergence_resets() {
+    let (dir, dict_path) = setup_fixture("ctx_echo");
+    let user_dir = dir.path().join("user");
+    fs::create_dir_all(&user_dir).unwrap();
+    let mut e = make_wubi(WubiPaths {
+        dict_file: dict_path,
+        user_dir: user_dir.to_string_lossy().into_owned(),
+        ..Default::default()
+    });
+
+    // 1. Paired double and single quotes survive interleaved host `set_context` echoes
+    //    (simulating Windows server_context / Wayland / IBus / Android surrounding-text updates).
+    e.set_context("前文", "", false);
+    assert!(e.key(&Key::press(b'"' as u32, 0)));
+    assert_eq!(e.take_commit(), "“");
+    e.set_context("前文“", "", false);
+    type_str(&mut *e, "khlg");
+    e.key(&Key::press(b' ' as u32, 0));
+    assert_eq!(e.take_commit(), "中国");
+    e.set_context("前文“中国", "", false);
+    assert!(e.key(&Key::press(b'"' as u32, 0)));
+    assert_eq!(e.take_commit(), "”");
+
+    e.set_context("前文“中国”", "", false);
+    assert!(e.key(&Key::press(b'\'' as u32, 0)));
+    assert_eq!(e.take_commit(), "‘");
+    e.set_context("前文“中国”‘", "", false);
+    type_str(&mut *e, "ggtt");
+    e.key(&Key::press(b' ' as u32, 0));
+    assert_eq!(e.take_commit(), "五笔");
+    e.set_context("前文“中国”‘五笔", "", false);
+    assert!(e.key(&Key::press(b'\'' as u32, 0)));
+    assert_eq!(e.take_commit(), "’");
+
+    // Cursor jump into an unclosed quote syncs quote parity so next quote closes it;
+    // cursor jump into unquoted text resets parity to opening quote.
+    e.set_context("他说：“你好", "", false);
+    assert!(e.key(&Key::press(b'"' as u32, 0)));
+    assert_eq!(e.take_commit(), "”");
+    e.set_context("完全无关的另一段", "", false);
+    assert!(e.key(&Key::press(b'"' as u32, 0)));
+    assert_eq!(e.take_commit(), "“");
+
+    // 2. 2-sighting sequential auto-phrase survives continuous host `set_context` echoes
+    //    between every single commit (both exact/extended echo and shorter suffix window).
+    let type_with_echoes = |eng: &mut dyn Engine, prefix: &str| {
+        let mut doc = prefix.to_owned();
+        eng.set_context(&doc, "", false);
+        type_str(eng, "pfjf");
+        let c = eng.take_commit();
+        assert_eq!(c, "赛");
+        doc.push_str(&c);
+        eng.set_context(&doc, "", false);
+
+        type_str(eng, "fgef");
+        let c = eng.take_commit();
+        assert_eq!(c, "博");
+        doc.push_str(&c);
+        // Simulate a shorter trailing window echo from host.
+        eng.set_context("赛博", "", false);
+
+        type_str(eng, "rsh");
+        eng.key(&Key::press(b' ' as u32, 0));
+        let c = eng.take_commit();
+        assert_eq!(c, "打");
+        doc.push_str(&c);
+        eng.set_context(&doc, "", false);
+
+        type_str(eng, "pbf");
+        eng.key(&Key::press(b' ' as u32, 0));
+        let c = eng.take_commit();
+        assert_eq!(c, "字");
+        doc.push_str(&c);
+        eng.set_context(&doc, "", false);
+
+        assert!(eng.key(&Key::press(b',' as u32, 0)));
+        assert_eq!(eng.take_commit(), "，");
+    };
+
+    type_with_echoes(&mut *e, "日志：");
+    type_str(&mut *e, "pfrp");
+    assert!(e.candidates(5).is_empty(), "1st sighting must not persist");
+    e.clear();
+
+    // Divergent cursor jump or active selection still discards the in-progress buffer.
+    type_str(&mut *e, "pfjf");
+    type_str(&mut *e, "fgef");
+    let _ = e.take_commit();
+    e.set_context("赛博", "", true); // active selection -> discard
+    type_str(&mut *e, "rsh");
+    e.key(&Key::press(b' ' as u32, 0));
+    type_str(&mut *e, "pbf");
+    e.key(&Key::press(b' ' as u32, 0));
+    let _ = e.take_commit();
+    assert!(e.key(&Key::press(b',' as u32, 0)));
+    let _ = e.take_commit();
+    type_str(&mut *e, "pfrp");
+    assert!(
+        e.candidates(5).is_empty(),
+        "selection=true must discard in-progress auto-phrase buffer"
+    );
+    e.clear();
+
+    // Second clean sighting with continuous echoes persists "赛博打字" under "pfrp"!
+    type_with_echoes(&mut *e, "再输一次：");
+    type_str(&mut *e, "pfrp");
+    assert!(!e.composing());
+    assert_eq!(e.take_commit(), "赛博打字");
+}
+
+#[test]
+fn traditional_reverse_code_hints_resolve_real_wb86_phrases() {
+    struct PhrasePinyin {
+        raw: String,
+    }
+    impl Engine for PhrasePinyin {
+        fn key(&mut self, k: &Key) -> bool {
+            if !k.release && (b'a' as u32..=b'z' as u32).contains(&k.sym) {
+                self.raw.push(k.sym as u8 as char);
+                return true;
+            }
+            false
+        }
+        fn take_commit(&mut self) -> String {
+            String::new()
+        }
+        fn preedit(&mut self) -> Preedit {
+            Preedit::default()
+        }
+        fn composing(&mut self) -> bool {
+            !self.raw.is_empty()
+        }
+        fn flush(&mut self) {
+            self.raw.clear();
+        }
+        fn clear(&mut self) {
+            self.raw.clear();
+        }
+        fn latin(&mut self) -> bool {
+            false
+        }
+        fn set_latin(&mut self, _: bool) {}
+        fn alternate(&mut self) -> bool {
+            false
+        }
+        fn set_alternate(&mut self, _: bool) {}
+        fn candidates(&mut self, _max: i32) -> Vec<Candidate> {
+            let word = match self.raw.as_str() {
+                "zhongguo" => "中国",
+                "xuexi" => "学习",
+                "diannao" => "电脑",
+                "dianhua" => "电话",
+                "wangluo" => "网络",
+                "fazhan" => "发展",
+                _ => return Vec::new(),
+            };
+            vec![Candidate::new(word)]
+        }
+    }
+
+    let real_dict = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/wubi/wb86.dict");
+    assert!(real_dict.is_file());
+    let mut dict = WubiDict::new();
+    assert!(dict.open_file(&real_dict, 0, 0));
+
+    let dir = TempDir::new("trad_real_hints");
+    let mut e = make_wubi(WubiPaths {
+        dict_file: real_dict.to_string_lossy().into_owned(),
+        user_dir: dir.path().join("user").to_string_lossy().into_owned(),
+        pinyin_fallback: Some(Box::new(PhrasePinyin { raw: String::new() })),
+        ..Default::default()
+    });
+    e.set_alternate(true);
+
+    for (py, simp, expected_trad) in [
+        ("zhongguo", "中国", "中國"),
+        ("zxuexi", "学习", "學習"),
+        ("zdiannao", "电脑", "電腦"),
+        ("zdianhua", "电话", "電話"),
+        ("zwangluo", "网络", "網絡"),
+        ("zfazhan", "发展", "發展"),
+    ] {
+        type_str(&mut *e, py);
+        let cands = e.candidates(4);
+        assert_eq!(cands[0].text, expected_trad, "py={py}");
+        let hint = &cands[0].comment;
+        assert!(
+            is_valid_wubi_code(hint),
+            "expected valid Wubi hint for {simp}, got {hint:?}"
+        );
+        let exact = dict.lookup_exact(hint, 64);
+        assert!(
+            exact.iter().any(|m| m.text == simp),
+            "Traditional hint `{hint}` for `{expected_trad}` (`{simp}`) did not resolve back to `{simp}` in wb86.dict; got {:?}",
+            exact.iter().map(|m| m.text).collect::<Vec<_>>()
+        );
+        e.clear();
+    }
+}
+
+#[test]
+fn single_key_vowel_short_codes_commit_on_apostrophe_while_multi_char_keeps_separator() {
+    struct AposPinyin {
+        raw: String,
+    }
+    impl Engine for AposPinyin {
+        fn key(&mut self, k: &Key) -> bool {
+            if !k.release && (k.sym == b'\'' as u32 || (b'a' as u32..=b'z' as u32).contains(&k.sym))
+            {
+                self.raw.push(k.sym as u8 as char);
+                return true;
+            }
+            false
+        }
+        fn take_commit(&mut self) -> String {
+            String::new()
+        }
+        fn preedit(&mut self) -> Preedit {
+            Preedit::default()
+        }
+        fn composing(&mut self) -> bool {
+            !self.raw.is_empty()
+        }
+        fn flush(&mut self) {
+            self.raw.clear();
+        }
+        fn clear(&mut self) {
+            self.raw.clear();
+        }
+        fn latin(&mut self) -> bool {
+            false
+        }
+        fn set_latin(&mut self, _: bool) {}
+        fn alternate(&mut self) -> bool {
+            false
+        }
+        fn set_alternate(&mut self, _: bool) {}
+        fn candidates(&mut self, _max: i32) -> Vec<Candidate> {
+            if self.raw == "xi'an" {
+                vec![Candidate::new("西安")]
+            } else {
+                Vec::new()
+            }
+        }
+    }
+
+    let real_dict = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/wubi/wb86.dict");
+    assert!(real_dict.is_file());
+    let dir = TempDir::new("single_vowel_apos");
+    let mut e = make_wubi(WubiPaths {
+        dict_file: real_dict.to_string_lossy().into_owned(),
+        user_dir: dir.path().join("user").to_string_lossy().into_owned(),
+        pinyin_fallback: Some(Box::new(AposPinyin { raw: String::new() })),
+        ..Default::default()
+    });
+
+    // 1-key 简码 `e`, `a`, `o` + `'` must commit candidate #1 + `‘`, never swallow `'` into preedit.
+    for (key, expected) in [("e", "有‘"), ("a", "工‘"), ("o", "为‘")] {
+        e.clear();
+        type_str(&mut *e, key);
+        assert!(e.key(&Key::press(b'\'' as u32, 0)));
+        assert!(
+            !e.composing(),
+            "1-key `{key}'` must commit, not stay composing"
+        );
+        assert_eq!(e.take_commit(), expected, "key={key}");
+    }
+
+    // Multi-letter syllable separators `xi'an` and `zxi'an` stay intact.
+    for query in ["xi'an", "zxi'an"] {
+        e.clear();
+        type_str(&mut *e, query);
+        assert!(e.composing(), "expected {query} to stay composing");
+        assert_eq!(e.candidates(4)[0].text, "西安", "query={query}");
+    }
+}
+
+#[test]
+fn traditional_pagination_across_s2t_dedup_reaches_all_tail_candidates() {
+    // 1. Real wb86.dict wildcard `azj`: S2T dedup collapses `萤`/`螢` inside the first page window.
+    //    Paging at page_size=6 must reach past the dedup boundary without stopping early.
+    let real_dict = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/wubi/wb86.dict");
+    assert!(real_dict.is_file());
+    let dir = TempDir::new("trad_paging");
+    let mut e = make_wubi(WubiPaths {
+        dict_file: real_dict.to_string_lossy().into_owned(),
+        user_dir: dir.path().join("user").to_string_lossy().into_owned(),
+        ..Default::default()
+    });
+    e.set_alternate(true);
+    type_str(&mut *e, "azj");
+
+    let all_trad = e.candidates(1000);
+    assert!(
+        all_trad.len() >= 26,
+        "expected >=26 unique Traditional wildcard candidates for azj, got {}",
+        all_trad.len()
+    );
+    e.clear();
+
+    type_str(&mut *e, "azj");
+    let mut paged = Vec::new();
+    for _ in 0..200 {
+        let pg = e.page();
+        for item in &pg.items {
+            paged.push(item.text.clone());
+        }
+        if !pg.has_next {
+            break;
+        }
+        e.change_page(true);
+    }
+    assert_eq!(
+        paged.len(),
+        all_trad.len(),
+        "Traditional wildcard pagination must reach every deduplicated candidate"
+    );
+    for (got, want) in paged.iter().zip(all_trad.iter()) {
+        assert_eq!(got, &want.text);
+    }
+
+    // 2. Exact 27-raw / 1-S2T-dup wildcard fixture (mirrors 25-raw -> 24-dedup boundary at page 4):
+    //    Without iterative budget growth, page 4 sees candidate_at(24) == None and hides items 25-26.
+    let mut bw = MiniWubiDictBuilder::default();
+    bw.add_s2t_char("萤", "螢");
+    bw.add("aajj", "萤", 60000);
+    bw.add("abjj", "螢", 59000);
+    for i in 0..25 {
+        let c2 = (b'c' + (i % 20) as u8) as char;
+        let code = format!("a{c2}jj");
+        bw.add(&code, &format!("野{i:02}"), 58000 - (i as u16) * 100);
+    }
+    let pw = write_temp_file(dir.path(), "trad_wild27.dict", &bw.build());
+    let mut ew = make_wubi(WubiPaths {
+        dict_file: pw,
+        ..Default::default()
+    });
+    ew.set_alternate(true);
+    type_str(&mut *ew, "azjj");
+    let mut wild_paged = Vec::new();
+    for _ in 0..20 {
+        let pg = ew.page();
+        for item in &pg.items {
+            wild_paged.push(item.text.clone());
+        }
+        if !pg.has_next {
+            break;
+        }
+        ew.change_page(true);
+    }
+    // 1 ("螢" deduped from "萤"+"螢") + 25 ("野00".."野24") = 26 unique Traditional items across 5 pages.
+    assert_eq!(
+        wild_paged.len(),
+        26,
+        "Traditional wildcard pagination must not stop at 24 after 1 S2T dedup"
+    );
+
+    // 3. Fixture prefix completion with S2T duplicates inside the first 24 entries.
+    let mut b = MiniWubiDictBuilder::default();
+    b.add("a", "工", 60000);
+    b.add_s2t_char("发", "發");
+    b.add_s2t_char("国", "國");
+    b.add("aab", "发", 59000);
+    b.add("aac", "發", 58500);
+    b.add("aad", "国", 58000);
+    b.add("aae", "國", 57500);
+    for i in 0..26 {
+        let code = format!(
+            "a{}{}",
+            (b'b' + (i / 13) as u8) as char,
+            (b'a' + (i % 13) as u8) as char
+        );
+        b.add(&code, &format!("词{i:02}"), 50000 - (i as u16) * 100);
+    }
+    let p = write_temp_file(dir.path(), "trad_pref.dict", &b.build());
+    let mut ep = make_wubi(WubiPaths {
+        dict_file: p,
+        ..Default::default()
+    });
+    ep.set_alternate(true);
+    type_str(&mut *ep, "a");
+    let mut pref_paged = Vec::new();
+    for _ in 0..20 {
+        let pg = ep.page();
+        for item in &pg.items {
+            pref_paged.push(item.text.clone());
+        }
+        if !pg.has_next {
+            break;
+        }
+        ep.change_page(true);
+    }
+    // 1 ("工") + 2 deduplicated ("發", "國") + 26 ("词00".."词25") = 29 unique Traditional items.
+    assert_eq!(pref_paged.len(), 29);
+}
+
+#[test]
+fn script_toggle_resets_out_of_range_highlight_and_my_word_auto_phrase_dedup_and_modifiers() {
+    let dir = TempDir::new("toggle_myword_mod");
+    let mut b = make_standard_wubi_fixture();
+    b.add("ntcy", "发", 45000);
+    b.add("ntcy", "發", 30000);
+    let dict_path = write_temp_file(dir.path(), "wb86.dict", &b.build());
+
+    let user_dir = dir.path().join("user");
+    fs::create_dir_all(&user_dir).unwrap();
+    fs::write(
+        user_dir.join("zh_my_words.tsv"),
+        "中國五筆\tzhong guo wu bi\t1000\n",
+    )
+    .unwrap();
+
+    let mut e = make_wubi(WubiPaths {
+        dict_file: dict_path,
+        user_dir: user_dir.to_string_lossy().into_owned(),
+        ..Default::default()
+    });
+
+    // 1. Highlight index 1 on `ntcy`, toggle Traditional via `set_alternate`, then press Space.
+    type_str(&mut *e, "ntcy");
+    assert_eq!(e.candidates(4).len(), 2);
+    e.highlight_at(1);
+    assert_eq!(e.highlighted(), 1);
+    e.set_alternate(true);
+    assert_eq!(e.highlighted(), 0);
+    assert!(e.key(&Key::press(keysym::SPACE, 0)));
+    assert_eq!(
+        e.take_commit(),
+        "發",
+        "Space after Traditional toggle must commit rank 0, not clear due to stale highlight"
+    );
+
+    // Same when toggling Traditional via `apply_settings`.
+    e.set_alternate(false);
+    type_str(&mut *e, "ntcy");
+    e.highlight_at(1);
+    assert_eq!(e.highlighted(), 1);
+    let trad_settings = Settings {
+        traditional: Some(true),
+        ..Settings::default()
+    };
+    e.apply_settings(&trad_settings, true);
+    assert_eq!(e.highlighted(), 0);
+    assert!(e.key(&Key::press(keysym::SPACE, 0)));
+    assert_eq!(e.take_commit(), "發");
+    e.set_alternate(false);
+
+    // 2. Traditional `zh_my_words.tsv` ("中國五筆") must NOT be duplicated into `wb86_learned.tsv`
+    //    when typing Simplified "中" + "国" + "五" + "笔" + `,` twice via AutoPhraseTracker.
+    for _ in 0..2 {
+        type_str(&mut *e, "k");
+        e.key(&Key::press(keysym::SPACE, 0));
+        type_str(&mut *e, "l");
+        e.key(&Key::press(keysym::SPACE, 0));
+        type_str(&mut *e, "gg");
+        e.key(&Key::press(keysym::SPACE, 0));
+        type_str(&mut *e, "tt");
+        e.key(&Key::press(keysym::SPACE, 0));
+        assert_eq!(e.take_commit(), "中国五笔");
+        assert!(e.key(&Key::press(b',' as u32, 0)));
+        assert_eq!(e.take_commit(), "，");
+    }
+    e.save();
+    let tsv = fs::read_to_string(user_dir.join("wb86_learned.tsv")).unwrap_or_default();
+    assert!(
+        !tsv.contains("\t中国五笔\t"),
+        "Traditional zh_my_words entry must prevent duplicate auto-phrase learning: {tsv}"
+    );
+    type_str(&mut *e, "klgt");
+    assert!(!e.composing());
+    assert_eq!(e.take_commit(), "中國五筆");
+
+    // 3. Bare modifier keys (Shift, Ctrl) must NOT reset digit separator or discard auto-phrase.
+    assert!(!e.key(&Key::press(b'3' as u32, 0)));
+    assert!(!e.key(&Key::press(keysym::SHIFT_L, 0)));
+    assert!(!e.key(&Key::press(keysym::CONTROL_L, 0)));
+    assert!(e.key(&Key::press(b'.' as u32, 0)));
+    assert_eq!(
+        e.take_commit(),
+        ".",
+        "bare modifier keys must not reset post-digit ASCII separator"
+    );
+
+    for _ in 0..2 {
+        type_str(&mut *e, "pfjf");
+        assert!(!e.key(&Key::press(keysym::SHIFT_L, 0)));
+        type_str(&mut *e, "fgef");
+        assert!(!e.key(&Key::press(keysym::CONTROL_L, 0)));
+        type_str(&mut *e, "rsh");
+        e.key(&Key::press(keysym::SPACE, 0));
+        type_str(&mut *e, "pbf");
+        e.key(&Key::press(keysym::SPACE, 0));
+        assert_eq!(e.take_commit(), "赛博打字");
+        assert!(e.key(&Key::press(b',' as u32, 0)));
+        assert_eq!(e.take_commit(), "，");
+    }
+    type_str(&mut *e, "pfrp");
+    assert!(!e.composing());
+    assert_eq!(e.take_commit(), "赛博打字");
+}
