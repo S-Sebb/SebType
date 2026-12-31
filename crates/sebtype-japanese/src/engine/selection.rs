@@ -204,11 +204,7 @@ impl Engine for JapaneseEngine {
             && !self.suggestions.is_empty()
         {
             let sel = self.pred_cursor.clamp(0, self.suggestions.len() as i32 - 1);
-            let show = self.state == State::Prediction
-                || (!matches!(
-                    self.romaji.mode(),
-                    InputMode::HalfAlnum | InputMode::FullAlnum
-                ) && !self.romaji.in_latin_run());
+            let show = self.state == State::Prediction;
             (false, sel, show)
         } else {
             return p;
@@ -337,6 +333,7 @@ impl Engine for JapaneseEngine {
                 max_page
             };
             self.pred_cursor = (next_page * ps).min(n - 1);
+            self.state = State::Prediction;
         }
     }
 
@@ -535,8 +532,13 @@ impl Engine for JapaneseEngine {
 
     fn set_field(&mut self, field: Field) {
         self.field = field;
-        if field == Field::Password {
-            self.before.clear();
+        if matches!(
+            field,
+            Field::Password | Field::Number | Field::Phone | Field::Plain
+        ) {
+            if field == Field::Password {
+                self.before.clear();
+            }
             self.clear();
         }
     }
@@ -610,7 +612,7 @@ impl Engine for JapaneseEngine {
     }
 
     fn learn(&mut self, code: &str, text: &str) {
-        if !self.learning || self.no_history || code.is_empty() || text.is_empty() {
+        if !self.can_learn() || code.is_empty() || text.is_empty() {
             return;
         }
         self.store.learn(code, text, true, None);

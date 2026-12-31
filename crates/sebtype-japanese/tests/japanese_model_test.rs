@@ -1365,12 +1365,12 @@ fn pc_hybrid_digit_selection_paging_and_async_conversion_catch_up() {
         assert!(all_kan.len() >= 8);
         let p1 = eng.page();
         assert_eq!(p1.items.len(), 6);
-        assert_eq!(p1.labels.len(), 6);
-        assert_eq!(p1.labels[0], "1. ");
+        assert!(p1.labels.is_empty());
         assert_eq!(p1.cursor, 0);
         eng.key(&Key::press(K_PAGE_DOWN, 0));
         let p2 = eng.page();
         assert!(p2.items.len() >= 2);
+        assert_eq!(p2.labels[0], "1. ");
         assert_eq!(p2.items[0].text, all_kan[6].text);
         eng.key(&Key::press(b'1' as u32, 0));
         assert!(!eng.composing());
@@ -1629,5 +1629,218 @@ fn pc_conversion_prefix_related_multi_segment_candidates_do_not_panic() {
             assert!(eng.key(&Key::press(K_RETURN, 0)));
             assert!(!eng.take_commit().is_empty());
         }
+    }
+}
+
+// 17. Touch JapaneseModel::highlighted() never matches base_idx == None when base returns -1
+//     and never jumps onto a random reranked slot in zero-query next-word mode after commit.
+#[test]
+fn touch_highlighted_never_matches_none_or_jumps_in_zero_query_next_words() {
+    let real_dict = repo_ja_dict();
+    assert!(
+        real_dict.exists(),
+        "data/japanese/ja.dict missing at {}",
+        real_dict.display()
+    );
+    let td = TempDir::new("ja_model_highlight");
+    let jp = JapanesePaths {
+        dict_file: real_dict.to_string_lossy().into_owned(),
+        user_dir: td.path.join("user").to_string_lossy().into_owned(),
+        touch: true,
+        ..Default::default()
+    };
+    let mp = JapaneseModelPaths {
+        model: ja_model_path(),
+        threads: 2,
+        synchronous: true,
+        require_model: true,
+        next_words: true,
+        field_text: true,
+        ..Default::default()
+    };
+    let mut eng = with_japanese_model(make_japanese(&jp), mp, None);
+    assert!(eng.available());
+    eng.apply_settings(&Settings::default(), true);
+
+    // Build a learned transition so base next-words has leading learned items (Some(_))
+    // followed by LM-generated items (None) in self.shown.
+    type_ascii(eng.as_mut(), "kyou");
+    let kyou_idx = eng
+        .candidates(10)
+        .iter()
+        .position(|c| c.text == "今日")
+        .expect("今日 missing") as i32;
+    eng.select_at(kyou_idx);
+    assert_eq!(eng.take_commit(), "今日");
+
+    type_ascii(eng.as_mut(), "tenki");
+    let tenki_idx = eng
+        .candidates(10)
+        .iter()
+        .position(|c| c.text == "天気")
+        .expect("天気 missing") as i32;
+    eng.select_at(tenki_idx);
+    assert_eq!(eng.take_commit(), "天気");
+
+    // Re-commit "今日" so zero-query next-word list has learned "天気" + LM-generated next words.
+    eng.clear();
+    eng.set_context("", "", false);
+    type_ascii(eng.as_mut(), "kyou");
+    let kyou_idx = eng
+        .candidates(10)
+        .iter()
+        .position(|c| c.text == "今日")
+        .expect("今日 missing") as i32;
+    eng.select_at(kyou_idx);
+    assert_eq!(eng.take_commit(), "今日");
+
+    let nexts = eng.candidates(12);
+    assert!(
+        nexts.len() >= 2,
+        "expected next-word suggestions after commit"
+    );
+    assert_eq!(
+        eng.highlighted(),
+        -1,
+        "zero-query next-word highlight must remain -1 instead of jumping onto LM item (nexts={:?})",
+        nexts.iter().map(|c| &c.text).collect::<Vec<_>>()
+    );
+
+    // Also verify touch Conversion highlight delegates to base selected_index cleanly.
+    type_ascii(eng.as_mut(), "watashi");
+    eng.key(&Key::press(K_SPACE, 0));
+    assert_eq!(eng.highlighted(), 0);
+    eng.key(&Key::press(K_SPACE, 0));
+    assert_eq!(eng.highlighted(), 1);
+}
+
+// 18. Touch model.generate() filters reading-inconsistent continuations like だし/でした for あした.
+#[test]
+fn touch_generate_filters_reading_inconsistent_continuations() {
+    let real_dict = repo_ja_dict();
+    assert!(
+        real_dict.exists(),
+        "data/japanese/ja.dict missing at {}",
+        real_dict.display()
+    );
+    let td = TempDir::new("ja_model_touch_gen_filter");
+    let last_dump = Arc::new(Mutex::new(None::<JapaneseRankDump>));
+    let dump_cb = Arc::clone(&last_dump);
+
+    let jp = JapanesePaths {
+        dict_file: real_dict.to_string_lossy().into_owned(),
+        user_dir: td.path.join("user").to_string_lossy().into_owned(),
+        touch: true,
+        ..Default::default()
+    };
+    let mp = JapaneseModelPaths {
+        model: ja_model_path(),
+        threads: 2,
+        synchronous: true,
+        require_model: true,
+        next_words: true,
+        field_text: true,
+        on_dump: Some(Arc::new(move |d| {
+            *dump_cb.lock().unwrap() = Some(d.clone());
+        })),
+        ..Default::default()
+    };
+    let mut eng = with_japanese_model(make_japanese(&jp), mp, None);
+    assert!(eng.available());
+    eng.apply_settings(&Settings::default(), false);
+
+    eng.set_context("今日はいい天気", "", false);
+    type_ascii(eng.as_mut(), "ashita");
+    let cands = eng.candidates(10);
+    let texts: Vec<&str> = cands.iter().map(|c| c.text.as_str()).collect();
+    assert!(
+        !texts.contains(&"だし") && !texts.contains(&"でした"),
+        "unrelated LM continuations must be filtered out for あした: {texts:?}"
+    );
+    assert!(
+        matches!(texts.first().copied(), Some("明日" | "あした")),
+        "expected 明日 or あした at rank 0 for 今日はいい天気 + ashita, got {texts:?}"
+    );
+    if let Some(d) = last_dump.lock().unwrap().as_ref() {
+        for g in &d.generated {
+            if g.text == "だし" || g.text == "でした" {
+                assert!(
+                    !g.accepted,
+                    "dump must record reading-inconsistent generation {:?} as rejected",
+                    g.text
+                );
+            }
+        }
+    }
+
+    // Valid prefix completion with full dict still works cleanly.
+    eng.clear();
+    eng.set_context("新しい", "", false);
+    type_ascii(eng.as_mut(), "keita");
+    let keita_texts: Vec<String> = eng.candidates(10).into_iter().map(|c| c.text).collect();
+    assert!(
+        keita_texts.iter().any(|t| t.contains("携帯")),
+        "valid prefix completion 携帯 should still be suggested: {keita_texts:?}"
+    );
+}
+
+// 19. Full-sentence PC conversion widens Viterbi cost window & candidate budget when internal
+//     Japanese prefix context exists (tsukuenohashi -> 机の端, kusurigakiku -> 薬が効く).
+#[test]
+fn pc_full_sentence_internal_japanese_prefix_widens_viterbi_window_and_budget() {
+    let real_dict = repo_ja_dict();
+    assert!(
+        real_dict.exists(),
+        "data/japanese/ja.dict missing at {}",
+        real_dict.display()
+    );
+    let td = TempDir::new("ja_model_internal_ctx");
+    let last_dump = Arc::new(Mutex::new(None::<JapaneseRankDump>));
+    let dump_cb = Arc::clone(&last_dump);
+
+    let jp = JapanesePaths {
+        dict_file: real_dict.to_string_lossy().into_owned(),
+        user_dir: td.path.join("user").to_string_lossy().into_owned(),
+        touch: false,
+        ..Default::default()
+    };
+    let mp = JapaneseModelPaths {
+        model: ja_model_path(),
+        threads: 2,
+        synchronous: true,
+        require_model: true,
+        next_words: false,
+        field_text: false,
+        on_dump: Some(Arc::new(move |d| {
+            *dump_cb.lock().unwrap() = Some(d.clone());
+        })),
+        ..Default::default()
+    };
+    let mut eng = with_japanese_model(make_japanese(&jp), mp, None);
+    assert!(eng.available());
+    eng.apply_settings(&Settings::default(), false);
+
+    for (romaji, expected) in [("tsukuenohashi", "机の端"), ("kusurigakiku", "薬が効く")] {
+        eng.clear();
+        eng.set_context("", "", false);
+        *last_dump.lock().unwrap() = None;
+        type_ascii(eng.as_mut(), romaji);
+        eng.key(&Key::press(K_SPACE, 0));
+        let dump = last_dump
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| panic!("expected LM conversion rank dump for {romaji}"));
+        assert!(
+            dump.base.iter().any(|c| c.text == expected && c.scored),
+            "expected {expected:?} to be within widened cost window & scored for {romaji}; base={:?}",
+            dump.base
+        );
+        assert_eq!(
+            eng.preedit().text(),
+            expected,
+            "unexpected conversion result for {romaji}; base={:?}",
+            dump.base
+        );
     }
 }

@@ -295,8 +295,23 @@ impl JaStore {
         };
         self.own.insert((r.clone(), s.clone()), entry.clone());
         self.own_dirty = true;
-        self.pending_rollback_keys.remove(&(r.clone(), s));
+        self.pending_rollback_keys.remove(&(r.clone(), s.clone()));
         self.append_wal(&entry);
+        let mut pruned_bigrams = self.bigrams.remove(&s).is_some();
+        self.bigrams.retain(|_, nexts| {
+            if nexts.remove(&s).is_some() {
+                pruned_bigrams = true;
+            }
+            !nexts.is_empty()
+        });
+        if pruned_bigrams {
+            self.bigrams_dirty = true;
+            if !self.user_dir.is_empty() {
+                if let Ok(_lock) = ProfileLock::acquire_existing(&self.user_dir, LOCK_NAME) {
+                    self.save_bigrams();
+                }
+            }
+        }
         self.rebuild_reading(&r);
         true
     }

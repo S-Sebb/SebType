@@ -11,10 +11,10 @@ use crate::dict::{is_katakana_text, utf8_char_count};
 use crate::lattice::BunsetsuSegment;
 
 use super::state::{
-    beam_width, desc_f32, generated_length_plausible, has_japanese_text, has_kanji_text,
-    kana_count, own_penalty, plain_count, plain_weight, rank_weight, score_count,
-    ConversionOutcome, Item, Job, DEFAULT_ALONE_COST_SCALE, DEFAULT_COST_SCALE, MAX_SCORE_KANA,
-    SESSION_BOOST,
+    beam_width, desc_f32, generated_length_plausible, generated_reading_consistent,
+    has_japanese_text, has_kanji_text, kana_count, own_penalty, plain_count, plain_weight,
+    rank_weight, score_count, ConversionOutcome, Item, Job, DEFAULT_ALONE_COST_SCALE,
+    DEFAULT_COST_SCALE, MAX_SCORE_KANA, SESSION_BOOST,
 };
 use super::{
     JapaneseModelPaths, JapaneseRankBaseCandidate, JapaneseRankDump, JapaneseRankGenCandidate,
@@ -141,10 +141,11 @@ pub(super) fn rank_conversion(
             if !diff_read.is_empty() && diff_kana <= 9 {
                 score_ctx = format!("{}{}", job.context, pref_surf);
                 score_typed = diff_read;
+                let local_has_ctx = has_japanese_text(&score_ctx);
                 let max_cands = if diff_kana > 6 && job.kana_len >= 10 {
                     2
-                } else if !alone && diff_kana <= 5 {
-                    4
+                } else if local_has_ctx && diff_kana <= 5 {
+                    score_count(paths, false).max(4) as usize
                 } else {
                     3
                 };
@@ -550,7 +551,14 @@ pub(super) fn rank_list(
             if !diff_read.is_empty() && diff_kana <= MAX_SCORE_KANA {
                 score_ctx = format!("{}{}", job.context, pref_surf);
                 score_typed = diff_read;
-                let max_cands = if diff_kana > 6 { 2 } else { 3 };
+                let local_has_ctx = has_japanese_text(&score_ctx);
+                let max_cands = if diff_kana > 6 {
+                    2
+                } else if local_has_ctx && diff_kana <= 5 {
+                    4
+                } else {
+                    3
+                };
                 for (i, bt) in job.base_texts.iter().enumerate() {
                     if active_base_idx.len() >= max_cands {
                         break;
@@ -718,7 +726,13 @@ pub(super) fn rank_list(
             let dup = pool.iter().any(|s| s.item.candidate.text == g.text);
             let ok_len = generated_length_plausible(&g.text, job.kana_len, allow_prefix);
             let ok_kata = !job.katakana_mode || is_katakana_text(&g.text);
-            if !dup && ok_len && ok_kata && g.log_prob.is_finite() {
+            let ok_read = generated_reading_consistent(
+                &g.text,
+                &job.reading,
+                allow_prefix,
+                job.dict.as_deref(),
+            );
+            if !dup && ok_len && ok_kata && ok_read && g.log_prob.is_finite() {
                 let mut pen = o_pen + if gi > 0 { 0.8 } else { 0.0 };
                 let g_chars = utf8_char_count(&g.text);
                 if job.kana_len >= 3 {
@@ -800,7 +814,13 @@ pub(super) fn rank_list(
         }
         for (i, g) in generated.iter().enumerate() {
             let ok_len = generated_length_plausible(&g.text, job.kana_len, allow_prefix)
-                && (!job.katakana_mode || is_katakana_text(&g.text));
+                && (!job.katakana_mode || is_katakana_text(&g.text))
+                && generated_reading_consistent(
+                    &g.text,
+                    &job.reading,
+                    allow_prefix,
+                    job.dict.as_deref(),
+                );
             d.generated.push(JapaneseRankGenCandidate {
                 index: i as i32,
                 text: g.text.clone(),

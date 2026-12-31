@@ -555,19 +555,32 @@ impl Engine for JapaneseModel {
 
     fn highlighted(&mut self) -> i32 {
         self.sync_applied();
-        if self.base.as_bridge().is_some_and(|b| !b.is_touch()) {
+        if self
+            .base
+            .as_bridge()
+            .is_some_and(|b| !b.is_touch() || b.in_conversion())
+        {
             return self.base.as_engine_mut().highlighted();
         }
-        if self.model_shown && self.base.as_engine_mut().composing() {
-            return self.highlight;
+        let composing = self.base.as_engine_mut().composing();
+        if self.model_shown && composing {
+            return if self.shown.is_empty() {
+                -1
+            } else {
+                self.highlight.clamp(0, self.shown.len() as i32 - 1)
+            };
         }
         let h = self.base.as_engine_mut().highlighted();
-        if h >= -1 {
-            let target = usize::try_from(h).ok();
-            for (i, it) in self.shown.iter().enumerate() {
-                if it.base_idx == target {
-                    return i as i32;
-                }
+        if h < 0 {
+            return -1;
+        }
+        if !composing && self.model_shown {
+            return -1;
+        }
+        let target = Some(h as usize);
+        for (i, it) in self.shown.iter().enumerate() {
+            if it.base_idx == target {
+                return i as i32;
             }
         }
         h

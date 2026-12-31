@@ -226,6 +226,12 @@ impl JapaneseEngine {
     }
 
     pub(super) fn handle_pc_key(&mut self, k: &Key, before: &str) -> bool {
+        if matches!(
+            self.field,
+            Field::Password | Field::Number | Field::Phone | Field::Plain
+        ) {
+            return false;
+        }
         if self.handle_mode_key(k) {
             return true;
         }
@@ -490,19 +496,6 @@ impl JapaneseEngine {
                 }
                 if !ctrl && !shift {
                     if let Some(d) = digit_of(k.sym) {
-                        if !matches!(
-                            self.romaji.mode(),
-                            InputMode::HalfAlnum | InputMode::FullAlnum
-                        ) && !self.romaji.in_latin_run()
-                        {
-                            if !self.suggestions.is_empty() {
-                                let slot = if d == 0 { 9 } else { (d - 1) as i32 };
-                                if slot < self.page_size {
-                                    self.select(slot);
-                                }
-                            }
-                            return true;
-                        }
                         self.romaji.insert_char((b'0' + d) as u32, false);
                         self.refresh_suggestions();
                         return true;
@@ -821,8 +814,10 @@ impl JapaneseEngine {
     }
 
     pub(super) fn handle_touch_key(&mut self, k: &Key) -> bool {
-        if matches!(self.field, Field::Password | Field::Phone | Field::Number)
-            || self.keys != Keys::Kana
+        if matches!(
+            self.field,
+            Field::Password | Field::Phone | Field::Number | Field::Plain
+        ) || self.keys != Keys::Kana
         {
             if k.sym == ks::SPACE {
                 self.commit.push(' ');

@@ -79,6 +79,11 @@ pub trait ModelBridge: Engine {
 
     /// Commits an LM-only candidate in Touch/Composition mode, recording learning/undo/next-words.
     fn commit_lm_candidate(&mut self, reading: &str, surface: &str, record_learn: bool);
+
+    /// Shared handle to the loaded `JaDict` for reading-consistency validation of LM generations.
+    fn dict(&self) -> Option<Arc<JaDict>> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -408,6 +413,10 @@ impl ModelBridge for JapaneseEngine {
             self.commit_candidate(&cand);
         }
         self.no_history = saved_no_history;
+    }
+
+    fn dict(&self) -> Option<Arc<JaDict>> {
+        self.dict.valid().then(|| Arc::clone(&self.dict))
     }
 }
 
