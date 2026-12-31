@@ -72,19 +72,17 @@ impl Chinese {
     }
 
     pub(super) fn sync_base_context(&self, after: &str, selection: bool) {
-        let eff = if self.field != Field::Password {
-            if !self.context.is_empty() {
-                self.context.clone()
-            } else if self.field == Field::Text && !self.recent_scope.is_empty() {
-                self.recent
-                    .as_ref()
-                    .map(|r| r.recent_text(&self.recent_scope, 64))
-                    .unwrap_or_default()
+        let eff = if self.field == Field::Password {
+            String::new()
+        } else if self.field == Field::Text && !self.recent_scope.is_empty() {
+            if let Some(ref recent) = self.recent {
+                let rec = recent.recent_text(&self.recent_scope, 64);
+                RecentContext::compose_context(&rec, &self.context, 64)
             } else {
-                String::new()
+                self.context.clone()
             }
         } else {
-            String::new()
+            self.context.clone()
         };
         let tail = RecentContext::utf8_tail(&eff, 64);
         let mut rime = self.rime.lock().unwrap_or_else(|e| e.into_inner());
