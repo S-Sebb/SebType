@@ -727,10 +727,12 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             if (clearPendingTurn && !engineComposing) {
                 key(NativeCore.XK_Delete, 0)
             }
-            // No word reopened where it couldn't be placed (#280): as with a selection, the engine reopens none,
-            // except on readable fallback editors cleared to empty cursor (0, 0) so Core flushes pending_turn.
-            setContext(around.before, around.after, selection)
-            if (!around.blind) engineText.read(around.before)
+            if (!around.blind) {
+                // No word reopened where it couldn't be placed (#280): as with a selection, the engine reopens none,
+                // except on readable fallback editors cleared to empty cursor (0, 0) so Core flushes pending_turn.
+                setContext(around.before, around.after, selection)
+                engineText.read(around.before)
+            }
             state().recorded()
         }) {
             if (session != inputSession) return@post
@@ -988,7 +990,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         // the cursor is at. Its edits are checked against the field first (#280).
         editor.checked = lang == ENGLISH
         val around = aroundForEngine()
-        val before = if (lang == ENGLISH && toEngine) around.before else null
+        val before = if (lang == ENGLISH && toEngine && !around.blind) around.before else null
         val englishSelection = englishContextSelection(around, editor.selStart, editor.selEnd)
         // 中文's, 五笔's and 日本語's models read it too, from a running engine only: asking a stopped one would start it here (#351).
         val chineseBefore = if (lang == CHINESE && toEngine && !around.blind) around.before else null
