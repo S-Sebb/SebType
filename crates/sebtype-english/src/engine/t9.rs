@@ -20,6 +20,11 @@ use super::text::{
 };
 use super::EnglishEngine;
 
+fn is_plain_title_case(word: &str) -> bool {
+    let cps = utf8_decode(word);
+    cps.len() > 1 && cps[0] != lower_case(cps[0]) && cps[1..].iter().all(|&c| c == lower_case(c))
+}
+
 fn apply_t9_case(word: &str, steps: &[T9Step]) -> String {
     if steps.is_empty() || word.is_empty() {
         return word.to_owned();
@@ -284,6 +289,7 @@ impl EnglishEngine {
                 }
             }
 
+            let any_upper = self.t9_steps.iter().any(|s| s.upper);
             let mut exact_by_word: BTreeMap<String, T9Candidate> = BTreeMap::new();
             let mut comp_by_lower: BTreeMap<String, T9Candidate> = BTreeMap::new();
             let mut merge = |cands: Vec<T9Candidate>, shortcuts: &mut Vec<String>| {
@@ -294,7 +300,8 @@ impl EnglishEngine {
                         }
                         continue;
                     }
-                    let (bucket, key) = if c.exact {
+                    let is_exact = c.exact;
+                    let (bucket, key) = if is_exact {
                         (&mut exact_by_word, c.word.clone())
                     } else {
                         (&mut comp_by_lower, lower_case_word(&c.word))
@@ -304,11 +311,25 @@ impl EnglishEngine {
                             bucket.insert(key, c);
                         }
                         Some(cur) => {
+                            let prev_prob = cur.prob;
+                            let prev_user = cur.from_user;
+                            let prev_main = cur.from_main;
                             cur.from_user |= c.from_user;
                             cur.from_main |= c.from_main;
-                            if (c.from_user && !cur.from_main) || c.prob > cur.prob {
+                            cur.prob = prev_prob.max(c.prob);
+                            if c.from_user && !prev_main {
                                 cur.word = c.word;
-                                cur.prob = cur.prob.max(c.prob);
+                            } else if !is_exact && !any_upper && !prev_user && !c.from_user {
+                                if c.word == key && is_plain_title_case(&cur.word) {
+                                    cur.word = c.word;
+                                } else if cur.word == key && is_plain_title_case(&c.word) {
+                                    // Preserve lowercase dictionary form when no Shift was pressed
+                                    // (e.g. `4663` + `'` -> `good's` instead of `Good's`).
+                                } else if c.prob > prev_prob {
+                                    cur.word = c.word;
+                                }
+                            } else if c.prob > prev_prob {
+                                cur.word = c.word;
                             }
                         }
                     }
@@ -342,6 +363,25 @@ impl EnglishEngine {
                 }
             }
 
+            if !any_upper {
+                let mut title_prob_by_lower: BTreeMap<String, i32> = BTreeMap::new();
+                for c in exact_by_word.values() {
+                    if !c.from_user && is_plain_title_case(&c.word) {
+                        let k = lower_case_word(&c.word);
+                        title_prob_by_lower
+                            .entry(k)
+                            .and_modify(|p| *p = (*p).max(c.prob))
+                            .or_insert(c.prob);
+                    }
+                }
+                for (w, c) in &mut exact_by_word {
+                    if !c.from_user && *w == lower_case_word(w) {
+                        if let Some(&tp) = title_prob_by_lower.get(w) {
+                            c.prob = c.prob.max(tp);
+                        }
+                    }
+                }
+            }
             let rank_score = |c: &T9Candidate| -> i32 {
                 c.prob
                     + if c.from_user && !c.from_main {
@@ -352,6 +392,11 @@ impl EnglishEngine {
                         0
                     }
             };
+            let starts_upper = |w: &str| {
+                w.chars()
+                    .next()
+                    .is_some_and(|ch| ch as u32 != lower_case(ch as u32))
+            };
             let mut exact_lowers: HashSet<String> = HashSet::new();
             for (_, c) in exact_by_word {
                 exact_lowers.insert(lower_case_word(&c.word));
@@ -360,6 +405,13 @@ impl EnglishEngine {
             self.t9_exact.sort_by(|a, b| {
                 rank_score(b)
                     .cmp(&rank_score(a))
+                    .then_with(|| {
+                        if any_upper {
+                            std::cmp::Ordering::Equal
+                        } else {
+                            starts_upper(&a.word).cmp(&starts_upper(&b.word))
+                        }
+                    })
                     .then_with(|| a.word.cmp(&b.word))
             });
             for (k, c) in comp_by_lower {

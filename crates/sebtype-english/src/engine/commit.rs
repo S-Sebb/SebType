@@ -9,8 +9,9 @@ use crate::store::LearnUndo;
 use crate::unicode::{has_internal_upper_latin, utf8_decode, utf8_encode};
 
 use super::text::{
-    ascii_apostrophe, ascii_apostrophes_str, in_capitals, is_camel_case, is_letter,
-    is_non_sentence_period, lower_case, lower_case_word, ngram_context,
+    ascii_apostrophe, ascii_apostrophes_str, in_capitals, is_camel_case,
+    is_leading_apostrophe_contraction, is_letter, is_non_sentence_period, lower_case,
+    lower_case_word, ngram_context,
 };
 use super::EnglishEngine;
 
@@ -48,6 +49,20 @@ impl EnglishEngine {
     #[inline]
     pub(super) fn composing_now(&self) -> bool {
         !self.typed.is_empty() || !self.t9_steps.is_empty()
+    }
+
+    #[inline]
+    pub(super) fn typed_starts_with_apostrophe(&self) -> bool {
+        self.typed
+            .first()
+            .is_some_and(|&c| ascii_apostrophe(c) == b'\'' as u32)
+    }
+
+    #[inline]
+    pub(super) fn typed_ends_with_apostrophe(&self) -> bool {
+        self.typed
+            .last()
+            .is_some_and(|&c| ascii_apostrophe(c) == b'\'' as u32)
     }
 
     pub(super) fn current_preedit_text(&self) -> String {
@@ -96,6 +111,9 @@ impl EnglishEngine {
             return None;
         }
         if !word_cps.iter().any(|&c| is_letter(c)) {
+            return None;
+        }
+        if word.starts_with('\'') && !is_leading_apostrophe_contraction(&word) {
             return None;
         }
         let lower_word = lower_case_word(&word);
@@ -293,8 +311,12 @@ impl EnglishEngine {
         self.decode_pending = false;
         self.resumed = false;
         self.phantom_space = false;
+        self.after_pick = false;
+        self.after_join_punct = None;
         self.tail = 0;
         self.last_correction = None;
+        self.last_double_space_period = false;
+        self.last_space = None;
         let mut st = self.shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
         st.rank_pending = false;
         st.rank_wanted = None;

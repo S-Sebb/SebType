@@ -3054,3 +3054,516 @@ fn switching_to_english_syncs_context_without_reopening_or_stale_edit() {
     assert_eq!(edit.compose_before, 5);
     assert_eq!(core.preedit().text(), "hello");
 }
+
+#[test]
+fn host_surrounding_echoes_preserve_revert_focus_out_switch_and_t9_toggle() {
+    // Helper simulating an editor buffer that echoes surrounding text after every commit/edit.
+    let apply_and_echo = |eng: &mut dyn Engine, buf: &mut String| {
+        let edit = eng.take_edit();
+        let commit = eng.take_commit();
+        let del = if edit.recompose {
+            edit.compose_before
+        } else {
+            edit.delete_before
+        };
+        for _ in 0..del.max(0) {
+            buf.pop();
+        }
+        buf.push_str(&commit);
+        if !commit.is_empty() || !edit.is_empty() {
+            eng.set_context(buf, "", false);
+        }
+    };
+
+    // (a) `teh` + Space + BackSpace with host echoes must revert to `teh` (not wipe buf="").
+    {
+        let mut f = EnglishFixture::new("echo_a", false);
+        let mut buf = String::new();
+        f.en().set_context("", "", false);
+        f.type_str("teh");
+        assert_eq!(f.en().preedit().text(), "teh");
+        f.type_str(" ");
+        apply_and_echo(f.en(), &mut buf);
+        assert_eq!(buf, "the ");
+
+        // BackSpace reverts "the " back to active preedit "teh"; post-edit echo must NOT wipe it.
+        assert!(f.en().key(&Key::press(keysym::BACK_SPACE, 0)));
+        apply_and_echo(f.en(), &mut buf);
+        assert_eq!(buf, "");
+        assert_eq!(f.en().preedit().text(), "teh");
+        // Even a duplicate post-preedit echo while composing must preserve "teh".
+        f.en().set_context(&buf, "", false);
+        assert_eq!(f.en().preedit().text(), "teh");
+
+        f.type_str(" ");
+        apply_and_echo(f.en(), &mut buf);
+        assert_eq!(buf, "teh ");
+    }
+
+    // (b) `focus_out` (unfinished + clear) and `flush` + echo must NOT re-open the committed word.
+    {
+        let mut f = EnglishFixture::new("echo_b_flush", false);
+        let mut buf = String::from("Hi ");
+        f.en().set_context(&buf, "", false);
+        f.type_str("hello");
+        f.en().flush();
+        apply_and_echo(f.en(), &mut buf);
+        assert_eq!(buf, "Hi hello");
+        assert!(!f.en().composing());
+        assert!(f.en().preedit().text().is_empty());
+        assert!(f.en().take_edit().is_empty());
+
+        // Subsequent explicit tap-to-edit cursor move still reopens "hello".
+        f.en().set_context("Hi hel", "lo", false);
+        let edit = f.en().take_edit();
+        assert!(edit.recompose);
+        assert_eq!(edit.compose_before, 3);
+        assert_eq!(edit.compose_after, 2);
+        assert_eq!(f.en().preedit().text(), "hello");
+    }
+    {
+        let dict = en_dict_path();
+        let mut core = Core::new(
+            Box::new(move |l| {
+                if l != Lang::English {
+                    return None;
+                }
+                Some(make_english(
+                    EnglishPaths {
+                        dictionary: dict.clone(),
+                        ..EnglishPaths::default()
+                    },
+                    None,
+                ))
+            }),
+            Settings {
+                languages: vec![Lang::English],
+                ..Settings::default()
+            },
+            default_clock(),
+        );
+        core.set_context("Hi ", "", false);
+        for ch in "hello".chars() {
+            core.key(&Key::press(char_sym(ch), 0));
+            core.settle();
+        }
+        assert_eq!(core.preedit().text(), "hello");
+        core.focus_out();
+        assert_eq!(core.take_commit(), "hello");
+        // Host echoes surrounding text after focus_out commits unfinished preedit.
+        core.set_context("Hi hello", "", false);
+        assert!(!core.preedit().text().contains("hello"));
+        assert!(core.preedit().text().is_empty());
+        assert!(core.take_edit().is_empty());
+    }
+
+    // (c) Switching zh/wubi/ja -> en with commit_on_switch=true + echo must NOT pull raw codes into preedit.
+    {
+        struct StubPreeditEngine {
+            buf: String,
+        }
+        impl Engine for StubPreeditEngine {
+            fn key(&mut self, k: &Key) -> bool {
+                if !k.release && (0x20..0x7f).contains(&k.sym) {
+                    self.buf.push(k.sym as u8 as char);
+                    return true;
+                }
+                false
+            }
+            fn take_commit(&mut self) -> String {
+                String::new()
+            }
+            fn preedit(&mut self) -> sebtype_core::Preedit {
+                if self.buf.is_empty() {
+                    Default::default()
+                } else {
+                    sebtype_core::Preedit {
+                        segments: vec![sebtype_core::Segment::new(self.buf.clone(), true, false)],
+                        cursor: self.buf.len() as i32,
+                    }
+                }
+            }
+            fn composing(&mut self) -> bool {
+                !self.buf.is_empty()
+            }
+            fn flush(&mut self) {}
+            fn clear(&mut self) {
+                self.buf.clear();
+            }
+            fn latin(&mut self) -> bool {
+                false
+            }
+            fn set_latin(&mut self, _on: bool) {}
+            fn alternate(&mut self) -> bool {
+                false
+            }
+            fn set_alternate(&mut self, _on: bool) {}
+        }
+
+        let dict = en_dict_path();
+        let mut core = Core::new(
+            Box::new(move |l| match l {
+                Lang::Chinese => Some(Box::new(StubPreeditEngine { buf: String::new() })),
+                Lang::English => Some(make_english(
+                    EnglishPaths {
+                        dictionary: dict.clone(),
+                        ..EnglishPaths::default()
+                    },
+                    None,
+                )),
+                _ => None,
+            }),
+            Settings {
+                languages: vec![Lang::Chinese, Lang::English],
+                commit_on_switch: true,
+                ..Settings::default()
+            },
+            default_clock(),
+        );
+        core.set_context("像", "", false);
+        for ch in "wq".chars() {
+            assert!(core.key(&Key::press(char_sym(ch), 0)));
+        }
+        core.select_language(Lang::English);
+        assert_eq!(core.take_commit(), "wq");
+        // Host refreshes UI (starts English and syncs cached context) then echoes surrounding text.
+        assert!(core.preedit().text().is_empty());
+        core.set_context("像wq", "", false);
+        assert!(core.preedit().text().is_empty());
+        assert!(core.take_edit().is_empty());
+    }
+
+    // (d) Mid-word nine_key <-> letters switch + echo must NOT swallow the first typed digit/letter.
+    {
+        let mut f = EnglishFixture::new("echo_d", false);
+        let mut buf = String::new();
+        f.en().set_context("", "", false);
+
+        // Letters -> NineKey mid-word
+        f.type_str("hel");
+        assert_eq!(f.en().preedit().text(), "hel");
+        f.en().set_keys(Keys::NineKey, false);
+        f.type_str("4");
+        apply_and_echo(f.en(), &mut buf);
+        assert_eq!(buf, "hel");
+        assert!(
+            f.en().composing() && !f.en().preedit().text().is_empty(),
+            "first T9 digit after mid-word switch was swallowed on echo"
+        );
+
+        // Continue typing in NineKey ("435" -> "hel"), then switch NineKey -> Letters mid-word
+        f.type_str("35");
+        let t9_word = f.en().preedit().text();
+        assert!(!t9_word.is_empty());
+        f.en().set_keys(Keys::Letters, false);
+        f.type_str("a");
+        apply_and_echo(f.en(), &mut buf);
+        assert_eq!(buf, format!("hel{t9_word}"));
+        assert_eq!(
+            f.en().preedit().text(),
+            "a",
+            "first letter after mid-word NineKey -> Letters switch was swallowed on echo"
+        );
+    }
+}
+
+#[test]
+fn field_privacy_and_bigram_sanitization_block_secrets_digits_and_cjk_glue() {
+    // 1. Field::Plain | Field::Number | Field::Phone suppress & clear context so nothing leaks
+    //    into en_history.tsv bigrams on return to Field::Text.
+    for (name, field, secret) in [
+        ("plain", Field::Plain, "sklivesecret"),
+        ("number", Field::Number, "4111222233334444"),
+        ("phone", Field::Phone, "5558675309"),
+    ] {
+        let mut f = EnglishFixture::new(&format!("privacy_{name}"), false);
+        f.en().set_field(field);
+        f.en().set_context(&format!("{secret} "), "", false);
+        f.type_str(&format!("{secret} "));
+        f.en().set_field(Field::Text);
+        f.type_str("hello ");
+        assert_eq!(f.en().take_commit(), "hello ");
+        f.en().save();
+
+        let tsv = fs::read_to_string(f.dir.path().join("en_history.tsv")).unwrap_or_default();
+        assert!(
+            !tsv.contains(secret),
+            "secret {secret:?} from {field:?} leaked into en_history.tsv:\n{tsv}"
+        );
+    }
+
+    // 2. Pure-digit tokens and CJK+Latin glued tokens are sanitized in ngram_context and store.rs.
+    let mut f = EnglishFixture::new("bigram_sanitize", false);
+    for (ctx, next_word) in [
+        ("4111222233334444 ", "alpha"),
+        ("5558675309 ", "beta"),
+        ("4111-2222-3333-4444 ", "gamma"),
+        ("foo 像像wq侧式hello ", "world"),
+    ] {
+        f.en().set_context(ctx, "", false);
+        f.type_str(&format!("{next_word} "));
+        let _ = f.en().take_commit();
+    }
+    f.en().save();
+
+    let tsv = fs::read_to_string(f.dir.path().join("en_history.tsv")).expect("read en_history.tsv");
+    assert!(!tsv.contains("4111222233334444"), "digits leaked:\n{tsv}");
+    assert!(!tsv.contains("5558675309"), "phone digits leaked:\n{tsv}");
+    assert!(!tsv.contains("4444"), "hyphenated digits leaked:\n{tsv}");
+    assert!(
+        !tsv.contains("像像wq侧式hello"),
+        "glued CJK+Latin token leaked:\n{tsv}"
+    );
+    assert!(
+        tsv.lines().any(|l| l.starts_with("B\thello\t\tworld\t1\t")),
+        "expected clean script-split bigram hello -> world, got:\n{tsv}"
+    );
+    assert!(
+        !tsv.lines().any(|l| l.starts_with("B\thello\tfoo\tworld\t")),
+        "must not form cross-CJK trigram (foo, hello) -> world:\n{tsv}"
+    );
+
+    // 3. EnHistoryStore::open drops pre-existing dirty pure-digit or CJK-glued bigram rows.
+    let dir = TempDir::new("store_sanitize_load");
+    let now = sebtype_core::storage::now_unix_sec();
+    let dirty = format!(
+        "{}W\tworld\t3\t1\t{now}\n\
+         B\t4111222233334444\t\tworld\t5\t{now}\n\
+         B\t像像wq侧式hello\t\tworld\t5\t{now}\n\
+         B\thello\t\tworld\t2\t{now}\n",
+        EnHistoryStore::HEADER
+    );
+    fs::write(dir.path().join("en_history.tsv"), dirty).expect("write dirty tsv");
+    let mut store = EnHistoryStore::new();
+    assert!(store.open(dir.str_path()));
+    let mut bad_digits = NgramContext::default();
+    bad_digits.prev[0] = "4111222233334444".into();
+    bad_digits.count = 1;
+    assert!(!store.has_context(&bad_digits));
+    let mut bad_cjk = NgramContext::default();
+    bad_cjk.prev[0] = "像像wq侧式hello".into();
+    bad_cjk.count = 1;
+    assert!(!store.has_context(&bad_cjk));
+    let mut good_ctx = NgramContext::default();
+    good_ctx.prev[0] = "hello".into();
+    good_ctx.count = 1;
+    assert!(store.has_context(&good_ctx));
+}
+
+#[test]
+fn punctuation_join_ellipsis_space_collapse_double_space_revert_and_return_revert() {
+    let mut f = EnglishFixture::new("punct_and_reverts", false);
+    let pick_word = |f: &mut EnglishFixture, word: &str| {
+        f.en().set_context("", "", false);
+        f.type_str(word);
+        let idx = f.index_of(word).expect("word in strip");
+        f.en().select_at(idx as i32);
+        assert_eq!(f.en().take_commit(), format!("{word} "));
+    };
+
+    // 1. Closing brackets and quotes join the picked word (`hello)` instead of `hello )`).
+    for ch in [')', ']', '}', '"', '\''] {
+        pick_word(&mut f, "hello");
+        assert!(f.type_str(&ch.to_string()));
+        assert_eq!(
+            f.en().take_edit().delete_before,
+            1,
+            "expected {ch:?} to delete trailing auto-space"
+        );
+        assert_eq!(f.en().take_commit(), format!("{ch} "), "char={ch:?}");
+    }
+
+    // 2. `select` + `...` forms `hello... ` cleanly instead of `hello. ..`.
+    {
+        pick_word(&mut f, "hello");
+        let mut buf = String::from("hello ");
+        for _ in 0..3 {
+            assert!(f.type_str("."));
+            let e = f.en().take_edit();
+            let c = f.en().take_commit();
+            for _ in 0..e.delete_before {
+                buf.pop();
+            }
+            buf.push_str(&c);
+        }
+        assert_eq!(buf, "hello... ");
+    }
+
+    // 3. Extra Space right after `select` + `joins_word` collapses (`hello, ` + Space -> `hello, `,
+    //    `Dr. ` + Space -> `Dr. `).
+    for (word, punct) in [("hello", ","), ("Dr", ".")] {
+        pick_word(&mut f, word);
+        assert!(f.type_str(punct));
+        assert_eq!(f.en().take_edit().delete_before, 1);
+        assert_eq!(f.en().take_commit(), format!("{punct} "));
+        // Echo the post-join surrounding text, then press Space: must collapse.
+        f.en().set_context(&format!("{word}{punct} "), "", false);
+        assert!(f.type_str(" "));
+        assert!(f.en().take_edit().is_empty());
+        assert_eq!(f.en().take_commit(), "");
+    }
+
+    // 4. Stale `last_space` cleared by set_context/sync_context/clear/set_field/set_recent_context
+    //    so a single Space does NOT trigger double_space_period.
+    let s = Settings {
+        double_space_period: true,
+        ..Settings::default()
+    };
+    f.en().apply_settings(&s, true);
+
+    let assert_single_space_not_period = |f: &mut EnglishFixture, label: &str| {
+        assert!(f.type_str(" "));
+        assert_eq!(
+            f.en().take_edit().delete_before,
+            0,
+            "{label}: unexpected double-space period"
+        );
+        assert_eq!(f.en().take_commit(), " ", "{label}");
+    };
+
+    f.type_str("ok ");
+    let _ = f.en().take_commit();
+    f.en().set_context("foo ", "", false);
+    assert_single_space_not_period(&mut f, "after set_context");
+
+    f.type_str("ok ");
+    let _ = f.en().take_commit();
+    f.en().sync_context("bar ", "", false);
+    assert_single_space_not_period(&mut f, "after sync_context");
+
+    f.type_str("ok ");
+    let _ = f.en().take_commit();
+    f.en().clear();
+    assert_single_space_not_period(&mut f, "after clear");
+
+    f.type_str("ok ");
+    let _ = f.en().take_commit();
+    f.en().set_field(Field::Text);
+    assert_single_space_not_period(&mut f, "after set_field");
+
+    let rc = Arc::new(RecentContext::new(Arc::new(|| TimePoint::from_secs(1000))));
+    f.type_str("ok ");
+    let _ = f.en().take_commit();
+    f.en().set_recent_context(Some(rc), "app.fresh");
+    assert_single_space_not_period(&mut f, "after set_recent_context");
+
+    // 5. BackSpace reverts automatic `double_space_period` (". " -> " "), including across echo.
+    f.en().set_context("", "", false);
+    f.type_str("ok ");
+    assert_eq!(f.en().take_commit(), "ok ");
+    f.en().set_context("ok ", "", false); // echo after first Space
+    assert!(f.type_str(" "));
+    assert_eq!(f.en().take_edit().delete_before, 1);
+    assert_eq!(f.en().take_commit(), ". ");
+    f.en().set_context("ok. ", "", false); // echo after ". "
+    assert!(f.en().key(&Key::press(keysym::BACK_SPACE, 0)));
+    assert_eq!(f.en().take_edit().delete_before, 2);
+    assert_eq!(f.en().take_commit(), " ");
+    // Pressing Space immediately after reverting must insert a space, not re-fire ". ".
+    assert_single_space_not_period(&mut f, "after double_space_period revert");
+
+    // 6. `Return` autocorrect records `last_correction` so BackSpace reverts it (including across echo).
+    f.en().set_context("", "", false);
+    f.type_str("teh");
+    assert!(!f.en().key(&Key::press(keysym::RETURN, 0)));
+    assert_eq!(f.en().take_commit(), "the");
+    // Host may echo intermediate "the" before forwarding Return, then "the\n".
+    f.en().set_context("the", "", false);
+    f.en().set_context("the\n", "", false);
+    assert!(f.en().key(&Key::press(keysym::BACK_SPACE, 0)));
+    assert_eq!(f.en().take_edit().delete_before, 4);
+    assert_eq!(f.en().take_commit(), "teh\n");
+}
+
+#[test]
+fn leading_apostrophe_contractions_single_quotes_and_t9_4663_casing() {
+    let _g = lock_lm();
+    for with_model in [false, true] {
+        let mut f = EnglishFixture::new(&format!("lead_apos_{with_model}"), with_model);
+        if with_model {
+            f.load_model();
+        }
+
+        for word in ["'em", "'tis", "'twas", "'cause", "'bout", "'til", "'90s"] {
+            f.en().set_context("tell ", "", false);
+            f.type_keys_no_settle(word);
+            let ranked = f.ready_count();
+            f.en().settle();
+            if with_model && word != "'90s" {
+                let _ = f.ready(ranked);
+            }
+            assert_eq!(
+                f.en().preedit().text(),
+                word,
+                "with_model={with_model} word={word:?}"
+            );
+            assert_eq!(
+                f.en().highlighted(),
+                -1,
+                "with_model={with_model} word={word:?} list={:?}",
+                f.list()
+            );
+            f.type_str(" ");
+            assert_eq!(
+                f.en().take_commit(),
+                format!("{word} "),
+                "with_model={with_model} word={word:?}"
+            );
+        }
+
+        // Single-quoted words like `'hello'` stay intact and are not learned with quotes.
+        for _ in 0..3 {
+            f.en().set_context("He said ", "", false);
+            f.type_keys_no_settle("'hello'");
+            let ranked = f.ready_count();
+            f.en().settle();
+            if with_model {
+                let _ = f.ready(ranked);
+            }
+            assert_eq!(f.en().preedit().text(), "'hello'");
+            f.type_str(" ");
+            assert_eq!(f.en().take_commit(), "'hello' ");
+        }
+        f.en().save();
+        let tsv = fs::read_to_string(f.dir.path().join("en_history.tsv")).unwrap_or_default();
+        assert!(
+            !tsv.contains("'hello'"),
+            "single-quoted word must not be learned into en_history.tsv:\n{tsv}"
+        );
+    }
+
+    // T9 `4663` (`good`) + `'` preserves lowercase casing instead of flipping to `Good'`.
+    for with_model in [false, true] {
+        let mut f = EnglishFixture::new(&format!("t9_4663_{with_model}"), with_model);
+        f.en().set_keys(Keys::NineKey, false);
+        if with_model {
+            f.type_str("4");
+            f.en().key(&Key::press(keysym::BACK_SPACE, 0));
+            assert!(f.ready(0));
+        }
+
+        f.en().set_context("It is ", "", false);
+        f.type_str("4663");
+        assert_eq!(f.en().preedit().text(), "good");
+        let before = f.ready_count();
+        f.type_str("'");
+        if with_model {
+            assert!(f.ready(before));
+        }
+        let preedit = f.en().preedit().text();
+        let shown = f.list();
+        assert!(
+            !preedit.starts_with('G') && !preedit.starts_with('H'),
+            "with_model={with_model} unexpected uppercase flip: preedit={preedit:?} shown={shown:?}"
+        );
+        assert!(
+            shown.iter().any(|w| w == "good's"),
+            "with_model={with_model} expected lowercase good's in {shown:?}"
+        );
+        assert!(
+            !shown.iter().any(|w| w == "Good's"),
+            "with_model={with_model} unexpected title-case Good's in {shown:?}"
+        );
+        f.en().clear();
+    }
+}

@@ -14,7 +14,7 @@ use sebtype_core::storage::{
 use sebtype_core::PersonalWord;
 
 use crate::dict::{MemoryTrie, ShortcutTarget, MAX_WORD_LENGTH};
-use crate::unicode::{to_lower_latin, to_upper_latin, utf8_decode, utf8_encode};
+use crate::unicode::{is_latin_letter, to_lower_latin, to_upper_latin, utf8_decode, utf8_encode};
 
 const BOS_KEY: &str = "\x01";
 const HAND_ADDED_FREQUENCY: i32 = 250;
@@ -71,6 +71,25 @@ pub struct LearnUndo {
 }
 
 const LOCK_NAME: &str = "en_history.lock";
+
+fn is_valid_ngram_token(s: &str) -> bool {
+    if s.is_empty() || has_control_char(s) {
+        return false;
+    }
+    let cps = utf8_decode(s);
+    if cps.len() > MAX_WORD_LENGTH {
+        return false;
+    }
+    let mut has_letter = false;
+    for &c in &cps {
+        if is_latin_letter(c) {
+            has_letter = true;
+        } else if !((b'0' as u32..=b'9' as u32).contains(&c) || c == b'\'' as u32 || c == 0x2019) {
+            return false;
+        }
+    }
+    has_letter
+}
 
 fn lower_ascii_and_latin(s: &str) -> String {
     let cps = utf8_decode(s);
@@ -719,10 +738,9 @@ impl EnHistoryStore {
                 let p1 = cols[1];
                 let p2 = cols[2];
                 let target = cols[3];
-                if p1.is_empty()
+                if !is_valid_ngram_token(p1)
+                    || (!p2.is_empty() && !is_valid_ngram_token(p2))
                     || target.is_empty()
-                    || has_control_char(p1)
-                    || has_control_char(p2)
                     || has_control_char(target)
                 {
                     continue;
@@ -878,7 +896,7 @@ impl EnHistoryStore {
             let ne = targets.entry(word.to_owned()).or_default();
             ne.count = ne.count.saturating_add(1);
             ne.last_time = now_sec;
-        } else if ctx.count >= 1 && !ctx.prev[0].is_empty() && !has_control_char(&ctx.prev[0]) {
+        } else if ctx.count >= 1 && is_valid_ngram_token(&ctx.prev[0]) {
             let p0 = lower_ascii_and_latin(&ctx.prev[0]);
             {
                 let targets = self.ngrams.entry(p0.clone()).or_default();
@@ -887,7 +905,7 @@ impl EnHistoryStore {
                 be.count = be.count.saturating_add(1);
                 be.last_time = now_sec;
             }
-            if ctx.count >= 2 && !ctx.prev[1].is_empty() && !has_control_char(&ctx.prev[1]) {
+            if ctx.count >= 2 && is_valid_ngram_token(&ctx.prev[1]) {
                 let p1 = lower_ascii_and_latin(&ctx.prev[1]);
                 let tkey = trigram_key(&p1, &p0);
                 let targets = self.ngrams.entry(tkey.clone()).or_default();

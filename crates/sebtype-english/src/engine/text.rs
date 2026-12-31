@@ -118,7 +118,58 @@ pub(super) fn is_separator(c: u32) -> bool {
 /// Punctuation that joins the preceding word when typed right after picking a candidate.
 #[inline]
 pub(super) fn joins_word(c: u32) -> bool {
-    matches!(c, 0x2e | 0x2c | 0x3b | 0x3a | 0x21 | 0x3f)
+    matches!(
+        ascii_apostrophe(c),
+        0x2e | 0x2c | 0x3b | 0x3a | 0x21 | 0x3f | 0x29 | 0x5d | 0x7d | 0x22 | 0x27
+    )
+}
+
+/// Whether `next` should also delete the auto-space emitted after `select` + `joins_word(prev)`
+/// (e.g. `select` + `...` forming `hello... `, `!!`, `?!`, or `hello). `), while preserving space
+/// before an opening quote after comma/period (`He said, "hello"`).
+#[inline]
+pub(super) fn joins_after_joined_punct(prev: u32, next: u32) -> bool {
+    let prev = ascii_apostrophe(prev);
+    let next = ascii_apostrophe(next);
+    if prev == b'.' as u32 && next == b'.' as u32 {
+        return true;
+    }
+    if matches!(prev, 0x21 | 0x3f) && matches!(next, 0x21 | 0x3f) {
+        return true;
+    }
+    matches!(prev, 0x29 | 0x5d | 0x7d | 0x22 | 0x27)
+        && matches!(
+            next,
+            0x2e | 0x2c | 0x3b | 0x3a | 0x21 | 0x3f | 0x29 | 0x5d | 0x7d
+        )
+}
+
+/// Common leading-apostrophe English contractions (lowercase ASCII form, without leading `'`).
+const LEADING_APOSTROPHE_CONTRACTIONS: &[&str] = &[
+    "bout", "cause", "em", "n", "round", "scuse", "til", "tis", "twas", "twere", "twill", "twould",
+];
+
+/// Whether `word` (after ASCII apostrophe normalization) is a recognized leading-apostrophe
+/// English contraction (`'em`, `'tis`, `'twas`, `'cause`, `'bout`, `'til`, `'90s`, etc.).
+pub(super) fn is_leading_apostrophe_contraction(word: &str) -> bool {
+    let Some(rest) = word.strip_prefix('\'') else {
+        return false;
+    };
+    if rest.is_empty() {
+        return false;
+    }
+    let bytes = rest.as_bytes();
+    if bytes.len() == 3
+        && bytes[0].is_ascii_digit()
+        && bytes[1].is_ascii_digit()
+        && matches!(bytes[2], b's' | b'S')
+    {
+        return true;
+    }
+    let lower = lower_case_word(rest);
+    LEADING_APOSTROPHE_CONTRACTIONS
+        .binary_search(&lower.as_str())
+        .is_ok()
 }
 
 /// Whether the phantom space taken by an autocorrect revert should be restored before `c`.
@@ -363,6 +414,10 @@ pub(super) fn ngram_context(context: &str) -> NgramContext {
     };
     let words: Vec<&str> = line.split([' ', '\t']).filter(|w| !w.is_empty()).collect();
     let mut ctx = NgramContext::default();
+    let is_token_char = |ch: char| {
+        let cp = ch as u32;
+        is_letter(cp) || ch.is_ascii_digit() || ascii_apostrophe(cp) == b'\'' as u32
+    };
     for i in 0..2 {
         let Some(at) = words.len().checked_sub(1 + i) else {
             if i == 0 {
@@ -379,14 +434,37 @@ pub(super) fn ngram_context(context: &str) -> NgramContext {
             }
             break;
         }
-        if !last.is_ascii_alphanumeric() && last != b'\'' {
+        // Extract trailing Latin/digit/apostrophe run, breaking on non-ASCII script boundaries
+        // (e.g. `像像wq侧式hello` -> `hello`), while rejecting ASCII symbol-joined tokens like
+        // URLs, emails, or hyphenated numbers.
+        let mut run_start = w.len();
+        let mut char_count = 0usize;
+        let mut has_letter = false;
+        for (idx, ch) in w.char_indices().rev() {
+            if !is_token_char(ch) {
+                break;
+            }
+            run_start = idx;
+            char_count += 1;
+            if is_letter(ch as u32) {
+                has_letter = true;
+            }
+        }
+        if run_start == w.len() || !has_letter || char_count > MAX_WORD_LENGTH {
             break;
         }
-        if w.chars().count() > MAX_WORD_LENGTH {
-            break;
+        let crossed_script_boundary = run_start > 0;
+        if crossed_script_boundary {
+            let prev_ch = w[..run_start].chars().next_back().unwrap();
+            if prev_ch.is_ascii() || is_letter(prev_ch as u32) {
+                break;
+            }
         }
-        ctx.prev[i] = w.to_owned();
+        ctx.prev[i] = w[run_start..].to_owned();
         ctx.count = i + 1;
+        if crossed_script_boundary {
+            break;
+        }
     }
     ctx
 }
