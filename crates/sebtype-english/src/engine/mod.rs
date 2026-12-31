@@ -5,7 +5,7 @@ mod async_lm;
 mod commit;
 mod decoder;
 mod t9;
-mod text;
+pub(crate) mod text;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -25,7 +25,7 @@ use crate::unicode::{utf8_encode, utf8_encode_cp};
 use self::async_lm::{log_err, worker_loop, SharedState};
 use self::commit::Correction;
 use self::text::{
-    ascii_apostrophe, inside_quote_or_after_digit, is_letter, is_separator,
+    ascii_apostrophe, inside_quote_or_after_digit, inside_single_quote, is_letter, is_separator,
     joins_after_joined_punct, joins_word, keeps_phantom_space, key_char, lower_case,
     space_before_after_revert,
 };
@@ -88,9 +88,34 @@ enum PendingEcho {
     },
 }
 
+/// Minimum byte length for matching a host-truncated surrounding-text tail (e.g. Windows TSF
+/// 256 UTF-16 cap or Wayland/GTK 64–128 B window) against our longer tracked context.
+const MIN_TRUNCATED_ECHO_BYTES: usize = 32;
+
 fn echo_before_matches(tail_before: &str, expected: &str, allow_prefix: bool) -> bool {
     tail_before == expected
         || (allow_prefix && !expected.is_empty() && tail_before.ends_with(expected))
+        || (tail_before.len() >= MIN_TRUNCATED_ECHO_BYTES
+            && tail_before.len() < expected.len()
+            && expected.ends_with(tail_before))
+}
+
+fn is_truncated_echo(tail_before: &str, expected: &str) -> bool {
+    tail_before.len() >= MIN_TRUNCATED_ECHO_BYTES
+        && tail_before.len() < expected.len()
+        && expected.ends_with(tail_before)
+}
+
+/// Extracts only the isolated `@...` suffix of the trailing non-whitespace token in `Field::Plain`
+/// so email-domain suggestions survive host surrounding-text refreshes without storing arbitrary
+/// plain-field tokens.
+fn plain_email_domain_tail(before: &str) -> String {
+    let start = before.rfind([' ', '\t', '\n', '\r']).map_or(0, |i| i + 1);
+    let token = &before[start..];
+    match token.rfind('@') {
+        Some(at) => RecentContext::utf8_tail(&token[at..], CONTEXT_CHARS),
+        None => String::new(),
+    }
 }
 
 /// Pure-Rust English input engine implementing [`sebtype_core::Engine`].
@@ -259,7 +284,16 @@ impl EnglishEngine {
 
     fn apply_sync_context(&mut self, before: &str, after: &str, selection: bool) {
         self.reset_word();
-        if self.field != Field::Text {
+        if self.field == Field::Plain {
+            self.context = if selection {
+                String::new()
+            } else {
+                plain_email_domain_tail(before)
+            };
+            self.after.clear();
+            self.selection = false;
+            self.context_synced = false;
+        } else if self.field != Field::Text {
             self.context.clear();
             self.after.clear();
             self.selection = false;
@@ -273,17 +307,19 @@ impl EnglishEngine {
         self.changed();
     }
 
+    fn strips_edge_apostrophe(&self, cand: &str) -> bool {
+        (self.typed_starts_with_apostrophe()
+            && !cand.starts_with('\'')
+            && !cand.starts_with('\u{2019}'))
+            || (self.typed_ends_with_apostrophe()
+                && !cand.ends_with('\'')
+                && !cand.ends_with('\u{2019}'))
+    }
+
     fn qwerty_decision(&mut self) -> String {
         let dec = self.decision();
-        let typed = utf8_encode(&self.typed);
-        if self.typed_starts_with_apostrophe()
-            && !dec.starts_with('\'')
-            && !dec.starts_with('\u{2019}')
-        {
-            return typed;
-        }
-        if self.typed_ends_with_apostrophe() && !dec.ends_with('\'') && !dec.ends_with('\u{2019}') {
-            return typed;
+        if self.strips_edge_apostrophe(&dec) {
+            return utf8_encode(&self.typed);
         }
         dec
     }
@@ -291,12 +327,11 @@ impl EnglishEngine {
     fn guarded_list(&mut self) -> Vec<String> {
         let mut out = self.list();
         if !self.t9_composing()
-            && self.typed_starts_with_apostrophe()
             && self.shown_correction
             && self
                 .shown
                 .first()
-                .is_none_or(|w| !w.starts_with('\'') && !w.starts_with('\u{2019}'))
+                .is_some_and(|w| self.strips_edge_apostrophe(w))
         {
             self.shown_correction = false;
             let typed = utf8_encode(&self.typed);
@@ -349,12 +384,12 @@ impl Engine for EnglishEngine {
             if self.field == Field::Plain {
                 if k.sym == keysym::BACK_SPACE {
                     self.drop_last_char();
+                } else if matches!(k.sym, keysym::RETURN | keysym::KP_ENTER | keysym::TAB)
+                    || matches!(c, 0x20 | 0x09 | 0x0a | 0x0d)
+                {
+                    self.context.clear();
                 } else if c != 0 {
-                    if matches!(c, 0x20 | 0x09 | 0x0a | 0x0d) {
-                        self.context.clear();
-                    } else {
-                        self.context.push_str(&utf8_encode_cp(c));
-                    }
+                    self.context.push_str(&utf8_encode_cp(c));
                 }
             }
             self.changed();
@@ -382,6 +417,7 @@ impl Engine for EnglishEngine {
                 self.t9_steps.pop();
                 if self.t9_steps.is_empty() {
                     self.reset_word();
+                    self.pending_echo = None;
                     self.changed();
                 } else {
                     self.t9_decode_now();
@@ -400,6 +436,9 @@ impl Engine for EnglishEngine {
             self.typed.pop();
             self.xs.pop();
             self.ys.pop();
+            if self.typed.is_empty() {
+                self.pending_echo = None;
+            }
             self.typed_changed();
             return true;
         }
@@ -408,6 +447,7 @@ impl Engine for EnglishEngine {
             && !self.composing_now()
             && ascii_apostrophe(c) == b'\'' as u32
             && self.context.ends_with(' ')
+            && inside_single_quote(&self.context[..self.context.len() - 1])
         {
             let sep_str = utf8_encode_cp(c);
             self.context.pop();
@@ -571,9 +611,13 @@ impl Engine for EnglishEngine {
                     self.current_preedit_text()
                 ));
             let sep_str = utf8_encode_cp(c);
+            let joins_after_pick = after_pick
+                && joins_word(c)
+                && (c != b'"' as u32
+                    || inside_quote_or_after_digit(&self.context[..self.context.len() - 1]));
             let joined = !self.composing_now()
                 && self.context.ends_with(' ')
-                && ((after_pick && joins_word(c))
+                && (joins_after_pick
                     || join_punct.is_some_and(|prev_p| joins_after_joined_punct(prev_p, c)));
             if joined {
                 self.context.pop();
@@ -629,7 +673,10 @@ impl Engine for EnglishEngine {
             self.context.push(' ');
         }
         if c != 0 {
-            if !was_composing && self.commit.is_empty() {
+            if !self.commit.is_empty() {
+                self.pending_passthrough_before =
+                    Some(RecentContext::utf8_tail(&self.context, CONTEXT_CHARS));
+            } else if !was_composing {
                 self.pending_echo = None;
             }
             self.context.push_str(&utf8_encode_cp(c));
@@ -778,12 +825,11 @@ impl Engine for EnglishEngine {
 
     fn highlighted(&mut self) -> i32 {
         if !self.t9_composing()
-            && self.typed_starts_with_apostrophe()
             && self.shown_correction
             && self
                 .shown
                 .first()
-                .is_none_or(|w| !w.starts_with('\'') && !w.starts_with('\u{2019}'))
+                .is_some_and(|w| self.strips_edge_apostrophe(w))
         {
             return -1;
         }
@@ -955,21 +1001,21 @@ impl Engine for EnglishEngine {
                 } => {
                     if after == exp_after && selection == exp_sel {
                         if echo_before_matches(&tail_before, &exp_before, allow_prefix) {
-                            self.context = tail_before;
+                            if !is_truncated_echo(&tail_before, &exp_before) {
+                                self.context = tail_before;
+                            }
                             self.after = after.to_owned();
                             self.selection = selection;
                             self.context_synced = true;
-                            if self.composing_now() {
-                                self.pending_echo = Some(PendingEcho::Mutation {
-                                    before: self.context.clone(),
-                                    alt_before: None,
-                                    after: self.after.clone(),
-                                    selection: self.selection,
-                                    allow_prefix: false,
-                                });
-                            } else {
-                                self.pending_echo = None;
-                            }
+                            // Keep armed for duplicate identical echoes (while composing or
+                            // immediately after commit/pick) until another key/cursor move.
+                            self.pending_echo = Some(PendingEcho::Mutation {
+                                before: RecentContext::utf8_tail(&self.context, CONTEXT_CHARS),
+                                alt_before: None,
+                                after: self.after.clone(),
+                                selection: self.selection,
+                                allow_prefix: false,
+                            });
                             return;
                         }
                         if let Some(ref alt) = alt_before {
@@ -986,16 +1032,35 @@ impl Engine for EnglishEngine {
                     selection: exp_sel,
                     allow_prefix,
                 } => {
-                    if after == exp_after
-                        && selection == exp_sel
-                        && (echo_before_matches(&tail_before, &exp_before, allow_prefix)
-                            || before_with_preedit.as_deref().is_some_and(|bwp| {
-                                echo_before_matches(&tail_before, bwp, allow_prefix)
-                            }))
-                    {
-                        self.pending_echo = None;
-                        self.apply_sync_context(before, after, selection);
-                        return;
+                    if after == exp_after && selection == exp_sel {
+                        let matched_before =
+                            echo_before_matches(&tail_before, &exp_before, allow_prefix);
+                        let matched_bwp = before_with_preedit.as_deref().is_some_and(|bwp| {
+                            echo_before_matches(&tail_before, bwp, allow_prefix)
+                        });
+                        if matched_before || matched_bwp {
+                            let synced_before =
+                                if matched_before && is_truncated_echo(&tail_before, &exp_before) {
+                                    exp_before
+                                } else if matched_bwp
+                                    && before_with_preedit
+                                        .as_deref()
+                                        .is_some_and(|bwp| is_truncated_echo(&tail_before, bwp))
+                                {
+                                    before_with_preedit.unwrap()
+                                } else {
+                                    tail_before
+                                };
+                            self.apply_sync_context(&synced_before, after, selection);
+                            self.pending_echo = Some(PendingEcho::NoReopen {
+                                before: self.context.clone(),
+                                before_with_preedit: None,
+                                after: self.after.clone(),
+                                selection: self.selection,
+                                allow_prefix: false,
+                            });
+                            return;
+                        }
                     }
                 }
             }

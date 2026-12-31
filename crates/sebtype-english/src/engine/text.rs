@@ -119,8 +119,8 @@ pub(super) fn is_separator(c: u32) -> bool {
 #[inline]
 pub(super) fn joins_word(c: u32) -> bool {
     matches!(
-        ascii_apostrophe(c),
-        0x2e | 0x2c | 0x3b | 0x3a | 0x21 | 0x3f | 0x29 | 0x5d | 0x7d | 0x22 | 0x27
+        c,
+        0x2e | 0x2c | 0x3b | 0x3a | 0x21 | 0x3f | 0x29 | 0x5d | 0x7d | 0x22
     )
 }
 
@@ -151,7 +151,7 @@ const LEADING_APOSTROPHE_CONTRACTIONS: &[&str] = &[
 
 /// Whether `word` (after ASCII apostrophe normalization) is a recognized leading-apostrophe
 /// English contraction (`'em`, `'tis`, `'twas`, `'cause`, `'bout`, `'til`, `'90s`, etc.).
-pub(super) fn is_leading_apostrophe_contraction(word: &str) -> bool {
+pub(crate) fn is_leading_apostrophe_contraction(word: &str) -> bool {
     let Some(rest) = word.strip_prefix('\'') else {
         return false;
     };
@@ -282,6 +282,71 @@ pub(super) fn inside_quote_or_after_digit(text: &str) -> bool {
         prev = c;
     }
     quotes % 2 == 1
+}
+
+/// Whether `text` (on its current line before the cursor) has an unmatched opening single quote
+/// (e.g. `'hello`, `He said 'hello world`, not `I don't`, `tell 'em`, or unquoted `tell`).
+pub(super) fn inside_single_quote(text: &str) -> bool {
+    let line = match text.rfind('\n') {
+        Some(nl) => &text[nl + 1..],
+        None => text,
+    };
+    let cps = utf8_decode(line);
+    let is_space = |c: u32| {
+        (0x09..=0x0d).contains(&c)
+            || (0x1c..=0x20).contains(&c)
+            || c == 0x1680
+            || (0x2000..=0x2006).contains(&c)
+            || (0x2008..=0x200a).contains(&c)
+            || c == 0x2028
+            || c == 0x2029
+            || c == 0x205f
+            || c == 0x3000
+    };
+    let is_word_ch = |c: u32| is_unicode_letter(c) || (b'0' as u32..=b'9' as u32).contains(&c);
+    let mut in_quote = false;
+    for i in 0..cps.len() {
+        let raw = cps[i];
+        let is_open_curly = raw == 0x2018;
+        if !is_open_curly && ascii_apostrophe(raw) != b'\'' as u32 {
+            continue;
+        }
+        let prev = if i > 0 { Some(cps[i - 1]) } else { None };
+        let next = cps.get(i + 1).copied();
+        let prev_boundary = prev.is_none_or(|p| {
+            is_space(p) || matches!(p, 0x28 | 0x5b | 0x7b | 0x22 | 0x201c | 0x2d | 0x2014)
+        });
+        let next_word = next.is_some_and(is_word_ch);
+        let prev_word = prev.is_some_and(|p| {
+            is_word_ch(p) || matches!(p, 0x2e | 0x2c | 0x21 | 0x3f | 0x29 | 0x5d | 0x7d)
+        });
+        let next_boundary = next.is_none_or(|n| {
+            is_space(n)
+                || matches!(
+                    n,
+                    0x2e | 0x2c | 0x3b | 0x3a | 0x21 | 0x3f | 0x29 | 0x5d | 0x7d | 0x22 | 0x201d
+                )
+        });
+        if !in_quote && prev_boundary && next_word {
+            if is_open_curly {
+                in_quote = true;
+                continue;
+            }
+            let mut end = i + 1;
+            while end < cps.len() && is_word_ch(cps[end]) {
+                end += 1;
+            }
+            let mut tok = Vec::with_capacity(end - i);
+            tok.push(b'\'' as u32);
+            tok.extend_from_slice(&cps[i + 1..end]);
+            if !is_leading_apostrophe_contraction(&utf8_encode(&tok)) {
+                in_quote = true;
+            }
+        } else if in_quote && !is_open_curly && prev_word && next_boundary {
+            in_quote = false;
+        }
+    }
+    in_quote
 }
 
 /// Whether `cps` (two or more codepoints) are all capitals (`DONT`, `I'LL`; not `I`, `42`, or lowercase).
@@ -460,7 +525,12 @@ pub(super) fn ngram_context(context: &str) -> NgramContext {
                 break;
             }
         }
-        ctx.prev[i] = w[run_start..].to_owned();
+        let tok = &w[run_start..];
+        let tok_ascii = ascii_apostrophes_str(tok);
+        if tok_ascii.starts_with('\'') && !is_leading_apostrophe_contraction(&tok_ascii) {
+            break;
+        }
+        ctx.prev[i] = tok.to_owned();
         ctx.count = i + 1;
         if crossed_script_boundary {
             break;

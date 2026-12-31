@@ -10,7 +10,7 @@ use sebtype_core::Keys;
 use crate::decoder::{
     t9_letters, t9_step_matches, t9_suggest_en_dict, t9_suggest_memory_trie, T9Candidate, T9Step,
 };
-use crate::dict::MAX_WORD_LENGTH;
+use crate::dict::{EnDict, MAX_WORD_LENGTH};
 use crate::unicode::{utf8_decode, utf8_encode, utf8_encode_cp};
 
 use super::async_lm::{RankJob, RankKind};
@@ -23,6 +23,31 @@ use super::EnglishEngine;
 fn is_plain_title_case(word: &str) -> bool {
     let cps = utf8_decode(word);
     cps.len() > 1 && cps[0] != lower_case(cps[0]) && cps[1..].iter().all(|&c| c == lower_case(c))
+}
+
+/// For apostrophe-suffixed T9 completions (e.g. `good's` vs `Good's`), prefer the lowercase form
+/// only when its lowercase base stem is at least as frequent in `main` as the TitleCase stem
+/// (so `good` 168 >= `Good` 115 keeps `good'`/`good's`, while proper nouns like `John's` stay
+/// capitalized).
+fn prefer_lower_apostrophe_stem(main: &EnDict, lower_word: &str, title_word: &str) -> bool {
+    let (Some((lower_stem, _)), Some((title_stem, _))) =
+        (lower_word.split_once('\''), title_word.split_once('\''))
+    else {
+        return false;
+    };
+    if lower_stem.is_empty() || title_stem.is_empty() {
+        return false;
+    }
+    let stem_freq = |s: &str| {
+        let info = main.lookup(&utf8_decode(s));
+        if info.found && !info.not_a_word && !info.offensive {
+            info.freq
+        } else {
+            0
+        }
+    };
+    let lf = stem_freq(lower_stem);
+    lf > 0 && lf >= stem_freq(title_stem)
 }
 
 fn apply_t9_case(word: &str, steps: &[T9Step]) -> String {
@@ -290,6 +315,7 @@ impl EnglishEngine {
             }
 
             let any_upper = self.t9_steps.iter().any(|s| s.upper);
+            let main_dict = &self.main;
             let mut exact_by_word: BTreeMap<String, T9Candidate> = BTreeMap::new();
             let mut comp_by_lower: BTreeMap<String, T9Candidate> = BTreeMap::new();
             let mut merge = |cands: Vec<T9Candidate>, shortcuts: &mut Vec<String>| {
@@ -320,11 +346,17 @@ impl EnglishEngine {
                             if c.from_user && !prev_main {
                                 cur.word = c.word;
                             } else if !is_exact && !any_upper && !prev_user && !c.from_user {
-                                if c.word == key && is_plain_title_case(&cur.word) {
+                                if c.word == key
+                                    && is_plain_title_case(&cur.word)
+                                    && prefer_lower_apostrophe_stem(main_dict, &c.word, &cur.word)
+                                {
                                     cur.word = c.word;
-                                } else if cur.word == key && is_plain_title_case(&c.word) {
-                                    // Preserve lowercase dictionary form when no Shift was pressed
-                                    // (e.g. `4663` + `'` -> `good's` instead of `Good's`).
+                                } else if cur.word == key
+                                    && is_plain_title_case(&c.word)
+                                    && prefer_lower_apostrophe_stem(main_dict, &cur.word, &c.word)
+                                {
+                                    // Preserve lowercase form when the lowercase base stem is at
+                                    // least as frequent as the TitleCase stem (e.g. `good's`).
                                 } else if c.prob > prev_prob {
                                     cur.word = c.word;
                                 }
@@ -363,25 +395,6 @@ impl EnglishEngine {
                 }
             }
 
-            if !any_upper {
-                let mut title_prob_by_lower: BTreeMap<String, i32> = BTreeMap::new();
-                for c in exact_by_word.values() {
-                    if !c.from_user && is_plain_title_case(&c.word) {
-                        let k = lower_case_word(&c.word);
-                        title_prob_by_lower
-                            .entry(k)
-                            .and_modify(|p| *p = (*p).max(c.prob))
-                            .or_insert(c.prob);
-                    }
-                }
-                for (w, c) in &mut exact_by_word {
-                    if !c.from_user && *w == lower_case_word(w) {
-                        if let Some(&tp) = title_prob_by_lower.get(w) {
-                            c.prob = c.prob.max(tp);
-                        }
-                    }
-                }
-            }
             let rank_score = |c: &T9Candidate| -> i32 {
                 c.prob
                     + if c.from_user && !c.from_main {

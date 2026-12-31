@@ -3361,8 +3361,9 @@ fn punctuation_join_ellipsis_space_collapse_double_space_revert_and_return_rever
         assert_eq!(f.en().take_commit(), format!("{word} "));
     };
 
-    // 1. Closing brackets and quotes join the picked word (`hello)` instead of `hello )`).
-    for ch in [')', ']', '}', '"', '\''] {
+    // 1. Closing brackets join any picked word (`hello)` instead of `hello )`); quotes only join
+    //    when closing an open quote, NEVER before opening quotes, contractions, or possessives.
+    for ch in [')', ']', '}'] {
         pick_word(&mut f, "hello");
         assert!(f.type_str(&ch.to_string()));
         assert_eq!(
@@ -3371,6 +3372,59 @@ fn punctuation_join_ellipsis_space_collapse_double_space_revert_and_return_rever
             "expected {ch:?} to delete trailing auto-space"
         );
         assert_eq!(f.en().take_commit(), format!("{ch} "), "char={ch:?}");
+    }
+
+    // Closing double quote after an opening double quote joins (`"hello` + select + `"` -> `"hello" `).
+    f.en().set_context("\"", "", false);
+    f.type_str("hello");
+    let idx = f.index_of("hello").expect("hello");
+    f.en().select_at(idx as i32);
+    assert_eq!(f.en().take_commit(), "hello ");
+    assert!(f.type_str("\""));
+    assert_eq!(f.en().take_edit().delete_before, 1);
+    assert_eq!(f.en().take_commit(), "\" ");
+
+    // Opening double quote after unquoted pick preserves space (`She ` + select("said") + `"hello` -> `She said "hello`).
+    f.en().set_context("She ", "", false);
+    f.type_str("said");
+    let idx = f.index_of("said").expect("said");
+    f.en().select_at(idx as i32);
+    assert_eq!(f.en().take_commit(), "said ");
+    assert!(f.type_str("\""));
+    assert_eq!(f.en().take_edit().delete_before, 0);
+    assert_eq!(f.en().take_commit(), "\"");
+    f.type_str("hello ");
+    assert_eq!(f.en().take_commit(), "hello ");
+
+    // Closing single quote after an opening single quote joins (`'hello` + select + `'` -> `'hello' `).
+    f.en().set_context("'", "", false);
+    f.type_str("hello");
+    let idx = f.index_of("hello").expect("hello");
+    f.en().select_at(idx as i32);
+    assert_eq!(f.en().take_commit(), "hello ");
+    assert!(f.type_str("'"));
+    assert_eq!(f.en().take_edit().delete_before, 1);
+    assert_eq!(f.en().take_commit(), "' ");
+
+    // Leading contractions, opening single quotes, and `'s` after unquoted pick do NOT eat the space.
+    for (picked, follow, expected_commit) in [
+        ("tell", "'em ", "'em "),
+        ("the", "'90s ", "'90s "),
+        ("said", "'hello' ", "'hello' "),
+        ("John", "'s ", "'s "),
+    ] {
+        pick_word(&mut f, picked);
+        f.type_str(follow);
+        assert_eq!(
+            f.en().take_edit().delete_before,
+            0,
+            "picked={picked:?} follow={follow:?} must not delete space"
+        );
+        assert_eq!(
+            f.en().take_commit(),
+            expected_commit,
+            "picked={picked:?} follow={follow:?}"
+        );
     }
 
     // 2. `select` + `...` forms `hello... ` cleanly instead of `hello. ..`.
@@ -3565,5 +3619,241 @@ fn leading_apostrophe_contractions_single_quotes_and_t9_4663_casing() {
             "with_model={with_model} unexpected title-case Good's in {shown:?}"
         );
         f.en().clear();
+    }
+
+    // T9 proper nouns must keep TitleCase capitalization (not regressed to lowercase).
+    {
+        let mut f = EnglishFixture::new("t9_proper_nouns", false);
+        f.en().set_keys(Keys::NineKey, false);
+        for (digits, expected) in [
+            ("5646", "John"),
+            ("3645263", "England"),
+            ("2637422", "America"),
+            ("639426", "Mexico"),
+            ("5646'7", "John's"),
+        ] {
+            f.en().set_context("in ", "", false);
+            f.type_str(digits);
+            assert_eq!(
+                f.list().first().map(String::as_str),
+                Some(expected),
+                "digits={digits:?} list={:?}",
+                f.list()
+            );
+            f.en().clear();
+        }
+    }
+}
+
+#[test]
+fn round1_review_bos_reload_echo_edge_cases_quotes_and_plain_email() {
+    // 1. BOS_KEY (`\x01`) sentence-start predictions survive save + reload.
+    {
+        let mut f = EnglishFixture::new("bos_persist", false);
+        for _ in 0..4 {
+            f.en().set_context("", "", false);
+            f.type_str("hello");
+            let idx = f.index_of("hello").expect("hello");
+            f.en().select_at(idx as i32);
+            assert_eq!(f.en().take_commit(), "hello ");
+        }
+        f.en().save();
+
+        // Reload fresh engine from the same user_dir and verify BOS prediction survives.
+        f.start(String::new(), Duration::ZERO);
+        f.en().set_context("", "", false);
+        assert!(
+            f.lists("hello"),
+            "BOS sentence-start prediction lost after save+reload: {:?}",
+            f.list()
+        );
+    }
+
+    // 2. Truncated host surrounding-text echo (>260 chars -> 64-byte tail) preserves undo/pick state
+    //    and does not reopen committed words.
+    {
+        let mut f = EnglishFixture::new("echo_truncated", false);
+        let prefix = "The quick brown fox jumps over the lazy dog. ".repeat(7); // 315 bytes
+        assert!(prefix.len() > 260);
+        f.en().set_context(&prefix, "", false);
+        f.type_str("teh ");
+        assert_eq!(f.en().take_commit(), "the ");
+        let full = format!("{prefix}the ");
+        let truncated_tail = &full[full.len() - 64..];
+        // Truncated echo + duplicate truncated echo must both preserve BackSpace revert!
+        f.en().set_context(truncated_tail, "", false);
+        f.en().set_context(truncated_tail, "", false);
+        assert!(f.en().key(&Key::press(keysym::BACK_SPACE, 0)));
+        assert_eq!(f.en().take_edit().delete_before, 4);
+        assert_eq!(f.en().preedit().text(), "teh");
+
+        // Flush + truncated echo must NOT reopen.
+        f.en().flush();
+        assert_eq!(f.en().take_commit(), "teh");
+        let full_flushed = format!("{prefix}teh");
+        let truncated_flushed = &full_flushed[full_flushed.len() - 64..];
+        f.en().set_context(truncated_flushed, "", false);
+        f.en().set_context(truncated_flushed, "", false);
+        assert!(!f.en().composing());
+        assert!(f.en().take_edit().is_empty());
+    }
+
+    // 3. Duplicate identical host echoes preserve BackSpace undo AND NoReopen.
+    {
+        let mut f = EnglishFixture::new("echo_duplicate", false);
+        f.en().set_context("", "", false);
+        f.type_str("teh ");
+        assert_eq!(f.en().take_commit(), "the ");
+        f.en().set_context("the ", "", false);
+        f.en().set_context("the ", "", false); // 2nd identical echo
+        assert!(f.en().key(&Key::press(keysym::BACK_SPACE, 0)));
+        assert_eq!(f.en().take_edit().delete_before, 4);
+        assert_eq!(f.en().preedit().text(), "teh");
+
+        // NoReopen survives a 2nd identical echo after sync_context.
+        f.en().sync_context("像wq", "", false);
+        f.en().set_context("像wq", "", false);
+        f.en().set_context("像wq", "", false);
+        assert!(!f.en().composing());
+        assert!(f.en().take_edit().is_empty());
+    }
+
+    // 4. Passthrough symbol/digit after composing word (`hello(`): intermediate echo `hello`
+    //    must NOT reopen `hello`.
+    {
+        let mut f = EnglishFixture::new("echo_passthrough_sym", false);
+        f.en().set_context("", "", false);
+        f.type_str("hello");
+        assert!(!f.type_str("("));
+        assert_eq!(f.en().take_commit(), "hello");
+        f.en().set_context("hello", "", false); // intermediate echo before '(' lands
+        assert!(!f.en().composing());
+        assert!(f.en().take_edit().is_empty());
+        f.en().set_context("hello(", "", false); // final echo after '(' lands
+        assert!(!f.en().composing());
+        assert!(f.en().take_edit().is_empty());
+    }
+
+    // 5. BackSpace-to-empty clears stale Mutation so tapping an earlier word still reopens it.
+    {
+        let mut f = EnglishFixture::new("bs_empty_reopen", false);
+        f.en().set_context("", "", false);
+        f.type_str("hel");
+        f.en().set_keys(Keys::NineKey, false);
+        f.type_str("4");
+        assert_eq!(f.en().take_commit(), "hel");
+        f.en().set_context("hel", "", false); // echo preserves '4'
+        assert!(f.en().composing());
+        // Switch back to letters via BackSpace-to-empty, then tap on "hel" to reopen.
+        f.en().set_keys(Keys::Letters, false);
+        assert!(f.en().key(&Key::press(keysym::BACK_SPACE, 0)));
+        assert!(!f.en().composing());
+        f.en().set_context("hel", "", false);
+        let edit = f.en().take_edit();
+        assert!(edit.recompose);
+        assert_eq!(edit.compose_before, 3);
+        assert_eq!(f.en().preedit().text(), "hel");
+    }
+
+    // 6. Trailing-apostrophe guard is consistent across candidates(), highlighted(), and Space.
+    {
+        let mut f = EnglishFixture::new("trailing_apos_guard", false);
+        f.en().set_context("the ", "", false);
+        f.type_str("hello'");
+        let list = f.list();
+        assert_eq!(list.first().map(String::as_str), Some("hello'"));
+        assert_eq!(f.en().highlighted(), -1);
+        f.type_str(" ");
+        assert_eq!(f.en().take_commit(), "hello' ");
+    }
+
+    // 7. Single-quoted words are excluded from bigram/trigram context (both live & on TSV load),
+    //    while valid contractions ('em, 'cause, '90s) and possessives (parents') are kept.
+    {
+        let mut f = EnglishFixture::new("quoted_bigram_exclude", false);
+        for (ctx, next_word) in [
+            ("He said 'hello' ", "there"),
+            ("He said 'hello' there ", "again"),
+            ("tell 'em ", "now"),
+            ("the '90s ", "rocked"),
+            ("the parents' ", "house"),
+        ] {
+            f.en().set_context(ctx, "", false);
+            f.type_str(&format!("{next_word} "));
+            let _ = f.en().take_commit();
+        }
+        f.en().save();
+        let tsv =
+            fs::read_to_string(f.dir.path().join("en_history.tsv")).expect("read en_history.tsv");
+        assert!(
+            !tsv.contains("'hello'"),
+            "quoted word leaked into bigram/trigram context:\n{tsv}"
+        );
+        assert!(
+            tsv.lines().any(|l| l.starts_with("B\t'em\t\tnow\t1\t")),
+            "valid contraction 'em missing:\n{tsv}"
+        );
+        assert!(
+            tsv.lines().any(|l| l.starts_with("B\t'90s\t\trocked\t1\t")),
+            "valid contraction '90s missing:\n{tsv}"
+        );
+        assert!(
+            tsv.lines()
+                .any(|l| l.starts_with("B\tparents'\t\thouse\t1\t")),
+            "valid possessive parents' missing:\n{tsv}"
+        );
+
+        // Also verify TSV loader drops pre-existing quoted predecessor keys.
+        let dir = TempDir::new("quoted_tsv_load");
+        let now = sebtype_core::storage::now_unix_sec();
+        let dirty = format!(
+            "{}W\tthere\t3\t1\t{now}\n\
+             B\t'hello'\t\tthere\t5\t{now}\n\
+             B\t'em\t\tthere\t2\t{now}\n",
+            EnHistoryStore::HEADER
+        );
+        fs::write(dir.path().join("en_history.tsv"), dirty).expect("write dirty tsv");
+        let mut store = EnHistoryStore::new();
+        assert!(store.open(dir.str_path()));
+        let mut quoted_ctx = NgramContext::default();
+        quoted_ctx.prev[0] = "'hello'".into();
+        quoted_ctx.count = 1;
+        assert!(!store.has_context(&quoted_ctx));
+        let mut contr_ctx = NgramContext::default();
+        contr_ctx.prev[0] = "'em".into();
+        contr_ctx.count = 1;
+        assert!(store.has_context(&contr_ctx));
+    }
+
+    // 8. Field::Plain retains isolated `@` domain token across host surrounding-text echoes,
+    //    clears on Return/Tab/Space and field switches, and never leaks to Field::Text/en_history.tsv.
+    {
+        let mut f = EnglishFixture::new("plain_email_echo", false);
+        f.en().set_field(Field::Plain);
+        assert!(!f.type_str("a@ou"));
+        f.en().set_context("a@ou", "", false); // host echo preserves domain suggestions
+        assert_eq!(f.list().first().map(String::as_str), Some("outlook.com"));
+
+        // Return and Tab clear the Plain email token.
+        assert!(!f.en().key(&Key::press(keysym::RETURN, 0)));
+        assert!(f.list().is_empty());
+
+        assert!(!f.type_str("b@gm"));
+        assert_eq!(f.list().first().map(String::as_str), Some("gmail.com"));
+        assert!(!f.en().key(&Key::press(keysym::TAB, 0)));
+        assert!(f.list().is_empty());
+
+        // Non-`@` token is suppressed and returning to Field::Text never leaks `@` or secret token.
+        f.en().set_context("secret_plain_token", "", false);
+        assert!(f.list().is_empty());
+        assert!(!f.type_str("user@ou"));
+        f.en().set_field(Field::Text);
+        f.type_str("hello ");
+        assert_eq!(f.en().take_commit(), "hello ");
+        f.en().save();
+        let tsv = fs::read_to_string(f.dir.path().join("en_history.tsv")).unwrap_or_default();
+        assert!(!tsv.contains("secret_plain_token"), "{tsv}");
+        assert!(!tsv.contains("user@ou"), "{tsv}");
+        assert!(!tsv.contains("@ou"), "{tsv}");
     }
 }

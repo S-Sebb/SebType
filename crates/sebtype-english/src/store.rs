@@ -14,6 +14,7 @@ use sebtype_core::storage::{
 use sebtype_core::PersonalWord;
 
 use crate::dict::{MemoryTrie, ShortcutTarget, MAX_WORD_LENGTH};
+use crate::engine::text::is_leading_apostrophe_contraction;
 use crate::unicode::{is_latin_letter, to_lower_latin, to_upper_latin, utf8_decode, utf8_encode};
 
 const BOS_KEY: &str = "\x01";
@@ -88,7 +89,14 @@ fn is_valid_ngram_token(s: &str) -> bool {
             return false;
         }
     }
-    has_letter
+    if !has_letter {
+        return false;
+    }
+    if cps[0] == b'\'' as u32 || cps[0] == 0x2019 {
+        let ascii = utf8_encode(&ascii_apostrophes_cps(cps));
+        return is_leading_apostrophe_contraction(&ascii);
+    }
+    true
 }
 
 fn lower_ascii_and_latin(s: &str) -> String {
@@ -738,7 +746,8 @@ impl EnHistoryStore {
                 let p1 = cols[1];
                 let p2 = cols[2];
                 let target = cols[3];
-                if !is_valid_ngram_token(p1)
+                let p1_valid = (p1 == BOS_KEY && p2.is_empty()) || is_valid_ngram_token(p1);
+                if !p1_valid
                     || (!p2.is_empty() && !is_valid_ngram_token(p2))
                     || target.is_empty()
                     || has_control_char(target)
