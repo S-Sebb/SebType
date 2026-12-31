@@ -1,7 +1,7 @@
 SebType Wubi 86 binary lexicon (wb86.dict, SBWB v1) — Build Manifest
 =====================================================================
 
-Zero-GPL open data sources (all pinned and SHA-256 verified):
+Zero-GPL, zero-CC-BY-SA open data sources (all pinned and SHA-256 verified):
 - fcitx/libime table-20240108.tar.zst (wbx.txt)
   License: LGPL-2.1-or-later
   URL:     https://download.fcitx-im.org/data/table-20240108.tar.zst
@@ -10,6 +10,46 @@ Zero-GPL open data sources (all pinned and SHA-256 verified):
   License: MIT
   URL:     https://raw.githubusercontent.com/fxsjy/jieba/67fa2e36e72f69d9134b8a1037b83fbb070b9775/jieba/dict.txt
   SHA-256: 7197c3211ddd98962b036cdf40324d1ea2bfaa12bd028e68faa70111a88e12a8
+- THUOCL THUOCL_chengyu.txt (commit a30ce79d895d)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_chengyu.txt
+  SHA-256: c339d5d6e37d4f8ecdcb82f2a02b7fdfc66796f0a5215155f2aff8a77e89a7eb
+- THUOCL THUOCL_IT.txt (commit a30ce79d895d)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_IT.txt
+  SHA-256: e8cd42c9f5559735fa3bfb91515cbe051f991efd4a803038a1d5c0da85af3526
+- THUOCL THUOCL_caijing.txt (commit a30ce79d895d)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_caijing.txt
+  SHA-256: 68e63d2009e59c6f388eeaa789d19b6a681657de3e8e56cc3479b21cd8548542
+- THUOCL THUOCL_diming.txt (commit a30ce79d895d)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_diming.txt
+  SHA-256: ca5574399da5750a2c36dc373f36e31a66ed1f8a4b21646df6ca44ec0b888d89
+- THUOCL THUOCL_food.txt (commit a30ce79d895d)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_food.txt
+  SHA-256: 084caa96ad4f976720003e9420097ba7cb5ddbb17f9f8c8f76bc4b8e0cc777fd
+- THUOCL THUOCL_medical.txt (commit a30ce79d895d)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_medical.txt
+  SHA-256: a01f39f1677af0b6a620bbc68bf293e8e436f06248b74adb625cd61d9ad7bbcd
+- THUOCL THUOCL_law.txt (commit a30ce79d895d)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_law.txt
+  SHA-256: 8ef1a5f41052ac95dedde88b167c5031a43b3e0211bf128b6125736cc76ef7b2
+- THUOCL THUOCL_car.txt (commit a30ce79d895d)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_car.txt
+  SHA-256: 58ffd756b89e8574852bc72c254276a1d7fa8821342eb3cbf3be73ca33ab921c
+- THUOCL THUOCL_animal.txt (commit a30ce79d895d)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_animal.txt
+  SHA-256: bcdc95a32fe713d4bc32957ae26174e3b464908e318e821c9abb295e90249145
+- THUOCL THUOCL_lishimingren.txt (commit a30ce79d895d)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_lishimingren.txt
+  SHA-256: d0e5094016e6db8c55d363dc022f48f7b1753cf6d07e216f63cf522ce8e53605
 - OpenCC 1.1.9 STPhrases.txt
   License: Apache-2.0
   URL:     https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.1.9/data/dictionary/STPhrases.txt
@@ -30,6 +70,10 @@ Zero-GPL open data sources (all pinned and SHA-256 verified):
   License: MIT
   URL:     https://raw.githubusercontent.com/fxsjy/jieba/67fa2e36e72f69d9134b8a1037b83fbb070b9775/LICENSE
   SHA-256: 18ba0984839f85853b29fadaf992f7dba8fd0ca0fbeae34de2b8735222dc7a37
+- THUOCL verbatim LICENSE (commit a30ce79d895d)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/LICENSE
+  SHA-256: db4b8cca414db4cf487b933d07a0514f77caf44f9f3d392f2bc9d7ba0d511c58
 - GNU Lesser General Public License v3.0 text (FSF)
   License: LGPL-3.0
   URL:     https://www.gnu.org/licenses/lgpl-3.0.txt
@@ -38,14 +82,32 @@ Zero-GPL open data sources (all pinned and SHA-256 verified):
   License: GPL-3.0
   URL:     https://www.gnu.org/licenses/gpl-3.0.txt
   SHA-256: 3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986
+- GNU Lesser General Public License v2.1 text (FSF, for fcitx/libime wbx.txt)
+  License: LGPL-2.1
+  URL:     https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt
+  SHA-256: 20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95
+- SebType Mandarin reading overrides (multi-char phrases)
+  License: Apache-2.0
+  Path:    data/chinese/reading_overrides.tsv
+  SHA-256: 5c5e75637002bcbe129dd8224dde10539c42216ea248c0bf1cbe8a93441bf00d
+- SebType curated modern 2015-2026 mainland Chinese phrases
+  License: Apache-2.0
+  Path:    data/wubi/modern_phrases.tsv
+  SHA-256: 9cf188881fa151d62aabd68fa88b1f65e0171bbb4553a37b3d3ce6c1137dc177
 
 Build summary:
-  file_bytes: 4636592
-  file_mb: 4.42 MB
-  sha256: a34d68a8a0dc024b21f26c026835c834657fc03c7ac2ad4c46eadce868c6a266
-  entries: 99773
-  unique_texts: 88252
-  string_pool_bytes: 552893
+  file_bytes: 13158120
+  file_mb: 12.55 MB
+  sha256: 62c9f06d879fe6a652eca8abe5e824810fbcea9cfd6be56baba275698d800f12
+  entries: 327407
+  unique_texts: 315882
+  single_chars: 20989
+  phrases_2: 118466
+  phrases_3: 79092
+  phrases_4: 87334
+  phrases_5_plus: 9713
+  symbols: 288
+  string_pool_bytes: 2700734
   s2t_chars: 3882
   s2t_phrases: 49096
   t2s_chars: 4105
