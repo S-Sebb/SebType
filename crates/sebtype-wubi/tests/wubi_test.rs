@@ -1962,6 +1962,8 @@ fn wubi_types_are_send() {
 fn defer_for_exact_pinyin_only_defers_single_canonical_syllable_on_real_dict() {
     let real_dict = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/wubi/wb86.dict");
     assert!(real_dict.is_file());
+    let mut dict = WubiDict::new();
+    assert!(dict.open_file(&real_dict, 0, 0));
     let dir = TempDir::new("defer_real_dict");
     let mut e = make_wubi(WubiPaths {
         dict_file: real_dict.to_string_lossy().into_owned(),
@@ -1973,14 +1975,16 @@ fn defer_for_exact_pinyin_only_defers_single_canonical_syllable_on_real_dict() {
     // Accidental multi-syllable or `v`-as-`ü` unique 4-key codes auto-commit on 4th key.
     for (code, expected) in [
         ("tayi", "长"),
-        ("wage", "代表"),
-        ("pudu", "实"),
-        ("tuxv", "乘"),
-        ("futa", "增长"),
         ("yocu", "变"),
         ("pena", "农民"),
-        ("rede", "拥有"),
+        ("pudu", "实"),
+        ("maga", "典型"),
+        ("dide", "有没有"),
+        ("waye", "袋"),
+        ("fajv", "堰"),
+        ("gexv", "青绿"),
     ] {
+        assert_eq!(dict.exact_count(code), 1, "expected unique code={code}");
         type_str(&mut *e, code);
         assert!(
             !e.composing(),
@@ -1989,17 +1993,17 @@ fn defer_for_exact_pinyin_only_defers_single_canonical_syllable_on_real_dict() {
         assert_eq!(e.take_commit(), expected, "code={code}");
     }
 
-    // Single canonical 4-letter Pinyin syllables defer auto-commit when Pinyin fallback is on.
+    // Unique single canonical 4-letter Pinyin syllables defer auto-commit when Pinyin fallback is on.
     for (code, wubi_top) in [
         ("geng", "表情"),
-        ("rang", "拒"),
         ("sang", "柜"),
-        ("deng", "有情"),
-        ("yong", "恋情"),
-        ("tong", "释怀"),
-        ("qing", "鱼水情"),
+        ("tuan", "街头巷尾"),
+        ("beng", "阴司"),
+        ("nuan", "习艺"),
+        ("seng", "棚屋"),
         ("wang", "佢"),
     ] {
+        assert_eq!(dict.exact_count(code), 1, "expected unique code={code}");
         type_str(&mut *e, code);
         assert!(
             e.composing(),
