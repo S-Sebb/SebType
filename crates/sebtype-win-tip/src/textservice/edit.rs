@@ -10,6 +10,7 @@ use super::{InputField, TextService, K_MAX_SURROUNDING_UNITS};
 use crate::com::*;
 use crate::edit_session::{edit_session, edit_session_sync};
 use crate::guids::*;
+use crate::surrounding::resolve_field_probe;
 use crate::win32::*;
 
 /// Keeps both `TextService` and `ITfContext` COM references alive until a possibly
@@ -251,10 +252,12 @@ impl TextService {
             S_OK
         });
         com_release(prop);
-        if (succeeded(read_hr) && inspected) || !has_prop {
-            self.field.set(found);
+        let (cache_update, result) =
+            resolve_field_probe(has_prop, succeeded(read_hr), inspected, found);
+        if let Some(f) = cache_update {
+            self.field.set(f);
         }
-        if succeeded(read_hr) && found != InputField::Password {
+        if succeeded(read_hr) && matches!(result, InputField::Text | InputField::Private) {
             if let Some((b, has)) = before_out {
                 let raw = before_w.map(|w| String::from_utf16_lossy(&w));
                 if let Some(s) = self.filter_surrounding_read(raw) {
@@ -263,7 +266,7 @@ impl TextService {
                 }
             }
         }
-        found
+        result
     }
 
     pub(super) unsafe fn apply(&self, context: *mut ITfContext) {

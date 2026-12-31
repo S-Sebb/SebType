@@ -1,9 +1,43 @@
-//! Portable UTF-16 surrounding-text sanitization and per-context stub-TSF gating.
+//! Portable UTF-16 surrounding-text sanitization, input-scope classification fallback, and
+//! per-context stub-TSF gating.
 //!
 //! Compiled on both Linux and Windows so unit tests verify surrogate hygiene, embedded-object
-//! stripping, and stub-host empty-range filtering without requiring a Windows TSF host.
+//! stripping, fail-closed input-scope probing, and stub-host empty-range filtering without
+//! requiring a Windows TSF host.
 
 const TS_CHAR_EMBEDDED: u16 = 0xFFFC;
+
+/// Classification of the focused TSF input field from `GUID_PROP_INPUTSCOPE`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputField {
+    Unknown,
+    Text,
+    Private,
+    Password,
+}
+
+/// Resolves an uncached `ITfContext` input-scope probe into `(cache_update, effective_field)`.
+///
+/// - When the context does not expose `GUID_PROP_INPUTSCOPE` (`!has_prop`), preserves the
+///   established `InputField::Text` fallback and caches it.
+/// - When `GUID_PROP_INPUTSCOPE` is present (`has_prop`), caches and returns `found` only if the
+///   edit session succeeded AND scope inspection actually evaluated the selection (`read_ok &&
+///   inspected`). Otherwise returns `InputField::Unknown` without caching so keystrokes and
+///   surrounding-text reads bypass the IME until classification succeeds.
+pub fn resolve_field_probe(
+    has_prop: bool,
+    read_ok: bool,
+    inspected: bool,
+    found: InputField,
+) -> (Option<InputField>, InputField) {
+    if !has_prop {
+        (Some(InputField::Text), InputField::Text)
+    } else if read_ok && inspected {
+        (Some(found), found)
+    } else {
+        (None, InputField::Unknown)
+    }
+}
 
 #[inline]
 fn is_high_surrogate(c: u16) -> bool {

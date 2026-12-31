@@ -711,8 +711,10 @@ impl TextService {
             return;
         }
         let f = self.query_field(context, None);
-        if f == InputField::Password {
-            if !self.composition.get().is_null() || self.reply_is_composing() {
+        if matches!(f, InputField::Password | InputField::Unknown) {
+            if f == InputField::Password
+                && (!self.composition.get().is_null() || self.reply_is_composing())
+            {
                 self.drop_composition();
             }
             return;
@@ -723,7 +725,7 @@ impl TextService {
         };
         let mut q = Request::new(Op::Key);
         q.lang = self.lang.get();
-        q.learning = f != InputField::Private;
+        q.learning = f == InputField::Text;
         q.key = k;
 
         if types_text(&q.key) {

@@ -15,6 +15,7 @@ use crate::dll::DLL_REFS;
 use crate::edit_session::edit_session_sync;
 use crate::guids::*;
 use crate::langbar::LangBarButton;
+pub(super) use crate::surrounding::InputField;
 use crate::surrounding::SurroundingGate;
 use crate::ui_element::com_impl::CandidateUiElement;
 use crate::ui_element::conversion_mode_for_icon;
@@ -35,14 +36,6 @@ use vtables::{
 
 pub(super) const K_MAX_SURROUNDING_UNITS: LONG = 256;
 pub(super) const PTR_SIZE: usize = std::mem::size_of::<usize>();
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum InputField {
-    Unknown,
-    Text,
-    Private,
-    Password,
-}
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Tested {

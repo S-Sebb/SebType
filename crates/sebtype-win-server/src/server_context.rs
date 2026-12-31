@@ -1,9 +1,9 @@
 //! RAM-only per-app scoping, hybrid TSF surrounding-text helpers, tray/menu language dispatch,
 //! and Windows 11 shell chrome classification.
 
-use sebtype_core::{modifier, Core, Field, Lang, Settings};
+use sebtype_core::{lang_name, modifier, Core, Field, Lang, MenuItem, Settings};
 
-use crate::protocol::{Composer, Op, Request};
+use crate::protocol::{Composer, Op, Reply, Request};
 
 pub fn pid_scope(pid: u32) -> String {
     if pid != 0 {
@@ -79,6 +79,13 @@ pub fn apply_request_field(core: &mut Core, password: bool, learning: bool) -> b
 /// Clears stale live field context on running, non-composing engines whenever a different client
 /// takes focus or sends a key or language switch (even if the previous client never started a
 /// composition).
+///
+/// If any running engine is still composing when the switch is observed (for example, a Win32
+/// foreground-window notification arriving before the old app's TSF FocusOut or the new app's
+/// FocusIn), ownership transfer is deferred so the subsequent FocusIn/Key/Language (after the old
+/// composition is resolved) still observes the switch and clears any live context retained across
+/// `clear()`.
+///
 /// Must be called AFTER `resolve_other_composer()` and `apply_client_scope()` so no `pending_turn`
 /// leaks across scopes.
 pub fn clear_stale_context_on_switch(
@@ -93,15 +100,22 @@ pub fn clear_stale_context_on_switch(
         UNKNOWN_CONTEXT_OWNER
     };
     let switched = *context_owner_client != 0 && incoming_owner != *context_owner_client;
+    let mut deferred = false;
     if switched {
         let cur_lang = core.language();
-        if !will_set_context && core.running(cur_lang).is_some_and(|e| !e.composing()) {
-            core.set_context("", "", false);
+        if let Some(e) = core.running(cur_lang) {
+            if e.composing() {
+                deferred = true;
+            } else if !will_set_context {
+                core.set_context("", "", false);
+            }
         }
         for lang in [Lang::Chinese, Lang::Wubi, Lang::Japanese] {
             if lang != cur_lang {
                 if let Some(e) = core.running(lang) {
-                    if !e.composing() {
+                    if e.composing() {
+                        deferred = true;
+                    } else {
                         e.reset_digit_separator();
                         e.set_context("", "", false);
                     }
@@ -109,7 +123,9 @@ pub fn clear_stale_context_on_switch(
             }
         }
     }
-    *context_owner_client = incoming_owner;
+    if !deferred {
+        *context_owner_client = incoming_owner;
+    }
 }
 
 /// Applies hybrid surrounding text from a FocusIn, Language, or Key request (never in password
@@ -177,14 +193,259 @@ pub fn resolve_legacy_wubi_lang(settings: &Settings, lang: Lang) -> Lang {
 
 /// Switches core to `lang` when needed: Windows keeps one language per app window (#665). What
 /// another app was typing in another language isn't this one's to type in: it is dropped.
+/// Never cold-starts a stopped engine just to discard the switch notice.
 pub fn follow_language(core: &mut Core, lang: Lang) -> bool {
     if core.language() == lang {
         return false;
     }
     core.clear();
     core.select_language(lang);
-    core.take_notice(true); // Windows shows its own switcher
+    if core.running(lang).is_some() {
+        core.take_notice(true); // Windows shows its own switcher
+    }
     true
+}
+
+/// Discards any pending language-switch notice without cold-starting a stopped engine.
+/// If the active language's engine is stopped, sets `*suppress_notice = true` so the stale
+/// notice is consumed before the next operation that starts or queries the engine.
+pub fn discard_notice_without_starting(core: &mut Core, suppress_notice: &mut bool) {
+    let lang = core.language();
+    if core.running(lang).is_some() {
+        let _ = core.take_notice(true);
+        *suppress_notice = false;
+    } else {
+        *suppress_notice = true;
+    }
+}
+
+/// Consumes a previously deferred language-switch notice right before an operation (such as
+/// `Op::Key`) that is about to start/query the active engine and may generate its own notice.
+pub fn consume_suppressed_notice(core: &mut Core, suppress_notice: &mut bool) {
+    if *suppress_notice {
+        *suppress_notice = false;
+        let _ = core.take_notice(true);
+    }
+}
+
+/// Builds the tray menu for `core.language()` without cold-starting a stopped engine.
+fn menu_without_starting(core: &Core) -> Vec<MenuItem> {
+    let settings = core.settings();
+    let both_chinese =
+        settings.languages.contains(&Lang::Chinese) && settings.languages.contains(&Lang::Wubi);
+    let cur_lang = core.language();
+    let mut items = Vec::new();
+    for &l in &settings.languages {
+        let icon = match l {
+            Lang::Chinese => {
+                if both_chinese {
+                    "py"
+                } else {
+                    "zh"
+                }
+            }
+            Lang::Wubi => {
+                if both_chinese {
+                    "wb"
+                } else {
+                    "zh"
+                }
+            }
+            Lang::Japanese => "hira",
+            Lang::English => "en",
+        };
+        items.push(MenuItem::language(l, lang_name(l), icon, l == cur_lang));
+    }
+    items.push(MenuItem::separator());
+    let label = match cur_lang {
+        Lang::Chinese | Lang::Wubi => Some("简 → 繁\tCtrl+Shift+F"),
+        Lang::Japanese => Some("あ → ア\tAlt+`"),
+        Lang::English => None,
+    };
+    if let Some(label) = label {
+        items.push(MenuItem::switch(label));
+        items.push(MenuItem::separator());
+    }
+    items
+}
+
+/// Builds a `Reply` from `core` while preserving any pending commits and edits.
+/// When `allow_cold_start` is `false` and `core.language()`'s engine is stopped, reads icon, menu,
+/// and busy state without instantiating the engine under the server lock.
+pub fn state_reply(
+    core: &mut Core,
+    taken: bool,
+    mut commit: String,
+    allow_cold_start: bool,
+    suppress_notice: &mut bool,
+) -> Reply {
+    commit.push_str(&core.take_commit());
+    let delete_before = core.take_edit().delete_before;
+    let lang = core.language();
+    if core.running(lang).is_none() && !allow_cold_start {
+        let icon = core.icon_for(lang);
+        let menu = menu_without_starting(core);
+        let page_size = core.settings().page_size;
+        let mut busy = core.chores_wait();
+        core.for_each_engine(|e| {
+            busy = busy || e.busy();
+        });
+        return Reply {
+            taken,
+            commit,
+            delete_before,
+            lang,
+            icon,
+            menu,
+            page_size,
+            busy,
+            ..Reply::default()
+        };
+    }
+    // Read updating/list_coming BEFORE preedit/page so a list arriving mid-read still triggers refresh.
+    let (updating, list_coming) = core
+        .running(lang)
+        .map_or((false, false), |e| (e.updating(), e.list_coming()));
+    let preedit = core.preedit();
+    let page = core.page();
+    let aux = core.aux();
+    let highlighted = core.highlighted();
+    let page_size = core.page_size();
+    let lang = core.language();
+    let icon = core.icon();
+    let menu = core.menu();
+    let notice = if *suppress_notice {
+        *suppress_notice = false;
+        let _ = core.take_notice(true);
+        String::new()
+    } else {
+        core.take_notice(true)
+    };
+    let mut busy = core.chores_wait();
+    core.for_each_engine(|e| {
+        busy = busy || e.busy();
+    });
+    Reply {
+        taken,
+        commit,
+        delete_before,
+        updating,
+        list_coming,
+        preedit,
+        page,
+        aux,
+        highlighted,
+        page_size,
+        lang,
+        icon,
+        menu,
+        notice,
+        busy,
+        ..Reply::default()
+    }
+}
+
+/// Completes `Op::FocusIn` (after `resolve_other_composer`, settings reload, and field update)
+/// and constructs its `Reply` without cold-starting a stopped target engine.
+#[allow(clippy::too_many_arguments)]
+pub fn handle_focus_in_request(
+    core: &mut Core,
+    composer: &mut Composer,
+    req: &Request,
+    pid: u32,
+    auth_pid: u32,
+    focused_client: &mut u32,
+    focused_scope_pid: &mut u32,
+    context_owner_pid: &mut u32,
+    suppress_notice: &mut bool,
+) -> Reply {
+    core.cancel_shift();
+    if follow_language(core, req.lang) {
+        composer.drop_owner();
+    }
+    core.set_caps_lock((req.key.mods & modifier::LOCK) != 0);
+    if pid != 0 {
+        if *focused_client != 0 && pid != *focused_client {
+            core.end_latin(req.lang);
+        }
+        *focused_client = pid;
+    }
+    apply_client_scope(core, auth_pid);
+    *focused_scope_pid = auth_pid;
+    let lang = core.language();
+    let will_set = core.field() != Field::Password
+        && req.has_before
+        && core.running(lang).is_some_and(|e| !e.composing());
+    clear_stale_context_on_switch(core, auth_pid, context_owner_pid, will_set);
+    apply_request_context(core, req);
+    discard_notice_without_starting(core, suppress_notice);
+    let mut r = state_reply(core, false, String::new(), false, suppress_notice);
+    if let Some(e) = core.running(req.lang) {
+        r.lang_busy = e.busy();
+        r.forget_error = e.forget_error();
+    }
+    r
+}
+
+/// Completes `Op::Language` (after `resolve_other_composer` and settings reload) and constructs
+/// its `Reply` without cold-starting a stopped target engine.
+#[allow(clippy::too_many_arguments)]
+pub fn handle_language_request(
+    core: &mut Core,
+    composer: &mut Composer,
+    req: &Request,
+    pid: u32,
+    auth_pid: u32,
+    focused_client: &mut u32,
+    focused_scope_pid: &mut u32,
+    context_owner_pid: &mut u32,
+    suppress_notice: &mut bool,
+) -> Reply {
+    core.cancel_shift();
+    if pid != 0 {
+        *focused_client = pid;
+    }
+    apply_client_scope(core, auth_pid);
+    *focused_scope_pid = auth_pid;
+    if core.language() != req.lang {
+        if !composer.mine(req) {
+            core.clear();
+            composer.drop_owner();
+        }
+        core.select_language(req.lang);
+    }
+    core.set_caps_lock((req.key.mods & modifier::LOCK) != 0);
+    core.end_latin(req.lang);
+    let lang = core.language();
+    let will_set = core.field() != Field::Password
+        && req.has_before
+        && core.running(lang).is_some_and(|e| !e.composing());
+    clear_stale_context_on_switch(core, auth_pid, context_owner_pid, will_set);
+    apply_request_context(core, req);
+    discard_notice_without_starting(core, suppress_notice);
+    let mut r = state_reply(core, false, String::new(), false, suppress_notice);
+    if let Some(e) = core.running(req.lang) {
+        r.lang_busy = e.busy();
+        r.forget_error = e.forget_error();
+    }
+    r
+}
+
+/// Handles `Op::Reset`: when `authorized` (`Composer::resets`), clears the active composition and
+/// returns `None` so the caller emits normal state; when rejected (another app or sibling thread),
+/// returns `Some(idle_reply)` immediately without leaking preedit/candidates or consuming pending
+/// commits/edits.
+pub fn handle_reset_request(core: &mut Core, authorized: bool, lang: Lang) -> Option<Reply> {
+    if authorized {
+        core.clear();
+        None
+    } else {
+        Some(Reply {
+            lang,
+            icon: core.icon_for(lang),
+            ..Reply::default()
+        })
+    }
 }
 
 /// Handles `Op::Latin` (tray left-click): selects `q.lang` when specified (keeping backward
@@ -192,9 +453,11 @@ pub fn follow_language(core: &mut Core, lang: Lang) -> bool {
 /// specified, toggles Latin mode on the target engine, and returns any text committed by leaving
 /// composition (#872).
 pub fn handle_latin_request(core: &mut Core, composer: &mut Composer, q: &Request) -> String {
+    let mut switched = false;
     if q.lang != Lang::English {
         if follow_language(core, q.lang) {
             composer.drop_owner();
+            switched = true;
         }
         core.set_caps_lock((q.key.mods & modifier::LOCK) != 0);
     }
@@ -202,7 +465,11 @@ pub fn handle_latin_request(core: &mut Core, composer: &mut Composer, q: &Reques
     if let Some(e) = core.engine(lang) {
         let next = !e.latin();
         e.set_latin(next);
-        return e.take_commit();
+        let commit = e.take_commit();
+        if switched {
+            let _ = core.take_notice(true);
+        }
+        return commit;
     }
     String::new()
 }
@@ -210,10 +477,15 @@ pub fn handle_latin_request(core: &mut Core, composer: &mut Composer, q: &Reques
 /// Handles `Op::Menu` (tray menu selection): selects `q.lang` when specified so menu indices always
 /// match the requesting language's menu, then activates the selected item if in range (#872).
 pub fn handle_menu_request(core: &mut Core, composer: &mut Composer, q: &Request) -> bool {
+    let mut switched = false;
     if q.lang != Lang::English && follow_language(core, q.lang) {
         composer.drop_owner();
+        switched = true;
     }
     let menu = core.menu();
+    if switched {
+        let _ = core.take_notice(true);
+    }
     if q.index >= 0 && (q.index as usize) < menu.len() {
         core.activate(&menu[q.index as usize]);
         return true;

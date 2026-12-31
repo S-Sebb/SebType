@@ -1,7 +1,9 @@
 //! Portable unit tests for TSF UTF-16 surrounding-text sanitization and per-context stub-TSF
 //! gating (`sebtype_win_tip::surrounding`). Runs on both Linux and Windows CI.
 
-use sebtype_win_tip::surrounding::{sanitize_surrounding_utf16, SurroundingGate};
+use sebtype_win_tip::surrounding::{
+    resolve_field_probe, sanitize_surrounding_utf16, InputField, SurroundingGate,
+};
 
 #[test]
 fn sanitize_preserves_bmp_cjk_and_valid_surrogate_pairs() {
@@ -110,4 +112,47 @@ fn surrounding_gate_blocks_stub_empty_wipes_and_allows_proven_clears() {
     gate.reset();
     assert!(!gate.is_supported());
     assert_eq!(gate.filter(Some(String::new())), None);
+}
+
+#[test]
+fn resolve_field_probe_fails_closed_when_scope_inspection_fails() {
+    // Genuinely unsupported GUID_PROP_INPUTSCOPE preserves the Text fallback and caches it.
+    assert_eq!(
+        resolve_field_probe(false, true, false, InputField::Text),
+        (Some(InputField::Text), InputField::Text)
+    );
+    assert_eq!(
+        resolve_field_probe(false, false, false, InputField::Text),
+        (Some(InputField::Text), InputField::Text)
+    );
+
+    // When GUID_PROP_INPUTSCOPE exists, empty GetSelection or failed GetValue/GetInputScopes
+    // (`!inspected`) or failed edit session (`!read_ok`) MUST neither cache nor return Text;
+    // it fails closed as `InputField::Unknown` so keystrokes and surrounding reads are bypassed.
+    assert_eq!(
+        resolve_field_probe(true, true, false, InputField::Text),
+        (None, InputField::Unknown)
+    );
+    assert_eq!(
+        resolve_field_probe(true, false, false, InputField::Text),
+        (None, InputField::Unknown)
+    );
+    assert_eq!(
+        resolve_field_probe(true, false, true, InputField::Password),
+        (None, InputField::Unknown)
+    );
+
+    // Successful inspection caches and returns the classified field.
+    assert_eq!(
+        resolve_field_probe(true, true, true, InputField::Text),
+        (Some(InputField::Text), InputField::Text)
+    );
+    assert_eq!(
+        resolve_field_probe(true, true, true, InputField::Private),
+        (Some(InputField::Private), InputField::Private)
+    );
+    assert_eq!(
+        resolve_field_probe(true, true, true, InputField::Password),
+        (Some(InputField::Password), InputField::Password)
+    );
 }

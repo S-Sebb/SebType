@@ -5,18 +5,19 @@
 use std::sync::{Arc, Mutex};
 
 use sebtype_core::{
-    Candidate, Core, Engine, Field, Key, Lang, MenuItemKind, Page, Preedit, RecentContext, Segment,
-    Settings,
+    Candidate, Core, Edit, Engine, Field, Key, Lang, MenuItemKind, Page, Preedit, RecentContext,
+    Segment, Settings,
 };
 use sebtype_win_server::protocol::{
     decode_reply, decode_request, encode_reply, encode_request, Composer, Op, Reply, Request,
 };
 use sebtype_win_server::server_context::{
     apply_client_scope, apply_request_context, apply_request_field,
-    clear_client_scope_on_focus_out, clear_stale_context_on_switch, follow_language,
-    handle_latin_request, handle_menu_request, handle_state_request, is_shell_host_exe,
+    clear_client_scope_on_focus_out, clear_stale_context_on_switch, consume_suppressed_notice,
+    follow_language, handle_focus_in_request, handle_language_request, handle_latin_request,
+    handle_menu_request, handle_reset_request, handle_state_request, is_shell_host_exe,
     is_taskbar_window_class, resolve_legacy_wubi_lang, resolve_other_composer,
-    should_clear_on_take_over,
+    should_clear_on_take_over, state_reply,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +32,8 @@ struct MockState {
     context_calls: Vec<ContextCall>,
     recent_scope: String,
     live_context: String,
+    retain_context_on_clear: bool,
+    pending_delete_before: i32,
     field: Option<Field>,
     learning: Option<bool>,
     clear_count: i32,
@@ -98,8 +101,22 @@ impl Engine for MockEngine {
         let mut st = self.st.lock().unwrap();
         st.composing = false;
         st.preedit_text.clear();
-        st.live_context.clear();
+        if !st.retain_context_on_clear {
+            st.live_context.clear();
+        }
         st.clear_count += 1;
+    }
+
+    fn unfinished(&mut self) -> String {
+        self.st.lock().unwrap().preedit_text.clone()
+    }
+
+    fn take_edit(&mut self) -> Edit {
+        let del = std::mem::replace(&mut self.st.lock().unwrap().pending_delete_before, 0);
+        Edit {
+            delete_before: del,
+            ..Edit::default()
+        }
     }
 
     fn flush(&mut self) {
@@ -1065,4 +1082,333 @@ fn password_field_gating_and_protocol_defense_in_depth() {
     text_focus.has_before = true;
     assert!(apply_request_context(&mut core, &text_focus));
     assert_eq!(zh.lock().unwrap().live_context, "普通输入框");
+}
+
+#[test]
+fn foreground_switch_while_composing_defers_owner_until_focus_in_clears_context() {
+    let zh_slot: Arc<Mutex<Option<Arc<Mutex<MockState>>>>> = Arc::new(Mutex::new(None));
+    let zh_cb = Arc::clone(&zh_slot);
+    let s = Settings {
+        languages: vec![Lang::Chinese, Lang::English],
+        ..Settings::default()
+    };
+    let mut core = Core::with_default_clock(
+        Box::new(move |l| {
+            if l == Lang::Chinese {
+                let (e, st) = MockEngine::new();
+                st.lock().unwrap().retain_context_on_clear = true;
+                *zh_cb.lock().unwrap() = Some(st);
+                Some(Box::new(e))
+            } else {
+                None
+            }
+        }),
+        s,
+    );
+    let _ = core.engine(Lang::Chinese);
+    let zh = zh_slot.lock().unwrap().clone().unwrap();
+
+    let mut composer = Composer::default();
+    let mut focused_client = 100u32;
+    let mut focused_scope_pid = 100u32;
+    let mut context_owner_pid = 0u32;
+    let mut suppress_notice = false;
+
+    // 1. App A (100) sets live context and starts composing.
+    apply_client_scope(&mut core, 100);
+    let mut a_key = Request::new(Op::Key);
+    a_key.client = 100;
+    a_key.thread = 10;
+    a_key.lang = Lang::Chinese;
+    a_key.before = "App A secret".to_owned();
+    a_key.has_before = true;
+    a_key.key = Key::new(b'n' as u32, 0, false);
+    composer.resets(&a_key);
+    clear_stale_context_on_switch(&mut core, 100, &mut context_owner_pid, true);
+    assert!(apply_request_context(&mut core, &a_key));
+    assert!(core.key(&a_key.key));
+    assert!(zh.lock().unwrap().composing);
+    assert_eq!(zh.lock().unwrap().live_context, "App A secret");
+    assert_eq!(context_owner_pid, 100);
+
+    // 2. Win32 foreground hook fires for App B (200) BEFORE A's FocusOut or B's FocusIn.
+    //    Because A is still composing, ownership transfer MUST be deferred (staying 100).
+    clear_stale_context_on_switch(&mut core, 200, &mut context_owner_pid, false);
+    assert_eq!(
+        context_owner_pid, 100,
+        "owner must not transfer to B while A is composing"
+    );
+    assert_eq!(zh.lock().unwrap().live_context, "App A secret");
+
+    // 3. App B (200) sends FocusIn with has_before=false.
+    //    `resolve_other_composer` clears A's composition (while MockEngine retains `live_context`
+    //    across `clear()`, modeling Chinese `field_text`), and `handle_focus_in_request` then sees
+    //    `context_owner_pid == 100 != 200`, wipes `"App A secret"`, and transfers owner to 200.
+    let mut b_focus_in = Request::new(Op::FocusIn);
+    b_focus_in.client = 200;
+    b_focus_in.thread = 20;
+    b_focus_in.lang = Lang::Chinese;
+    b_focus_in.has_before = false;
+    assert!(resolve_other_composer(
+        &mut core,
+        &mut composer,
+        &b_focus_in
+    ));
+    assert!(!zh.lock().unwrap().composing);
+    assert_eq!(zh.lock().unwrap().live_context, "App A secret");
+
+    let _reply = handle_focus_in_request(
+        &mut core,
+        &mut composer,
+        &b_focus_in,
+        200,
+        200,
+        &mut focused_client,
+        &mut focused_scope_pid,
+        &mut context_owner_pid,
+        &mut suppress_notice,
+    );
+    assert!(
+        zh.lock().unwrap().live_context.is_empty(),
+        "B FocusIn must clear A's retained live context after deferred foreground switch"
+    );
+    assert_eq!(context_owner_pid, 200);
+}
+
+#[test]
+fn complete_focus_in_and_language_handlers_never_cold_start_stopped_engines() {
+    for target_lang in [Lang::Chinese, Lang::Wubi, Lang::Japanese] {
+        let factory_calls = Arc::new(Mutex::new(0usize));
+        let fc_cb = Arc::clone(&factory_calls);
+        let s = Settings {
+            languages: vec![Lang::English, Lang::Chinese, Lang::Wubi, Lang::Japanese],
+            ..Settings::default()
+        };
+        let mut core = Core::with_default_clock(
+            Box::new(move |l| {
+                if l == target_lang {
+                    *fc_cb.lock().unwrap() += 1;
+                    Some(Box::new(MockEngine::new().0))
+                } else {
+                    None
+                }
+            }),
+            s,
+        );
+        let mut composer = Composer::default();
+        let mut focused_client = 0u32;
+        let mut focused_scope_pid = 0u32;
+        let mut context_owner_pid = 0u32;
+        let mut suppress_notice = false;
+
+        // Complete Op::FocusIn handler + reply path must NOT cold-start `target_lang`.
+        let mut focus_in = Request::new(Op::FocusIn);
+        focus_in.client = 100;
+        focus_in.thread = 10;
+        focus_in.lang = target_lang;
+        focus_in.before = "冷启动不应发生".to_owned();
+        focus_in.has_before = true;
+        resolve_other_composer(&mut core, &mut composer, &focus_in);
+        apply_request_field(&mut core, focus_in.password, focus_in.learning);
+        let focus_reply = handle_focus_in_request(
+            &mut core,
+            &mut composer,
+            &focus_in,
+            100,
+            100,
+            &mut focused_client,
+            &mut focused_scope_pid,
+            &mut context_owner_pid,
+            &mut suppress_notice,
+        );
+        assert_eq!(*factory_calls.lock().unwrap(), 0);
+        assert!(core.running(target_lang).is_none());
+        assert_eq!(focus_reply.lang, target_lang);
+        assert!(!focus_reply.icon.is_empty());
+        assert!(!focus_reply.menu.is_empty());
+        assert!(focus_reply.notice.is_empty());
+        assert!(suppress_notice);
+
+        // Complete Op::Language handler + reply path must ALSO NOT cold-start `target_lang`.
+        let mut lang_req = Request::new(Op::Language);
+        lang_req.client = 200;
+        lang_req.thread = 20;
+        lang_req.lang = target_lang;
+        lang_req.before = "切换语言也不应冷启动".to_owned();
+        lang_req.has_before = true;
+        resolve_other_composer(&mut core, &mut composer, &lang_req);
+        let lang_reply = handle_language_request(
+            &mut core,
+            &mut composer,
+            &lang_req,
+            200,
+            200,
+            &mut focused_client,
+            &mut focused_scope_pid,
+            &mut context_owner_pid,
+            &mut suppress_notice,
+        );
+        assert_eq!(*factory_calls.lock().unwrap(), 0);
+        assert!(core.running(target_lang).is_none());
+        assert_eq!(lang_reply.lang, target_lang);
+        assert!(!lang_reply.icon.is_empty());
+        assert!(!lang_reply.menu.is_empty());
+        assert!(lang_reply.notice.is_empty());
+
+        // When the user later sends Op::Key, consuming the suppressed notice prevents a stale
+        // FocusIn/Language toast from leaking onto the first keystroke.
+        consume_suppressed_notice(&mut core, &mut suppress_notice);
+        assert!(!suppress_notice);
+        assert_eq!(*factory_calls.lock().unwrap(), 1);
+        let key_reply = state_reply(&mut core, true, String::new(), true, &mut suppress_notice);
+        assert!(key_reply.notice.is_empty());
+    }
+
+    // Switching from a running composing engine (with commit_on_switch and pending delete_before)
+    // to a stopped target language preserves commits and edits without cold-starting the target.
+    let zh_slot: Arc<Mutex<Option<Arc<Mutex<MockState>>>>> = Arc::new(Mutex::new(None));
+    let zh_cb = Arc::clone(&zh_slot);
+    let ja_factory_calls = Arc::new(Mutex::new(0usize));
+    let ja_fc_cb = Arc::clone(&ja_factory_calls);
+    let s = Settings {
+        languages: vec![Lang::Chinese, Lang::Japanese, Lang::English],
+        commit_on_switch: true,
+        ..Settings::default()
+    };
+    let mut core = Core::with_default_clock(
+        Box::new(move |l| match l {
+            Lang::Chinese => {
+                let (e, st) = MockEngine::new();
+                *zh_cb.lock().unwrap() = Some(st);
+                Some(Box::new(e))
+            }
+            Lang::Japanese => {
+                *ja_fc_cb.lock().unwrap() += 1;
+                Some(Box::new(MockEngine::new().0))
+            }
+            Lang::English | Lang::Wubi => None,
+        }),
+        s,
+    );
+    let mut composer = Composer::default();
+    let mut focused_client = 100u32;
+    let mut focused_scope_pid = 100u32;
+    let mut context_owner_pid = 100u32;
+    let mut suppress_notice = false;
+
+    let mut key_n = Request::new(Op::Key);
+    key_n.client = 100;
+    key_n.thread = 10;
+    key_n.lang = Lang::Chinese;
+    key_n.key = Key::new(b'n' as u32, 0, false);
+    composer.resets(&key_n);
+    assert!(core.key(&key_n.key));
+    let zh = zh_slot.lock().unwrap().clone().unwrap();
+    zh.lock().unwrap().pending_delete_before = 2;
+    // Collect pending edit into Core (simulating an edit produced by a prior engine step) without
+    // consuming it yet.
+    assert!(core.key(&Key::new(b'a' as u32, 0, false)));
+    assert!(core.key(&Key::new(b'n' as u32, 0, false)));
+    assert!(zh.lock().unwrap().composing);
+
+    // Same thread switches to stopped Japanese via Op::Language -> commits unfinished preedit +
+    // preserves pending commit and delete_before, with 0 Japanese factory calls.
+    let mut to_ja = Request::new(Op::Language);
+    to_ja.client = 100;
+    to_ja.thread = 10;
+    to_ja.lang = Lang::Japanese;
+    resolve_other_composer(&mut core, &mut composer, &to_ja);
+    let reply = handle_language_request(
+        &mut core,
+        &mut composer,
+        &to_ja,
+        100,
+        100,
+        &mut focused_client,
+        &mut focused_scope_pid,
+        &mut context_owner_pid,
+        &mut suppress_notice,
+    );
+    assert_eq!(*ja_factory_calls.lock().unwrap(), 0);
+    assert!(core.running(Lang::Japanese).is_none());
+    assert_eq!(reply.commit, "你n");
+    assert_eq!(reply.delete_before, 2);
+    assert_eq!(reply.lang, Lang::Japanese);
+    assert_eq!(reply.icon, "hira");
+}
+
+#[test]
+fn rejected_sibling_reset_returns_idle_without_leaking_or_consuming_state() {
+    let zh_slot: Arc<Mutex<Option<Arc<Mutex<MockState>>>>> = Arc::new(Mutex::new(None));
+    let zh_cb = Arc::clone(&zh_slot);
+    let s = Settings {
+        languages: vec![Lang::Chinese, Lang::English],
+        ..Settings::default()
+    };
+    let mut core = Core::with_default_clock(
+        Box::new(move |l| {
+            if l == Lang::Chinese {
+                let (e, st) = MockEngine::new();
+                *zh_cb.lock().unwrap() = Some(st);
+                Some(Box::new(e))
+            } else {
+                None
+            }
+        }),
+        s,
+    );
+    let mut composer = Composer::default();
+
+    // Thread 10 of PID 500 commits "你" (leaving a pending commit & delete_before in Core)
+    // and starts composing "n".
+    let mut key_a = Request::new(Op::Key);
+    key_a.client = 500;
+    key_a.thread = 10;
+    key_a.lang = Lang::Chinese;
+    key_a.key = Key::new(b'a' as u32, 0, false);
+    composer.resets(&key_a);
+    let _ = core.engine(Lang::Chinese);
+    let zh = zh_slot.lock().unwrap().clone().unwrap();
+    zh.lock().unwrap().pending_delete_before = 3;
+    assert!(core.key(&key_a.key));
+
+    let mut key_n = Request::new(Op::Key);
+    key_n.client = 500;
+    key_n.thread = 10;
+    key_n.lang = Lang::Chinese;
+    key_n.key = Key::new(b'n' as u32, 0, false);
+    composer.resets(&key_n);
+    assert!(core.key(&key_n.key));
+    assert!(zh.lock().unwrap().composing);
+
+    // Sibling thread 11 of PID 500 sends Op::Reset -> rejected!
+    let mut sibling_reset = Request::new(Op::Reset);
+    sibling_reset.client = 500;
+    sibling_reset.thread = 11;
+    sibling_reset.lang = Lang::Chinese;
+    let authorized = composer.resets(&sibling_reset);
+    assert!(!authorized);
+
+    let idle = handle_reset_request(&mut core, authorized, sibling_reset.lang)
+        .expect("rejected reset must return immediate idle reply");
+    assert!(idle.preedit.is_empty());
+    assert!(idle.page.is_empty());
+    assert!(idle.commit.is_empty());
+    assert_eq!(idle.delete_before, 0);
+    assert_eq!(idle.lang, Lang::Chinese);
+
+    // Owning thread 10's composition, pending commit, and pending edit MUST remain intact!
+    assert!(zh.lock().unwrap().composing);
+    assert_eq!(core.take_commit(), "你");
+    assert_eq!(core.take_edit().delete_before, 3);
+
+    // Owning thread 10's own Op::Reset IS authorized and clears composition cleanly.
+    let mut own_reset = Request::new(Op::Reset);
+    own_reset.client = 500;
+    own_reset.thread = 10;
+    own_reset.lang = Lang::Chinese;
+    let own_auth = composer.resets(&own_reset);
+    assert!(own_auth);
+    assert!(handle_reset_request(&mut core, own_auth, own_reset.lang).is_none());
+    assert!(!zh.lock().unwrap().composing);
 }
