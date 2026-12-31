@@ -162,6 +162,24 @@ fn wire_layout_matches_cpp_exact_bytes() {
     expected.extend_from_slice(&40i32.to_le_bytes());
     assert_eq!(bytes_with_count, expected);
 
+    // When password == true, count (4 bytes) + password (1 byte) follow, while password == false
+    // omits the trailing byte for wire backward compatibility.
+    q.password = true;
+    let bytes_with_password = encode_request(&q);
+    expected.push(1);
+    assert_eq!(bytes_with_password, expected);
+    let dec_pwd = decode_request(&bytes_with_password).expect("password request decodes");
+    assert_eq!(dec_pwd.count, 40);
+    assert!(dec_pwd.password);
+
+    let mut pwd_only = Request::new(Op::FocusIn);
+    pwd_only.learning = false;
+    pwd_only.password = true;
+    let dec_pwd_only = decode_request(&encode_request(&pwd_only)).expect("password-only decodes");
+    assert_eq!(dec_pwd_only.count, 0);
+    assert!(dec_pwd_only.password);
+    assert!(!dec_pwd_only.learning);
+
     // Unknown op codes from newer clients decode gracefully instead of dropping the connection.
     let mut future = Request::new(Op::Unknown(99));
     future.lang = Lang::Chinese;
@@ -192,21 +210,33 @@ fn refresh_only_for_the_typing_app() {
     let mut other = Request::new(Op::Refresh);
     let mut other_window = Request::new(Op::Refresh);
     let mut reset = Request::new(Op::Reset);
+    let mut same_thread_reset = Request::new(Op::Reset);
+    let mut proc_reset = Request::new(Op::Reset);
+    let mut other_client_reset = Request::new(Op::Reset);
     k.client = 1;
     mine.client = 1;
     other_window.client = 1;
     reset.client = 1;
+    same_thread_reset.client = 1;
+    proc_reset.client = 1;
+    other_client_reset.client = 2;
     other.client = 2;
     k.thread = 10;
     mine.thread = 10;
     other_window.thread = 11;
     reset.thread = 11;
+    same_thread_reset.thread = 10;
+    proc_reset.thread = 0;
+    other_client_reset.thread = 0;
 
     c.resets(&k);
     assert!(c.resets(&mine));
     assert!(!c.resets(&other));
     assert!(!c.resets(&other_window));
-    assert!(c.resets(&reset));
+    assert!(!c.resets(&reset));
+    assert!(c.resets(&same_thread_reset));
+    assert!(c.resets(&proc_reset));
+    assert!(!c.resets(&other_client_reset));
 
     let mut a = Request::new(Op::Key);
     let mut b = Request::new(Op::Key);

@@ -175,6 +175,8 @@ pub struct Request {
     pub has_before: bool,
     /// Max candidates requested by `Op::Candidates` (0 = default, #849).
     pub count: i32,
+    /// True when the focused TSF field reported `IS_PASSWORD` (`Field::Password` defense-in-depth, #963).
+    pub password: bool,
 }
 
 impl Default for Request {
@@ -191,6 +193,7 @@ impl Default for Request {
             thread: 0,
             has_before: false,
             count: 0,
+            password: false,
         }
     }
 }
@@ -253,7 +256,8 @@ impl Composer {
             self.thread = q.thread;
         }
         if q.op == Op::Reset {
-            return q.client == self.client;
+            return q.client == self.client
+                && (q.thread == 0 || self.thread == 0 || q.thread == self.thread);
         }
         matches!(q.op, Op::Refresh | Op::Candidates | Op::FocusOut) && self.mine(q)
     }
@@ -501,8 +505,11 @@ pub fn encode_request(r: &Request) -> Vec<u8> {
     w.s(&r.before);
     w.u32(r.thread);
     w.b(r.has_before);
-    if r.count != 0 {
+    if r.count != 0 || r.password {
         w.i32(r.count);
+        if r.password {
+            w.b(true);
+        }
     }
     w.out
 }
@@ -523,13 +530,14 @@ pub fn decode_request(input: &[u8]) -> Option<Request> {
             Lang::English
         }
     };
-    // Older text services send shorter requests without trailing fields (#270, #275, #376, #674, #815, #849).
+    // Older text services send shorter requests without trailing fields (#270, #275, #376, #674, #815, #849, #963).
     let learning = rd.at_end() || rd.b();
     let client = if rd.at_end() { 0 } else { rd.u32() };
     let before = if rd.at_end() { String::new() } else { rd.s() };
     let thread = if rd.at_end() { 0 } else { rd.u32() };
     let has_before = !rd.at_end() && rd.b();
     let count = if rd.at_end() { 0 } else { rd.i32() };
+    let password = !rd.at_end() && rd.b();
     let r = Request {
         op,
         key: Key {
@@ -547,6 +555,7 @@ pub fn decode_request(input: &[u8]) -> Option<Request> {
         thread,
         has_before,
         count,
+        password,
     };
     rd.ok().then_some(r)
 }

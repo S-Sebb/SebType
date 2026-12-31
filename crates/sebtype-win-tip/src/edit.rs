@@ -9,6 +9,7 @@ use crate::candidate_window::pinyin_row_setting;
 use crate::com::*;
 use crate::edit_session::{edit_session, edit_session_sync};
 use crate::guids::*;
+use crate::surrounding::sanitize_surrounding_utf16;
 use crate::textservice::TextService;
 use crate::tray_util::{
     resolve_chinese_icon, resolve_chinese_notice, win::query_enabled_sebtype_profiles,
@@ -233,8 +234,10 @@ impl Drop for TypeInGuard {
 }
 
 impl TextService {
-    /// Reads up to `max_units` UTF-16 code units before `selection_range` (stripping U+FFFC
-    /// `TS_CHAR_EMBEDDED` and any leading orphan low surrogate).
+    /// Reads up to `max_units` UTF-16 code units before `selection_range` (sanitizing U+FFFC
+    /// `TS_CHAR_EMBEDDED` and orphan surrogates). Returns `Some(Vec::new())` only when TSF
+    /// reports `moved == 0`, and `None` on TSF failure or when a non-empty raw read becomes empty
+    /// after sanitization.
     pub(crate) unsafe fn read_surrounding_before(
         ec: DWORD,
         selection_range: *mut ITfRange,
@@ -262,7 +265,8 @@ impl TextService {
             if moved == 0 {
                 out = Some(Vec::new());
             } else {
-                let mut buf = vec![0u16; (-moved) as usize];
+                let want = (moved.unsigned_abs() as usize).min(max_units as usize);
+                let mut buf = vec![0u16; want];
                 let mut got: ULONG = 0;
                 if succeeded(ITfRange::get_text(
                     range,
@@ -272,12 +276,11 @@ impl TextService {
                     buf.len() as ULONG,
                     &mut got,
                 )) {
-                    buf.truncate((got as usize).min(buf.len()));
-                    buf.retain(|&c| c != 0xFFFC);
-                    if !buf.is_empty() && is_low_surrogate(buf[0]) {
-                        buf.remove(0);
+                    let got_len = (got as usize).min(buf.len());
+                    if got_len > 0 {
+                        buf.truncate(got_len);
+                        out = sanitize_surrounding_utf16(&buf);
                     }
-                    out = Some(buf);
                 }
             }
         }
@@ -325,7 +328,7 @@ impl TextService {
         if failed(hr) {
             return None;
         }
-        text_w.map(|w| String::from_utf16_lossy(&w))
+        self.filter_surrounding_read(text_w.map(|w| String::from_utf16_lossy(&w)))
     }
 
     pub(crate) unsafe fn end_composition_with_text(

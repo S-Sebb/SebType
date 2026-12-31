@@ -10,6 +10,7 @@ use super::{InputField, TextService, K_MAX_SURROUNDING_UNITS};
 use crate::com::*;
 use crate::edit_session::{edit_session, edit_session_sync};
 use crate::guids::*;
+use crate::surrounding::resolve_field_probe;
 use crate::win32::*;
 
 /// Keeps both `TextService` and `ITfContext` COM references alive until a possibly
@@ -52,6 +53,7 @@ impl Drop for SessionGuard {
 impl TextService {
     pub(super) unsafe fn on_key_set_focus(&self, foreground: BOOL) -> HRESULT {
         if foreground != 0 {
+            self.field.set(InputField::Unknown);
             let returning = !self.foreground.replace(true);
             let ctx = self.context.get();
             if returning
@@ -67,6 +69,7 @@ impl TextService {
                 q.before = before;
                 q.has_before = has_before;
                 q.learning = f == InputField::Text;
+                q.password = f == InputField::Password;
                 q.key.mods = if (GetKeyState(VK_CAPITAL as i32) & 1) != 0 {
                     modifier::LOCK
                 } else {
@@ -113,6 +116,7 @@ impl TextService {
             win.hide();
         }
         self.field.set(InputField::Unknown);
+        self.reset_surrounding_gate();
         self.held.borrow_mut().clear();
         self.replayed.borrow_mut().clear();
         self.settling.set(false);
@@ -133,6 +137,7 @@ impl TextService {
                 q.before = before;
                 q.has_before = has_before;
                 q.learning = f == InputField::Text;
+                q.password = f == InputField::Password;
                 q.key.mods = if (GetKeyState(VK_CAPITAL as i32) & 1) != 0 {
                     modifier::LOCK
                 } else {
@@ -179,6 +184,7 @@ impl TextService {
             return found;
         }
 
+        let mut inspected = false;
         let mut before_w: Option<Vec<u16>> = None;
         let want_before = before_out.is_some();
         let read_hr = edit_session_sync(context, self.client_id.get(), TF_ES_READ, |ec| {
@@ -199,58 +205,68 @@ impl TextService {
             if !prop.is_null() {
                 let mut v = Variant::default();
                 VariantInit(&mut v);
-                if succeeded(ITfReadOnlyProperty::get_value(prop, ec, sel.range, &mut v))
-                    && v.vt == VT_UNKNOWN
-                    && !v.data.punk_val.is_null()
-                {
-                    let mut scope_raw: *mut c_void = ptr::null_mut();
-                    if succeeded(IUnknown::query_interface(
-                        v.data.punk_val,
-                        &IID_ITF_INPUT_SCOPE,
-                        &mut scope_raw,
-                    )) && !scope_raw.is_null()
-                    {
-                        let scope = scope_raw as *mut ITfInputScope;
-                        let mut scopes: *mut i32 = ptr::null_mut();
-                        let mut count: UINT = 0;
-                        if succeeded(ITfInputScope::get_input_scopes(
-                            scope,
-                            &mut scopes,
-                            &mut count,
-                        )) && !scopes.is_null()
-                        {
-                            for i in 0..count as usize {
-                                let sc = *scopes.add(i);
-                                if sc == IS_PASSWORD {
-                                    found = InputField::Password;
-                                } else if sc == IS_PRIVATE && found == InputField::Text {
-                                    found = InputField::Private;
+                if succeeded(ITfReadOnlyProperty::get_value(prop, ec, sel.range, &mut v)) {
+                    if v.vt == VT_UNKNOWN && !v.data.punk_val.is_null() {
+                        let mut scope_raw: *mut c_void = ptr::null_mut();
+                        let qi_hr = IUnknown::query_interface(
+                            v.data.punk_val,
+                            &IID_ITF_INPUT_SCOPE,
+                            &mut scope_raw,
+                        );
+                        if succeeded(qi_hr) && !scope_raw.is_null() {
+                            let scope = scope_raw as *mut ITfInputScope;
+                            let mut scopes: *mut i32 = ptr::null_mut();
+                            let mut count: UINT = 0;
+                            if succeeded(ITfInputScope::get_input_scopes(
+                                scope,
+                                &mut scopes,
+                                &mut count,
+                            )) {
+                                inspected = true;
+                                if !scopes.is_null() {
+                                    for i in 0..count as usize {
+                                        let sc = *scopes.add(i);
+                                        if sc == IS_PASSWORD {
+                                            found = InputField::Password;
+                                        } else if sc == IS_PRIVATE && found == InputField::Text {
+                                            found = InputField::Private;
+                                        }
+                                    }
+                                    CoTaskMemFree(scopes as *mut c_void);
                                 }
                             }
-                            CoTaskMemFree(scopes as *mut c_void);
+                            com_release(scope);
+                        } else if qi_hr == E_NOINTERFACE {
+                            inspected = true;
                         }
-                        com_release(scope);
+                    } else {
+                        inspected = true;
                     }
                 }
                 VariantClear(&mut v);
             }
-            if found != InputField::Password && want_before {
+            if found != InputField::Password && (prop.is_null() || inspected) && want_before {
                 before_w = Self::read_surrounding_before(ec, sel.range, K_MAX_SURROUNDING_UNITS);
             }
             com_release(sel.range);
             S_OK
         });
         com_release(prop);
-        if succeeded(read_hr) || !has_prop {
-            self.field.set(found);
+        let (cache_update, result) =
+            resolve_field_probe(has_prop, succeeded(read_hr), inspected, found);
+        if let Some(f) = cache_update {
+            self.field.set(f);
         }
-        if succeeded(read_hr) && found != InputField::Password {
-            if let (Some(w), Some((b, has))) = (before_w, before_out) {
-                *b = String::from_utf16_lossy(&w);
-                *has = true;
+        if succeeded(read_hr) && matches!(result, InputField::Text | InputField::Private) {
+            if let Some((b, has)) = before_out {
+                let raw = before_w.map(|w| String::from_utf16_lossy(&w));
+                if let Some(s) = self.filter_surrounding_read(raw) {
+                    *b = s;
+                    *has = true;
+                }
             }
         }
-        found
+        result
     }
 
     pub(super) unsafe fn apply(&self, context: *mut ITfContext) {

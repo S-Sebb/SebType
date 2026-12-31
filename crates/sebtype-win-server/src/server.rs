@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use sebtype_core::{modifier, Chore, Core, Engine, Field, Lang, Settings, EXPANDED_FETCH_COUNT};
+use sebtype_core::{Chore, Core, Engine, Field, Lang, Settings, EXPANDED_FETCH_COUNT};
 use sebtype_japanese::{make_japanese, with_japanese_model, JapaneseModelPaths, JapanesePaths};
 use sebtype_lm::{Model, ZhLm};
 use sebtype_pinyin::{
@@ -28,10 +28,12 @@ use crate::pipe::{self, PipeHandle};
 use crate::protocol::{encode_reply, Composer, Op, Reply, Request};
 use crate::rime_migrate;
 use crate::server_context::{
-    apply_client_scope, apply_request_context, clear_client_scope_on_focus_out,
-    clear_stale_context_on_switch, follow_language, handle_latin_request, handle_menu_request,
+    apply_client_scope, apply_request_context, apply_request_field,
+    clear_client_scope_on_focus_out, clear_stale_context_on_switch, consume_suppressed_notice,
+    discard_notice_without_starting, follow_language, handle_focus_in_request,
+    handle_language_request, handle_latin_request, handle_menu_request, handle_reset_request,
     handle_state_request, is_shell_host_exe, is_taskbar_window_class, resolve_legacy_wubi_lang,
-    resolve_other_composer, should_clear_on_take_over,
+    resolve_other_composer, should_clear_on_take_over, state_reply,
 };
 use crate::win32::*;
 
@@ -587,50 +589,19 @@ struct ServerState {
     focused_client: u32,
     focused_scope_pid: u32,
     context_owner_pid: u32,
+    suppress_notice: bool,
     shared: SharedConfig,
 }
 
 impl ServerState {
-    fn state(&mut self, taken: bool, mut commit: String) -> Reply {
-        commit.push_str(&self.core.take_commit());
-        let delete_before = self.core.take_edit().delete_before;
-        // Read updating/list_coming BEFORE preedit/page so a list arriving mid-read still triggers refresh.
-        let lang = self.core.language();
-        let (updating, list_coming) = self
-            .core
-            .running(lang)
-            .map_or((false, false), |e| (e.updating(), e.list_coming()));
-        let preedit = self.core.preedit();
-        let page = self.core.page();
-        let aux = self.core.aux();
-        let highlighted = self.core.highlighted();
-        let page_size = self.core.page_size();
-        let lang = self.core.language();
-        let icon = self.core.icon();
-        let menu = self.core.menu();
-        let notice = self.core.take_notice(true);
-        let mut busy = self.core.chores_wait();
-        self.core.for_each_engine(|e| {
-            busy = busy || e.busy();
-        });
-        Reply {
+    fn state(&mut self, taken: bool, commit: String, allow_cold_start: bool) -> Reply {
+        state_reply(
+            &mut self.core,
             taken,
             commit,
-            delete_before,
-            updating,
-            list_coming,
-            preedit,
-            page,
-            aux,
-            highlighted,
-            page_size,
-            lang,
-            icon,
-            menu,
-            notice,
-            busy,
-            ..Reply::default()
-        }
+            allow_cold_start,
+            &mut self.suppress_notice,
+        )
     }
 
     fn idle(&mut self, lang: Lang) -> Reply {
@@ -641,12 +612,13 @@ impl ServerState {
         }
     }
 
-    fn follow_field(&mut self, learning: bool) {
-        if self.core.field_learning() == learning {
+    fn follow_field(&mut self, password: bool, learning: bool) {
+        if !apply_request_field(&mut self.core, password, learning) {
             return;
         }
-        self.core.set_field(Field::Text, learning);
-        note(if learning {
+        note(if password {
+            "field: password, learns nothing"
+        } else if learning {
             "field: learns"
         } else {
             "field: private, learns nothing"
@@ -654,7 +626,11 @@ impl ServerState {
     }
 
     fn follow(&mut self, lang: Lang) -> bool {
-        follow_language(&mut self.core, lang)
+        let switched = follow_language(&mut self.core, lang);
+        if switched {
+            discard_notice_without_starting(&mut self.core, &mut self.suppress_notice);
+        }
+        switched
     }
 
     fn reload_settings(&mut self, force: bool) {
@@ -838,7 +814,7 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
     match req.op {
         Op::Key => {
             st.follow(req.lang);
-            st.follow_field(req.learning);
+            st.follow_field(req.password, req.learning);
             if pid != 0 {
                 if st.focused_client != 0 && pid != st.focused_client {
                     st.core.end_latin(req.lang);
@@ -856,7 +832,10 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
             clear_stale_context_on_switch(&mut st.core, auth_pid, &mut owner, will_set);
             st.context_owner_pid = owner;
             apply_request_context(&mut st.core, &req);
-            taken = st.core.key(&req.key);
+            if st.core.field() != Field::Password {
+                consume_suppressed_notice(&mut st.core, &mut st.suppress_notice);
+                taken = st.core.key(&req.key);
+            }
         }
         Op::Select => st.core.select(req.index),
         Op::Page => st.core.change_page(req.next),
@@ -917,29 +896,27 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
             }
             st.reload_settings(false);
             req.lang = resolve_legacy_wubi_lang(st.core.settings(), raw_lang);
-            st.follow_field(req.learning);
-            st.core.cancel_shift();
-            if st.follow(req.lang) {
-                st.composer.drop_owner();
-            }
-            st.core.set_caps_lock((req.key.mods & modifier::LOCK) != 0);
-            if pid != 0 {
-                if st.focused_client != 0 && pid != st.focused_client {
-                    st.core.end_latin(req.lang);
-                }
-                st.focused_client = pid;
-            }
-            apply_client_scope(&mut st.core, auth_pid);
-            st.focused_scope_pid = auth_pid;
-            let lang = st.core.language();
-            let will_set = st.core.field() != Field::Password
-                && req.has_before
-                && st.core.running(lang).is_some_and(|e| !e.composing());
-            let mut owner = st.context_owner_pid;
-            clear_stale_context_on_switch(&mut st.core, auth_pid, &mut owner, will_set);
-            st.context_owner_pid = owner;
-            apply_request_context(&mut st.core, &req);
-            st.core.take_notice(true);
+            st.follow_field(req.password, req.learning);
+            let ServerState {
+                core,
+                composer,
+                focused_client,
+                focused_scope_pid,
+                context_owner_pid,
+                suppress_notice,
+                ..
+            } = &mut *st;
+            return handle_focus_in_request(
+                core,
+                composer,
+                &req,
+                pid,
+                auth_pid,
+                focused_client,
+                focused_scope_pid,
+                context_owner_pid,
+                suppress_notice,
+            );
         }
         Op::Language => {
             {
@@ -948,22 +925,26 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
             }
             st.reload_settings(false);
             req.lang = resolve_legacy_wubi_lang(st.core.settings(), raw_lang);
-            st.core.cancel_shift();
-            if pid != 0 {
-                st.focused_client = pid;
-            }
-            apply_client_scope(&mut st.core, auth_pid);
-            st.focused_scope_pid = auth_pid;
-            if st.core.language() != req.lang {
-                if !st.composer.mine(&req) {
-                    st.core.clear();
-                    st.composer.drop_owner();
-                }
-                st.core.select_language(req.lang);
-            }
-            st.core.set_caps_lock((req.key.mods & modifier::LOCK) != 0);
-            st.core.end_latin(req.lang);
-            st.core.take_notice(true);
+            let ServerState {
+                core,
+                composer,
+                focused_client,
+                focused_scope_pid,
+                context_owner_pid,
+                suppress_notice,
+                ..
+            } = &mut *st;
+            return handle_language_request(
+                core,
+                composer,
+                &req,
+                pid,
+                auth_pid,
+                focused_client,
+                focused_scope_pid,
+                context_owner_pid,
+                suppress_notice,
+            );
         }
         Op::Menu => {
             if pid != 0 {
@@ -971,8 +952,13 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
             }
             apply_client_scope(&mut st.core, auth_pid);
             st.focused_scope_pid = auth_pid;
-            let ServerState { core, composer, .. } = &mut *st;
-            handle_menu_request(core, composer, &req);
+            let ServerState {
+                core,
+                composer,
+                suppress_notice,
+                ..
+            } = &mut *st;
+            handle_menu_request(core, composer, &req, suppress_notice);
         }
         Op::Latin => {
             if pid != 0 {
@@ -980,26 +966,35 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
             }
             apply_client_scope(&mut st.core, auth_pid);
             st.focused_scope_pid = auth_pid;
-            let ServerState { core, composer, .. } = &mut *st;
-            commit = handle_latin_request(core, composer, &req);
+            let ServerState {
+                core,
+                composer,
+                suppress_notice,
+                ..
+            } = &mut *st;
+            commit = handle_latin_request(core, composer, &req, suppress_notice);
         }
         Op::State => {
-            let ServerState { core, composer, .. } = &mut *st;
-            handle_state_request(core, composer, &req);
+            let ServerState {
+                core,
+                composer,
+                suppress_notice,
+                ..
+            } = &mut *st;
+            handle_state_request(core, composer, &req, suppress_notice);
         }
         Op::Ready => return st.idle(req.lang),
         Op::Reset => {
-            if reset {
-                st.core.clear();
-            } else {
+            if let Some(idle) = handle_reset_request(&mut st.core, reset, req.lang) {
                 note("reset: kept, another app has typed since");
+                return idle;
             }
         }
         Op::Refresh => {
             if !reset {
                 return Reply::default();
             }
-            let mut r = st.state(false, String::new());
+            let mut r = st.state(false, String::new(), false);
             r.refreshed = true;
             return r;
         }
@@ -1100,7 +1095,9 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
         Op::Unknown(_) => {}
     }
 
-    let mut r = st.state(taken, commit);
+    let allow_cold_start =
+        !matches!(req.op, Op::Reset | Op::State) && st.core.field() != Field::Password;
+    let mut r = st.state(taken, commit, allow_cold_start);
     r.settings = req.op == Op::Settings;
     r.forgets = req.op == Op::Forget;
     if let Some(e) = st.core.running(req.lang) {
@@ -1308,6 +1305,7 @@ fn run_server() -> i32 {
         focused_client: 0,
         focused_scope_pid: 0,
         context_owner_pid: 0,
+        suppress_notice: false,
         shared,
     }));
     let gate = Arc::new(CoreGate::new(state, |st, suggest, warm| {

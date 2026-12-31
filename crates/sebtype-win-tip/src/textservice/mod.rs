@@ -15,6 +15,8 @@ use crate::dll::DLL_REFS;
 use crate::edit_session::edit_session_sync;
 use crate::guids::*;
 use crate::langbar::LangBarButton;
+pub(super) use crate::surrounding::InputField;
+use crate::surrounding::SurroundingGate;
 use crate::ui_element::com_impl::CandidateUiElement;
 use crate::ui_element::conversion_mode_for_icon;
 use crate::win32::*;
@@ -34,14 +36,6 @@ use vtables::{
 
 pub(super) const K_MAX_SURROUNDING_UNITS: LONG = 256;
 pub(super) const PTR_SIZE: usize = std::mem::size_of::<usize>();
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum InputField {
-    Unknown,
-    Text,
-    Private,
-    Password,
-}
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Tested {
@@ -142,6 +136,7 @@ pub struct TextService {
     pub(super) composition: Cell<*mut ITfComposition>,
     pub(super) context: Cell<*mut ITfContext>,
     pub(super) field: Cell<InputField>,
+    pub(super) surrounding_gate: Cell<SurroundingGate>,
     attr_input: Cell<DWORD>,
     attr_target: Cell<DWORD>,
     pub(super) lang: Cell<Lang>,
@@ -212,6 +207,7 @@ impl TextService {
             composition: Cell::new(ptr::null_mut()),
             context: Cell::new(ptr::null_mut()),
             field: Cell::new(InputField::Unknown),
+            surrounding_gate: Cell::new(SurroundingGate::new()),
             attr_input: Cell::new(TF_INVALID_GUIDATOM),
             attr_target: Cell::new(TF_INVALID_GUIDATOM),
             lang: Cell::new(Lang::Chinese),
@@ -503,6 +499,19 @@ impl TextService {
         self.window.borrow().clone()
     }
 
+    pub(crate) fn filter_surrounding_read(&self, raw: Option<String>) -> Option<String> {
+        let mut gate = self.surrounding_gate.get();
+        let out = gate.filter(raw);
+        self.surrounding_gate.set(gate);
+        out
+    }
+
+    pub(super) fn reset_surrounding_gate(&self) {
+        let mut gate = self.surrounding_gate.get();
+        gate.reset();
+        self.surrounding_gate.set(gate);
+    }
+
     // --- Activation & Deactivation ---
 
     pub(super) unsafe fn activate_ex(
@@ -525,6 +534,8 @@ impl TextService {
         self.client_id.set(client_id);
         self.leaving.set(false);
         self.foreground.set(true);
+        self.field.set(InputField::Unknown);
+        self.reset_surrounding_gate();
         self.shift_focus.set(ptr::null_mut());
         self.shift_interrupted.set(false);
 
@@ -720,6 +731,8 @@ impl TextService {
         }
         self.last_conversion_mode.set(None);
         self.secure_mode.set(false);
+        self.field.set(InputField::Unknown);
+        self.reset_surrounding_gate();
         self.end_replay();
         self.held.borrow_mut().clear();
         self.settling.set(false);
