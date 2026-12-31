@@ -472,6 +472,7 @@ fn popup_reuse_page_word_and_palettes() {
         assert!(contrast(p.text, p.back) >= 4.5);
         assert!(contrast(p.cand_text, p.back) >= 4.5);
         assert!(contrast(p.comment, p.back) >= 4.5);
+        assert!(contrast(p.learned, p.back) >= 4.5);
         assert!(contrast(p.hilite_text, p.hilite_back) >= 4.5);
         assert!(contrast(p.cand_hilite_text, p.cand_hilite_back) >= 4.5);
         assert!(contrast(p.faint, p.back) >= 3.0);
@@ -532,6 +533,7 @@ fn popup_reuse_page_word_and_palettes() {
         assert_eq!(system_palette(&dark_too).back, c.window);
     }
     let picnic = picnic_palette();
+    assert!(contrast(picnic.learned, picnic.back) >= 4.5);
     assert_eq!(picnic.text, 0x4a2f22);
     assert_eq!(picnic.back, 0xfff7e8);
     assert_eq!(picnic.border, 0x5b331c);
@@ -863,5 +865,67 @@ fn viewport_scaling_pill_clearance_and_low_res_proportions() {
         huge.run(yahei_measure(rs.font_px));
         assert!(!huge.rows.is_empty() && huge.rows.len() < 5);
         assert!(huge.height <= 440.0);
+    }
+}
+
+#[test]
+fn vertical_comments_respect_screen_and_picnic_inset() {
+    for picnic in [false, true] {
+        let mut l = CandidateLayout::default();
+        l.vertical = true;
+        l.picnic = picnic;
+        l.max_width = 180.0;
+        l.keep_width = 400.0;
+        l.cells = vec![
+            LayoutCell::new("1.", "中", "khlg".repeat(40)),
+            LayoutCell::new("2.", "国", "~tf"),
+        ];
+        l.run(measure);
+        assert_eq!(l.width, l.max_width);
+        assert!(l.cells[0].ellipsize_comment);
+        assert_eq!(l.cells[0].comment_box.r, l.width - LAYOUT_MARGIN);
+        assert_eq!(l.cells[0].comment_box.l, l.cells[1].comment_box.l);
+        assert!(!l.cells[1].ellipsize_comment);
+        l.max_width = 110.0;
+        l.run(measure);
+        assert!(l.width <= l.max_width);
+        assert!(l.cells[0].comment_box.r <= l.width - LAYOUT_MARGIN);
+    }
+}
+
+#[test]
+fn learned_dot_fits_between_word_and_comment_in_every_mode() {
+    let mut item = sebtype_core::Candidate::new("中");
+    item.learned = true;
+    item.comment = "khlg".into();
+    for (vertical, expanded) in [(false, false), (true, false), (false, true)] {
+        let mut l = CandidateLayout::default();
+        l.vertical = vertical;
+        l.expanded = expanded;
+        l.picnic = true;
+        l.max_width = 420.0;
+        l.forced_cols = 2;
+        l.cells = vec![LayoutCell::from_candidate("1.", &item); 4];
+        l.cells[1].learned = false;
+        l.cells[2].comment.clear();
+        l.run(measure);
+        for cursor in [0, 2] {
+            l.update_active_row(cursor, measure);
+            assert!(l.cells[1].marker_box(l.scale).is_empty());
+            for i in [0, 2, 3] {
+                let c = &l.cells[i];
+                let dot = c.marker_box(l.scale);
+                assert_eq!(dot.r - dot.l, 4.0);
+                assert_eq!(
+                    (dot.t + dot.b) * 0.5,
+                    (c.text_box.t + c.text_box.b) * 0.5 - 4.0
+                );
+                assert!(c.label_box.r <= c.text_box.l && c.text_box.r < dot.l);
+                assert!(c.comment.is_empty() || dot.r < c.comment_box.l);
+                let pill = l.highlight_box(i);
+                assert!(pill.t < dot.t && dot.b < pill.b && dot.r <= pill.r);
+                assert_eq!(l.hit(dot.l, dot.t), i as i32);
+            }
+        }
     }
 }

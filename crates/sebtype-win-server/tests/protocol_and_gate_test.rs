@@ -871,3 +871,36 @@ mod win_pipe_tests {
         assert!(res.is_err() && res.unwrap_err() != ERROR_TIMEOUT && !g.down());
     }
 }
+
+#[test]
+fn learned_flags_are_an_optional_page_order_suffix() {
+    let mut reply = Reply {
+        page_size: 9,
+        ..Reply::default()
+    };
+    reply.page.items = vec![
+        Candidate::new("中"),
+        Candidate::new("国"),
+        Candidate::new("人"),
+    ];
+    let legacy = encode_reply(&reply);
+    assert!(legacy.ends_with(&9i32.to_le_bytes()));
+    assert!(decode_reply(&legacy)
+        .unwrap()
+        .page
+        .items
+        .iter()
+        .all(|c| !c.learned));
+
+    reply.page.items[0].learned = true;
+    reply.page.items[2].learned = true;
+    let bytes = encode_reply(&reply);
+    assert_eq!(
+        bytes.split_at(legacy.len()),
+        (legacy.as_slice(), &[1, 0, 1][..])
+    );
+    let decoded = decode_reply(&bytes).unwrap();
+    assert_eq!(decoded.page_size, 9);
+    assert_eq!(decoded.page.items, reply.page.items);
+    assert!(decode_reply(&bytes[..bytes.len() - 1]).is_none());
+}
