@@ -174,6 +174,14 @@ pub const SOURCES: &[SourceSpec] = &[
         desc: "OpenCC 1.1.9 TSCharacters.txt",
     },
     SourceSpec {
+        key: "opencc_jp_variants",
+        url: "https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.1.9/data/dictionary/JPVariants.txt",
+        sha256: "db09543db11ffd42a2556070f3d0a8e2c0168726463bd5f8d530f3e54a5afab8",
+        filename: "db09543db11ffd42a2556070f3d0a8e2c0168726463bd5f8d530f3e54a5afab8-JPVariants.txt",
+        license: "Apache-2.0",
+        desc: "OpenCC 1.1.9 JPVariants.txt",
+    },
+    SourceSpec {
         key: "jieba_license",
         url: "https://raw.githubusercontent.com/fxsjy/jieba/67fa2e36e72f69d9134b8a1037b83fbb070b9775/LICENSE",
         sha256: "18ba0984839f85853b29fadaf992f7dba8fd0ca0fbeae34de2b8735222dc7a37",
@@ -323,13 +331,14 @@ pub fn load_jieba_with_pos(path: &Path) -> Result<JiebaLexicon, String> {
 }
 
 /// Identifies strictly Traditional-only Han characters from OpenCC `STCharacters`/`TSCharacters`
-/// (excluding valid Simplified characters that happen to appear as `TSCharacters` keys).
+/// (excluding self-mapping entries like `覆`/`藉` and valid Simplified characters in
+/// [`TRAD_ONLY_SIMP_EXEMPT`]).
 pub fn strict_trad_only_chars(s2t_chars: &[(u32, u32)], t2s_chars: &[(u32, u32)]) -> HashSet<char> {
     let st_keys: HashSet<u32> = s2t_chars.iter().map(|&(k, _)| k).collect();
     let exempt: HashSet<char> = TRAD_ONLY_SIMP_EXEMPT.iter().copied().collect();
     let mut out = HashSet::new();
-    for &(tk, _) in t2s_chars {
-        if !st_keys.contains(&tk) {
+    for &(tk, tv) in t2s_chars {
+        if tk != tv && !st_keys.contains(&tk) {
             if let Some(ch) = char::from_u32(tk) {
                 if !exempt.contains(&ch) {
                     out.insert(ch);
@@ -657,6 +666,9 @@ pub struct RankedEntry {
     pub rank: u32,
     pub rev_rank: u32,
     pub score_norm: f64,
+    /// True when the entry contains a strictly Traditional-only or Japanese Shinjitai-only
+    /// character so `ENTR.freq` omits the Simplified Han bonus.
+    pub non_simp: bool,
 }
 
 /// Expands `wbx.txt` base entries with deterministically encoded MIT/Apache-2.0 phrases,
@@ -740,7 +752,30 @@ pub fn expand_and_rank_entries(
             });
     }
 
-    // Apply per-4-key-code cap to non-curated additions while preserving all curated phrases.
+    // Protect originally unique everyday Simplified 4-key codes from uncurated `jieba` / `THUOCL`
+    // additions so 4th-key auto-commit stays intact. Curated phrases are still allowed through.
+    let protected_unique_4key: HashSet<String> = by_code
+        .iter()
+        .filter_map(|(code, bucket)| {
+            if code.len() == 4 && bucket.len() == 1 {
+                let inc = &bucket[0];
+                let is_valid_simp = inc.from_wbx
+                    && all_han(&inc.word)
+                    && !contains_trad_only(&inc.word, inputs.trad_only)
+                    && !is_jieba_zg_single(&inc.word, inputs);
+                if is_valid_simp
+                    && (effective_jieba_freq(&inc.word, inputs) >= 100
+                        || inputs.modern_tiers.contains_key(&inc.word))
+                {
+                    return Some(code.clone());
+                }
+            }
+            None
+        })
+        .collect();
+
+    // Apply per-4-key-code cap to non-curated additions while preserving all curated phrases
+    // and skipping uncurated additions on protected unique 4-key auto-commit codes.
     for (code, mut additions) in added_by_code {
         additions.sort_by(|a, b| {
             let sa = (a.combined * 1_000_000.0).round() as i64;
@@ -751,12 +786,13 @@ pub fn expand_and_rank_entries(
                 .then_with(|| a.word.chars().count().cmp(&b.word.chars().count()))
                 .then_with(|| a.word.cmp(&b.word))
         });
+        let is_protected = protected_unique_4key.contains(&code);
         let mut non_curated_kept = 0usize;
         let bucket = by_code.entry(code).or_default();
         for cand in additions {
             if cand.curated {
                 bucket.push(cand);
-            } else if non_curated_kept < MAX_ADDED_PER_4KEY {
+            } else if !is_protected && non_curated_kept < MAX_ADDED_PER_4KEY {
                 bucket.push(cand);
                 non_curated_kept += 1;
             }
@@ -857,11 +893,13 @@ pub fn expand_and_rank_entries(
         }
 
         for (new_rank, c) in bucket.into_iter().enumerate() {
-            // Apply Traditional-only penalty to stored `freq` as well (and `"zg"` single chars
-            // already have `c.combined == 0.0`) so prefix/wildcard lookups never promote rare
-            // Traditional glyphs or GBK mojibake ahead of everyday Simplified entries.
+            // Apply Traditional-only / Shinjitai penalty to stored `freq` as well (and `"zg"`
+            // single chars already have `c.combined == 0.0`) so prefix/wildcard lookups never
+            // promote rare Traditional/Shinjitai glyphs or GBK mojibake ahead of everyday Simplified
+            // entries.
+            let non_simp = contains_trad_only(&c.word, inputs.trad_only);
             let mut stored_score = c.combined;
-            if contains_trad_only(&c.word, inputs.trad_only) {
+            if non_simp {
                 stored_score = (stored_score - 0.35).max(0.0);
             }
             let rev_rank = if c.from_wbx {
@@ -875,6 +913,7 @@ pub fn expand_and_rank_entries(
                 rank: new_rank as u32,
                 rev_rank,
                 score_norm: stored_score.clamp(0.0, 1.0),
+                non_simp,
             });
         }
     }
@@ -929,6 +968,7 @@ pub fn pack_wb86_dict(
                 rank: *rank,
                 rev_rank: *rank,
                 score_norm: norm,
+                non_simp: false,
             }
         })
         .collect();
@@ -983,7 +1023,7 @@ fn pack_scored_entries(
         };
 
         let score_part = (entry.score_norm.clamp(0.0, 1.0) * 56000.0).round_ties_even() as i64;
-        let han_bonus: i64 = if han { 4000 } else { 0 };
+        let han_bonus: i64 = if han && !entry.non_simp { 4000 } else { 0 };
         let rank_bonus: i64 = (1500 - (entry.rank as i64) * 150).max(0);
         let short_bonus: i64 = if han {
             (4 - code.len() as i64) * 600
@@ -1294,12 +1334,20 @@ pub fn build_wubi(out_dir: &Path, cache_dir: &Path, offline: bool) -> Result<(),
     ts_ch.extend(ts_ph_ch);
     ts_ph.extend(ts_ph_multi);
 
+    let (jp_ch, _) = load_opencc_table(&fetched["opencc_jp_variants"])?;
+    let jp_shinjitai: HashSet<char> =
+        crate::chinese::strict_jp_shinjitai_chars(&jp_ch, &st_ch, &ts_ch)
+            .into_iter()
+            .filter_map(char::from_u32)
+            .collect();
+
     let s2t_chars: Vec<(u32, u32)> = st_ch.into_iter().collect();
     let t2s_chars: Vec<(u32, u32)> = ts_ch.into_iter().collect();
     let s2t_phrases: Vec<(String, String)> = st_ph.into_iter().collect();
     let t2s_phrases: Vec<(String, String)> = ts_ph.into_iter().collect();
 
-    let trad_only = strict_trad_only_chars(&s2t_chars, &t2s_chars);
+    let mut trad_only = strict_trad_only_chars(&s2t_chars, &t2s_chars);
+    trad_only.extend(jp_shinjitai);
 
     let thuocl_files: Vec<(&str, &Path, i64, f64)> = THUOCL_SPECS
         .iter()
@@ -1666,5 +1714,147 @@ mod tests {
         assert!(norm["北京市"] > norm["版权"]);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unique_4key_autocommit_protected_from_uncurated_additions_only() {
+        let base = vec![
+            // Protected unique 4-key code: `我们` (jf >= 100, non-trad, non-zg)
+            ("trwu".to_string(), "我们".to_string(), 0),
+            ("tr".to_string(), "箝".to_string(), 0),
+            ("wu".to_string(), "位".to_string(), 0),
+            // Protected unique 4-key code that receives a curated phrase (`gijg`: `还是` + curated `不是`)
+            ("gijg".to_string(), "还是".to_string(), 0),
+            ("gi".to_string(), "不".to_string(), 0),
+            ("jg".to_string(), "是".to_string(), 0),
+            // Unprotected unique 4-key code: rare incumbent (jf < 100)
+            ("abcd".to_string(), "冷词".to_string(), 0),
+            ("ab".to_string(), "甲".to_string(), 0),
+            ("cd".to_string(), "乙".to_string(), 0),
+            // Unprotected unique 4-key code: `zg` single char (`笍`)
+            ("tmwy".to_string(), "笍".to_string(), 0),
+            ("tm".to_string(), "射".to_string(), 0),
+            ("wy".to_string(), "住".to_string(), 0),
+        ];
+
+        let jieba_freq = HashMap::from([
+            ("我们".to_string(), 98_740),
+            ("箝位".to_string(), 500),
+            ("还是".to_string(), 9_922),
+            ("不是".to_string(), 46_856),
+            ("冷词".to_string(), 10),
+            ("甲乙".to_string(), 200),
+            ("笍".to_string(), 9),
+            ("射住".to_string(), 200),
+        ]);
+        let jieba_pos = HashMap::from([("笍".to_string(), "zg".to_string())]);
+        let thuocl_norm = HashMap::new();
+        let reading_overrides = HashSet::new();
+        let modern_tiers = HashMap::from([("不是".to_string(), 1u8)]);
+        let trad_only = HashSet::new();
+
+        let inputs = ExpansionInputs {
+            jieba_freq: &jieba_freq,
+            jieba_pos: &jieba_pos,
+            thuocl_norm: &thuocl_norm,
+            reading_overrides: &reading_overrides,
+            modern_tiers: &modern_tiers,
+            trad_only: &trad_only,
+        };
+
+        let expanded = expand_and_rank_entries(&base, &inputs);
+        let at = |code: &str| -> Vec<String> {
+            let mut rows: Vec<(u32, String)> = expanded
+                .iter()
+                .filter(|r| r.code == code)
+                .map(|r| (r.rank, r.word.clone()))
+                .collect();
+            rows.sort_by_key(|(r, _)| *r);
+            rows.into_iter().map(|(_, w)| w).collect()
+        };
+
+        // Protected unique 4-key code drops uncurated `箝位`
+        assert_eq!(at("trwu"), vec!["我们"]);
+        // Curated `不是` is still allowed onto protected `gijg`
+        assert_eq!(at("gijg"), vec!["不是", "还是"]);
+        // Low-frequency incumbent (< 100) still accepts uncurated phrases
+        assert_eq!(at("abcd"), vec!["甲乙", "冷词"]);
+        // `zg` mojibake incumbent still accepts uncurated phrases
+        assert_eq!(at("tmwy"), vec!["射住", "笍"]);
+    }
+
+    #[test]
+    fn shinjitai_and_trad_only_demoted_and_self_mapping_preserved() {
+        // Self-mapping TSCharacters entries (`覆 -> 覆`, `藉 -> 藉`) must NOT be marked trad_only
+        let s2t = vec![('专' as u32, '專' as u32), ('规' as u32, '規' as u32)];
+        let t2s = vec![
+            ('專' as u32, '专' as u32),
+            ('規' as u32, '规' as u32),
+            ('覆' as u32, '覆' as u32),
+            ('藉' as u32, '藉' as u32),
+        ];
+        let trad = strict_trad_only_chars(&s2t, &t2s);
+        assert!(trad.contains(&'專'));
+        assert!(trad.contains(&'規'));
+        assert!(!trad.contains(&'覆'));
+        assert!(!trad.contains(&'藉'));
+
+        // Shinjitai `専` as sole wbx_rank=0 incumbent on `gmfu` must not block Simplified phrases,
+        // must rank behind Simplified entries on 4-key codes, and must omit han_bonus in ENTR.freq.
+        let base = vec![
+            ("gmfu".to_string(), "専".to_string(), 0),
+            ("gm".to_string(), "瑞".to_string(), 0),
+            ("fu".to_string(), "幸".to_string(), 0),
+            ("ahnq".to_string(), "覧".to_string(), 0),
+            ("ahnq".to_string(), "鋻".to_string(), 1),
+            ("fwh".to_string(), "規".to_string(), 0),
+            ("fwm".to_string(), "规".to_string(), 0),
+            ("fwm".to_string(), "規".to_string(), 1),
+        ];
+        let jieba_freq = HashMap::from([
+            ("専".to_string(), 500),
+            ("瑞幸".to_string(), 300),
+            ("规".to_string(), 100),
+        ]);
+        let jieba_pos = HashMap::new();
+        let thuocl_norm = HashMap::new();
+        let reading_overrides = HashSet::new();
+        let modern_tiers = HashMap::new();
+        let non_simp = HashSet::from(['専', '覧', '規']);
+
+        let inputs = ExpansionInputs {
+            jieba_freq: &jieba_freq,
+            jieba_pos: &jieba_pos,
+            thuocl_norm: &thuocl_norm,
+            reading_overrides: &reading_overrides,
+            modern_tiers: &modern_tiers,
+            trad_only: &non_simp,
+        };
+
+        let expanded = expand_and_rank_entries(&base, &inputs);
+        let at = |code: &str| -> Vec<String> {
+            let mut rows: Vec<(u32, String)> = expanded
+                .iter()
+                .filter(|r| r.code == code)
+                .map(|r| (r.rank, r.word.clone()))
+                .collect();
+            rows.sort_by_key(|(r, _)| *r);
+            rows.into_iter().map(|(_, w)| w).collect()
+        };
+
+        assert_eq!(at("gmfu"), vec!["瑞幸", "専"]);
+        assert_eq!(at("ahnq"), vec!["鋻", "覧"]);
+        assert_eq!(at("fwm"), vec!["规", "規"]);
+
+        let (blob, _) = expand_and_pack_wb86_dict(&base, &inputs, &[], &[], &[], &[]).unwrap();
+        let mut dict = sebtype_wubi::WubiDict::new();
+        assert!(dict.open_buffer(blob));
+        let gui_simp = dict.lookup_exact("fwm", 4)[0].freq;
+        let gui_trad = dict.lookup_exact("fwh", 4)[0].freq;
+        assert!(
+            gui_trad < 4000 && gui_trad < gui_simp,
+            "expected demoted trad/shinjitai freq < 4000 and < simplified, got trad={gui_trad} simp={gui_simp}"
+        );
+        assert_eq!(dict.lookup_prefix("fw", 4)[0].text, "规");
     }
 }
