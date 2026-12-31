@@ -32,6 +32,28 @@ impl PunctuationState {
         self.digit_sep = DigitSepState::AfterDigit;
     }
 
+    pub(super) fn reset_quotes(&mut self) {
+        self.double_quote_open = false;
+        self.single_quote_open = false;
+    }
+
+    /// Reconciles quote parity from incoming surrounding `before` text.
+    /// When `before` explicitly contains `“`/`”` (or `‘`/`’`), updates that quote's state
+    /// unconditionally from the last quote character; otherwise preserves it when `continuous`
+    /// is true and resets it to `false` on a context jump.
+    pub(super) fn reconcile_quotes_from_context(&mut self, before: &str, continuous: bool) {
+        if let Some(last_dq) = before.chars().rev().find(|&c| c == '“' || c == '”') {
+            self.double_quote_open = last_dq == '“';
+        } else if !continuous {
+            self.double_quote_open = false;
+        }
+        if let Some(last_sq) = before.chars().rev().find(|&c| c == '‘' || c == '’') {
+            self.single_quote_open = last_sq == '‘';
+        } else if !continuous {
+            self.single_quote_open = false;
+        }
+    }
+
     pub(super) fn map(&mut self, ch: u8, full_width: bool) -> Option<PunctOutput> {
         if !full_width {
             self.digit_sep = DigitSepState::Idle;

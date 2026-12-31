@@ -21,7 +21,7 @@ use sebtype_core::{
 
 use self::types::{
     commits_first, digit_of, digit_slot, locked_prefix_text, picks, Item, Shared, SharedState,
-    WorkerConfig,
+    WorkerConfig, TEACH_CANDIDATES,
 };
 use self::worker::worker_loop;
 
@@ -183,12 +183,40 @@ impl Chinese {
             worker,
         }
     }
+    fn invalidate_shown(&mut self) {
+        self.shown.clear();
+        self.shown_rev = u64::MAX;
+        self.shown_composing = false;
+        self.shown_input.clear();
+        self.shown_preedit.clear();
+        self.held_until = None;
+        let mut st = self.shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
+        st.result.clear();
+        st.result_rev = u64::MAX;
+    }
+
+    fn resolve_highlighted_rime_index(&mut self) -> Option<i32> {
+        let idx = usize::try_from(self.highlight).ok()?;
+        let item = self.shown.get(idx)?;
+        if self.shown_rev == self.rev {
+            return item.rime;
+        }
+        let text = item.candidate.text.clone();
+        let mut rime = self.rime.lock().unwrap_or_else(|e| e.into_inner());
+        rime.candidates(TEACH_CANDIDATES)
+            .iter()
+            .position(|c| c.text == text)
+            .map(|pos| pos as i32)
+    }
 }
 
 impl Engine for Chinese {
     fn key(&mut self, k: &Key) -> bool {
         let plain =
             !k.release && (k.mods & (modifier::CTRL | modifier::ALT | modifier::SUPER)) == 0;
+        let ctrl_only = !k.release
+            && (k.mods & modifier::CTRL) != 0
+            && (k.mods & (modifier::ALT | modifier::SUPER)) == 0;
         let nine_key = self.keys == Keys::NineKey;
         let (composing_before, page_size_before) = {
             let mut rime = self.rime.lock().unwrap_or_else(|e| e.into_inner());
@@ -206,6 +234,49 @@ impl Engine for Chinese {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .composing();
+        if plain
+            && nine_key
+            && composing_now
+            && (k.sym == keysym::RETURN || k.sym == keysym::KP_ENTER)
+        {
+            let pre = self.preedit();
+            let active_inp = {
+                let mut rime = self.rime.lock().unwrap_or_else(|e| e.into_inner());
+                Self::current_active_input(rime.as_mut(), &pre)
+            };
+            if active_inp
+                .bytes()
+                .all(|b| (b'2'..=b'9').contains(&b) || b == b'\'')
+            {
+                let locked_prefix = types::locked_prefix_text(&pre);
+                let active_pre = types::active_preedit_text(&pre);
+                {
+                    let mut rime = self.rime.lock().unwrap_or_else(|e| e.into_inner());
+                    rime.reset_digit_separator();
+                    rime.clear();
+                }
+                let clean = crate::engine::clean_nine_key_return_text(&active_pre, &active_inp);
+                let out = format!("{locked_prefix}{clean}");
+                self.commit.push_str(&out);
+                self.remember(&out);
+                self.changed();
+                return true;
+            }
+        }
+        if ctrl_only && k.sym == keysym::DELETE && composing_now && self.model_shown {
+            let Some(ri) = self.resolve_highlighted_rime_index() else {
+                return true;
+            };
+            let taken = {
+                let mut rime = self.rime.lock().unwrap_or_else(|e| e.into_inner());
+                rime.highlight_at(ri);
+                let t = rime.key(k);
+                rime.highlight_at(0);
+                t
+            };
+            self.changed();
+            return taken;
+        }
         if plain && composing_now && self.model_shown {
             let size = self
                 .rime
@@ -242,6 +313,22 @@ impl Engine for Chinese {
             {
                 self.change_page(k.sym == keysym::PAGE_DOWN || k.sym == b'=' as u32);
                 return true;
+            }
+            if k.sym == b'[' as u32 || k.sym == b']' as u32 {
+                let Some(ri) = self.resolve_highlighted_rime_index() else {
+                    return true;
+                };
+                let taken = {
+                    let mut rime = self.rime.lock().unwrap_or_else(|e| e.into_inner());
+                    rime.highlight_at(ri);
+                    let t = rime.key(k);
+                    if rime.composing() {
+                        rime.highlight_at(0);
+                    }
+                    t
+                };
+                self.changed();
+                return taken;
             }
             if commits_first(k.sym) {
                 let h = self.highlight;
@@ -465,6 +552,9 @@ impl Engine for Chinese {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .highlighted();
+        if self.shown_rev != self.rev {
+            return h;
+        }
         self.shown
             .iter()
             .position(|it| it.rime.unwrap_or(-1) == h)
@@ -538,10 +628,15 @@ impl Engine for Chinese {
     }
 
     fn set_alternate(&mut self, on: bool) {
-        self.rime
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .set_alternate(on);
+        let changed = {
+            let mut rime = self.rime.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = rime.alternate();
+            rime.set_alternate(on);
+            prev != on
+        };
+        if changed {
+            self.invalidate_shown();
+        }
         self.changed();
     }
 
@@ -697,11 +792,16 @@ impl Engine for Chinese {
     }
 
     fn apply_settings(&mut self, settings: &Settings, learning: bool) {
-        self.rime
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .apply_settings(settings, learning);
+        let script_changed = {
+            let mut rime = self.rime.lock().unwrap_or_else(|e| e.into_inner());
+            let prev_trad = rime.alternate();
+            rime.apply_settings(settings, learning);
+            rime.alternate() != prev_trad
+        };
         self.learning = learning;
+        if script_changed {
+            self.invalidate_shown();
+        }
         self.changed();
     }
 
