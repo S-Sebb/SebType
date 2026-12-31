@@ -2389,6 +2389,7 @@ struct ContextSpyState {
     field: Field,
     clear_wipes_context: bool,
     reopen_on_set_context: bool,
+    accumulate_keys_to_before: bool,
     pending_edit: Edit,
 }
 
@@ -2401,7 +2402,10 @@ impl Engine for ContextSpyEngine {
         if k.release {
             return false;
         }
-        let s = self.state.lock().unwrap();
+        let mut s = self.state.lock().unwrap();
+        if s.accumulate_keys_to_before && (0x20..0x7f).contains(&k.sym) {
+            s.before.push(k.sym as u8 as char);
+        }
         k.sym == b' ' as u32 && !s.commit.is_empty()
     }
 
@@ -3063,7 +3067,10 @@ fn non_text_fields_isolate_cached_context_and_skip_passthrough_tracking() {
                 if l == Lang::English {
                     return None;
                 }
-                let st = Arc::new(Mutex::new(ContextSpyState::default()));
+                let st = Arc::new(Mutex::new(ContextSpyState {
+                    accumulate_keys_to_before: true,
+                    ..Default::default()
+                }));
                 spies_clone.lock().unwrap().insert(l, Arc::clone(&st));
                 Some(Box::new(ContextSpyEngine { state: st }))
             }),
@@ -3076,25 +3083,39 @@ fn non_text_fields_isolate_cached_context_and_skip_passthrough_tracking() {
         let zh = Arc::clone(&spies.lock().unwrap()[&Lang::Chinese]);
         assert_eq!(zh.lock().unwrap().before, "prior text");
 
-        // Entering Plain/Number/Phone invalidates prior cached context and blanks set_context().
+        // (a) Entering Plain/Number/Phone immediately clears the already-running active engine's
+        //     internal context without requiring a language switch or set_context() call.
         core.set_field(non_text, true);
+        assert!(zh.lock().unwrap().before.is_empty(), "field={non_text:?}");
+        assert!(zh.lock().unwrap().after.is_empty(), "field={non_text:?}");
+        assert!(!zh.lock().unwrap().selection, "field={non_text:?}");
+
+        // Explicit set_context() in Plain/Number/Phone also blanks (before, after, selection).
         core.set_context("4111-secret-token", "after", true);
         assert!(zh.lock().unwrap().before.is_empty(), "field={non_text:?}");
         assert!(zh.lock().unwrap().after.is_empty(), "field={non_text:?}");
         assert!(!zh.lock().unwrap().selection, "field={non_text:?}");
 
-        // Pass-through keys on a running engine and on engine-less English must not populate cache.
+        // Keys typed in Plain/Number/Phone may accumulate inside a running engine (simulated here
+        // via accumulate_keys_to_before), and engine-less pass-through keys must not populate cache.
         for b in b"9876" {
             assert!(!core.key(&Key::press(*b as u32, 0)));
         }
+        assert_eq!(zh.lock().unwrap().before, "9876");
+
         core.select_language(Lang::English);
         for b in b"1234" {
             assert!(!core.key(&Key::press(*b as u32, 0)));
         }
         assert!(!core.key(&Key::press(keysym::BACK_SPACE, 0)));
 
-        // Switching back to Field::Text and switching languages must never leak non-text input.
+        // (b) Returning from Plain/Number/Phone to Field::Text clears non-text keystrokes
+        //     accumulated inside running engines immediately before restoring Text.
         core.set_field(Field::Text, true);
+        assert!(zh.lock().unwrap().before.is_empty(), "field={non_text:?}");
+        assert!(zh.lock().unwrap().after.is_empty(), "field={non_text:?}");
+        assert!(!zh.lock().unwrap().selection, "field={non_text:?}");
+
         core.select_language(Lang::Chinese);
         assert!(zh.lock().unwrap().before.is_empty(), "field={non_text:?}");
         assert!(zh.lock().unwrap().after.is_empty(), "field={non_text:?}");
@@ -3108,28 +3129,33 @@ fn non_text_fields_isolate_cached_context_and_skip_passthrough_tracking() {
         assert!(!ja.lock().unwrap().selection, "field={non_text:?}");
         assert!(core.recent_context().is_empty(), "field={non_text:?}");
 
-        // Transitioning from Text (with cached context) -> non-text without set_context still
-        // invalidates cached context so another already-loaded engine clears on switch.
+        // Transitioning from Text (with cached context) -> non-text clears both active and inactive
+        // running engines immediately.
         core.select_language(Lang::Chinese);
         core.set_context("normal text", "", false);
         assert_eq!(zh.lock().unwrap().before, "normal text");
         core.set_field(non_text, true);
-        core.select_language(Lang::Japanese);
+        assert!(zh.lock().unwrap().before.is_empty(), "field={non_text:?}");
         assert!(ja.lock().unwrap().before.is_empty(), "field={non_text:?}");
     }
 }
 
 #[test]
-fn forget_clears_unstarted_engines_and_reloads_running_wubi() {
+fn forget_clears_running_engines_invokes_unstarted_hook_and_reloads_wubi() {
+    let factory_calls: Arc<Mutex<BTreeMap<Lang, usize>>> = Arc::new(Mutex::new(BTreeMap::new()));
     let forgot_counts: Arc<Mutex<BTreeMap<Lang, usize>>> = Arc::new(Mutex::new(BTreeMap::new()));
     let reload_counts: Arc<Mutex<BTreeMap<Lang, usize>>> = Arc::new(Mutex::new(BTreeMap::new()));
+    let events: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let fac = Arc::clone(&factory_calls);
     let fc = Arc::clone(&forgot_counts);
     let rc = Arc::clone(&reload_counts);
+    let ev = Arc::clone(&events);
 
     struct ForgetSpyEngine {
         lang: Lang,
         forgot: Arc<Mutex<BTreeMap<Lang, usize>>>,
         reloaded: Arc<Mutex<BTreeMap<Lang, usize>>>,
+        events: Arc<Mutex<Vec<String>>>,
     }
 
     impl Engine for ForgetSpyEngine {
@@ -3157,9 +3183,17 @@ fn forget_clears_unstarted_engines_and_reloads_running_wubi() {
         fn set_alternate(&mut self, _on: bool) {}
         fn forget(&mut self) {
             *self.forgot.lock().unwrap().entry(self.lang).or_insert(0) += 1;
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("forget:{:?}", self.lang));
         }
         fn reload(&mut self) {
             *self.reloaded.lock().unwrap().entry(self.lang).or_insert(0) += 1;
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("reload:{:?}", self.lang));
         }
     }
 
@@ -3169,61 +3203,82 @@ fn forget_clears_unstarted_engines_and_reloads_running_wubi() {
     };
     let mut core = Core::new(
         Box::new(move |lang| {
+            *fac.lock().unwrap().entry(lang).or_insert(0) += 1;
             Some(Box::new(ForgetSpyEngine {
                 lang,
                 forgot: Arc::clone(&fc),
                 reloaded: Arc::clone(&rc),
+                events: Arc::clone(&ev),
             }))
         }),
         settings,
         Arc::new(|| TimePoint::from_secs(8500)),
     );
 
+    let hook_langs: Arc<Mutex<Vec<Lang>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let hl = Arc::clone(&hook_langs);
+        let ev_hook = Arc::clone(&events);
+        core.set_forget_unstarted(move |lang| {
+            hl.lock().unwrap().push(lang);
+            ev_hook.lock().unwrap().push(format!("unstarted:{lang:?}"));
+        });
+    }
+
     // Start only Chinese; leave English, Japanese, and Wubi unstarted.
     assert!(core.engine(Lang::Chinese).is_some());
     assert!(core.running(Lang::English).is_none());
     assert!(core.running(Lang::Japanese).is_none());
     assert!(core.running(Lang::Wubi).is_none());
+    factory_calls.lock().unwrap().clear();
 
     core.forget();
 
-    // Persisted stores for all four languages must be forgotten, without keeping unstarted engines resident.
-    for lang in [Lang::English, Lang::Chinese, Lang::Japanese, Lang::Wubi] {
-        assert_eq!(
-            forgot_counts
-                .lock()
-                .unwrap()
-                .get(&lang)
-                .copied()
-                .unwrap_or(0),
-            1,
-            "lang={lang:?}"
-        );
-    }
+    // Unstarted engines must NOT be instantiated via factory; forget_unstarted handles them.
+    assert!(factory_calls.lock().unwrap().is_empty());
+    assert_eq!(
+        forgot_counts
+            .lock()
+            .unwrap()
+            .get(&Lang::Chinese)
+            .copied()
+            .unwrap_or(0),
+        1
+    );
+    assert_eq!(
+        *hook_langs.lock().unwrap(),
+        vec![Lang::English, Lang::Japanese, Lang::Wubi]
+    );
     assert!(core.running(Lang::Chinese).is_some());
     assert!(core.running(Lang::English).is_none());
     assert!(core.running(Lang::Japanese).is_none());
     assert!(core.running(Lang::Wubi).is_none());
 
-    // When Wubi is running and Chinese is stopped, forget() still forgets Chinese and reloads Wubi.
+    // When Wubi is running and Chinese is stopped, forget() must NOT instantiate Chinese via
+    // factory, must invoke forget_unstarted(Chinese) BEFORE reloading Wubi, and must forget + reload Wubi.
     core.stop(Lang::Chinese);
     assert!(core.engine(Lang::Wubi).is_some());
+    factory_calls.lock().unwrap().clear();
     forgot_counts.lock().unwrap().clear();
     reload_counts.lock().unwrap().clear();
+    hook_langs.lock().unwrap().clear();
+    events.lock().unwrap().clear();
 
     core.forget();
-    for lang in [Lang::English, Lang::Chinese, Lang::Japanese, Lang::Wubi] {
-        assert_eq!(
-            forgot_counts
-                .lock()
-                .unwrap()
-                .get(&lang)
-                .copied()
-                .unwrap_or(0),
-            1,
-            "lang={lang:?}"
-        );
-    }
+    assert!(factory_calls.lock().unwrap().is_empty());
+    assert_eq!(
+        *hook_langs.lock().unwrap(),
+        vec![Lang::English, Lang::Chinese, Lang::Japanese]
+    );
+    assert_eq!(
+        forgot_counts
+            .lock()
+            .unwrap()
+            .get(&Lang::Wubi)
+            .copied()
+            .unwrap_or(0),
+        1
+    );
     assert_eq!(
         reload_counts
             .lock()
@@ -3233,6 +3288,16 @@ fn forget_clears_unstarted_engines_and_reloads_running_wubi() {
             .unwrap_or(0),
         1
     );
+    let log = events.lock().unwrap();
+    let zh_unstarted_pos = log
+        .iter()
+        .position(|e| e == "unstarted:Chinese")
+        .expect("unstarted:Chinese logged");
+    let wb_reload_pos = log
+        .iter()
+        .position(|e| e == "reload:Wubi")
+        .expect("reload:Wubi logged");
+    assert!(zh_unstarted_pos < wb_reload_pos);
     assert!(core.running(Lang::Chinese).is_none());
 }
 
@@ -3257,8 +3322,18 @@ fn focus_app_resets_field_and_learning_on_genuine_switch() {
     assert_eq!(h.core.field(), Field::Password);
     assert!(!h.core.field_learning());
 
-    // Genuine app switch resets field to Text and field_learning to true, propagating to engines
-    // even if the host has not called set_field() yet.
+    // Wayland late_initial_settle (preserve_shift = true) preserves already-delivered field policy.
+    h.core.focus_app("vault-settled", true);
+    assert_eq!(h.core.field(), Field::Password);
+    assert!(!h.core.field_learning());
+    assert_eq!(
+        h.engine_state(Lang::Chinese).lock().unwrap().field,
+        Field::Password
+    );
+    assert!(!h.engine_state(Lang::Chinese).lock().unwrap().learning);
+
+    // Genuine app switch (preserve_shift = false) resets field to Text and field_learning to true,
+    // propagating to engines even if the host has not called set_field() yet.
     h.core.focus_app("notes", false);
     assert_eq!(h.core.field(), Field::Text);
     assert!(h.core.field_learning());
@@ -3294,7 +3369,7 @@ fn focus_app_resets_field_and_learning_on_genuine_switch() {
 }
 
 #[test]
-fn focus_out_resets_latin_mode_and_clears_active_engine_context_without_cold_starting() {
+fn focus_out_preserves_latin_mode_and_clears_active_engine_context_without_cold_starting() {
     let spies: Arc<Mutex<BTreeMap<Lang, Arc<Mutex<ContextSpyState>>>>> =
         Arc::new(Mutex::new(BTreeMap::new()));
     let spies_clone = Arc::clone(&spies);
@@ -3328,11 +3403,11 @@ fn focus_out_resets_latin_mode_and_clears_active_engine_context_without_cold_sta
     core.key(&Key::release(SHIFT_L, modifier::SHIFT));
     assert!(core.latin());
 
-    // focus_out() resets Latin mode AND immediately clears the active engine's stale context
-    // without cold-starting stopped engines.
+    // focus_out() preserves Shift-English (Latin) mode (#778/#872) while immediately clearing
+    // the active engine's stale context without cold-starting stopped engines.
     core.focus_out();
-    assert!(!core.latin());
-    assert!(!zh.lock().unwrap().latin);
+    assert!(core.latin());
+    assert!(zh.lock().unwrap().latin);
     assert!(zh.lock().unwrap().before.is_empty());
     assert!(zh.lock().unwrap().after.is_empty());
     assert!(!zh.lock().unwrap().selection);

@@ -290,6 +290,9 @@ impl WaylandImSession {
                 replay_shift_sym,
             } => {
                 self.app.focus_app(&app_id, late_initial_settle);
+                let policy = self.state.borrow().policy;
+                self.app
+                    .with_core_mut(|c| c.set_field(policy.field, policy.learning));
                 self.apply_scope();
                 self.invalidate_pushed_context();
                 self.forward_surrounding_context(false);

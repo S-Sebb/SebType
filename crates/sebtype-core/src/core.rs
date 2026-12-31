@@ -158,6 +158,7 @@ pub type ChoreWork = Box<dyn FnOnce(&mut Core) + Send>;
 
 pub struct Core {
     factory: EngineFactory,
+    forget_unstarted: Option<Box<dyn FnMut(Lang) + Send>>,
     settings: Settings,
     clock: Clock,
     recent: Arc<RecentContext>,
@@ -206,6 +207,7 @@ impl Core {
         let recent = Arc::new(RecentContext::new(Arc::clone(&clock)));
         let mut core = Self {
             factory,
+            forget_unstarted: None,
             settings: Settings::default(),
             clock,
             recent,
@@ -465,14 +467,21 @@ impl Core {
         }
     }
 
+    pub fn set_forget_unstarted(&mut self, f: impl FnMut(Lang) + Send + 'static) {
+        self.forget_unstarted = Some(Box::new(f));
+    }
+
     pub fn forget(&mut self) {
         self.clear_recent_context();
         self.reset_cached_context();
-        for lang in [Lang::English, Lang::Chinese, Lang::Japanese, Lang::Wubi] {
-            if let Some(e) = self.engines.get_mut(&lang) {
-                e.forget();
-            } else if let Some(mut e) = (self.factory)(lang) {
-                e.forget();
+        for e in self.engines.values_mut() {
+            e.forget();
+        }
+        if let Some(hook) = self.forget_unstarted.as_mut() {
+            for lang in [Lang::English, Lang::Chinese, Lang::Japanese, Lang::Wubi] {
+                if !self.engines.contains_key(&lang) {
+                    hook(lang);
+                }
             }
         }
         if let Some(wb) = self.engines.get_mut(&Lang::Wubi) {
@@ -798,9 +807,11 @@ impl Core {
         self.flush_pending_turn();
         self.app = app.to_owned();
         self.scope.clear();
-        let field_reset = self.field != Field::Text || !self.field_learning;
-        self.field = Field::Text;
-        self.field_learning = true;
+        let field_reset = !preserve_shift && (self.field != Field::Text || !self.field_learning);
+        if !preserve_shift {
+            self.field = Field::Text;
+            self.field_learning = true;
+        }
         self.sync_recent_context();
 
         let home = self.settings.languages[0];
@@ -1097,24 +1108,34 @@ impl Core {
     }
 
     pub fn set_field(&mut self, field: Field, learning: bool) {
+        let prev_field = self.field;
         let field_learning = learning && field != Field::Password;
         self.field = field;
         self.field_learning = field_learning;
         if !self.can_record_recent() {
             self.pending_turn.clear();
         }
-        if field != Field::Text {
+        let clear_engine_ctx = matches!(field, Field::Plain | Field::Number | Field::Phone)
+            || (matches!(prev_field, Field::Plain | Field::Number | Field::Phone)
+                && field == Field::Text);
+        if field != Field::Text || clear_engine_ctx {
             self.invalidate_cached_context();
         }
         let eff = self.effective_scope();
         let rc = Arc::clone(&self.recent);
         let learn = self.settings.learning && self.field_learning;
-        for e in self.engines.values_mut() {
+        for (&lang, e) in self.engines.iter_mut() {
             // Push updated/revoked scope BEFORE set_field()/apply_settings() so engine transitions
             // never schedule LM work under a stale scope.
             e.set_recent_context(Some(Arc::clone(&rc)), &eff);
             e.set_field(field);
             e.apply_settings(&self.settings, learn);
+            if clear_engine_ctx {
+                e.reset_digit_separator();
+                e.sync_context("", "", false);
+                let _ = e.take_edit();
+                self.engine_context_gen.insert(lang, self.context_gen);
+            }
         }
     }
 
@@ -1609,9 +1630,8 @@ impl Core {
         self.observe_commit(&unf, "", false);
         self.flush_pending_turn();
         self.clear();
-        let lang = self.lang;
-        self.end_latin(lang);
         self.invalidate_cached_context();
+        let lang = self.lang;
         if self.engines.contains_key(&lang) {
             self.apply_context_to(lang, false);
         }
