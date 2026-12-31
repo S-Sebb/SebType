@@ -668,12 +668,13 @@ fn tray_latin_menu_and_state_language_handling() {
         s,
     );
     let mut composer = Composer::default();
+    let mut suppress_notice = false;
 
     assert_eq!(core.language(), Lang::English);
 
     // Op::State liveness probe (lang == English) does not change core.language().
     let probe = Request::new(Op::State);
-    handle_state_request(&mut core, &mut composer, &probe);
+    handle_state_request(&mut core, &mut composer, &probe, &mut suppress_notice);
     assert_eq!(core.language(), Lang::English);
 
     // Op::Latin with Chinese switches core to Chinese and toggles Latin without FocusIn.
@@ -681,14 +682,18 @@ fn tray_latin_menu_and_state_language_handling() {
     zh_latin.lang = Lang::Chinese;
     zh_latin.client = 100;
     zh_latin.thread = 10;
-    assert!(handle_latin_request(&mut core, &mut composer, &zh_latin).is_empty());
+    assert!(
+        handle_latin_request(&mut core, &mut composer, &zh_latin, &mut suppress_notice).is_empty()
+    );
     assert_eq!(core.language(), Lang::Chinese);
     let zh = zh_slot.lock().unwrap().clone().unwrap();
     assert!(zh.lock().unwrap().latin);
     assert_eq!(core.icon(), "zh-a");
 
     // Second Op::Latin toggles Chinese back to 中.
-    assert!(handle_latin_request(&mut core, &mut composer, &zh_latin).is_empty());
+    assert!(
+        handle_latin_request(&mut core, &mut composer, &zh_latin, &mut suppress_notice).is_empty()
+    );
     assert!(!zh.lock().unwrap().latin);
     assert_eq!(core.icon(), "zh");
 
@@ -700,7 +705,7 @@ fn tray_latin_menu_and_state_language_handling() {
     key_n.key = Key::new(b'n' as u32, 0, false);
     composer.resets(&key_n);
     assert!(core.key(&key_n.key) && zh.lock().unwrap().composing);
-    let committed = handle_latin_request(&mut core, &mut composer, &zh_latin);
+    let committed = handle_latin_request(&mut core, &mut composer, &zh_latin, &mut suppress_notice);
     assert_eq!(committed, "n");
     assert!(!zh.lock().unwrap().composing);
     assert!(zh.lock().unwrap().latin);
@@ -709,7 +714,7 @@ fn tray_latin_menu_and_state_language_handling() {
     // Op::State with Japanese populates Japanese menu & icon before any keystroke.
     let mut ja_state = Request::new(Op::State);
     ja_state.lang = Lang::Japanese;
-    handle_state_request(&mut core, &mut composer, &ja_state);
+    handle_state_request(&mut core, &mut composer, &ja_state, &mut suppress_notice);
     assert_eq!(core.language(), Lang::Japanese);
     assert_eq!(core.icon(), "hira");
     let ja_menu = core.menu();
@@ -724,7 +729,12 @@ fn tray_latin_menu_and_state_language_handling() {
     let mut ja_menu_pick = Request::new(Op::Menu);
     ja_menu_pick.lang = Lang::Japanese;
     ja_menu_pick.index = ja_switch_idx as i32;
-    assert!(handle_menu_request(&mut core, &mut composer, &ja_menu_pick));
+    assert!(handle_menu_request(
+        &mut core,
+        &mut composer,
+        &ja_menu_pick,
+        &mut suppress_notice
+    ));
     assert_eq!(core.language(), Lang::Japanese);
     let ja = ja_slot.lock().unwrap().clone().unwrap();
     assert!(ja.lock().unwrap().alternate);
@@ -733,15 +743,25 @@ fn tray_latin_menu_and_state_language_handling() {
     // Op::Latin with Japanese toggles Direct (ja-a) and back to Katakana (kata).
     let mut ja_latin = Request::new(Op::Latin);
     ja_latin.lang = Lang::Japanese;
-    assert!(handle_latin_request(&mut core, &mut composer, &ja_latin).is_empty());
+    assert!(
+        handle_latin_request(&mut core, &mut composer, &ja_latin, &mut suppress_notice).is_empty()
+    );
     assert!(ja.lock().unwrap().latin && core.icon() == "ja-a");
-    assert!(handle_latin_request(&mut core, &mut composer, &ja_latin).is_empty());
+    assert!(
+        handle_latin_request(&mut core, &mut composer, &ja_latin, &mut suppress_notice).is_empty()
+    );
     assert!(!ja.lock().unwrap().latin && core.icon() == "kata");
 
     // Legacy TIP (q.lang == English) preserves current core.language().
     let legacy_latin = Request::new(Op::Latin);
     assert_eq!(legacy_latin.lang, Lang::English);
-    assert!(handle_latin_request(&mut core, &mut composer, &legacy_latin).is_empty());
+    assert!(handle_latin_request(
+        &mut core,
+        &mut composer,
+        &legacy_latin,
+        &mut suppress_notice
+    )
+    .is_empty());
     assert_eq!(core.language(), Lang::Japanese);
     assert!(ja.lock().unwrap().latin);
 }
@@ -1411,4 +1431,217 @@ fn rejected_sibling_reset_returns_idle_without_leaking_or_consuming_state() {
     assert!(own_auth);
     assert!(handle_reset_request(&mut core, own_auth, own_reset.lang).is_none());
     assert!(!zh.lock().unwrap().composing);
+}
+
+#[test]
+fn op_state_on_stopped_language_suppresses_stale_notice_on_next_key() {
+    let factory_calls = Arc::new(Mutex::new(0usize));
+    let fc_cb = Arc::clone(&factory_calls);
+    let s = Settings {
+        languages: vec![Lang::English, Lang::Chinese, Lang::Japanese],
+        ..Settings::default()
+    };
+    let mut core = Core::with_default_clock(
+        Box::new(move |l| match l {
+            Lang::Japanese => {
+                *fc_cb.lock().unwrap() += 1;
+                Some(Box::new(MockEngine::new().0))
+            }
+            Lang::English | Lang::Chinese | Lang::Wubi => None,
+        }),
+        s,
+    );
+    let mut composer = Composer::default();
+    let mut suppress_notice = false;
+
+    // Op::State switches to stopped Japanese (e.g. tray right-click refresh_menu()) without
+    // cold-starting Japanese, and arms `suppress_notice`.
+    let mut ja_state = Request::new(Op::State);
+    ja_state.lang = Lang::Japanese;
+    handle_state_request(&mut core, &mut composer, &ja_state, &mut suppress_notice);
+    let state_rep = state_reply(&mut core, false, String::new(), false, &mut suppress_notice);
+    assert_eq!(*factory_calls.lock().unwrap(), 0);
+    assert!(core.running(Lang::Japanese).is_none());
+    assert_eq!(state_rep.lang, Lang::Japanese);
+    assert!(state_rep.notice.is_empty());
+    assert!(suppress_notice);
+
+    // Next Op::Key consumes the deferred notice before invoking `core.key` so no spurious toast
+    // leaks onto the user's first keystroke.
+    consume_suppressed_notice(&mut core, &mut suppress_notice);
+    assert!(!suppress_notice);
+    assert_eq!(*factory_calls.lock().unwrap(), 1);
+    let key_rep = state_reply(&mut core, true, String::new(), true, &mut suppress_notice);
+    assert!(key_rep.notice.is_empty());
+}
+
+#[test]
+fn deferred_suppress_notice_does_not_swallow_menu_or_latin_notices() {
+    // 1. Stopped CJK FocusIn -> Op::Menu language switch preserves the explicit menu toast.
+    let s = Settings {
+        languages: vec![Lang::English, Lang::Chinese, Lang::Japanese],
+        ..Settings::default()
+    };
+    let mut core = Core::with_default_clock(
+        Box::new(|l| match l {
+            Lang::Chinese | Lang::Japanese => Some(Box::new(MockEngine::new().0)),
+            Lang::English | Lang::Wubi => None,
+        }),
+        s,
+    );
+    let mut composer = Composer::default();
+    let mut focused_client = 0u32;
+    let mut focused_scope_pid = 0u32;
+    let mut context_owner_pid = 0u32;
+    let mut suppress_notice = false;
+
+    let mut zh_focus = Request::new(Op::FocusIn);
+    zh_focus.client = 100;
+    zh_focus.thread = 10;
+    zh_focus.lang = Lang::Chinese;
+    let _ = handle_focus_in_request(
+        &mut core,
+        &mut composer,
+        &zh_focus,
+        100,
+        100,
+        &mut focused_client,
+        &mut focused_scope_pid,
+        &mut context_owner_pid,
+        &mut suppress_notice,
+    );
+    assert!(suppress_notice);
+    assert!(core.running(Lang::Chinese).is_none());
+
+    // User picks Japanese from the tray menu (index 2 in [English, Chinese, Japanese]).
+    let mut menu_pick_ja = Request::new(Op::Menu);
+    menu_pick_ja.lang = Lang::Chinese;
+    menu_pick_ja.index = 2;
+    assert!(handle_menu_request(
+        &mut core,
+        &mut composer,
+        &menu_pick_ja,
+        &mut suppress_notice
+    ));
+    assert!(!suppress_notice);
+    let menu_reply = state_reply(&mut core, false, String::new(), true, &mut suppress_notice);
+    assert_eq!(menu_reply.lang, Lang::Japanese);
+    assert_eq!(
+        menu_reply.notice, "あ (Hiragana)",
+        "explicit Op::Menu language switch notice must not be swallowed"
+    );
+
+    // 2. Stopped CJK FocusIn -> Op::Latin clears `suppress_notice` before toggling Latin so a
+    //    subsequent menu action or key notice is never swallowed.
+    core.stop(Lang::Chinese);
+    let _ = handle_focus_in_request(
+        &mut core,
+        &mut composer,
+        &zh_focus,
+        100,
+        100,
+        &mut focused_client,
+        &mut focused_scope_pid,
+        &mut context_owner_pid,
+        &mut suppress_notice,
+    );
+    assert!(suppress_notice);
+
+    let mut zh_latin = Request::new(Op::Latin);
+    zh_latin.lang = Lang::Chinese;
+    let _ = handle_latin_request(&mut core, &mut composer, &zh_latin, &mut suppress_notice);
+    assert!(!suppress_notice);
+    let latin_reply = state_reply(&mut core, false, String::new(), true, &mut suppress_notice);
+    assert_eq!(latin_reply.icon, "zh-a");
+    assert!(latin_reply.notice.is_empty());
+
+    // 3. Lang::English FocusIn clears notice immediately without arming `suppress_notice`, so a
+    //    subsequent Op::Menu switch preserves its toast.
+    let mut en_focus = Request::new(Op::FocusIn);
+    en_focus.client = 100;
+    en_focus.thread = 10;
+    en_focus.lang = Lang::English;
+    let en_reply = handle_focus_in_request(
+        &mut core,
+        &mut composer,
+        &en_focus,
+        100,
+        100,
+        &mut focused_client,
+        &mut focused_scope_pid,
+        &mut context_owner_pid,
+        &mut suppress_notice,
+    );
+    assert!(!suppress_notice);
+    assert!(en_reply.notice.is_empty());
+
+    let mut en_menu_pick_zh = Request::new(Op::Menu);
+    en_menu_pick_zh.lang = Lang::English;
+    en_menu_pick_zh.index = 1;
+    assert!(handle_menu_request(
+        &mut core,
+        &mut composer,
+        &en_menu_pick_zh,
+        &mut suppress_notice
+    ));
+    let zh_menu_reply = state_reply(&mut core, false, String::new(), true, &mut suppress_notice);
+    assert_eq!(zh_menu_reply.lang, Lang::Chinese);
+    assert!(!zh_menu_reply.notice.is_empty());
+}
+
+#[test]
+fn stopped_menu_respects_traditional_chinese_setting() {
+    for (traditional, expected_label) in [
+        (Some(true), "繁 → 简\tCtrl+Shift+F"),
+        (Some(false), "简 → 繁\tCtrl+Shift+F"),
+        (None, "简 → 繁\tCtrl+Shift+F"),
+    ] {
+        for lang in [Lang::Chinese, Lang::Wubi] {
+            let factory_calls = Arc::new(Mutex::new(0usize));
+            let fc_cb = Arc::clone(&factory_calls);
+            let s = Settings {
+                languages: vec![Lang::English, Lang::Chinese, Lang::Wubi],
+                traditional,
+                ..Settings::default()
+            };
+            let mut core = Core::with_default_clock(
+                Box::new(move |l| match l {
+                    Lang::Chinese | Lang::Wubi => {
+                        *fc_cb.lock().unwrap() += 1;
+                        Some(Box::new(MockEngine::new().0))
+                    }
+                    Lang::English | Lang::Japanese => None,
+                }),
+                s,
+            );
+            let mut composer = Composer::default();
+            let mut focused_client = 0u32;
+            let mut focused_scope_pid = 0u32;
+            let mut context_owner_pid = 0u32;
+            let mut suppress_notice = false;
+
+            let mut focus = Request::new(Op::FocusIn);
+            focus.client = 100;
+            focus.thread = 10;
+            focus.lang = lang;
+            let reply = handle_focus_in_request(
+                &mut core,
+                &mut composer,
+                &focus,
+                100,
+                100,
+                &mut focused_client,
+                &mut focused_scope_pid,
+                &mut context_owner_pid,
+                &mut suppress_notice,
+            );
+            assert_eq!(*factory_calls.lock().unwrap(), 0);
+            let switch = reply
+                .menu
+                .iter()
+                .find(|m| m.kind == MenuItemKind::Switch)
+                .expect("Chinese/Wubi stopped menu includes switch item");
+            assert_eq!(switch.label, expected_label);
+        }
+    }
 }

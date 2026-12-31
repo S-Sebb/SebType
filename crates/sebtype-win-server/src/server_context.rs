@@ -207,11 +207,12 @@ pub fn follow_language(core: &mut Core, lang: Lang) -> bool {
 }
 
 /// Discards any pending language-switch notice without cold-starting a stopped engine.
-/// If the active language's engine is stopped, sets `*suppress_notice = true` so the stale
-/// notice is consumed before the next operation that starts or queries the engine.
+/// `Lang::English` has no engine to cold-start so its notice can be cleared immediately.
+/// If a CJK target engine is stopped, sets `*suppress_notice = true` so the stale notice is
+/// consumed before the next operation that starts or queries the engine.
 pub fn discard_notice_without_starting(core: &mut Core, suppress_notice: &mut bool) {
     let lang = core.language();
-    if core.running(lang).is_some() {
+    if lang == Lang::English || core.running(lang).is_some() {
         let _ = core.take_notice(true);
         *suppress_notice = false;
     } else {
@@ -258,7 +259,13 @@ fn menu_without_starting(core: &Core) -> Vec<MenuItem> {
     }
     items.push(MenuItem::separator());
     let label = match cur_lang {
-        Lang::Chinese | Lang::Wubi => Some("简 → 繁\tCtrl+Shift+F"),
+        Lang::Chinese | Lang::Wubi => {
+            if settings.traditional == Some(true) {
+                Some("繁 → 简\tCtrl+Shift+F")
+            } else {
+                Some("简 → 繁\tCtrl+Shift+F")
+            }
+        }
         Lang::Japanese => Some("あ → ア\tAlt+`"),
         Lang::English => None,
     };
@@ -452,7 +459,12 @@ pub fn handle_reset_request(core: &mut Core, authorized: bool, lang: Lang) -> Op
 /// compatibility with older TIPs that leave `q.lang == Lang::English`), syncs Caps Lock when
 /// specified, toggles Latin mode on the target engine, and returns any text committed by leaving
 /// composition (#872).
-pub fn handle_latin_request(core: &mut Core, composer: &mut Composer, q: &Request) -> String {
+pub fn handle_latin_request(
+    core: &mut Core,
+    composer: &mut Composer,
+    q: &Request,
+    suppress_notice: &mut bool,
+) -> String {
     let mut switched = false;
     if q.lang != Lang::English {
         if follow_language(core, q.lang) {
@@ -462,28 +474,39 @@ pub fn handle_latin_request(core: &mut Core, composer: &mut Composer, q: &Reques
         core.set_caps_lock((q.key.mods & modifier::LOCK) != 0);
     }
     let lang = core.language();
-    if let Some(e) = core.engine(lang) {
-        let next = !e.latin();
-        e.set_latin(next);
-        let commit = e.take_commit();
-        if switched {
+    if core.engine(lang).is_some() {
+        if switched || *suppress_notice {
+            *suppress_notice = false;
             let _ = core.take_notice(true);
         }
-        return commit;
+        if let Some(e) = core.running(lang) {
+            let next = !e.latin();
+            e.set_latin(next);
+            return e.take_commit();
+        }
+    } else if switched || *suppress_notice {
+        *suppress_notice = false;
+        let _ = core.take_notice(true);
     }
     String::new()
 }
 
 /// Handles `Op::Menu` (tray menu selection): selects `q.lang` when specified so menu indices always
 /// match the requesting language's menu, then activates the selected item if in range (#872).
-pub fn handle_menu_request(core: &mut Core, composer: &mut Composer, q: &Request) -> bool {
+pub fn handle_menu_request(
+    core: &mut Core,
+    composer: &mut Composer,
+    q: &Request,
+    suppress_notice: &mut bool,
+) -> bool {
     let mut switched = false;
     if q.lang != Lang::English && follow_language(core, q.lang) {
         composer.drop_owner();
         switched = true;
     }
     let menu = core.menu();
-    if switched {
+    if switched || *suppress_notice {
+        *suppress_notice = false;
         let _ = core.take_notice(true);
     }
     if q.index >= 0 && (q.index as usize) < menu.len() {
@@ -495,9 +518,15 @@ pub fn handle_menu_request(core: &mut Core, composer: &mut Composer, q: &Request
 
 /// Handles `Op::State`: selects `q.lang` when specified (e.g. tray menu refresh before first
 /// keystroke) while leaving `q.lang == Lang::English` server-liveness probes untouched (#872).
-pub fn handle_state_request(core: &mut Core, composer: &mut Composer, q: &Request) {
+pub fn handle_state_request(
+    core: &mut Core,
+    composer: &mut Composer,
+    q: &Request,
+    suppress_notice: &mut bool,
+) {
     if q.lang != Lang::English && follow_language(core, q.lang) {
         composer.drop_owner();
+        discard_notice_without_starting(core, suppress_notice);
     }
 }
 

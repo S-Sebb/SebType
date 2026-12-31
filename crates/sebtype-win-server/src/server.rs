@@ -952,8 +952,13 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
             }
             apply_client_scope(&mut st.core, auth_pid);
             st.focused_scope_pid = auth_pid;
-            let ServerState { core, composer, .. } = &mut *st;
-            handle_menu_request(core, composer, &req);
+            let ServerState {
+                core,
+                composer,
+                suppress_notice,
+                ..
+            } = &mut *st;
+            handle_menu_request(core, composer, &req, suppress_notice);
         }
         Op::Latin => {
             if pid != 0 {
@@ -961,12 +966,22 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
             }
             apply_client_scope(&mut st.core, auth_pid);
             st.focused_scope_pid = auth_pid;
-            let ServerState { core, composer, .. } = &mut *st;
-            commit = handle_latin_request(core, composer, &req);
+            let ServerState {
+                core,
+                composer,
+                suppress_notice,
+                ..
+            } = &mut *st;
+            commit = handle_latin_request(core, composer, &req, suppress_notice);
         }
         Op::State => {
-            let ServerState { core, composer, .. } = &mut *st;
-            handle_state_request(core, composer, &req);
+            let ServerState {
+                core,
+                composer,
+                suppress_notice,
+                ..
+            } = &mut *st;
+            handle_state_request(core, composer, &req, suppress_notice);
         }
         Op::Ready => return st.idle(req.lang),
         Op::Reset => {
@@ -1080,8 +1095,8 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
         Op::Unknown(_) => {}
     }
 
-    let allow_cold_start = !matches!(req.op, Op::FocusIn | Op::Language | Op::Reset | Op::State)
-        && st.core.field() != Field::Password;
+    let allow_cold_start =
+        !matches!(req.op, Op::Reset | Op::State) && st.core.field() != Field::Password;
     let mut r = st.state(taken, commit, allow_cold_start);
     r.settings = req.op == Op::Settings;
     r.forgets = req.op == Op::Forget;
