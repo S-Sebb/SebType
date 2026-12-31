@@ -10,7 +10,7 @@ use sebtype_core::trace::TraceSection;
 use sebtype_core::{Candidate, Engine};
 use sebtype_lm::zh_lm::{ZhLm, MAX_LETTERS};
 
-use super::readings::Readings;
+use super::readings::{normalize_jqxy_v, Readings};
 use super::rerank::rank_job;
 use super::types::{
     max_typos_for_len, whole_input, ChineseRankDump, DumpFixCandidate, Item, Job, Shared,
@@ -161,15 +161,16 @@ pub(super) fn worker_loop(
         let mut dump = (job.dump && !job.input.is_empty()).then(ChineseRankDump::default);
         let mut plain_cache: HashMap<String, f32> = HashMap::new();
         let raw_letters: String = job.input.chars().filter(|&c| c != '\'').collect();
+        let norm_syls: Vec<String> = job.syllables.iter().map(|s| normalize_jqxy_v(s)).collect();
         let canon_syls = if job.nine_key {
             Vec::new()
         } else {
-            readings.canonicalize_swaps(&job.syllables, raw_letters.len())
+            readings.canonicalize_swaps(&norm_syls, raw_letters.len())
         };
         let model_letters = if !canon_syls.is_empty() {
             canon_syls.concat()
         } else {
-            raw_letters.clone()
+            normalize_jqxy_v(&raw_letters)
         };
 
         let has_dump = dump.is_some();
@@ -265,7 +266,7 @@ pub(super) fn worker_loop(
             continue;
         }
         let learn_syls = if canon_syls.is_empty() {
-            &job.syllables
+            &norm_syls
         } else {
             &canon_syls
         };
@@ -333,8 +334,7 @@ fn finish_dump<F: Fn(&str) -> String>(
     }
     if let Some((first_fix, _, _, _)) = job.fixes.first() {
         if !first_fix.is_empty() && dump.fix.is_none() {
-            let edits =
-                readings.edits_with_limit(first_fix, raw_letters, job.fuzzy_mask, max_typos);
+            let edits = readings.edits_with_limit(first_fix, &job.input, job.fuzzy_mask, max_typos);
             let mut fx = DumpFixCandidate {
                 text: if job.traditional {
                     s2t(first_fix)

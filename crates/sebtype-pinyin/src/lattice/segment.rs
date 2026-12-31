@@ -482,6 +482,9 @@ impl PinyinLattice {
         }
 
         let compact = strip_quotes(input);
+        let has_exact_single_syl = syl_dag[start0]
+            .iter()
+            .any(|sa| sa.kind == ArcKind::Exact && sa.next_pos as usize == n);
         let is_common_single_syl = self.is_common_exact_single_syllable(syl_dag, start0, n);
         let has_full_exact_path = if corrections_only {
             true
@@ -510,6 +513,7 @@ impl PinyinLattice {
                 input,
                 syl_dag,
                 &inside_exact_syl,
+                has_exact_single_syl,
                 start0,
                 start_pos,
                 allow_slips,
@@ -711,6 +715,7 @@ impl PinyinLattice {
         input: &str,
         syl_dag: &[Vec<SylArc>],
         inside_exact_syl: &[bool],
+        has_exact_single_syl: bool,
         start0: usize,
         start_pos: usize,
         allow_slips: bool,
@@ -831,7 +836,7 @@ impl PinyinLattice {
                         let partial_extra =
                             if next_depth == 1 && start_pos > start0 && raw_span.len() == 1 {
                                 5.0
-                            } else if start_pos > start0
+                            } else if (start_pos > start0 || has_exact_single_syl)
                                 && raw_span.len() == 1
                                 && inside_exact_syl[sa.start as usize]
                             {
