@@ -432,7 +432,7 @@ impl WubiEngine {
             ));
         }
 
-        if !boost_map.is_empty() && static_entries.len() >= 2 {
+        if !boost_map.is_empty() {
             let mut promoted: Vec<(WubiCandidate, u16, (i32, i64))> = Vec::new();
             let mut unpicked: Vec<(WubiCandidate, u16)> = Vec::with_capacity(static_entries.len());
             for (cand, freq) in static_entries {
@@ -445,7 +445,7 @@ impl WubiEngine {
             promoted.sort_by(|a, b| b.2 .0.cmp(&a.2 .0).then_with(|| b.2 .1.cmp(&a.2 .1)));
             static_entries = promoted
                 .into_iter()
-                .map(|(c, f, _)| (c, f))
+                .map(|(c, f, stats)| (c, f.max(learned_effective_freq(stats.0))))
                 .chain(unpicked)
                 .collect();
         }

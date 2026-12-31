@@ -3799,3 +3799,135 @@ fn dynamic_freq_opt_in_reorders_multi_key_collisions_preserves_one_key_and_suppo
     );
     e2.clear();
 }
+
+#[test]
+fn dynamic_freq_ignores_hybrid_pinyin_picks_duplicate_rows_and_preserves_4key_suffix_max() {
+    struct HybridCollisionPinyin {
+        raw: String,
+    }
+    impl Engine for HybridCollisionPinyin {
+        fn key(&mut self, k: &Key) -> bool {
+            if !k.release && (b'a' as u32..=b'z' as u32).contains(&k.sym) {
+                self.raw.push(k.sym as u8 as char);
+                return true;
+            }
+            false
+        }
+        fn take_commit(&mut self) -> String {
+            String::new()
+        }
+        fn preedit(&mut self) -> Preedit {
+            let mut p = Preedit::default();
+            if !self.raw.is_empty() {
+                p.segments.push(Segment::new(self.raw.clone(), true, true));
+            }
+            p
+        }
+        fn composing(&mut self) -> bool {
+            !self.raw.is_empty()
+        }
+        fn flush(&mut self) {
+            self.raw.clear();
+        }
+        fn clear(&mut self) {
+            self.raw.clear();
+        }
+        fn latin(&mut self) -> bool {
+            false
+        }
+        fn set_latin(&mut self, _: bool) {}
+        fn alternate(&mut self) -> bool {
+            false
+        }
+        fn set_alternate(&mut self, _: bool) {}
+        fn candidates(&mut self, _max: i32) -> Vec<Candidate> {
+            match self.raw.as_str() {
+                "lailaiwangwang" => vec![Candidate::new("来来往往")],
+                _ => Vec::new(),
+            }
+        }
+    }
+
+    let dir = TempDir::new("dynamic_freq_guards");
+    let user_dir = dir.path().join("user");
+    fs::create_dir_all(&user_dir).unwrap();
+
+    let mut b = make_standard_wubi_fixture();
+    // Duplicate rows for a single static word on `dupl` (exact_count == 2, distinct texts == 1).
+    b.add("dupl", "重复词", 10000);
+    b.add("dupl", "重复词", 9000);
+    // Low-frequency 4-key static collision code `krlg` where both static entries sit below
+    // `learned_effective_freq(1) == 21000`.
+    b.add("krlg", "稀词甲", 5000);
+    b.add("krlg", "稀词乙", 4000);
+    let dict_path = write_temp_file(dir.path(), "wb86.dict", &b.build());
+
+    let mut e = make_wubi(WubiPaths {
+        dict_file: dict_path,
+        user_dir: user_dir.to_string_lossy().into_owned(),
+        pinyin_fallback: Some(Box::new(HybridCollisionPinyin { raw: String::new() })),
+        ..Default::default()
+    });
+    let dyn_on = Settings {
+        wubi_dynamic_freq: Some(true),
+        ..Settings::default()
+    };
+    e.apply_settings(&dyn_on, true);
+
+    // 1. Picking a static Wubi collision word via hybrid Pinyin fallback must NOT promote it.
+    type_str(&mut *e, "lailaiwangwang");
+    assert_eq!(e.candidates(3)[0].text, "来来往往");
+    e.key(&Key::press(b' ' as u32, 0));
+    assert_eq!(e.take_commit(), "来来往往");
+
+    type_str(&mut *e, "ggtt");
+    assert_eq!(
+        e.candidates(3)
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["五笔", "来来往往", "开玩笑"],
+        "hybrid Pinyin pick must not promote static Wubi entry under dynamic_freq"
+    );
+    e.clear();
+
+    // 2. Duplicate rows for a single static word (`dupl`) do not qualify as a collision.
+    type_str(&mut *e, "dupl");
+    assert!(!e.composing());
+    assert_eq!(e.take_commit(), "重复词");
+    e.save();
+    let tsv = fs::read_to_string(user_dir.join("wb86_learned.tsv")).unwrap_or_default();
+    assert!(
+        !tsv.contains("dupl\t重复词"),
+        "duplicate dictionary rows for one text must not record dynamic boost: {tsv}"
+    );
+    assert!(
+        !tsv.contains("ggtt\t来来往往"),
+        "hybrid Pinyin pick must not write static boost to wb86_learned.tsv: {tsv}"
+    );
+
+    // 3. Promoted low-freq 4-key static entry keeps `f.max(learned_effective_freq(commits))`
+    //    in 4-key `suffix_max` merge so a 1-commit novel learned word does not outrank a
+    //    2-commit promoted static collision.
+    e.learn("krlg", "中打国"); // novel learned word with commits = 1 (eff_freq = 21000)
+                               // Pick static collision `稀词乙` twice via Wubi (commits = 2 -> eff_freq = 24000 > 21000).
+    for _ in 0..2 {
+        type_str(&mut *e, "krlg");
+        let idx = e
+            .candidates(5)
+            .iter()
+            .position(|c| c.text == "稀词乙")
+            .expect("稀词乙 candidate");
+        e.select_at(idx as i32);
+        assert_eq!(e.take_commit(), "稀词乙");
+    }
+    type_str(&mut *e, "krlg");
+    let ranked = e.candidates(5);
+    assert_eq!(
+        ranked[0].text, "稀词乙",
+        "2-commit promoted static entry must outrank 1-commit novel learned word: {ranked:?}"
+    );
+    assert_eq!(ranked[1].text, "中打国");
+    assert_eq!(ranked[2].text, "稀词甲");
+    e.clear();
+}

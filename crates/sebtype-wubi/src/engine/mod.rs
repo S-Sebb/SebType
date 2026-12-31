@@ -279,6 +279,18 @@ impl WubiEngine {
             .any(|m| m.text == text)
     }
 
+    fn has_dict_exact_collision(&self, code: &str) -> bool {
+        let mut first: Option<&str> = None;
+        for m in self.dict.lookup_exact(code, usize::MAX) {
+            match first {
+                None => first = Some(m.text),
+                Some(prev) if prev != m.text => return true,
+                Some(_) => {}
+            }
+        }
+        false
+    }
+
     fn trim_context(&mut self) {
         self.context_before = RecentContext::utf8_tail(&self.context_before, MAX_CONTEXT_BYTES);
     }
@@ -932,8 +944,9 @@ impl Engine for WubiEngine {
         }
 
         // Learn novel Han phrases not already exact dictionary entries, never copying My words.
-        // When opt-in dynamic frequency (`dynamic_freq`) is enabled, also record picks of static
-        // 2..=4 key collision entries (`exact_count >= 2`; never 1-key 简码) in `wb86_learned.tsv`.
+        // When opt-in dynamic frequency (`dynamic_freq`) is enabled, also record direct Wubi picks
+        // (`cand.pinyin.is_none()`) of static 2..=4 key collision entries (at least 2 distinct
+        // static texts; never 1-key 简码) in `wb86_learned.tsv`.
         // Never fall back to `self.raw_input` for Pinyin fallback candidates so a Pinyin spelling
         // can never leak into `wb86_learned.tsv`.
         if self.learning && !cand.my_word && !cand.text.is_empty() && is_all_han(&cand.text) {
@@ -951,8 +964,9 @@ impl Engine for WubiEngine {
                 let is_static = self.is_dict_exact_entry(&learn_code, &cand.text);
                 let should_learn = !is_static
                     || (self.dynamic_freq
+                        && cand.pinyin.is_none()
                         && learn_code.len() >= 2
-                        && self.dict.exact_count(&learn_code) >= 2);
+                        && self.has_dict_exact_collision(&learn_code));
                 if should_learn {
                     self.store
                         .learn(&learn_code, &cand.text, true, Some(&self.dict));

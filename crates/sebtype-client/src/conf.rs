@@ -235,7 +235,7 @@ pub fn migrate_legacy_wubi_conf(text: &str) -> String {
     strip_legacy_scheme(&out)
 }
 
-/// Reads Chinese settings from `[Chinese]` and `[Candidates] PageSize` (shared by Pinyin and Wubi).
+/// Reads Chinese settings from `[Chinese]`, `[Wubi]`, and `[Candidates] PageSize` (shared by Pinyin and Wubi).
 pub fn chinese(text: &str) -> Chinese {
     let mut c = Chinese::default();
     if let Some(v) = value(text, "Chinese", "Traditional") {
