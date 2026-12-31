@@ -33,17 +33,17 @@ Pinned upstream sources:
   SHA-256: f448d3133586a64abbb71dc943264e2e5666d3ddb6852cd95191fca027fdf882
 
 Build summary:
-  file_bytes: 20602976
-  file_mb: 19.65 MB
-  sha256: 6c5ecf3d34cbfc3357be6477577bf10daf9a110ce2190d51ca69fe0ba4e07eed
-  entries: 480000
-  entries_eq_reading: 44091
-  entries_eq_katakana: 86759
-  unique_readings: 279654
-  trie_nodes: 372859
-  trie_edges: 539154
-  postings: 313704
+  file_bytes: 24917944
+  file_mb: 23.76 MB
+  sha256: 11f76b496c0985b68aeed85c7b97d61678f95caeb487792df5a2affc7d0cd2ca
+  entries: 560000
+  entries_eq_reading: 46667
+  entries_eq_katakana: 106291
+  unique_readings: 334659
+  trie_nodes: 510922
+  trie_edges: 714598
+  postings: 356323
   pos_count: 2672
-  bigrams: 98549
-  sudachi_added: 80000
-  jmdict_added: 971
+  bigrams: 98537
+  sudachi_added: 120000
+  jmdict_added: 130563
