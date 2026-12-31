@@ -1019,7 +1019,11 @@ fn load_sudachi_entries(
                 .copied()
                 .or_else(|| {
                     (surface != raw_surface.as_str())
-                        .then(|| corpus_pair.get(&(reading.clone(), raw_surface.clone())).copied())
+                        .then(|| {
+                            corpus_pair
+                                .get(&(reading.clone(), raw_surface.clone()))
+                                .copied()
+                        })
                         .flatten()
                 })
                 .unwrap_or(0);
@@ -1056,7 +1060,8 @@ fn load_sudachi_entries(
         }
     }
 
-    let mut ranked: Vec<((String, String, u16), (i32, i32))> = candidates.into_iter().collect();
+    type RankedSudachiEntry = ((String, String, u16), (i32, i32));
+    let mut ranked: Vec<RankedSudachiEntry> = candidates.into_iter().collect();
     ranked.sort_by(|a, b| {
         let pair_a = (a.0 .0.clone(), a.0 .1.clone());
         let pair_b = (b.0 .0.clone(), b.0 .1.clone());
@@ -2173,10 +2178,7 @@ pub fn build_japanese(opts: &JaBuildOptions) -> Result<(), String> {
     let mut jmdict_added = 0usize;
     let noun_id = canon_pos.noun_general;
     for (reading, surf, is_common) in jmdict_extras {
-        if surf.is_empty()
-            || surf.chars().count() > 24
-            || surf.chars().any(|c| (c as u32) < 0x21)
-        {
+        if surf.is_empty() || surf.chars().count() > 24 || surf.chars().any(|c| (c as u32) < 0x21) {
             continue;
         }
         let pair = (reading.clone(), surf.clone());

@@ -496,11 +496,7 @@ fn parse_scowl_aff(aff_text: &str) -> Result<ScowlAff, String> {
                     .chars()
                     .next()
                     .ok_or_else(|| format!("empty affix flag in {line:?}"))?;
-                let target = if is_pfx {
-                    &mut prefixes
-                } else {
-                    &mut suffixes
-                };
+                let target = if is_pfx { &mut prefixes } else { &mut suffixes };
                 if parts.len() == 4 && matches!(parts[2], "Y" | "N") {
                     target.insert(
                         flag,
@@ -559,10 +555,7 @@ fn load_scowl_index(hunspell_dir: &Path) -> Result<HashMap<String, HashSet<Strin
         if stem.is_empty() {
             continue;
         }
-        if aff
-            .only_in_compound
-            .is_some_and(|c| flags_str.contains(c))
-        {
+        if aff.only_in_compound.is_some_and(|c| flags_str.contains(c)) {
             continue;
         }
         let stem_is_all_upper = stem.len() >= 2
@@ -860,12 +853,13 @@ pub fn build_en_dict_with_extra(
 
     let mut extra_added = 0usize;
     if let Some(extra_path) = extra_words_path {
-        let existing_lower: HashSet<String> = words.keys().map(|k| k.to_lowercase()).collect();
+        let mut existing_lower: HashSet<String> = words.keys().map(|k| k.to_lowercase()).collect();
         for (w, freq) in load_extra_words(extra_path)? {
-            if existing_lower.contains(&w.to_lowercase()) {
+            let lower = w.to_lowercase();
+            if !existing_lower.insert(lower.clone()) {
                 continue;
             }
-            let flagged = offensive.contains(&w.to_lowercase());
+            let flagged = offensive.contains(&lower);
             words.insert(
                 w,
                 WordEntry {
