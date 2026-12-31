@@ -95,6 +95,8 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
     private var buttonTextWidth = 0f
     private val hints = CandidateHints(text, dp)
     private var details = CandidateDetails(emptyList(), BooleanArray(0))
+    /** Uniform hint-band reservation across the bar so labels and learned dots stay vertically aligned. */
+    private var reserveHintBand = false
     private val kana = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 17 * dp; textAlign = Paint.Align.CENTER }
 
     private var candidates = emptyList<String>()
@@ -182,7 +184,8 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
         }
 
         // Prefix extension path: native delivered the remaining candidates (e.g. 32 -> 128) for the same list.
-        val isPrefixExtension = !same && sameDetails && sameMeta && !expanded && header == null && notice == null &&
+        val nextReserve = next.hasAny(candidates.size)
+        val isPrefixExtension = !same && sameDetails && nextReserve == reserveHintBand && sameMeta && !expanded && header == null && notice == null &&
             style != Style.SLOTS && candidates.size > this.candidates.size &&
             this.candidates.isNotEmpty() && isPrefixMatch(this.candidates, candidates)
         if (isPrefixExtension) {
@@ -340,6 +343,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
             clipText = fittedClipText
             val available = (width - start).coerceAtLeast(0f)
             val precomputed = arrayOfNulls<DrawnCandidate>(visibleCount)
+            reserveHintBand = details.hasAny(candidates.size)
             val cellPad = 2 * CELL_PAD_DP * dp
             val compactPad = 2 * COMPACT_CELL_PAD_DP * dp
             if (slots) {
@@ -374,7 +378,9 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                     val room = maxOf(1f, cellW - pad)
                     val baseW = measured[cell.index]
                     val naturalW = if (layout.paged) maxOf(cellWidth, baseW + cellPad) else baseW + slotPad
-                    precomputed[cell.index] = precomputeCandidate(label, baseW, naturalW, room, cell.scale, hints.layout(details, cell.index, cellW))
+                    precomputed[cell.index] = precomputeCandidate(
+                        label, baseW, naturalW, room, cell.scale, hints.layout(details, cell.index, cellW, reserveHintBand),
+                    )
                     out += Item(RectF(cell.left, 0f, cell.right, h), label, Role.CANDIDATE, tag = cell.index)
                 }
             } else {
@@ -449,7 +455,9 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
             val baseW = inc.measuredWidth(cell.index)
             val minW = if (cell.index == 0 && style == Style.WIDE_FIRST) wideWidth else cellWidth
             val naturalW = maxOf(minW, baseW + cellPad)
-            precomputed[cell.index] = precomputeCandidate(c, baseW, naturalW, room, cell.scale, hints.layout(details, cell.index, cellW))
+            precomputed[cell.index] = precomputeCandidate(
+                c, baseW, naturalW, room, cell.scale, hints.layout(details, cell.index, cellW, reserveHintBand),
+            )
             out += Item(RectF(cell.left, 0f, cell.right, h), c, Role.CANDIDATE, tag = cell.index)
         }
     }

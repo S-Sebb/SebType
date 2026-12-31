@@ -12,6 +12,17 @@ internal class CandidateDetails(val comments: List<String>, val learned: Boolean
         comment(it) == other.comment(it) && learned(it) == other.learned(it)
     }
 
+    fun hasAny(count: Int) = hasAnyInRange(0, count)
+
+    fun hasAnyInRange(from: Int, to: Int): Boolean {
+        val start = from.coerceAtLeast(0)
+        val end = to.coerceAtMost(maxOf(comments.size, learned.size))
+        for (i in start until end) {
+            if (comment(i).isNotEmpty() || learned(i)) return true
+        }
+        return false
+    }
+
     fun withEmoji(at: Int, count: Int): CandidateDetails {
         if (at < 0) return this
         fun source(i: Int) = if (i < at) i else i - 1
@@ -39,9 +50,16 @@ internal fun candidateHint(
     learned: Boolean,
     width: Float,
     dp: Float,
+    reserveHintBand: Boolean,
     measure: (String, Float) -> Float,
 ): CandidateHint? {
-    fun withoutComment() = if (learned) CandidateHint("", 0f, 1f, 0f, 0f, 16 * dp) else null
+    val labelOffset = if (reserveHintBand) -6 * dp else 0f
+    val dotY = if (reserveHintBand) 12 * dp else 16 * dp
+    fun withoutComment(): CandidateHint? = when {
+        learned -> CandidateHint("", labelOffset, 1f, 0f, 0f, dotY)
+        reserveHintBand -> CandidateHint("", labelOffset, 1f, 0f, null, dotY)
+        else -> null
+    }
 
     val marker = if (learned) 7 * dp else 0f
     val room = width - 8 * dp - marker
@@ -71,8 +89,8 @@ internal class CandidateHints(base: Paint, private val dp: Float) {
         text.measureText(label)
     }
 
-    fun layout(details: CandidateDetails, index: Int, width: Float) =
-        candidateHint(details.comment(index), details.learned(index), width, dp, measure)
+    fun layout(details: CandidateDetails, index: Int, width: Float, reserveHintBand: Boolean) =
+        candidateHint(details.comment(index), details.learned(index), width, dp, reserveHintBand, measure)
 
     fun draw(canvas: Canvas, hint: CandidateHint, cx: Float, cy: Float) {
         if (hint.comment.isNotEmpty()) {
