@@ -191,6 +191,11 @@ pub struct Core {
     keys: Keys,
     landscape: bool,
     layout: Layout,
+    context_before: String,
+    context_after: String,
+    context_selection: bool,
+    context_gen: u64,
+    engine_context_gen: BTreeMap<Lang, u64>,
 }
 
 impl Core {
@@ -237,6 +242,11 @@ impl Core {
             keys: Keys::Kana,
             landscape: false,
             layout: Layout::default(),
+            context_before: String::new(),
+            context_after: String::new(),
+            context_selection: false,
+            context_gen: 0,
+            engine_context_gen: BTreeMap::new(),
         };
         core.set_settings(settings);
         core.lang = core.settings.languages[0];
@@ -328,13 +338,47 @@ impl Core {
         self.sync_recent_context();
     }
 
+    pub fn clear_pending_turn(&mut self) {
+        self.pending_turn.clear();
+    }
+
     pub fn clear_recent_context(&mut self) {
         self.recent.clear_all();
         self.pending_turn.clear();
     }
 
+    fn reset_cached_context(&mut self) {
+        self.context_before.clear();
+        self.context_after.clear();
+        self.context_selection = false;
+        self.context_gen = 0;
+        self.engine_context_gen.clear();
+    }
+
+    fn apply_context_to(&mut self, lang: Lang) {
+        let Some(e) = self.engines.get_mut(&lang) else {
+            return;
+        };
+        if self
+            .context_before
+            .as_bytes()
+            .last()
+            .is_none_or(|&b| !b.is_ascii_digit())
+        {
+            e.reset_digit_separator();
+        }
+        e.set_context(
+            &self.context_before,
+            &self.context_after,
+            self.context_selection,
+        );
+        self.engine_context_gen.insert(lang, self.context_gen);
+        self.collect_edit_from(lang);
+    }
+
     pub fn forget(&mut self) {
         self.clear_recent_context();
+        self.reset_cached_context();
         for e in self.engines.values_mut() {
             e.forget();
         }
@@ -342,8 +386,13 @@ impl Core {
 
     pub fn forget_lang(&mut self, lang: Lang) {
         self.clear_recent_context();
+        self.context_before.clear();
+        self.context_after.clear();
+        self.context_selection = false;
+        self.context_gen = self.context_gen.wrapping_add(1).max(1);
         if let Some(e) = self.engine(lang) {
             e.forget();
+            self.engine_context_gen.insert(lang, self.context_gen);
         }
         if lang == Lang::Chinese {
             if let Some(wb) = self.engines.get_mut(&Lang::Wubi) {
@@ -372,6 +421,13 @@ impl Core {
                 e.set_layout(&self.layout);
             }
             self.engines.insert(lang, e);
+            if self.context_gen > 0
+                && self.context_before.is_empty()
+                && self.context_after.is_empty()
+                && !self.context_selection
+            {
+                self.engine_context_gen.insert(lang, self.context_gen);
+            }
         }
         self.engines.get_mut(&lang).map(|b| b.as_mut())
     }
@@ -573,6 +629,16 @@ impl Core {
             self.recent_other = lang;
             self.own_other = true;
         }
+        if self.context_gen > 0 {
+            let is_loaded = self.engines.contains_key(&lang);
+            let stale = self.engine_context_gen.get(&lang).copied() != Some(self.context_gen);
+            let has_live = !self.context_before.is_empty()
+                || !self.context_after.is_empty()
+                || self.context_selection;
+            if (is_loaded && stale) || (!is_loaded && has_live && self.ensure_current()) {
+                self.apply_context_to(lang);
+            }
+        }
         self.notice = true;
         self.warned = false;
     }
@@ -647,6 +713,7 @@ impl Core {
         for e in self.engines.values_mut() {
             e.set_context("", "", false);
         }
+        self.reset_cached_context();
         self.edit = Edit::default();
         self.end_latin(self.lang);
         if next.lang != self.lang {
@@ -913,6 +980,9 @@ impl Core {
         if !self.can_record_recent() {
             self.pending_turn.clear();
         }
+        if field == Field::Password {
+            self.reset_cached_context();
+        }
         let eff = self.effective_scope();
         let rc = Arc::clone(&self.recent);
         let learn = self.settings.learning && learning;
@@ -967,25 +1037,35 @@ impl Core {
     }
 
     pub fn set_context(&mut self, before: &str, after: &str, selection: bool) {
-        if before.is_empty() && !selection && !self.pending_turn.is_empty() {
+        self.set_context_opt(before, after, selection, true);
+    }
+
+    pub fn set_context_opt(
+        &mut self,
+        before: &str,
+        after: &str,
+        selection: bool,
+        allow_flush_turn: bool,
+    ) {
+        if allow_flush_turn && before.is_empty() && !selection && !self.pending_turn.is_empty() {
             self.flush_pending_turn();
         }
+        let (store_before, store_after, store_selection) = if self.field == Field::Password {
+            ("", "", false)
+        } else {
+            (before, after, selection)
+        };
+        self.context_before.clear();
+        self.context_before.push_str(store_before);
+        self.context_after.clear();
+        self.context_after.push_str(store_after);
+        self.context_selection = store_selection;
+        self.context_gen = self.context_gen.wrapping_add(1).max(1);
         let lang = self.lang;
         if !self.ensure_current() {
             return;
         }
-        {
-            let e = self.engines.get_mut(&lang).unwrap();
-            if before
-                .as_bytes()
-                .last()
-                .is_none_or(|&b| !b.is_ascii_digit())
-            {
-                e.reset_digit_separator();
-            }
-            e.set_context(before, after, selection);
-        }
-        self.collect_edit_from(lang);
+        self.apply_context_to(lang);
     }
 
     pub fn undo(&mut self) -> bool {
@@ -1005,6 +1085,7 @@ impl Core {
 
     pub fn stop(&mut self, lang: Lang) {
         self.engines.remove(&lang);
+        self.engine_context_gen.remove(&lang);
     }
 
     pub fn trim(&mut self) {

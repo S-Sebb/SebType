@@ -223,6 +223,50 @@ impl RecentContext {
         let _ = s.pop();
     }
 
+    /// Returns the byte length of the longest non-trivial UTF-8-boundary suffix of `recent` that
+    /// matches a prefix of `live`, or `0` if none qualifies.
+    fn suffix_prefix_overlap(recent: &str, live: &str) -> usize {
+        if recent.is_empty() || live.is_empty() {
+            return 0;
+        }
+        let max_len = recent.len().min(live.len());
+        let min_start = recent.len() - max_len;
+        let recent_bytes = recent.as_bytes();
+        for (start, _) in recent.char_indices() {
+            if start < min_start {
+                continue;
+            }
+            let suffix = &recent[start..];
+            if !live.starts_with(suffix) {
+                continue;
+            }
+            let at_turn_boundary = start == 0 || recent_bytes[start - 1] == b'\n';
+            let tail = &live[suffix.len()..];
+            let char_count = suffix.chars().count();
+            if at_turn_boundary {
+                if char_count >= 2
+                    || tail.is_empty()
+                    || !tail.starts_with(|c: char| c.is_alphanumeric())
+                {
+                    return suffix.len();
+                }
+            } else {
+                let whole_live = tail.is_empty();
+                let word_bounded = recent[..start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| !c.is_alphanumeric())
+                    && tail.starts_with(|c: char| !c.is_alphanumeric());
+                if (char_count >= 2 && (suffix.len() >= 4 || whole_live))
+                    || (char_count >= 3 && word_bounded)
+                {
+                    return suffix.len();
+                }
+            }
+        }
+        0
+    }
+
     /// Composes cross-turn `recent` text with `live` on-screen context (deduplicating overlap and
     /// keeping a UTF-8 safe tail bounded by `max_bytes`). Never call for empty-field `next_words()`
     /// or `sentence_start()`.
@@ -241,6 +285,14 @@ impl RecentContext {
         }
         if live.contains(recent) {
             return Self::utf8_tail(live, max_bytes);
+        }
+        let overlap = Self::suffix_prefix_overlap(recent, live);
+        if overlap > 0 {
+            let prefix = &recent[..recent.len() - overlap];
+            let mut combined = String::with_capacity(prefix.len() + live.len());
+            combined.push_str(prefix);
+            combined.push_str(live);
+            return Self::utf8_tail(&combined, max_bytes);
         }
         let mut combined = String::with_capacity(recent.len() + 1 + live.len());
         combined.push_str(recent);
