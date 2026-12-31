@@ -204,11 +204,7 @@ impl Engine for JapaneseEngine {
             && !self.suggestions.is_empty()
         {
             let sel = self.pred_cursor.clamp(0, self.suggestions.len() as i32 - 1);
-            let show = self.state == State::Prediction
-                || (!matches!(
-                    self.romaji.mode(),
-                    InputMode::HalfAlnum | InputMode::FullAlnum
-                ) && !self.romaji.in_latin_run());
+            let show = self.state == State::Prediction;
             (false, sel, show)
         } else {
             return p;
@@ -337,6 +333,7 @@ impl Engine for JapaneseEngine {
                 max_page
             };
             self.pred_cursor = (next_page * ps).min(n - 1);
+            self.state = State::Prediction;
         }
     }
 
@@ -535,8 +532,9 @@ impl Engine for JapaneseEngine {
 
     fn set_field(&mut self, field: Field) {
         self.field = field;
-        if field == Field::Password {
+        if Self::is_non_text_field(field) {
             self.before.clear();
+            self.selection = false;
             self.clear();
         }
     }
@@ -557,12 +555,22 @@ impl Engine for JapaneseEngine {
     }
 
     fn set_context(&mut self, before: &str, _after: &str, selection: bool) {
-        self.before = if self.field == Field::Password {
-            String::new()
-        } else {
-            before.to_owned()
-        };
-        self.selection = self.field != Field::Password && selection;
+        if Self::is_non_text_field(self.field) {
+            self.before.clear();
+            self.selection = false;
+            self.last_committed_surface.clear();
+            self.last_committed_rid = 0;
+            self.last_committed_entry_id = u32::MAX;
+            self.last_committed_from_own_commit = false;
+            self.last_synced_before.clear();
+            self.has_synced_before = false;
+            if self.touch {
+                self.touch_list.clear();
+            }
+            return;
+        }
+        self.before = before.to_owned();
+        self.selection = selection;
         self.sync_prev_context_from_before();
     }
 
@@ -610,7 +618,7 @@ impl Engine for JapaneseEngine {
     }
 
     fn learn(&mut self, code: &str, text: &str) {
-        if !self.learning || self.no_history || code.is_empty() || text.is_empty() {
+        if !self.can_learn() || code.is_empty() || text.is_empty() {
             return;
         }
         self.store.learn(code, text, true, None);

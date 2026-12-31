@@ -7,16 +7,46 @@ use std::sync::atomic::Ordering as AtomicOrd;
 use sebtype_core::{trace::TraceSection, Field, Keys, Lang, LIST_WAIT};
 
 use crate::dict::{has_kana_text, hiragana_to_katakana, is_katakana_text, utf8_char_count};
+use crate::lattice::BunsetsuSegment;
 
 use super::state::{
-    all_japanese_text, beam_width, has_ascii_alpha, has_japanese_text, kana_count, score_count,
-    tail_utf8_chars, Item, Job, JobKind, WorkerShared, CONTEXT_BYTES,
+    all_japanese_text, beam_width, has_ascii_alpha, has_japanese_text, is_non_text_field,
+    kana_count, score_count, tail_utf8_chars, Item, Job, JobKind, WorkerShared, CONTEXT_BYTES,
     DEFAULT_CTX_SCORE_COST_WINDOW_LONG_PC, DEFAULT_CTX_SCORE_COST_WINDOW_LONG_TOUCH,
     DEFAULT_CTX_SCORE_COST_WINDOW_SHORT_PC, DEFAULT_CTX_SCORE_COST_WINDOW_SHORT_TOUCH,
     DEFAULT_SCORE_COST_WINDOW_PC, DEFAULT_SCORE_COST_WINDOW_TOUCH, LM_CONTEXT_KEEP_CHARS,
     LM_CONTEXT_MAX_CHARS, RE_LOOKUP_CANDIDATES,
 };
 use super::JapaneseModel;
+
+fn internal_ja_prefix_diff_kana(sa: &[BunsetsuSegment], sb: &[BunsetsuSegment]) -> Option<usize> {
+    let min_len = sa.len().min(sb.len());
+    if min_len < 2 {
+        return None;
+    }
+    let mut pref = 0usize;
+    while pref < min_len
+        && sa[pref].reading == sb[pref].reading
+        && sa[pref].surface == sb[pref].surface
+    {
+        pref += 1;
+    }
+    if pref == 0 || !sa[..pref].iter().any(|s| has_japanese_text(&s.surface)) {
+        return None;
+    }
+    let mut suff = 0usize;
+    while pref + suff < min_len
+        && sa[sa.len() - 1 - suff].reading == sb[sb.len() - 1 - suff].reading
+        && sa[sa.len() - 1 - suff].surface == sb[sb.len() - 1 - suff].surface
+    {
+        suff += 1;
+    }
+    let diff_kana: usize = sa[pref..sa.len() - suff]
+        .iter()
+        .map(|s| kana_count(&s.reading))
+        .sum();
+    Some(diff_kana)
+}
 
 impl JapaneseModel {
     pub(super) fn invalidate_shown(&mut self) {
@@ -31,7 +61,7 @@ impl JapaneseModel {
     }
 
     pub(super) fn remember(&mut self, committed: &str) {
-        if committed.is_empty() || self.field == Field::Password {
+        if committed.is_empty() || is_non_text_field(self.field) {
             return;
         }
         self.context.push_str(committed);
@@ -217,7 +247,7 @@ impl JapaneseModel {
     }
 
     pub(super) fn pick(&mut self, index: i32) {
-        if index < 0 || self.field == Field::Password {
+        if index < 0 || is_non_text_field(self.field) {
             return;
         }
         let now_composing = self.base.as_engine_mut().composing();
@@ -333,6 +363,7 @@ impl JapaneseModel {
                     base_my_word: Vec::new(),
                     session_weights: HashMap::new(),
                     session_inject: Vec::new(),
+                    dict: None,
                 }));
                 return;
             }
@@ -358,6 +389,12 @@ impl JapaneseModel {
                 k = k.max(5);
             }
             let mut convs = self.base.as_bridge().unwrap().n_best_conversions(k);
+            if self.paths.score_count <= 0
+                && k < 6
+                && convs.first().is_some_and(|c| c.segments.len() >= 2)
+            {
+                convs = self.base.as_bridge().unwrap().n_best_conversions(6);
+            }
             if katakana_mode {
                 convs.retain(|c| c.text == exact_kata || is_katakana_text(&c.text));
             }
@@ -419,17 +456,27 @@ impl JapaneseModel {
             } else {
                 DEFAULT_CTX_SCORE_COST_WINDOW_LONG_PC
             };
-            let win_margin = if self.paths.confidence_margin > 0 {
-                self.paths.confidence_margin
-            } else {
-                default_pc_margin
-            };
             let mut competitive = Vec::with_capacity(convs.len());
             let mut it = convs.into_iter();
             let first = it.next().unwrap();
             let cost0 = first.total_cost;
             competitive.push(first);
             for c in it {
+                let win_margin = if self.paths.confidence_margin > 0 {
+                    self.paths.confidence_margin
+                } else if has_ja_ctx {
+                    default_pc_margin
+                } else if let Some(diff_kana) =
+                    internal_ja_prefix_diff_kana(&competitive[0].segments, &c.segments)
+                {
+                    if diff_kana <= 6 {
+                        DEFAULT_CTX_SCORE_COST_WINDOW_SHORT_PC
+                    } else {
+                        DEFAULT_CTX_SCORE_COST_WINDOW_LONG_PC
+                    }
+                } else {
+                    DEFAULT_SCORE_COST_WINDOW_PC
+                };
                 if c.total_cost - cost0 <= win_margin || session_weights.contains_key(&c.text) {
                     competitive.push(c);
                 }
@@ -460,6 +507,7 @@ impl JapaneseModel {
                 base_my_word: Vec::new(),
                 session_weights,
                 session_inject,
+                dict: self.base.as_bridge().and_then(|b| b.dict()),
             }));
             return;
         }
@@ -527,6 +575,7 @@ impl JapaneseModel {
                 base_my_word: Vec::new(),
                 session_weights: HashMap::new(),
                 session_inject: Vec::new(),
+                dict: self.base.as_bridge().and_then(|b| b.dict()),
             };
 
             if let Some(b) = self.base.as_bridge() {
@@ -674,6 +723,7 @@ impl JapaneseModel {
                 base_my_word: Vec::new(),
                 session_weights: HashMap::new(),
                 session_inject: Vec::new(),
+                dict: None,
             }));
             return;
         }
@@ -699,6 +749,7 @@ impl JapaneseModel {
                     base_my_word: Vec::new(),
                     session_weights: HashMap::new(),
                     session_inject: Vec::new(),
+                    dict: None,
                 }));
                 return;
             }

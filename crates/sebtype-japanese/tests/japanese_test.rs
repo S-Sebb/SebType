@@ -1301,7 +1301,7 @@ fn japanese_engine_pc_segment_navigation_resize_f2_prediction_and_ctrl_delete() 
 }
 
 #[test]
-fn japanese_engine_incognito_blocks_ctrl_delete_and_prediction_undo_restores_selection() {
+fn japanese_engine_learning_off_allows_ctrl_delete_and_prediction_undo_restores_selection() {
     let tmp = TempDir::new("incog_undo");
     let dict_path = tmp.path.join("ja.dict");
     fs::write(&dict_path, build_standard_fixture()).unwrap();
@@ -1331,19 +1331,29 @@ fn japanese_engine_incognito_blocks_ctrl_delete_and_prediction_undo_restores_sel
     eng.key(&Key::press(K_TAB, 0));
     assert!(!eng.page().is_empty());
     assert_eq!(eng.page().items[0].text, "渡し");
-    eng.key(&Key::press(K_DELETE, modifier::CTRL));
-    assert!(!user_dir.join("ja_learned.wal").exists());
-    assert_eq!(eng.page().items[0].text, "渡し");
 
+    // Prediction commit + undo restores selection without recording new learning.
     eng.key(&Key::press(K_RETURN, 0));
     assert_eq!(eng.take_commit(), "渡し");
     eng.set_context("渡し", "", false);
     assert!(eng.key(&Key::press(K_BACK_SPACE, modifier::CTRL)));
     assert_eq!(eng.take_edit().delete_before, 2);
     assert!(eng.highlighted() >= 0);
+
+    // Ctrl+Delete still forgets existing learned {L} items even when learning == false.
+    assert_eq!(eng.page().items[0].text, "渡し");
+    assert!(eng.page().items[0].learned);
+    eng.key(&Key::press(K_DELETE, modifier::CTRL));
+    assert_ne!(eng.page().items[0].text, "渡し");
     eng.key(&Key::press(K_RETURN, 0));
-    assert_eq!(eng.take_commit(), "渡し");
+    assert!(!eng.take_commit().is_empty());
     assert!(!eng.composing());
+
+    // After forgetting, Space conversion falls back to the unlearned dictionary top candidate.
+    type_ascii(eng.as_mut(), "watashi");
+    eng.key(&Key::press(K_SPACE, 0));
+    assert_eq!(eng.preedit().text(), "私");
+    eng.clear();
 }
 
 #[test]
@@ -2680,7 +2690,7 @@ fn japanese_engine_pc_chinese_aligned_numbering_digits_paging_arrows_and_convers
     assert!(!eng.composing());
     assert_eq!(eng.take_commit(), "2026");
 
-    // 2. Composition numbered labels 1..6
+    // 2. Raw Composition inserts digits literally (no labels); Prediction (Tab) enables 1..6 hotkeys
     type_ascii(eng.as_mut(), "kann");
     assert!(eng.composing());
     assert_eq!(eng.preedit().text(), "かん");
@@ -2690,19 +2700,34 @@ fn japanese_engine_pc_chinese_aligned_numbering_digits_paging_arrows_and_convers
     {
         let p = eng.page();
         assert_eq!(p.items.len(), 6);
-        assert_eq!(p.labels.len(), 6);
+        assert!(p.labels.is_empty());
         assert_eq!(p.cursor, 0);
         assert!(!p.has_prev);
         assert!(p.has_next);
-        assert_eq!(p.labels[0], "1. ");
-        assert_eq!(p.labels[5], "6. ");
         assert_eq!(p.items[0].text, all_kan[0].text);
         assert_eq!(p.items[5].text, all_kan[5].text);
+    }
+    // Digit in raw Composition inserts into preedit rather than selecting a candidate
+    assert!(eng.key(&Key::press(b'2' as u32, 0)));
+    assert!(eng.composing());
+    assert_eq!(eng.preedit().text(), "かん2");
+    assert!(eng.take_commit().is_empty());
+    eng.key(&Key::press(K_BACK_SPACE, 0));
+    assert_eq!(eng.preedit().text(), "かん");
+
+    // Entering Prediction via Tab shows numbered labels 1..6 and enables digit hotkeys
+    eng.key(&Key::press(K_TAB, 0));
+    {
+        let p = eng.page();
+        assert_eq!(p.items.len(), 6);
+        assert_eq!(p.labels.len(), 6);
+        assert_eq!(p.cursor, 0);
+        assert_eq!(p.labels[0], "1. ");
+        assert_eq!(p.labels[5], "6. ");
     }
 
     assert!(eng.key(&Key::press(b'8' as u32, 0)));
     assert!(eng.composing());
-    assert_eq!(eng.preedit().text(), "かん");
     assert!(eng.take_commit().is_empty());
 
     assert!(eng.key(&Key::press(b'2' as u32, 0)));
@@ -2710,11 +2735,12 @@ fn japanese_engine_pc_chinese_aligned_numbering_digits_paging_arrows_and_convers
     assert_eq!(eng.take_commit(), all_kan[1].text);
 
     type_ascii(eng.as_mut(), "kann");
+    eng.key(&Key::press(K_TAB, 0));
     assert!(eng.key(&Key::press(K_KP1, 0)));
     assert!(!eng.composing());
     assert_eq!(eng.take_commit(), all_kan[0].text);
 
-    // 3. pageSize == 10 labels 10th slot "0. "
+    // 3. pageSize == 10 labels 10th slot "0. " in Prediction
     {
         let s10 = Settings {
             page_size: 10,
@@ -2722,6 +2748,7 @@ fn japanese_engine_pc_chinese_aligned_numbering_digits_paging_arrows_and_convers
         };
         eng.apply_settings(&s10, false);
         type_ascii(eng.as_mut(), "kann");
+        eng.key(&Key::press(K_TAB, 0));
         let p10 = eng.page();
         assert_eq!(p10.items.len(), 10);
         assert_eq!(p10.labels[8], "9. ");
@@ -2731,6 +2758,7 @@ fn japanese_engine_pc_chinese_aligned_numbering_digits_paging_arrows_and_convers
         assert_eq!(eng.take_commit(), all_kan[9].text);
 
         type_ascii(eng.as_mut(), "kann");
+        eng.key(&Key::press(K_TAB, 0));
         assert!(eng.key(&Key::press(K_KP0, 0)));
         assert_eq!(eng.take_commit(), all_kan[9].text);
 
@@ -2741,12 +2769,12 @@ fn japanese_engine_pc_chinese_aligned_numbering_digits_paging_arrows_and_convers
         eng.apply_settings(&s6, false);
     }
 
-    // 4. Page_Down / Page_Up / change_page in Composition
+    // 4. Page_Down / Page_Up / change_page enter Prediction paging with digit hotkeys
     type_ascii(eng.as_mut(), "kann");
     eng.key(&Key::press(K_PAGE_DOWN, 0));
-    assert_eq!(eng.preedit().text(), "かん");
     let p2 = eng.page();
     assert_eq!(p2.items.len(), 6);
+    assert_eq!(p2.labels.len(), 6);
     assert!(p2.has_prev);
     assert_eq!(p2.cursor, 0);
     assert_eq!(p2.items[0].text, all_kan[6].text);
@@ -2760,20 +2788,24 @@ fn japanese_engine_pc_chinese_aligned_numbering_digits_paging_arrows_and_convers
     assert_eq!(eng.page().items[0].text, all_kan[0].text);
     eng.change_page(true);
     assert_eq!(eng.page().items[0].text, all_kan[6].text);
+    eng.key(&Key::press(K_ESCAPE, 0));
+    assert_eq!(eng.preedit().text(), "かん");
     type_ascii(eng.as_mut(), "a");
     assert!(!eng.page().has_prev);
     assert_eq!(eng.page().cursor, 0);
     eng.clear();
 
-    // 5. '-' is never hijacked in Composition
+    // 5. '-' is never hijacked in Composition; Tab + digit selects prediction
     type_ascii(eng.as_mut(), "ra-men");
     assert_eq!(eng.preedit().text(), "らーめn");
     assert_eq!(eng.page().items[0].text, "ラーメン");
+    eng.key(&Key::press(K_TAB, 0));
     assert!(eng.key(&Key::press(b'1' as u32, 0)));
     assert_eq!(eng.take_commit(), "ラーメン");
 
     type_ascii(eng.as_mut(), "ko-hi-");
     assert_eq!(eng.preedit().text(), "こーひー");
+    eng.key(&Key::press(K_TAB, 0));
     assert!(eng.key(&Key::press(b'1' as u32, 0)));
     assert_eq!(eng.take_commit(), "コーヒー");
 
@@ -2864,6 +2896,7 @@ fn japanese_engine_pc_chinese_aligned_numbering_digits_paging_arrows_and_convers
     // 10. PC bracket-pair ("「」") keeps cursor=0 so Ctrl+Backspace deletes whole pair
     {
         type_ascii(eng.as_mut(), "kakko");
+        eng.key(&Key::press(K_TAB, 0));
         let cp = eng.page();
         let br_idx = cp.items.iter().position(|c| c.text == "「」").unwrap();
         assert!(eng.key(&Key::press(b'1' as u32 + br_idx as u32, 0)));
@@ -3312,4 +3345,446 @@ fn ja_lattice_full_span_recency_uncapped_past_32() {
         .map(|c| c.text)
         .collect();
     assert_eq!(got_mw, expected_mw);
+}
+
+// --- Wave 1 P0/P1 Regression Tests ---
+
+#[test]
+fn japanese_engine_pc_composition_digits_preserve_dates_times_decimals_counters_and_brackets() {
+    let ja_dict = repo_ja_dict();
+    assert!(
+        ja_dict.exists(),
+        "data/japanese/ja.dict missing at {}",
+        ja_dict.display()
+    );
+    let tmp = TempDir::new("ja_pc_comp_digits");
+    let mut eng = make_japanese(&JapanesePaths {
+        dict_file: ja_dict.to_string_lossy().into_owned(),
+        user_dir: tmp.path.join("user").to_string_lossy().into_owned(),
+        touch: false,
+        ..Default::default()
+    });
+    assert!(eng.available());
+    eng.apply_settings(&Settings::default(), false);
+
+    let mut type_and_commit = |input: &str| -> String {
+        eng.clear();
+        let mut out = String::new();
+        for b in input.bytes() {
+            let shift = b.is_ascii_uppercase()
+                || matches!(
+                    b,
+                    b':' | b'+' | b'(' | b')' | b'!' | b'?' | b'<' | b'>' | b'"' | b'~'
+                );
+            eng.key(&Key::press(
+                b as u32,
+                if shift { modifier::SHIFT } else { 0 },
+            ));
+            out.push_str(&eng.take_commit());
+        }
+        if eng.composing() {
+            eng.key(&Key::press(K_RETURN, 0));
+            out.push_str(&eng.take_commit());
+        }
+        out
+    };
+
+    let digits_only = |s: &str| -> String { s.chars().filter(|c| c.is_ascii_digit()).collect() };
+
+    for (input, expected_digits) in [
+        ("10:30", "1030"),
+        ("3.14", "314"),
+        ("1,000", "1000"),
+        ("2026/12/31", "20261231"),
+        ("2026-12-31", "20261231"),
+        ("1+2=3", "123"),
+        ("1gatsu1nichi", "11"),
+        ("dai1kai", "1"),
+        ("(2026)", "2026"),
+        ("[2026]", "2026"),
+    ] {
+        let committed = type_and_commit(input);
+        assert_eq!(
+            digits_only(&committed),
+            expected_digits,
+            "digits corrupted for input {input:?}: committed={committed:?}"
+        );
+    }
+
+    assert_eq!(type_and_commit("[2026]"), "「2026」");
+    assert_eq!(type_and_commit("dai1kai"), "だい1かい");
+    assert_eq!(type_and_commit("1gatsu1nichi"), "1がつ1にち");
+
+    // Digit hotkeys still work once candidate selection is explicitly opened (Prediction / Conversion).
+    eng.clear();
+    type_ascii(eng.as_mut(), "nihongo");
+    assert!(eng.page().labels.is_empty());
+    eng.key(&Key::press(K_TAB, 0));
+    assert!(!eng.page().labels.is_empty());
+    let pred_first = eng.page().items[0].text.clone();
+    assert!(eng.key(&Key::press(b'1' as u32, 0)));
+    assert_eq!(eng.take_commit(), pred_first);
+
+    type_ascii(eng.as_mut(), "nihongo");
+    eng.key(&Key::press(K_SPACE, 0));
+    assert!(!eng.page().labels.is_empty());
+    let conv_first = eng.page().items[0].text.clone();
+    assert!(eng.key(&Key::press(b'1' as u32, 0)));
+    assert_eq!(eng.take_commit(), conv_first);
+}
+
+#[test]
+fn japanese_engine_pc_non_text_fields_bypass_composition_and_never_learn() {
+    let ja_dict = repo_ja_dict();
+    assert!(
+        ja_dict.exists(),
+        "data/japanese/ja.dict missing at {}",
+        ja_dict.display()
+    );
+    let tmp = TempDir::new("ja_pc_field_guard");
+    let user_dir = tmp.path.join("user");
+    let mut eng = make_japanese(&JapanesePaths {
+        dict_file: ja_dict.to_string_lossy().into_owned(),
+        user_dir: user_dir.to_string_lossy().into_owned(),
+        touch: false,
+        ..Default::default()
+    });
+    assert!(eng.available());
+    eng.apply_settings(&Settings::default(), true);
+
+    for (field, sample) in [
+        (Field::Phone, "090-1234-5678"),
+        (Field::Number, "3.14-2026"),
+        (Field::Password, "s3cr3t-pass!"),
+        (Field::Plain, "user-name@example.com"),
+    ] {
+        // Active composition in Text is cleared when switching into a guarded field.
+        eng.set_field(Field::Text);
+        type_ascii(eng.as_mut(), "nihongo");
+        assert!(eng.composing());
+
+        eng.set_field(field);
+        assert!(!eng.composing());
+        assert!(eng.preedit().text().is_empty());
+
+        for b in sample.bytes() {
+            assert!(
+                !eng.key(&Key::press(b as u32, 0)),
+                "desktop key {:?} must bypass IME in {:?}",
+                b as char,
+                field
+            );
+        }
+        assert!(!eng.key(&Key::press(K_RETURN, 0)));
+        assert!(!eng.composing());
+        assert!(eng.take_commit().is_empty());
+        assert!(eng.preedit().text().is_empty());
+        assert!(eng.candidates(10).is_empty());
+
+        // Direct learn() calls in guarded fields are also ignored.
+        eng.learn("ー", "ー");
+    }
+
+    eng.save();
+    assert!(
+        !user_dir.join("ja_learned.tsv").exists(),
+        "guarded fields must never write ja_learned.tsv"
+    );
+    assert!(
+        !user_dir.join("ja_learned.wal").exists(),
+        "guarded fields must never write ja_learned.wal"
+    );
+    assert!(
+        !user_dir.join("ja_bigrams.tsv").exists(),
+        "guarded fields must never write ja_bigrams.tsv"
+    );
+
+    // Returning to Field::Text restores normal composition.
+    eng.set_field(Field::Text);
+    type_ascii(eng.as_mut(), "nihongo");
+    assert!(eng.composing());
+    assert_eq!(eng.preedit().text(), "にほんご");
+}
+
+#[test]
+fn ja_store_remove_learned_prunes_bigrams_and_ctrl_delete_works_with_learning_off() {
+    let tmp = TempDir::new("ja_remove_bigrams");
+    let udir = tmp.path.join("store_user");
+    let ts = 1_750_000_000i64;
+    let clk = Arc::new(move || ts);
+
+    // 1. Direct JaStore::remove_learned prunes bigrams referencing surface (both prev and next)
+    //    and persists cleaned ja_bigrams.tsv without disturbing unrelated bigrams.
+    {
+        let mut store = JaStore::new();
+        store.init(
+            udir.to_string_lossy().into_owned(),
+            "",
+            None,
+            Some(clk.clone()),
+        );
+        store.learn("わたし", "渡し", true, None);
+        store.learn_transition("今日", "渡し", true, None);
+        store.learn_transition("渡し", "ます", true, None);
+        store.learn_transition("今日", "天気", true, None);
+        store.save();
+        assert_eq!(store.lookup_next("今日", 10).len(), 2);
+        assert_eq!(store.lookup_next("渡し", 10).len(), 1);
+
+        assert!(store.remove_learned("わたし", "渡し"));
+        let today_next: Vec<String> = store
+            .lookup_next("今日", 10)
+            .into_iter()
+            .map(|m| m.surface)
+            .collect();
+        assert_eq!(today_next, vec!["天気"]);
+        assert!(store.lookup_next("渡し", 10).is_empty());
+
+        // Persisted ja_bigrams.tsv on disk reflects the pruning even before explicit save().
+        let mut reloaded = JaStore::new();
+        reloaded.init(
+            udir.to_string_lossy().into_owned(),
+            "",
+            None,
+            Some(clk.clone()),
+        );
+        let reloaded_today: Vec<String> = reloaded
+            .lookup_next("今日", 10)
+            .into_iter()
+            .map(|m| m.surface)
+            .collect();
+        assert_eq!(reloaded_today, vec!["天気"]);
+        assert!(reloaded.lookup_next("渡し", 10).is_empty());
+    }
+
+    // 2. Engine Ctrl+Delete in Conversion forgets existing learned {L} entry and prunes its
+    //    ja_bigrams.tsv transitions even when learning == false.
+    {
+        let dict_path = tmp.path.join("ja.dict");
+        fs::write(&dict_path, build_standard_fixture()).unwrap();
+        let eng_dir = tmp.path.join("eng_user");
+        let mut eng = make_japanese(&JapanesePaths {
+            dict_file: dict_path.to_string_lossy().into_owned(),
+            user_dir: eng_dir.to_string_lossy().into_owned(),
+            touch: false,
+            ..Default::default()
+        });
+        assert!(eng.available());
+        eng.apply_settings(&Settings::default(), true);
+
+        // Commit "日本語" then "渡し" to create learned entry + bigram ("日本語" -> "渡し").
+        type_ascii(eng.as_mut(), "nihongo");
+        eng.key(&Key::press(K_SPACE, 0));
+        eng.key(&Key::press(K_RETURN, 0));
+        assert_eq!(eng.take_commit(), "日本語");
+
+        type_ascii(eng.as_mut(), "watashi");
+        eng.key(&Key::press(K_SPACE, 0));
+        eng.key(&Key::press(K_SPACE, 0));
+        assert_eq!(eng.preedit().text(), "渡し");
+        eng.key(&Key::press(K_RETURN, 0));
+        assert_eq!(eng.take_commit(), "渡し");
+        eng.save();
+
+        let bigrams_before = fs::read_to_string(eng_dir.join("ja_bigrams.tsv")).unwrap();
+        assert!(bigrams_before.contains("渡し"));
+
+        // Disable learning, then forget "渡し" via Ctrl+Delete in Conversion.
+        eng.apply_settings(&Settings::default(), false);
+        eng.clear();
+        type_ascii(eng.as_mut(), "watashi");
+        eng.key(&Key::press(K_SPACE, 0));
+        assert_eq!(eng.preedit().text(), "渡し");
+        assert!(eng.page().items[0].learned);
+        eng.key(&Key::press(K_DELETE, modifier::CTRL));
+        assert_eq!(eng.preedit().text(), "私");
+        eng.key(&Key::press(K_ESCAPE, 0));
+        eng.key(&Key::press(K_ESCAPE, 0));
+
+        let bigrams_after = fs::read_to_string(eng_dir.join("ja_bigrams.tsv")).unwrap();
+        assert!(
+            !bigrams_after.contains("渡し"),
+            "ja_bigrams.tsv still referenced forgotten surface: {bigrams_after}"
+        );
+    }
+}
+
+#[test]
+fn ja_store_remove_learned_reconciles_disk_bigrams_across_concurrent_stores() {
+    let tmp = TempDir::new("ja_remove_bigrams_conc");
+    let udir = tmp.path.join("user");
+    let ts = 1_750_000_000i64;
+    let clk = Arc::new(move || ts);
+
+    let mut store_a = JaStore::new();
+    store_a.init(
+        udir.to_string_lossy().into_owned(),
+        "",
+        None,
+        Some(clk.clone()),
+    );
+    store_a.learn("わたし", "渡し", true, None);
+    store_a.learn("かぶ", "株", true, None);
+    store_a.save();
+
+    // Store B independently saves an unrelated bigram ("東京" -> "駅") AND a disk-only bigram
+    // referencing "渡し" ("今日" -> "渡し") while Store A's in-memory bigrams has neither.
+    let mut store_b = JaStore::new();
+    store_b.init(
+        udir.to_string_lossy().into_owned(),
+        "",
+        None,
+        Some(clk.clone()),
+    );
+    store_b.learn_transition("東京", "駅", true, None);
+    store_b.learn_transition("今日", "渡し", true, None);
+    store_b.save();
+
+    // Store A forgets "渡し": must prune disk-only "今日" -> "渡し" AND preserve Store B's "東京" -> "駅".
+    assert!(store_a.remove_learned("わたし", "渡し"));
+
+    let mut verify1 = JaStore::new();
+    verify1.init(
+        udir.to_string_lossy().into_owned(),
+        "",
+        None,
+        Some(clk.clone()),
+    );
+    assert!(verify1.lookup_exact("わたし").is_empty());
+    assert!(
+        verify1.lookup_next("今日", 5).is_empty(),
+        "disk-only bigram referencing forgotten surface must be pruned"
+    );
+    let tokyo_next: Vec<String> = verify1
+        .lookup_next("東京", 5)
+        .into_iter()
+        .map(|m| m.surface)
+        .collect();
+    assert_eq!(
+        tokyo_next,
+        vec!["駅"],
+        "unrelated bigram saved by concurrent Store B must survive"
+    );
+
+    // Also verify when Store A has an in-memory bigram referencing "株" while Store B saved
+    // a new unrelated bigram ("大阪" -> "城") on disk.
+    store_a.learn_transition("私", "株", true, None);
+    store_b.learn_transition("大阪", "城", true, None);
+    store_b.save();
+
+    assert!(store_a.remove_learned("かぶ", "株"));
+
+    let mut verify2 = JaStore::new();
+    verify2.init(
+        udir.to_string_lossy().into_owned(),
+        "",
+        None,
+        Some(clk.clone()),
+    );
+    assert!(verify2.lookup_exact("かぶ").is_empty());
+    assert!(verify2.lookup_next("私", 5).is_empty());
+    assert_eq!(
+        verify2
+            .lookup_next("大阪", 5)
+            .into_iter()
+            .map(|m| m.surface)
+            .collect::<Vec<_>>(),
+        vec!["城"]
+    );
+    assert_eq!(
+        verify2
+            .lookup_next("東京", 5)
+            .into_iter()
+            .map(|m| m.surface)
+            .collect::<Vec<_>>(),
+        vec!["駅"]
+    );
+
+    // 3. Do not resurrect a bigram deleted by Store A when Store B (which loaded the same
+    //    bigram earlier) records a new unsaved local bigram and forgets a different surface.
+    let tmp_res = TempDir::new("ja_remove_bigrams_no_resurrect");
+    let res_dir = tmp_res.path.join("user");
+    {
+        let mut seed = JaStore::new();
+        seed.init(
+            res_dir.to_string_lossy().into_owned(),
+            "",
+            None,
+            Some(clk.clone()),
+        );
+        seed.learn("わたし", "渡し", true, None);
+        seed.learn("べつ", "別語", true, None);
+        seed.learn_transition("今日", "渡し", true, None);
+        seed.learn_transition("東京", "駅", true, None);
+        seed.save();
+    }
+
+    let mut sa = JaStore::new();
+    let mut sb = JaStore::new();
+    sa.init(
+        res_dir.to_string_lossy().into_owned(),
+        "",
+        None,
+        Some(clk.clone()),
+    );
+    sb.init(
+        res_dir.to_string_lossy().into_owned(),
+        "",
+        None,
+        Some(clk.clone()),
+    );
+    assert_eq!(sa.lookup_next("今日", 5).len(), 1);
+    assert_eq!(sb.lookup_next("今日", 5).len(), 1);
+
+    // Store A deletes "渡し" (pruning "今日" -> "渡し" from disk).
+    assert!(sa.remove_learned("わたし", "渡し"));
+
+    // Store B (still holding stale "今日" -> "渡し" in memory) records a new unsaved local
+    // bigram ("春" -> "風") and forgets a different surface ("別語").
+    sb.learn_transition("春", "風", true, None);
+    assert!(sb.remove_learned("べつ", "別語"));
+
+    // "今日" -> "渡し" must NOT be resurrected in Store B or on disk, while Store B's new local
+    // bigram ("春" -> "風") and surviving disk bigram ("東京" -> "駅") are preserved.
+    assert!(
+        sb.lookup_next("今日", 5).is_empty(),
+        "Store B must drop stale deleted bigram after reconciling with disk"
+    );
+    assert_eq!(
+        sb.lookup_next("春", 5)
+            .into_iter()
+            .map(|m| m.surface)
+            .collect::<Vec<_>>(),
+        vec!["風"]
+    );
+    assert_eq!(
+        sb.lookup_next("東京", 5)
+            .into_iter()
+            .map(|m| m.surface)
+            .collect::<Vec<_>>(),
+        vec!["駅"]
+    );
+
+    let mut verify3 = JaStore::new();
+    verify3.init(res_dir.to_string_lossy().into_owned(), "", None, Some(clk));
+    assert!(
+        verify3.lookup_next("今日", 5).is_empty(),
+        "deleted bigram must not be resurrected on disk by Store B"
+    );
+    assert_eq!(
+        verify3
+            .lookup_next("春", 5)
+            .into_iter()
+            .map(|m| m.surface)
+            .collect::<Vec<_>>(),
+        vec!["風"]
+    );
+    assert_eq!(
+        verify3
+            .lookup_next("東京", 5)
+            .into_iter()
+            .map(|m| m.surface)
+            .collect::<Vec<_>>(),
+        vec!["駅"]
+    );
 }

@@ -261,10 +261,13 @@ impl JaStore {
             (BTreeMap::new(), BTreeSet::new(), 0)
         };
         let keep_pending_bigrams = self.bigrams_dirty;
-        let pending_bigrams = if keep_pending_bigrams {
-            std::mem::take(&mut self.bigrams)
+        let (pending_bigrams, pending_bigram_keys) = if keep_pending_bigrams {
+            (
+                std::mem::take(&mut self.bigrams),
+                std::mem::take(&mut self.pending_bigram_keys),
+            )
         } else {
-            BTreeMap::new()
+            (BTreeMap::new(), BTreeSet::new())
         };
 
         self.own.clear();
@@ -274,6 +277,7 @@ impl JaStore {
         self.user_words.clear();
         self.bigrams.clear();
         self.bigrams_dirty = false;
+        self.pending_bigram_keys.clear();
         self.wal_writes = 0;
         self.dir_created = false;
 
@@ -287,6 +291,7 @@ impl JaStore {
             }
             if keep_pending_bigrams {
                 self.bigrams = pending_bigrams;
+                self.pending_bigram_keys = pending_bigram_keys;
                 self.bigrams_dirty = true;
             }
             self.rebuild_index();
@@ -425,6 +430,7 @@ impl JaStore {
         self.load_user_word_files();
         if keep_pending_bigrams {
             self.bigrams = pending_bigrams;
+            self.pending_bigram_keys = pending_bigram_keys;
             self.bigrams_dirty = true;
         } else {
             self.load_bigrams();

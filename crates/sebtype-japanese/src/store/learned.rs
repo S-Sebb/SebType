@@ -236,6 +236,8 @@ impl JaStore {
                         val.commits -= 1;
                     } else {
                         inner.remove(&rec.next_surface);
+                        self.pending_bigram_keys
+                            .remove(&(rec.prev_surface.clone(), rec.next_surface.clone()));
                     }
                     self.bigrams_dirty = true;
                 }
@@ -295,8 +297,12 @@ impl JaStore {
         };
         self.own.insert((r.clone(), s.clone()), entry.clone());
         self.own_dirty = true;
-        self.pending_rollback_keys.remove(&(r.clone(), s));
+        self.pending_rollback_keys.remove(&(r.clone(), s.clone()));
+        self.prune_and_reconcile_bigrams_for_surface(&s);
         self.append_wal(&entry);
+        if self.bigrams_dirty && !self.user_dir.is_empty() {
+            self.prune_and_reconcile_bigrams_for_surface(&s);
+        }
         self.rebuild_reading(&r);
         true
     }
@@ -384,6 +390,7 @@ impl JaStore {
         self.pending_rollback_keys.clear();
         self.bigrams.clear();
         self.bigrams_dirty = false;
+        self.pending_bigram_keys.clear();
         self.wal_writes = 0;
         self.dir_created = false;
 

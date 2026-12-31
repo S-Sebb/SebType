@@ -1,6 +1,8 @@
 //! Composition lifecycle, conversion entry, segment candidate building, commit, undo, and
 //! learned-candidate deletion for [`JapaneseEngine`]. Apache-2.0, SebType.
 
+use sebtype_core::Field;
+
 use crate::dict::utf8_char_count;
 use crate::lattice::JaCandidate;
 use crate::store::{LearnUndoRecord, TransitionUndoRecord};
@@ -8,6 +10,15 @@ use crate::store::{LearnUndoRecord, TransitionUndoRecord};
 use super::{JapaneseEngine, State, UndoSnapshot};
 
 impl JapaneseEngine {
+    #[inline]
+    pub(super) fn is_non_text_field(field: Field) -> bool {
+        field != Field::Text
+    }
+
+    pub(super) fn can_learn(&self) -> bool {
+        self.learning && !self.no_history && !Self::is_non_text_field(self.field)
+    }
+
     pub(super) fn reset_composition(&mut self) {
         self.romaji.clear();
         self.segments.clear();
@@ -126,14 +137,13 @@ impl JapaneseEngine {
     pub(super) fn commit_plain(&mut self, text: &str, reading: &str) {
         let mut snap = self.make_undo_snapshot(text, self.state, 0);
         self.commit.push_str(text);
-        if !self.no_history && !reading.is_empty() && text != reading && self.learning {
+        if self.can_learn() && !reading.is_empty() && text != reading {
             let mut lr = LearnUndoRecord::default();
             self.store.learn(reading, text, true, Some(&mut lr));
             snap.learned_records.push(lr);
         }
-        if !self.no_history
+        if self.can_learn()
             && !self.last_committed_surface.is_empty()
-            && self.learning
             && !Self::ends_with_sentence_punct(&self.last_committed_surface)
             && !Self::ends_with_sentence_punct(text)
         {
@@ -162,7 +172,7 @@ impl JapaneseEngine {
         let eff_off = if self.touch { cand.cursor_offset } else { 0 };
         let mut snap = self.make_undo_snapshot(&cand.text, self.state, eff_off);
         self.commit.push_str(&cand.text);
-        if !self.no_history && self.learning {
+        if self.can_learn() {
             let r = if !cand.reading.is_empty() {
                 cand.reading.clone()
             } else {
@@ -207,7 +217,7 @@ impl JapaneseEngine {
         if cand.cursor_offset != 0 {
             self.edit.cursor = cand.cursor_offset as i32;
         }
-        if !self.no_history && self.learning {
+        if self.can_learn() {
             let r = if !cand.reading.is_empty() {
                 cand.reading.clone()
             } else {
@@ -257,7 +267,7 @@ impl JapaneseEngine {
         if eff_cursor_offset != 0 {
             self.edit.cursor = eff_cursor_offset as i32;
         }
-        if !self.no_history && self.learning {
+        if self.can_learn() {
             let mut prev_surf = self.last_committed_surface.clone();
             for seg in &self.segments {
                 if !seg.reading.is_empty() && !seg.surface.is_empty() {
@@ -305,7 +315,7 @@ impl JapaneseEngine {
         let seg0 = self.segments[0].clone();
         let mut snap = self.make_undo_snapshot(&seg0.surface, State::Conversion, 0);
         self.commit.push_str(&seg0.surface);
-        if !self.no_history && self.learning {
+        if self.can_learn() {
             if !seg0.reading.is_empty() {
                 let mut lr = LearnUndoRecord::default();
                 self.store
@@ -640,9 +650,6 @@ impl JapaneseEngine {
     }
 
     pub(super) fn delete_selected_learned_candidate(&mut self) -> bool {
-        if !self.learning {
-            return false;
-        }
         if self.state == State::Conversion && self.focused_seg < self.segments.len() {
             self.ensure_segment_candidates(self.focused_seg);
             let seg = &self.segments[self.focused_seg];

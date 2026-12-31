@@ -1,14 +1,15 @@
 //! Learned word-to-word bigram persistence, updates, and next-word lookups for [`JaStore`].
 //! Apache-2.0, SebType.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use sebtype_core::storage::{
-    parse_i32_strict, parse_i64_strict, read_file_bytes, sanitize_tsv_field,
+    parse_i32_strict, parse_i64_strict, read_file_bytes, sanitize_tsv_field, ProfileLock,
 };
 
 use super::persist::atomic_write_bytes;
-use super::{JaNextMatch, JaStore, TransitionUndoRecord};
+use super::{JaNextMatch, JaStore, TransitionUndoRecord, LOCK_NAME};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct BigramVal {
@@ -17,15 +18,9 @@ pub(super) struct BigramVal {
 }
 
 impl JaStore {
-    pub(super) fn load_bigrams(&mut self) {
-        if self.user_dir.is_empty() {
-            return;
-        }
-        let Ok(Some(buf)) = read_file_bytes(&Path::new(&self.user_dir).join("ja_bigrams.tsv"))
-        else {
-            return;
-        };
-        let mut content = buf.as_slice();
+    fn parse_bigrams_bytes(buf: &[u8]) -> BTreeMap<String, BTreeMap<String, BigramVal>> {
+        let mut out: BTreeMap<String, BTreeMap<String, BigramVal>> = BTreeMap::new();
+        let mut content = buf;
         if let Some(rest) = content.strip_prefix(b"\xEF\xBB\xBF") {
             content = rest;
         }
@@ -45,7 +40,7 @@ impl JaStore {
             else {
                 continue;
             };
-            self.bigrams.entry(cols[0].to_owned()).or_default().insert(
+            out.entry(cols[0].to_owned()).or_default().insert(
                 cols[1].to_owned(),
                 BigramVal {
                     commits,
@@ -53,6 +48,78 @@ impl JaStore {
                 },
             );
         }
+        out
+    }
+
+    fn prune_surface_from_bigrams(
+        bigrams: &mut BTreeMap<String, BTreeMap<String, BigramVal>>,
+        surface: &str,
+    ) -> bool {
+        let mut pruned = bigrams.remove(surface).is_some();
+        bigrams.retain(|_, nexts| {
+            if nexts.remove(surface).is_some() {
+                pruned = true;
+            }
+            !nexts.is_empty()
+        });
+        pruned
+    }
+
+    pub(super) fn prune_and_reconcile_bigrams_for_surface(&mut self, surface: &str) {
+        let mem_pruned = Self::prune_surface_from_bigrams(&mut self.bigrams, surface);
+        self.pending_bigram_keys
+            .retain(|(p, n)| p != surface && n != surface);
+        if mem_pruned {
+            self.bigrams_dirty = true;
+        }
+        if self.user_dir.is_empty() {
+            return;
+        }
+        let Ok(_lock) = ProfileLock::acquire_existing(&self.user_dir, LOCK_NAME) else {
+            return;
+        };
+        let path = Path::new(&self.user_dir).join("ja_bigrams.tsv");
+        let Ok(disk_opt) = read_file_bytes(&path) else {
+            return;
+        };
+        let mut disk_pruned = false;
+        if let Some(buf) = disk_opt {
+            let mut disk_bigrams = Self::parse_bigrams_bytes(&buf);
+            disk_pruned = Self::prune_surface_from_bigrams(&mut disk_bigrams, surface);
+            for (prev, next) in &self.pending_bigram_keys {
+                if let Some(&val) = self.bigrams.get(prev).and_then(|m| m.get(next)) {
+                    disk_bigrams
+                        .entry(prev.clone())
+                        .or_default()
+                        .entry(next.clone())
+                        .and_modify(|cur| {
+                            if val.last_time > cur.last_time
+                                || (val.last_time == cur.last_time && val.commits > cur.commits)
+                            {
+                                *cur = val;
+                            }
+                        })
+                        .or_insert(val);
+                }
+            }
+            self.bigrams = disk_bigrams;
+        }
+        if disk_pruned || !self.pending_bigram_keys.is_empty() || self.bigrams_dirty {
+            self.bigrams_dirty = true;
+            self.save_bigrams();
+        }
+    }
+
+    pub(super) fn load_bigrams(&mut self) {
+        self.pending_bigram_keys.clear();
+        if self.user_dir.is_empty() {
+            return;
+        }
+        let Ok(Some(buf)) = read_file_bytes(&Path::new(&self.user_dir).join("ja_bigrams.tsv"))
+        else {
+            return;
+        };
+        self.bigrams = Self::parse_bigrams_bytes(&buf);
     }
 
     pub(super) fn save_bigrams(&mut self) {
@@ -100,6 +167,7 @@ impl JaStore {
             out.as_bytes(),
         ) {
             self.bigrams_dirty = false;
+            self.pending_bigram_keys.clear();
         }
     }
 
@@ -131,6 +199,8 @@ impl JaStore {
             .or_default();
         val.commits = val.commits.saturating_add(1);
         val.last_time = ts.min(max_stamp);
+        self.pending_bigram_keys
+            .insert((prev_surface.to_owned(), next_surface.to_owned()));
         self.bigrams_dirty = true;
     }
 

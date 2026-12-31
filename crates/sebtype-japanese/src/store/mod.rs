@@ -133,6 +133,7 @@ pub struct JaStore {
 
     bigrams: BTreeMap<String, BTreeMap<String, BigramVal>>,
     bigrams_dirty: bool,
+    pending_bigram_keys: BTreeSet<(String, String)>,
 
     user_words: Vec<JaUserWord>,
 
