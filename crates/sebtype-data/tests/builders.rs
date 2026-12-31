@@ -964,6 +964,11 @@ fn chinese_thuocl_normalization_modern_vocab_and_tail_pruning() {
     assert!(chinese::load_modern_vocab(&bad_tsv).is_err());
     fs::write(&bad_tsv, "测试\t2\tce\n").unwrap();
     assert!(chinese::load_modern_vocab(&bad_tsv).is_err());
+    fs::write(&bad_tsv, "测试\t2\tce shi\n测试\t3\tce shi\n").unwrap();
+    assert!(
+        chinese::load_modern_vocab(&bad_tsv).is_err(),
+        "duplicate modern_vocab entry must return an error"
+    );
     let _ = fs::remove_dir_all(&tmp);
 
     // 3. corpus_only_multi_survives: prunes noisy pmi_sfx & typo tail while keeping real words.

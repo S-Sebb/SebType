@@ -6,11 +6,11 @@
 #   1 = high-frequency everyday modern core (floor 2.5e-5)
 #   2 = common daily / workplace / consumer / lifestyle / tech (floor 1.2e-5)
 #   3 = standard modern domain / slang / brand / homophone-aware (floor 5.0e-6)
-#   4 = niche / specialized / longer compound / sensitive homophone (floor 2.0e-6)
+#   4 = niche / specialized / longer compound / sensitive homophone (floor 1.0e-6)
 
 # === Messaging, Social Media, Apps & Digital Life ===
 已读	2	yi du
-未读	3	wei du
+未读	4	wei du
 免打扰	2	mian da rao
 语音条	2	yu yin tiao
 视频号	2	shi pin hao
@@ -70,7 +70,7 @@
 分屏	2	fen ping
 息屏	3	xi ping
 熄屏	3	xi ping
-亮屏	3	liang ping
+亮屏	4	liang ping
 锁屏	2	suo ping
 横屏	2	heng ping
 竖屏	2	shu ping
@@ -108,7 +108,7 @@
 长按	2	chang an
 双击	2	shuang ji
 右滑	3	you hua
-左滑	3	zuo hua
+左滑	4	zuo hua
 上滑	3	shang hua
 下拉刷新	2	xia la shua xin
 私信	1	si xin
@@ -133,7 +133,7 @@
 账号异常	2	zhang hao yi chang
 封号	2	feng hao
 限流	2	xian liu
-起号	3	qi hao
+起号	4	qi hao
 掉粉	2	diao fen
 涨粉	2	zhang fen
 吸粉	3	xi fen
@@ -159,7 +159,7 @@
 国考	2	guo kao
 事业编	2	shi ye bian
 上岸	1	shang an
-考研	1	kao yan
+考研	2	kao yan
 保研	2	bao yan
 读研	2	du yan
 读博	2	du bo
@@ -179,7 +179,7 @@
 试用期	1	shi yong qi
 转正	2	zhuan zheng
 定级	3	ding ji
-涨薪	2	zhang xin
+涨薪	4	zhang xin
 降薪	2	jiang xin
 裁员	1	cai yuan
 裸辞	2	luo ci
@@ -192,7 +192,7 @@
 应届生	1	ying jie sheng
 往届生	2	wang jie sheng
 早八	2	zao ba
-晚八	3	wan ba
+晚八	4	wan ba
 早九晚五	2	zao jiu wan wu
 九九六	2	jiu jiu liu
 摸鱼	2	mo yu
@@ -220,7 +220,7 @@
 企业微信	1	qi ye wei xin
 周报	2	zhou bao
 日报	2	ri bao
-述职	2	shu zhi
+述职	3	shu zhi
 复盘	1	fu pan
 对齐	2	dui qi
 拉齐	3	la qi
@@ -257,7 +257,7 @@
 法考	2	fa kao
 一建	3	yi jian
 二建	3	er jian
-注会	3	zhu hui
+注会	4	zhu kuai
 行测	2	xing ce
 申论	2	shen lun
 公基	3	gong ji
@@ -293,7 +293,7 @@
 优惠券	1	you hui quan
 代金券	2	dai jin quan
 消费券	1	xiao fei quan
-神券	3	shen quan
+神券	4	shen quan
 立减	2	li jian
 凑单	1	cou dan
 拼单	2	pin dan
@@ -317,10 +317,10 @@
 官方旗舰店	2	guan fang qi jian dian
 差评	1	cha ping
 好评	1	hao ping
-追评	2	zhui ping
+追评	4	zhui ping
 晒单	2	shai dan
 买家秀	2	mai jia xiu
-卖家秀	2	mai jia xiu
+卖家秀	3	mai jia xiu
 开箱	2	kai xiang
 测评	1	ce ping
 横评	3	heng ping
@@ -328,14 +328,14 @@
 质价比	3	zhi jia bi
 品控	2	pin kong
 翻车	2	fan che
-闲鱼	2	xian yu
+闲鱼	3	xian yu
 转转	3	zhuan zhuan
 拼多多	1	pin duo duo
 淘宝	1	tao bao
 天猫	1	tian mao
 京东	1	jing dong
 唯品会	2	wei pin hui
-盒马	3	he ma
+盒马	4	he ma
 盒马鲜生	2	he ma xian sheng
 得物	2	de wu
 山姆	2	shan mu
@@ -354,7 +354,7 @@
 顺丰	1	shun feng
 中通	2	zhong tong
 圆通	2	yuan tong
-申通	2	shen tong
+申通	4	shen tong
 韵达	2	yun da
 极兔	2	ji tu
 闪送	2	shan song
@@ -366,7 +366,7 @@
 半日达	3	ban ri da
 包邮	2	bao you
 到付	2	dao fu
-拒收	2	ju shou
+拒收	4	ju shou
 签收	2	qian shou
 自提	2	zi ti
 自提柜	2	zi ti gui
@@ -379,7 +379,7 @@
 打包费	2	da bao fei
 起送价	2	qi song jia
 准时宝	3	zhun shi bao
-花呗	1	hua bei
+花呗	2	hua bei
 借呗	3	jie bei
 白条	2	bai tiao
 信用分	2	xin yong fen
@@ -414,7 +414,7 @@
 奥莱	3	ao lai
 免运费	2	mian yun fei
 凑满减	2	cou man jian
-保价	2	bao jia
+保价	3	bao jia
 价保	2	jia bao
 退差价	2	tui cha jia
 预售款	3	yu shou kuan
@@ -454,7 +454,7 @@
 芋泥波波	3	yu ni bo bo
 珍珠奶茶	1	zhen zhu nai cha
 去冰	2	qu bing
-少冰	2	shao bing
+少冰	4	shao bing
 正常冰	3	zheng chang bing
 热饮	2	re yin
 半糖	2	ban tang
@@ -464,7 +464,7 @@
 无糖	1	wu tang
 不另外加糖	3	bu ling wai jia tang
 椰果	2	ye guo
-西米	2	xi mi
+西米	4	xi mi
 脆波波	3	cui bo bo
 奶盖	2	nai gai
 芝士奶盖	3	zhi shi nai gai
@@ -545,7 +545,7 @@
 抢票	1	qiang piao
 实名购票	2	shi ming gou piao
 大麦	2	da mai
-猫眼	2	mao yan
+猫眼	4	mao yan
 淘票票	2	tao piao piao
 医美	2	yi mei
 防晒霜	1	fang shai shuang
@@ -558,7 +558,7 @@
 定妆喷雾	3	ding zhuang pen wu
 植发	2	zhi fa
 发际线	2	fa ji xian
-发量	2	fa liang
+发量	4	fa liang
 褪黑素	2	tui hei su
 护肝片	2	hu gan pian
 叶黄素	2	ye huang su
@@ -594,7 +594,7 @@
 猫砂	2	mao sha
 猫粮	2	mao liang
 狗粮	2	gou liang
-冻干	2	dong gan
+冻干	4	dong gan
 驱虫	2	qu chong
 
 # === EV, Mobility, Transit & Travel ===
@@ -615,7 +615,7 @@
 增程	2	zeng cheng
 混动	1	hun dong
 油电混动	2	you dian hun dong
-油车	1	you che
+油车	2	you che
 电车	1	dian che
 新能源车	1	xin neng yuan che
 新能源汽车	1	xin neng yuan qi che
@@ -684,7 +684,7 @@
 零跑	2	ling pao
 小米汽车	2	xiao mi qi che
 特斯拉	1	te si la
-岚图	3	lan tu
+岚图	4	lan tu
 阿维塔	2	a wei ta
 智界	3	zhi jie
 享界	3	xiang jie
@@ -737,7 +737,7 @@
 视觉设计	2	shi jue she ji
 数仓	2	shu cang
 数据湖	2	shu ju hu
-埋点	3	mai dian
+埋点	4	mai dian
 灰度发布	2	hui du fa bu
 蓝绿部署	2	lan lv bu shu
 金丝雀发布	3	jin si que fa bu
@@ -757,15 +757,15 @@
 压力测试	2	ya li ce shi
 单元测试	1	dan yuan ce shi
 集成测试	2	ji cheng ce shi
-联调	2	lian tiao
-排障	3	pai zhang
+联调	4	lian tiao
+排障	4	pai zhang
 合代码	3	he dai ma
 提需求	2	ti xu qiu
 需求评审	2	xu qiu ping shen
 技术评审	2	ji shu ping shen
 代码评审	2	dai ma ping shen
 发版	2	fa ban
-封板	3	feng ban
+封版	4	feng ban
 热修复	2	re xiu fu
 热更新	2	re geng xin
 冷启动	2	leng qi dong
@@ -773,7 +773,7 @@
 兜底	2	dou di
 降级	2	jiang ji
 熔断	2	rong duan
-削峰	3	xue feng
+削峰	4	xue feng	xiao feng
 解耦	2	jie ou
 幂等	2	mi deng
 幂等性	2	mi deng xing
@@ -812,7 +812,7 @@
 序列化	2	xu lie hua
 反序列化	2	fan xu lie hua
 编解码	2	bian jie ma
-鉴权	2	jian quan
+鉴权	3	jian quan
 单点登录	2	dan dian deng lu
 跨域	2	kua yu
 防抖	2	fang dou
@@ -838,7 +838,7 @@
 重训	3	chong xun
 调参	2	tiao can
 上下文窗口	2	shang xia wen chuang kou
-词元	3	ci yuan
+词元	4	ci yuan
 向量数据库	2	xiang liang shu ju ku
 检索增强	2	jian suo zeng qiang
 知识库	1	zhi shi ku
@@ -857,7 +857,7 @@
 文心一言	2	wen xin yi yan
 豆包	2	dou bao
 讯飞星火	3	xun fei xing huo
-智谱	2	zhi pu
+智谱	4	zhi pu
 月之暗面	3	yue zhi an mian
 混元	3	hun yuan
 深度求索	2	shen du qiu suo
@@ -903,7 +903,7 @@
 墨水屏	2	mo shui ping
 千兆宽带	2	qian zhao kuan dai
 光纤入户	2	guang xian ru hu
-光猫	2	guang mao
+光猫	4	guang mao
 固态硬盘	1	gu tai ying pan
 机械硬盘	2	ji xie ying pan
 内存条	2	nei cun tiao
@@ -912,16 +912,16 @@
 人体工学椅	2	ren ti gong xue yi
 升降桌	2	sheng jiang zhuo
 模组	2	mo zu
-重装	3	chong zhuang
+重装	4	chong zhuang	zhong zhuang
 数智化	3	shu zhi hua
 
 # === Colloquial, Internet Slang, Gaming & ACG ===
-番剧	3	fan ju
+番剧	4	fan ju
 国漫	2	guo man
 日漫	2	ri man
-新番	2	xin fan
+新番	4	xin fan
 追番	2	zhui fan
-补番	3	bu fan
+补番	4	bu fan
 催更	2	cui geng
 断更	2	duan geng
 停更	2	ting geng
@@ -930,7 +930,7 @@
 封神	2	feng shen
 神作	2	shen zuo
 名场面	2	ming chang mian
-剧透	2	ju tou
+剧透	3	ju tou
 防剧透	3	fang ju tou
 二创	2	er chuang
 手办	1	shou ban
@@ -940,10 +940,10 @@
 漫展	2	man zhan
 抽卡	2	chou ka
 氪金	2	ke jin
-肝帝	3	gan di
+肝帝	4	gan di
 零氪	3	ling ke
-微氪	3	wei ke
-重氪	3	zhong ke
+微氪	4	wei ke
+重氪	4	zhong ke
 欧皇	2	ou huang
 非酋	2	fei qiu
 大保底	2	da bao di
@@ -1005,7 +1005,7 @@
 健身搭子	2	jian shen da zi
 学习搭子	2	xue xi da zi
 游戏搭子	2	you xi da zi
-搭子	2	da zi
+搭子	4	da zi
 发小	2	fa xiao
 处对象	2	chu dui xiang
 催婚	2	cui hun
@@ -1029,8 +1029,8 @@
 天花板	1	tian hua ban
 扛把子	2	kang ba zi
 凡尔赛	2	fan er sai
-硬核	3	ying he
-干货	2	gan huo
+硬核	4	ying he
+干货	3	gan huo
 纯干货	2	chun gan huo
 宝藏女孩	3	bao zang nv hai
 宝藏男孩	3	bao zang nan hai
@@ -1050,7 +1050,7 @@
 无脑冲	3	wu nao chong
 搞钱	2	gao qian
 暴富	2	bao fu
-水逆	2	shui ni
+水逆	3	shui ni
 锦鲤	2	jin li
 吸欧气	3	xi ou qi
 接好运	2	jie hao yun

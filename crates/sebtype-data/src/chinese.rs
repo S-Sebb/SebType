@@ -1224,7 +1224,6 @@ pub fn load_thuocl_normalized(paths: &[PathBuf]) -> Result<ThuoclLexicon, String
         if file_sum <= 0.0 {
             continue;
         }
-        non_empty_files += 1;
         let capped_sum: f64 = file_counts
             .values()
             .map(|&v| (v as f64 / file_sum).min(THUOCL_PER_FILE_WORD_CAP))
@@ -1232,6 +1231,7 @@ pub fn load_thuocl_normalized(paths: &[PathBuf]) -> Result<ThuoclLexicon, String
         if capped_sum <= 0.0 {
             continue;
         }
+        non_empty_files += 1;
         for (w, freq) in file_counts {
             let p_capped = (freq as f64 / file_sum).min(THUOCL_PER_FILE_WORD_CAP);
             *norm_accum.entry(w).or_insert(0.0) += p_capped / capped_sum;
@@ -1257,7 +1257,7 @@ pub fn modern_vocab_tier_floor(tier: u8) -> Option<f64> {
         1 => Some(2.5e-5),
         2 => Some(1.2e-5),
         3 => Some(5.0e-6),
-        4 => Some(2.0e-6),
+        4 => Some(1.0e-6),
         _ => None,
     }
 }
@@ -1311,10 +1311,15 @@ pub fn load_modern_vocab(path: &Path) -> Result<ModernVocabData, String> {
                 word
             )
         })?;
-        let cur = floors.entry(word.to_string()).or_insert(0.0);
-        if floor > *cur {
-            *cur = floor;
+        if floors.contains_key(word) {
+            return Err(format!(
+                "{}:{}: duplicate modern_vocab word {:?}",
+                path.display(),
+                idx + 1,
+                word
+            ));
         }
+        floors.insert(word.to_string(), floor);
         let mut rlist: Vec<Vec<&'static str>> = Vec::new();
         for col in &parts[2..] {
             let col = col.trim();
