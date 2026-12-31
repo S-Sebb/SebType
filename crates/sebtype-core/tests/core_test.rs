@@ -2379,6 +2379,10 @@ struct ContextSpyState {
     before: String,
     after: String,
     selection: bool,
+    latin: bool,
+    learning: bool,
+    forgot: usize,
+    reloaded: usize,
     set_context_calls: usize,
     sync_context_calls: usize,
     digit_sep_resets: usize,
@@ -2439,9 +2443,11 @@ impl Engine for ContextSpyEngine {
     fn select_at(&mut self, _i: i32) {}
     fn highlight_at(&mut self, _i: i32) {}
     fn latin(&mut self) -> bool {
-        false
+        self.state.lock().unwrap().latin
     }
-    fn set_latin(&mut self, _on: bool) {}
+    fn set_latin(&mut self, on: bool) {
+        self.state.lock().unwrap().latin = on;
+    }
     fn alternate(&mut self) -> bool {
         false
     }
@@ -2500,11 +2506,20 @@ impl Engine for ContextSpyEngine {
         std::mem::take(&mut self.state.lock().unwrap().pending_edit)
     }
 
+    fn apply_settings(&mut self, _settings: &Settings, learning: bool) {
+        self.state.lock().unwrap().learning = learning;
+    }
+
     fn forget(&mut self) {
         let mut s = self.state.lock().unwrap();
+        s.forgot += 1;
         s.before.clear();
         s.after.clear();
         s.selection = false;
+    }
+
+    fn reload(&mut self) {
+        self.state.lock().unwrap().reloaded += 1;
     }
 }
 
@@ -2992,4 +3007,340 @@ fn unconsumed_backspace_with_selection_clears_selection_without_popping_context_
     assert_eq!(zh.lock().unwrap().before, "prefi");
     assert_eq!(zh.lock().unwrap().after, "after");
     assert!(!zh.lock().unwrap().selection);
+}
+
+#[test]
+fn set_field_password_clamps_learning_even_when_caller_passes_true() {
+    let mut h = CoreHarness::new();
+    h.core.select_language(Lang::Chinese);
+    h.core.key(&Key::press(b'a' as u32, 0));
+
+    // Even if a buggy host passes learning = true with Field::Password, Core clamps learning off.
+    h.core.set_field(Field::Password, true);
+    assert_eq!(h.core.field(), Field::Password);
+    assert!(!h.core.field_learning());
+    assert_eq!(
+        h.engine_state(Lang::Chinese).lock().unwrap().field,
+        Field::Password
+    );
+    assert!(!h.engine_state(Lang::Chinese).lock().unwrap().learning);
+
+    // Lazily instantiated engines and subsequent set_settings() stay clamped while in Password.
+    h.core.select_language(Lang::Japanese);
+    h.core.key(&Key::press(b'a' as u32, 0));
+    assert_eq!(
+        h.engine_state(Lang::Japanese).lock().unwrap().field,
+        Field::Password
+    );
+    assert!(!h.engine_state(Lang::Japanese).lock().unwrap().learning);
+
+    h.core.set_settings(Settings {
+        learning: true,
+        ..Settings::default()
+    });
+    assert!(!h.engine_state(Lang::Chinese).lock().unwrap().learning);
+    assert!(!h.engine_state(Lang::Japanese).lock().unwrap().learning);
+
+    // Leaving Password restores learning in Field::Text.
+    h.core.set_field(Field::Text, true);
+    assert!(h.core.field_learning());
+    assert!(h.engine_state(Lang::Chinese).lock().unwrap().learning);
+    assert!(h.engine_state(Lang::Japanese).lock().unwrap().learning);
+}
+
+#[test]
+fn non_text_fields_isolate_cached_context_and_skip_passthrough_tracking() {
+    for non_text in [Field::Plain, Field::Number, Field::Phone] {
+        let spies: Arc<Mutex<BTreeMap<Lang, Arc<Mutex<ContextSpyState>>>>> =
+            Arc::new(Mutex::new(BTreeMap::new()));
+        let spies_clone = Arc::clone(&spies);
+        let settings = Settings {
+            languages: vec![Lang::Chinese, Lang::Japanese, Lang::English],
+            ..Settings::default()
+        };
+        let mut core = Core::new(
+            Box::new(move |l| {
+                if l == Lang::English {
+                    return None;
+                }
+                let st = Arc::new(Mutex::new(ContextSpyState::default()));
+                spies_clone.lock().unwrap().insert(l, Arc::clone(&st));
+                Some(Box::new(ContextSpyEngine { state: st }))
+            }),
+            settings,
+            Arc::new(|| TimePoint::from_secs(8000)),
+        );
+
+        core.set_scope("com.bank.app", true);
+        core.set_context("prior text", "tail", false);
+        let zh = Arc::clone(&spies.lock().unwrap()[&Lang::Chinese]);
+        assert_eq!(zh.lock().unwrap().before, "prior text");
+
+        // Entering Plain/Number/Phone invalidates prior cached context and blanks set_context().
+        core.set_field(non_text, true);
+        core.set_context("4111-secret-token", "after", true);
+        assert!(zh.lock().unwrap().before.is_empty(), "field={non_text:?}");
+        assert!(zh.lock().unwrap().after.is_empty(), "field={non_text:?}");
+        assert!(!zh.lock().unwrap().selection, "field={non_text:?}");
+
+        // Pass-through keys on a running engine and on engine-less English must not populate cache.
+        for b in b"9876" {
+            assert!(!core.key(&Key::press(*b as u32, 0)));
+        }
+        core.select_language(Lang::English);
+        for b in b"1234" {
+            assert!(!core.key(&Key::press(*b as u32, 0)));
+        }
+        assert!(!core.key(&Key::press(keysym::BACK_SPACE, 0)));
+
+        // Switching back to Field::Text and switching languages must never leak non-text input.
+        core.set_field(Field::Text, true);
+        core.select_language(Lang::Chinese);
+        assert!(zh.lock().unwrap().before.is_empty(), "field={non_text:?}");
+        assert!(zh.lock().unwrap().after.is_empty(), "field={non_text:?}");
+        assert!(!zh.lock().unwrap().selection, "field={non_text:?}");
+
+        core.select_language(Lang::Japanese);
+        let _ = core.candidates(1);
+        let ja = Arc::clone(&spies.lock().unwrap()[&Lang::Japanese]);
+        assert!(ja.lock().unwrap().before.is_empty(), "field={non_text:?}");
+        assert!(ja.lock().unwrap().after.is_empty(), "field={non_text:?}");
+        assert!(!ja.lock().unwrap().selection, "field={non_text:?}");
+        assert!(core.recent_context().is_empty(), "field={non_text:?}");
+
+        // Transitioning from Text (with cached context) -> non-text without set_context still
+        // invalidates cached context so another already-loaded engine clears on switch.
+        core.select_language(Lang::Chinese);
+        core.set_context("normal text", "", false);
+        assert_eq!(zh.lock().unwrap().before, "normal text");
+        core.set_field(non_text, true);
+        core.select_language(Lang::Japanese);
+        assert!(ja.lock().unwrap().before.is_empty(), "field={non_text:?}");
+    }
+}
+
+#[test]
+fn forget_clears_unstarted_engines_and_reloads_running_wubi() {
+    let forgot_counts: Arc<Mutex<BTreeMap<Lang, usize>>> = Arc::new(Mutex::new(BTreeMap::new()));
+    let reload_counts: Arc<Mutex<BTreeMap<Lang, usize>>> = Arc::new(Mutex::new(BTreeMap::new()));
+    let fc = Arc::clone(&forgot_counts);
+    let rc = Arc::clone(&reload_counts);
+
+    struct ForgetSpyEngine {
+        lang: Lang,
+        forgot: Arc<Mutex<BTreeMap<Lang, usize>>>,
+        reloaded: Arc<Mutex<BTreeMap<Lang, usize>>>,
+    }
+
+    impl Engine for ForgetSpyEngine {
+        fn key(&mut self, _k: &Key) -> bool {
+            false
+        }
+        fn take_commit(&mut self) -> String {
+            String::new()
+        }
+        fn preedit(&mut self) -> Preedit {
+            Preedit::default()
+        }
+        fn composing(&mut self) -> bool {
+            false
+        }
+        fn flush(&mut self) {}
+        fn clear(&mut self) {}
+        fn latin(&mut self) -> bool {
+            false
+        }
+        fn set_latin(&mut self, _on: bool) {}
+        fn alternate(&mut self) -> bool {
+            false
+        }
+        fn set_alternate(&mut self, _on: bool) {}
+        fn forget(&mut self) {
+            *self.forgot.lock().unwrap().entry(self.lang).or_insert(0) += 1;
+        }
+        fn reload(&mut self) {
+            *self.reloaded.lock().unwrap().entry(self.lang).or_insert(0) += 1;
+        }
+    }
+
+    let settings = Settings {
+        languages: vec![Lang::Chinese, Lang::Wubi, Lang::Japanese, Lang::English],
+        ..Settings::default()
+    };
+    let mut core = Core::new(
+        Box::new(move |lang| {
+            Some(Box::new(ForgetSpyEngine {
+                lang,
+                forgot: Arc::clone(&fc),
+                reloaded: Arc::clone(&rc),
+            }))
+        }),
+        settings,
+        Arc::new(|| TimePoint::from_secs(8500)),
+    );
+
+    // Start only Chinese; leave English, Japanese, and Wubi unstarted.
+    assert!(core.engine(Lang::Chinese).is_some());
+    assert!(core.running(Lang::English).is_none());
+    assert!(core.running(Lang::Japanese).is_none());
+    assert!(core.running(Lang::Wubi).is_none());
+
+    core.forget();
+
+    // Persisted stores for all four languages must be forgotten, without keeping unstarted engines resident.
+    for lang in [Lang::English, Lang::Chinese, Lang::Japanese, Lang::Wubi] {
+        assert_eq!(
+            forgot_counts
+                .lock()
+                .unwrap()
+                .get(&lang)
+                .copied()
+                .unwrap_or(0),
+            1,
+            "lang={lang:?}"
+        );
+    }
+    assert!(core.running(Lang::Chinese).is_some());
+    assert!(core.running(Lang::English).is_none());
+    assert!(core.running(Lang::Japanese).is_none());
+    assert!(core.running(Lang::Wubi).is_none());
+
+    // When Wubi is running and Chinese is stopped, forget() still forgets Chinese and reloads Wubi.
+    core.stop(Lang::Chinese);
+    assert!(core.engine(Lang::Wubi).is_some());
+    forgot_counts.lock().unwrap().clear();
+    reload_counts.lock().unwrap().clear();
+
+    core.forget();
+    for lang in [Lang::English, Lang::Chinese, Lang::Japanese, Lang::Wubi] {
+        assert_eq!(
+            forgot_counts
+                .lock()
+                .unwrap()
+                .get(&lang)
+                .copied()
+                .unwrap_or(0),
+            1,
+            "lang={lang:?}"
+        );
+    }
+    assert_eq!(
+        reload_counts
+            .lock()
+            .unwrap()
+            .get(&Lang::Wubi)
+            .copied()
+            .unwrap_or(0),
+        1
+    );
+    assert!(core.running(Lang::Chinese).is_none());
+}
+
+#[test]
+fn focus_app_resets_field_and_learning_on_genuine_switch() {
+    let mut h = CoreHarness::new();
+    h.core.focus_app("vault", false);
+    h.core.select_language(Lang::Chinese);
+    h.core.key(&Key::press(b'a' as u32, 0));
+
+    h.core.set_field(Field::Password, false);
+    assert_eq!(h.core.field(), Field::Password);
+    assert!(!h.core.field_learning());
+    assert_eq!(
+        h.engine_state(Lang::Chinese).lock().unwrap().field,
+        Field::Password
+    );
+    assert!(!h.engine_state(Lang::Chinese).lock().unwrap().learning);
+
+    // Re-focusing the same app is not a genuine app switch and preserves current field state.
+    h.core.focus_app("vault", false);
+    assert_eq!(h.core.field(), Field::Password);
+    assert!(!h.core.field_learning());
+
+    // Genuine app switch resets field to Text and field_learning to true, propagating to engines
+    // even if the host has not called set_field() yet.
+    h.core.focus_app("notes", false);
+    assert_eq!(h.core.field(), Field::Text);
+    assert!(h.core.field_learning());
+    assert_eq!(
+        h.engine_state(Lang::Chinese).lock().unwrap().field,
+        Field::Text
+    );
+    assert!(h.engine_state(Lang::Chinese).lock().unwrap().learning);
+
+    h.core.select_language(Lang::Japanese);
+    h.core.key(&Key::press(b'a' as u32, 0));
+    assert_eq!(
+        h.engine_state(Lang::Japanese).lock().unwrap().field,
+        Field::Text
+    );
+    assert!(h.engine_state(Lang::Japanese).lock().unwrap().learning);
+
+    // Global settings.learning = false still gates engine learning after focus_app reset.
+    h.core.set_settings(Settings {
+        learning: false,
+        ..Settings::default()
+    });
+    h.core.set_field(Field::Password, false);
+    h.core.focus_app("chat", false);
+    assert_eq!(h.core.field(), Field::Text);
+    assert!(h.core.field_learning());
+    assert_eq!(
+        h.engine_state(Lang::Chinese).lock().unwrap().field,
+        Field::Text
+    );
+    assert!(!h.engine_state(Lang::Chinese).lock().unwrap().learning);
+    assert!(!h.engine_state(Lang::Japanese).lock().unwrap().learning);
+}
+
+#[test]
+fn focus_out_resets_latin_mode_and_clears_active_engine_context_without_cold_starting() {
+    let spies: Arc<Mutex<BTreeMap<Lang, Arc<Mutex<ContextSpyState>>>>> =
+        Arc::new(Mutex::new(BTreeMap::new()));
+    let spies_clone = Arc::clone(&spies);
+    let now = Arc::new(Mutex::new(TimePoint::from_secs(9000)));
+    let now_clone = Arc::clone(&now);
+    let settings = Settings {
+        languages: vec![Lang::Chinese, Lang::Japanese],
+        ..Settings::default()
+    };
+    let mut core = Core::new(
+        Box::new(move |l| {
+            // clear_wipes_context = false mirrors Pinyin/Japanese/English whose clear() retains context.
+            let st = Arc::new(Mutex::new(ContextSpyState {
+                clear_wipes_context: false,
+                ..Default::default()
+            }));
+            spies_clone.lock().unwrap().insert(l, Arc::clone(&st));
+            Some(Box::new(ContextSpyEngine { state: st }))
+        }),
+        settings,
+        Arc::new(move || *now_clone.lock().unwrap()),
+    );
+
+    core.set_context("field 1 secret", "tail", true);
+    let zh = Arc::clone(&spies.lock().unwrap()[&Lang::Chinese]);
+    assert_eq!(zh.lock().unwrap().before, "field 1 secret");
+
+    // Enter Shift-English (Latin) mode in Chinese.
+    core.key(&Key::press(SHIFT_L, 0));
+    *now.lock().unwrap() += Duration::from_millis(100);
+    core.key(&Key::release(SHIFT_L, modifier::SHIFT));
+    assert!(core.latin());
+
+    // focus_out() resets Latin mode AND immediately clears the active engine's stale context
+    // without cold-starting stopped engines.
+    core.focus_out();
+    assert!(!core.latin());
+    assert!(!zh.lock().unwrap().latin);
+    assert!(zh.lock().unwrap().before.is_empty());
+    assert!(zh.lock().unwrap().after.is_empty());
+    assert!(!zh.lock().unwrap().selection);
+    assert!(!spies.lock().unwrap().contains_key(&Lang::Japanese));
+
+    // Calling focus_out() while the active engine is unstarted must not cold-start it.
+    core.select_language(Lang::Japanese);
+    assert!(!spies.lock().unwrap().contains_key(&Lang::Japanese));
+    core.focus_out();
+    assert!(!spies.lock().unwrap().contains_key(&Lang::Japanese));
 }
