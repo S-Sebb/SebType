@@ -36,6 +36,14 @@ pub(super) fn make_own<F: Fn(&str) -> String>(text: &str, traditional: bool, s2t
     }
 }
 
+pub(super) fn normalize_worker_context<F: Fn(&str) -> String>(raw: &str, t2s: &F) -> String {
+    if raw.is_ascii() {
+        raw.to_owned()
+    } else {
+        t2s(raw)
+    }
+}
+
 pub(super) fn worker_loop(
     rime: Arc<Mutex<Box<dyn Engine>>>,
     dict: Option<Arc<PinyinDict>>,
@@ -149,11 +157,7 @@ pub(super) fn worker_loop(
         shared.working.store(job.rev, AtomicOrdering::SeqCst);
         drop(st);
 
-        let context = if job.traditional {
-            t2s(&job.context)
-        } else {
-            job.context.clone()
-        };
+        let context = normalize_worker_context(&job.context, &t2s);
         let mut dump = (job.dump && !job.input.is_empty()).then(ChineseRankDump::default);
         let mut plain_cache: HashMap<String, f32> = HashMap::new();
         let raw_letters: String = job.input.chars().filter(|&c| c != '\'').collect();
@@ -397,4 +401,35 @@ fn finish_dump<F: Fn(&str) -> String>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_worker_context;
+    use std::cell::Cell;
+
+    #[test]
+    fn normalize_worker_context_skips_ascii_and_converts_non_ascii() {
+        let calls = Cell::new(0usize);
+        let t2s = |s: &str| {
+            calls.set(calls.get() + 1);
+            s.replace('灣', "湾")
+                .replace('電', "电")
+                .replace('腦', "脑")
+        };
+
+        assert_eq!(normalize_worker_context("", &t2s), "");
+        assert_eq!(
+            normalize_worker_context("hello, world! 123", &t2s),
+            "hello, world! 123"
+        );
+        assert_eq!(calls.get(), 0, "t2s should be skipped for empty/ASCII text");
+
+        assert_eq!(normalize_worker_context("台灣的電腦", &t2s), "台湾的电脑");
+        assert_eq!(calls.get(), 1);
+
+        let simplified = "台湾的电脑，好用！😊";
+        assert_eq!(normalize_worker_context(simplified, &t2s), simplified);
+        assert_eq!(calls.get(), 2);
+    }
 }

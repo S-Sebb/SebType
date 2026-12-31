@@ -2206,3 +2206,40 @@ fn ambiguous_split_context_disambiguation_962() {
         );
     }
 }
+
+#[test]
+fn simplified_mode_normalizes_traditional_context_in_worker() {
+    let mut base = make_pinyin(&PinyinPaths {
+        dict_file: zh_dict(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: String::new(),
+        touch: false,
+    });
+    assert!(base.available());
+    assert_eq!(base.to_simplified("台灣的電腦"), "台湾的电脑");
+    assert_eq!(
+        base.to_simplified("今天天气真好，加油！😊"),
+        "今天天气真好，加油！😊"
+    );
+
+    let s = Settings {
+        page_size: 6,
+        traditional: Some(false),
+        ..Settings::default()
+    };
+    base.apply_settings(&s, true);
+
+    let mut zh_paths = ChineseModelPaths {
+        model: zh_model(),
+        ..Default::default()
+    };
+    zh_paths.threads = 1;
+    zh_paths.synchronous = true;
+    let mut eng = with_chinese_model(base, zh_paths, None);
+    eng.apply_settings(&s, true);
+
+    let trad_ctx = query_eng(&mut *eng, "台灣的電腦", "henhaoyong", 10);
+    let simp_ctx = query_eng(&mut *eng, "台湾的电脑", "henhaoyong", 10);
+    assert_eq!(trad_ctx, simp_ctx);
+}
