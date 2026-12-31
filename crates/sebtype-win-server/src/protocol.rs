@@ -609,6 +609,12 @@ pub fn encode_reply(r: &Reply) -> Vec<u8> {
     w.b(r.has_more);
     w.i32(r.highlighted);
     w.i32(r.page_size);
+    // Optional suffix, one byte per item in page order. Older TIPs ignore it.
+    if r.page.items.iter().any(|item| item.learned) {
+        for item in &r.page.items {
+            w.b(item.learned);
+        }
+    }
     w.out
 }
 
@@ -711,6 +717,11 @@ pub fn decode_reply(input: &[u8]) -> Option<Reply> {
     let has_more = !rd.at_end() && rd.b();
     let highlighted = if rd.at_end() { -1 } else { rd.i32() };
     let page_size = if rd.at_end() { 0 } else { rd.i32() };
+    if !rd.at_end() {
+        for item in &mut items {
+            item.learned = rd.b();
+        }
+    }
     let r = Reply {
         taken,
         commit,

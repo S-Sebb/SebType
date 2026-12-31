@@ -1245,6 +1245,11 @@ impl Inner {
                                     draw_text(&c.label, &c.label_box, label_fg, false);
                                 }
                                 draw_text(&c.text, &c.text_box, fg, c.ellipsize_text);
+                                let dot = c.marker_box(self.layout.scale);
+                                if !dot.is_empty() {
+                                    let color = if hi { fg } else { self.style.colors.learned };
+                                    fill_pill(&dot, 0.0, (dot.r - dot.l) * 0.5, color);
+                                }
                                 if !c.comment.is_empty() && !c.comment_box.is_empty() {
                                     draw_text(
                                         &c.comment,
@@ -1621,9 +1626,7 @@ impl CandidateWindow {
                             label.push('.');
                         }
                     }
-                    g.layout
-                        .cells
-                        .push(LayoutCell::new(label, &item.text, &item.comment));
+                    g.layout.cells.push(LayoutCell::from_candidate(label, item));
                 }
                 g.layout.has_prev = reply.page.has_prev;
                 g.layout.has_next = reply.page.has_next;
@@ -1764,7 +1767,7 @@ impl CandidateWindow {
                             g.layout.cells = g
                                 .expanded_items
                                 .iter()
-                                .map(|item| LayoutCell::new("", &item.text, &item.comment))
+                                .map(|item| LayoutCell::from_candidate("", item))
                                 .collect();
                             g.layout.has_prev = g.expanded.has_prev();
                             g.layout.has_next = g.expanded_has_more;
@@ -1940,7 +1943,7 @@ impl CandidateWindow {
                 g.layout.cells = g
                     .expanded_items
                     .iter()
-                    .map(|item| LayoutCell::new("", &item.text, &item.comment))
+                    .map(|item| LayoutCell::from_candidate("", item))
                     .collect();
                 g.layout.has_prev = g.expanded.has_prev();
                 g.layout.has_next = g.expanded_has_more;

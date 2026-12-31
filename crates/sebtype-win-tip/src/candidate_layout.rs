@@ -9,6 +9,7 @@ pub const DEFAULT_FONT_SIZE: i32 = 12;
 pub const MIN_LEGIBLE_FONT_PT: f32 = 9.0;
 
 // Compact Windows layout metrics, in pixels at 100 % (shared by candidate_window.rs and tests; #871).
+const LEARNED_DOT_SIZE: f32 = 4.0;
 pub const LAYOUT_MARGIN: f32 = 9.0;
 pub const LAYOUT_SPACING: f32 = 6.0;
 pub const LAYOUT_CANDIDATE_SPACING: f32 = 7.0;
@@ -164,6 +165,7 @@ pub struct LayoutCell {
     pub label: String,
     pub text: String,
     pub comment: String,
+    pub learned: bool,
     pub all: LayoutBox,
     pub label_box: LayoutBox,
     pub text_box: LayoutBox,
@@ -173,6 +175,32 @@ pub struct LayoutCell {
 }
 
 impl LayoutCell {
+    pub fn from_candidate(label: impl Into<String>, item: &sebtype_core::Candidate) -> Self {
+        Self {
+            learned: item.learned,
+            ..Self::new(label, &item.text, &item.comment)
+        }
+    }
+
+    fn marker_width(&self, scale: f32) -> f32 {
+        if self.learned {
+            (LAYOUT_HILITE_SPACING * scale).round() + (LEARNED_DOT_SIZE * scale).round()
+        } else {
+            0.0
+        }
+    }
+
+    /// Reserve the dot immediately after the word, inside the selection pill.
+    pub fn marker_box(&self, scale: f32) -> LayoutBox {
+        let right = self.text_box.r + self.marker_width(scale);
+        let size = (LEARNED_DOT_SIZE * scale).round();
+        if !self.learned || self.text_box.is_empty() || right > self.all.r + 0.01 {
+            return LayoutBox::default();
+        }
+        let top = ((self.text_box.t + self.text_box.b - size) * 0.5).round();
+        LayoutBox::new(right - size, top, right, top + size)
+    }
+
     pub fn new(
         label: impl Into<String>,
         text: impl Into<String>,
@@ -392,11 +420,12 @@ impl CandidateLayout {
                     comment_h: ch,
                 });
                 expanded_item_widths.push(
-                    tw + if c.comment.is_empty() {
-                        0.0
-                    } else {
-                        space + cw
-                    },
+                    tw + c.marker_width(s)
+                        + if c.comment.is_empty() {
+                            0.0
+                        } else {
+                            space + cw
+                        },
                 );
                 expanded_item_heights.push(digit_h.max(th).max(ch));
             }
@@ -421,15 +450,16 @@ impl CandidateLayout {
                         x = c.label_box.r + space;
                     }
                     c.text_box = measure(&c.text, x, 0.0);
+                    let word_right = c.text_box.r + c.marker_width(s);
                     c.comment_box = LayoutBox::default();
                     if !c.comment.is_empty() && !self.vertical {
-                        c.comment_box = measure(&c.comment, c.text_box.r + space, 0.0);
+                        c.comment_box = measure(&c.comment, word_right + space, 0.0);
                     }
                     c.all = LayoutBox::new(
                         0.0,
                         0.0,
                         if c.comment_box.is_empty() {
-                            c.text_box.r
+                            word_right
                         } else {
                             c.comment_box.r
                         },
@@ -626,7 +656,13 @@ impl CandidateLayout {
                     }
                     inner = comment_right - margin;
                 }
-                let fit = margin + (if self.vertical { inner } else { widest }) + margin;
+                // Horizontal wrapping needs room for one whole cell. Vertical rows
+                // can trim their contents, including when Picnic reserves its inset.
+                let fit = if self.vertical {
+                    (2.0 * margin + inner).min(self.max_width - shift)
+                } else {
+                    2.0 * margin + widest
+                };
                 let w = if self.keep_width > 0.0 {
                     (self.keep_width - shift).max(fit)
                 } else {
@@ -646,8 +682,18 @@ impl CandidateLayout {
                         c.label_box.move_by(margin, y);
                         c.text_box.move_by(margin, y);
                         c.all = LayoutBox::new(margin, y, self.width - margin, y + c.all.b);
+                        let text_limit = (c.all.r - c.marker_width(s)).max(c.text_box.l);
+                        if c.text_box.r > text_limit {
+                            c.text_box.r = text_limit;
+                            c.ellipsize_text = true;
+                        }
                         if !c.comment.is_empty() {
-                            c.comment_box = measure(&c.comment, comment_left, c.text_box.t);
+                            c.comment_box =
+                                measure(&c.comment, comment_left.min(c.all.r), c.text_box.t);
+                            if c.comment_box.r > c.all.r {
+                                c.comment_box.r = c.all.r;
+                                c.ellipsize_comment = true;
+                            }
                         }
                         y = c.all.b;
                     }
@@ -875,12 +921,15 @@ impl CandidateLayout {
                     tx = c.label_box.r + self.expanded_space;
                 }
 
-                let avail = (c.all.r - tx).max(0.0);
+                let marker = c.marker_width(self.scale);
+                let avail = (c.all.r - tx - marker).max(0.0);
                 let ty = c.all.t + ((row_h - raw.text_h) * 0.5).round();
                 if raw.text_w <= avail + 0.01 {
                     c.text_box = LayoutBox::new(tx, ty, tx + raw.text_w, ty + raw.text_h);
-                    if !c.comment.is_empty() && c.text_box.r + self.expanded_space < c.all.r {
-                        let comm_left = c.text_box.r + self.expanded_space;
+                    if !c.comment.is_empty()
+                        && c.text_box.r + marker + self.expanded_space < c.all.r
+                    {
+                        let comm_left = c.text_box.r + marker + self.expanded_space;
                         let comm_avail = (c.all.r - comm_left).max(0.0);
                         let cy = c.all.t + ((row_h - raw.comment_h) * 0.5).round();
                         c.comment_box = LayoutBox::new(
@@ -916,7 +965,7 @@ impl CandidateLayout {
         let right = if !c.comment_box.is_empty() {
             c.comment_box.r
         } else if !c.text_box.is_empty() {
-            c.text_box.r
+            c.text_box.r + c.marker_width(self.scale)
         } else if !c.label_box.is_empty() {
             c.label_box.r
         } else {
@@ -977,6 +1026,7 @@ pub struct Palette {
     pub hilite_back: u32,
     pub cand_text: u32,
     pub comment: u32,
+    pub learned: u32,
     pub cand_hilite_text: u32,
     pub cand_hilite_back: u32,
     pub faint: u32,
@@ -1033,12 +1083,13 @@ pub fn contrast(a: u32, b: u32) -> f64 {
 /// a quarter opacity over the surface.
 pub fn picnic_palette() -> Palette {
     let mut p = Palette {
-        text: 0x4a2f22,             // theme::palette::INK
-        back: 0xfff7e8,             // theme::palette::SURFACE
-        border: 0x5b331c,           // theme::palette::OUTLINE
-        hilite_text: 0x4a2f22,      // theme::palette::INK
-        hilite_back: 0xfde0e6,      // theme::palette::PINK
-        cand_text: 0x4a2f22,        // theme::palette::INK
+        text: 0x4a2f22,        // theme::palette::INK
+        back: 0xfff7e8,        // theme::palette::SURFACE
+        border: 0x5b331c,      // theme::palette::OUTLINE
+        hilite_text: 0x4a2f22, // theme::palette::INK
+        hilite_back: 0xfde0e6, // theme::palette::PINK
+        cand_text: 0x4a2f22,   // theme::palette::INK
+        learned: 0xad501d,
         comment: 0x73533f,          // theme::palette::MUTED
         cand_hilite_text: 0xffffff, // theme::palette::WHITE
         cand_hilite_back: 0xc2506a, // theme::palette::KEY
@@ -1058,6 +1109,7 @@ pub fn system_palette(c: &SystemColors) -> Palette {
             hilite_text: c.highlight_text,
             hilite_back: c.highlight,
             cand_text: c.window_text,
+            learned: c.window_text,
             comment: c.window_text,
             cand_hilite_text: c.highlight_text,
             cand_hilite_back: c.highlight,
@@ -1072,6 +1124,7 @@ pub fn system_palette(c: &SystemColors) -> Palette {
             hilite_text: 0xffffff,
             hilite_back: 0x484848,
             cand_text: 0xffffff,
+            learned: 0xffb76b,
             comment: 0xc8c8c8,
             cand_hilite_text: 0,
             cand_hilite_back: 0,
@@ -1085,6 +1138,7 @@ pub fn system_palette(c: &SystemColors) -> Palette {
             hilite_text: 0x1b1b1b,
             hilite_back: 0xd8d8d8,
             cand_text: 0x1b1b1b,
+            learned: 0xad501d,
             comment: 0x5d5d5d,
             cand_hilite_text: 0,
             cand_hilite_back: 0,
