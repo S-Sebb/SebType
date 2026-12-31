@@ -418,7 +418,7 @@ fn a_contraction_typed_without_its_apostrophe_in_context() {
         ("", "proffession", "profession "),
         ("Why ", "wer", "we're "),
         ("", "yeras", "years "),
-        ("anabolic ", "steriods", "steriods "),
+        ("anabolic ", "steriods", "steroids "),
         ("", "ID", "ID "),
         ("", "ILL", "ILL "),
     ];
@@ -3902,5 +3902,393 @@ fn round1_review_bos_reload_echo_edge_cases_quotes_and_plain_email() {
         assert!(!tsv.contains("secret_plain_token"), "{tsv}");
         assert!(!tsv.contains("user@ou"), "{tsv}");
         assert!(!tsv.contains("@ou"), "{tsv}");
+    }
+}
+
+#[test]
+fn tech_punctuation_restraint_dot_abbreviations_and_email_continuation() {
+    let _g = lock_lm();
+    for with_model in [false, true] {
+        let mut f = EnglishFixture::new(&format!("tech_restraint_{with_model}"), with_model);
+        if with_model {
+            f.load_model();
+        }
+
+        // 1. Technical/code delimiters before a word suppress autocorrect (`foo_teh` -> `foo_teh`).
+        for (ctx, expects_lm) in [
+            ("foo.", true),
+            ("foo/", true),
+            ("foo:", true),
+            ("foo1", true),
+            ("foo_", true),
+            ("foo-", true),
+            ("foo\\", true),
+            ("foo=", true),
+            ("foo+", true),
+            ("foo@", false), // email domain mode skips LM ranking
+            ("@", true),     // @mention / decorator uses LM with tech restraint
+            ("foo$", true),
+            ("foo<", true),
+            ("foo>", true),
+            ("foo~", true),
+            ("foo`", true),
+            ("foo#", true),
+            ("foo|", true),
+            ("foo&", true),
+            ("foo%", true),
+        ] {
+            f.en().set_context(ctx, "", false);
+            f.type_keys_no_settle("teh");
+            let ranked = f.ready_count();
+            f.en().settle();
+            if with_model && expects_lm {
+                assert!(f.ready(ranked), "ctx={ctx:?}");
+            }
+            assert_eq!(
+                f.en().highlighted(),
+                -1,
+                "with_model={with_model} ctx={ctx:?} list={:?}",
+                f.list()
+            );
+            f.type_str(" ");
+            assert_eq!(
+                f.en().take_commit(),
+                "teh ",
+                "with_model={with_model} ctx={ctx:?}"
+            );
+        }
+
+        // Prose parentheses and sentence-ending period on typos still autocorrect.
+        f.en().set_context("(", "", false);
+        f.type_keys_no_settle("teh");
+        let ranked = f.ready_count();
+        f.en().settle();
+        if with_model {
+            assert!(f.ready(ranked));
+        }
+        f.type_str(")");
+        assert_eq!(
+            f.en().take_commit(),
+            "the)",
+            "with_model={with_model} (teh) -> (the)"
+        );
+
+        f.en().set_context("", "", false);
+        f.type_keys_no_settle("teh");
+        let ranked = f.ready_count();
+        f.en().settle();
+        if with_model {
+            assert!(f.ready(ranked));
+        }
+        f.type_str(".");
+        assert_eq!(
+            f.en().take_commit(),
+            "the.",
+            "with_model={with_model} teh. -> the."
+        );
+
+        // 2. Dot-abbreviations (`i.e.`, `e.g.`, `Ph.D.`) stay intact.
+        for (ctx, abbrev) in [
+            ("use ", "i.e."),
+            ("", "e.g."),
+            ("use ", "e.g."),
+            ("earned a ", "Ph.D."),
+            ("", "Ph.D."),
+        ] {
+            f.en().set_context(ctx, "", false);
+            let mut out = String::new();
+            for ch in abbrev.chars() {
+                if ch == '.' {
+                    f.type_str(".");
+                } else {
+                    f.type_keys_no_settle(&ch.to_string());
+                    let ranked = f.ready_count();
+                    f.en().settle();
+                    if with_model {
+                        let _ = f.ready(ranked);
+                    }
+                }
+                out.push_str(&f.en().take_commit());
+            }
+            assert_eq!(
+                out, abbrev,
+                "with_model={with_model} ctx={ctx:?} abbrev={abbrev:?}"
+            );
+        }
+
+        // 3. Email domain continuation after `.` (`dev@gmail.c`): never autocorrects, offers
+        //    `gmail.com`, and selecting completes only the remaining suffix `"com"`.
+        f.en().set_context("", "", false);
+        let mut buf = String::new();
+        for ch in "dev@gmail.c".chars() {
+            let taken = f.en().key(&Key::press(char_sym(ch), 0));
+            f.en().settle();
+            let c = f.en().take_commit();
+            buf.push_str(&c);
+            if !taken {
+                buf.push(ch);
+            }
+        }
+        assert_eq!(buf, "dev@gmail.");
+        assert_eq!(f.en().preedit().text(), "c");
+        assert_eq!(f.list(), vec!["gmail.com"]);
+        assert_eq!(f.en().highlighted(), -1);
+        f.en().select_at(0);
+        assert_eq!(f.en().take_edit().delete_before, 0);
+        let completion = f.en().take_commit();
+        buf.push_str(&completion);
+        assert_eq!(buf, "dev@gmail.com", "with_model={with_model}");
+
+        // Pressing Space on `dev@gmail.c` commits `"c "` without autocorrection.
+        f.en().set_context("dev@gmail.", "", false);
+        f.type_str("c");
+        assert_eq!(f.list(), vec!["gmail.com"]);
+        assert_eq!(f.en().highlighted(), -1);
+        f.type_str(" ");
+        assert_eq!(f.en().take_commit(), "c ", "with_model={with_model}");
+    }
+}
+
+#[test]
+fn casing_preservation_acronyms_oov_and_mixed_case_session_poisoning_guard() {
+    let _g = lock_lm();
+    let mut f = EnglishFixture::new("casing_and_acronyms", true);
+    f.load_model();
+
+    let commit_ranked = |f: &mut EnglishFixture, ctx: &str, typed: &str| -> String {
+        f.en().set_context(ctx, "", false);
+        f.type_keys_no_settle(typed);
+        let ranked = f.ready_count();
+        f.en().settle();
+        assert!(f.ready(ranked), "ranking timed out for {ctx:?} + {typed:?}");
+        f.type_str(" ");
+        f.en().take_commit()
+    };
+
+    // 1. Intentional camelCase/PascalCase preserved even when lowercase exists in en_US.dict.
+    for word in ["TypeScript", "JavaScript", "GitHub", "macOS", "iPhone"] {
+        for ctx in ["", "using "] {
+            assert_eq!(
+                commit_ranked(&mut f, ctx, word),
+                format!("{word} "),
+                "camelCase ctx={ctx:?} word={word:?}"
+            );
+        }
+    }
+
+    // 2. ALL-CAPS acronyms preserved standalone and in prose (not corrupted to IS/CUP/PRO/YOU).
+    for acronym in [
+        "OS", "PTO", "GPU", "CPU", "LLM", "SQL", "API", "SDK", "CLI", "GUI",
+    ] {
+        for ctx in ["", "the ", "using "] {
+            assert_eq!(
+                commit_ranked(&mut f, ctx, acronym),
+                format!("{acronym} "),
+                "acronym ctx={ctx:?} acronym={acronym:?}"
+            );
+        }
+    }
+
+    // 3. Technical / modern OOV words preserved without false autocorrection.
+    for oov in ["fomo", "yeet", "constexpr", "typedef", "Anthropic", "LLMs"] {
+        assert_eq!(
+            commit_ranked(&mut f, "", oov),
+            format!("{oov} "),
+            "oov={oov:?}"
+        );
+    }
+
+    // 4. Arbitrary mixed-case typos (`TeH`, `HeLo`, `WrOlD`) autocorrect and NEVER poison
+    //    RecentContext or EnHistoryStore even if forced/reverted into session memory.
+    for (typo, expected) in [("TeH", "The "), ("HeLo", "Hello "), ("WrOlD", "World ")] {
+        assert_eq!(
+            commit_ranked(&mut f, "", typo),
+            expected,
+            "mixed-case typo={typo:?}"
+        );
+    }
+
+    let rc = Arc::new(RecentContext::new(Arc::new(|| {
+        TimePoint::from_secs(10_000)
+    })));
+    for poison in ["TeH", "HeLo", "WrOlD"] {
+        rc.record_commit(
+            "app.chat",
+            poison,
+            &poison.to_ascii_lowercase(),
+            Lang::English,
+        );
+    }
+    f.en().set_recent_context(Some(Arc::clone(&rc)), "app.chat");
+    assert_eq!(commit_ranked(&mut f, "", "Teh"), "The ");
+    assert_eq!(commit_ranked(&mut f, "", "Helo"), "Hello ");
+    assert_eq!(commit_ranked(&mut f, "", "Wrold"), "World ");
+
+    // Even if committed with autocorrect disabled, arbitrary mixed-case words must not be learned
+    // into persistent EnHistoryStore.
+    let mut s = Settings {
+        autocorrect: false,
+        ..Settings::default()
+    };
+    f.en().apply_settings(&s, true);
+    for _ in 0..3 {
+        let _ = commit_ranked(&mut f, "", "TeH");
+        let _ = commit_ranked(&mut f, "", "HeLo");
+        let _ = commit_ranked(&mut f, "", "WrOlD");
+    }
+    s.autocorrect = true;
+    f.en().apply_settings(&s, true);
+    f.en().save();
+    let tsv = fs::read_to_string(f.dir.path().join("en_history.tsv")).unwrap_or_default();
+    for poison in ["TeH", "HeLo", "WrOlD"] {
+        assert!(
+            !tsv.contains(poison),
+            "arbitrary mixed-case {poison:?} poisoned en_history.tsv:\n{tsv}"
+        );
+    }
+    assert_eq!(commit_ranked(&mut f, "", "Teh"), "The ");
+    assert_eq!(commit_ranked(&mut f, "", "Helo"), "Hello ");
+}
+
+#[test]
+fn space_split_word2_filters_rare_short_capped_and_stray_single_letters() {
+    let mut prox = ProximityMap::new();
+    prox.set_layout(&sebtype_english::default_layout());
+
+    // 1. Exact boundary checks on MemoryTrie for Word 2's MIN_SPLIT_FREQ (64),
+    //    short-capped (< 4 chars, capitalized -> requires >= 128), and single-letter rules.
+    let mut trie = sebtype_english::MemoryTrie::new();
+    let put = |trie: &mut sebtype_english::MemoryTrie, word: &str, freq: u8| {
+        let cps = sebtype_english::utf8_decode(word);
+        trie.put(&cps, freq, false, Vec::new(), true);
+    };
+    put(&mut trie, "type", 200);
+    put(&mut trie, "rare", 63); // below MIN_SPLIT_FREQ (64)
+    put(&mut trie, "good", 64); // at MIN_SPLIT_FREQ (64)
+    put(&mut trie, "Ab", 127); // short-capped below 2 * MIN_SPLIT_FREQ (128)
+    put(&mut trie, "Ok", 128); // short-capped at 2 * MIN_SPLIT_FREQ (128)
+    put(&mut trie, "x", 220); // stray single letter (not `a` or `I`)
+    put(&mut trie, "a", 220); // valid single-letter word
+
+    let query_trie = |s: &str| -> Vec<String> {
+        let cps = sebtype_english::utf8_decode(s);
+        let xs = vec![-1; cps.len()];
+        let ys = vec![-1; cps.len()];
+        sebtype_english::suggest_memory_trie(&trie, &prox, &cps, &xs, &ys, None, 18)
+            .into_iter()
+            .map(|d| d.word)
+            .collect()
+    };
+
+    assert!(
+        !query_trie("typerare").iter().any(|w| w == "type rare"),
+        "word-2 freq=63 must be filtered"
+    );
+    assert!(
+        query_trie("typegood").iter().any(|w| w == "type good"),
+        "word-2 freq=64 must be allowed"
+    );
+    assert!(
+        !query_trie("typeAb").iter().any(|w| w == "type Ab"),
+        "short-capped word-2 freq=127 must be filtered"
+    );
+    assert!(
+        query_trie("typeOk").iter().any(|w| w == "type Ok"),
+        "short-capped word-2 freq=128 must be allowed"
+    );
+    assert!(
+        !query_trie("typex").iter().any(|w| w == "type x"),
+        "stray single-letter word-2 'x' must be filtered"
+    );
+    assert!(
+        query_trie("typea").iter().any(|w| w == "type a"),
+        "valid single-letter word-2 'a' must be allowed"
+    );
+
+    // 2. End-to-end checks on the real en_US.dict lexicon.
+    let mut dict = EnDict::new();
+    assert!(dict.open_file(en_dict_path(), 0, 0));
+    let query_dict = |s: &str| -> Vec<String> {
+        let cps = sebtype_english::utf8_decode(s);
+        let xs = vec![-1; cps.len()];
+        let ys = vec![-1; cps.len()];
+        suggest_en_dict(&dict, &prox, &cps, &xs, &ys, 18, None)
+            .into_iter()
+            .map(|d| d.word)
+            .collect()
+    };
+
+    let hx = query_dict("hellox");
+    assert!(
+        !hx.iter().any(|w| w == "hello x"),
+        "single-letter word-2 space split should be filtered: {hx:?}"
+    );
+    let ofthe = query_dict("ofthe");
+    assert!(
+        ofthe.iter().any(|w| w == "of the"),
+        "expected valid space split 'of the' in {ofthe:?}"
+    );
+    let ina = query_dict("ina");
+    assert!(
+        ina.iter().any(|w| w == "in a"),
+        "expected valid space split 'in a' in {ina:?}"
+    );
+}
+
+#[test]
+fn warm_lm_standalone_typos_and_ot_context_disambiguation() {
+    let _g = lock_lm();
+    let mut f = EnglishFixture::new("warm_lm_calibration", true);
+    f.load_model();
+
+    let commit_ranked = |f: &mut EnglishFixture, ctx: &str, typed: &str| -> String {
+        f.en().set_context(ctx, "", false);
+        f.type_keys_no_settle(typed);
+        let ranked = f.ready_count();
+        f.en().settle();
+        assert!(f.ready(ranked), "ranking timed out for {ctx:?} + {typed:?}");
+        f.type_str(" ");
+        f.en().take_commit()
+    };
+
+    // en-04: `ot` context disambiguation using pure-context + hint pooling.
+    for (ctx, expected) in [
+        ("A cup ", "of "),
+        ("A lot ", "of "),
+        ("I want ", "to "),
+        ("The book is ", "not "),
+    ] {
+        assert_eq!(
+            commit_ranked(&mut f, ctx, "ot"),
+            expected,
+            "context={ctx:?} typed=\"ot\""
+        );
+    }
+
+    // en-01: common standalone typos fixed with warm english.sblm (each evaluated independently).
+    for (typo, expected) in [
+        ("teh", "the "),
+        ("waht", "what "),
+        ("recieve", "receive "),
+        ("seperate", "separate "),
+        ("occured", "occurred "),
+        ("acheive", "achieve "),
+        ("definately", "definitely "),
+        ("mispell", "misspell "),
+        ("grammer", "grammar "),
+        ("noticable", "noticeable "),
+        ("definate", "definite "),
+        ("foriegn", "foreign "),
+        ("liason", "liaison "),
+        ("catagory", "category "),
+        ("changable", "changeable "),
+        ("relavant", "relevant "),
+    ] {
+        f.en().forget();
+        assert_eq!(
+            commit_ranked(&mut f, "", typo),
+            expected,
+            "standalone typo={typo:?}"
+        );
     }
 }

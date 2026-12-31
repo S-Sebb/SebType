@@ -9,8 +9,8 @@ use crate::decoder::DecoderWord;
 use crate::dict::MAX_WORD_LENGTH;
 use crate::store::NgramContext;
 use crate::unicode::{
-    has_camel_transition, is_latin_letter, is_unicode_letter, is_unicode_mark, is_unicode_number,
-    to_lower_latin, to_upper_latin, utf8_decode, utf8_encode,
+    has_camel_transition, is_latin_letter, is_lower_latin, is_unicode_letter, is_unicode_mark,
+    is_unicode_number, is_upper_latin, to_lower_latin, to_upper_latin, utf8_decode, utf8_encode,
 };
 
 /// Common mail domains suggested after `"@"`, ordered by frequency.
@@ -356,9 +356,84 @@ pub(super) fn in_capitals(cps: &[u32]) -> bool {
         && cps.iter().any(|&c| c != lower_case(c))
 }
 
-#[inline]
+/// Whether `cps` looks like intentional camelCase or PascalCase (e.g. `TypeScript`, `JavaScript`,
+/// `GitHub`, `macOS`, `iPhone`, `iOS`, `eBay`, `SebType`, `camelCase`, `userId`) rather than
+/// arbitrary/alternating mixed-case typos (`TeH`, `HeLo`, `WrOlD`, `iLl`, `IlL`).
 pub(super) fn is_camel_case(cps: &[u32]) -> bool {
-    has_camel_transition(cps)
+    let letters: &[u32] = match cps.iter().position(|&c| !is_letter(c)) {
+        Some(pos) => &cps[..pos],
+        None => cps,
+    };
+    if letters.len() < 3 || !has_camel_transition(letters) {
+        return false;
+    }
+    let mut humps: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0usize;
+    for i in 1..letters.len() {
+        if is_lower_latin(letters[i - 1]) && is_upper_latin(letters[i]) {
+            humps.push((start, i));
+            start = i;
+        }
+    }
+    humps.push((start, letters.len()));
+
+    // Reject trailing single uppercase letter after lowercase (`TeH`, `IlL`, `WrOlD`) and any
+    // 1-char uppercase hump after the first segment.
+    if humps[1..].iter().any(|&(s, e)| e - s < 2) {
+        return false;
+    }
+
+    let first_len = humps[0].1 - humps[0].0;
+    let max_hump = humps.iter().map(|&(s, e)| e - s).max().unwrap_or(0);
+    if is_lower_latin(letters[0]) {
+        // Single-letter lowercase prefix (`iPhone`, `eBay`, `iOS`, `eSIM`, `gRPC`): require a
+        // 3+ letter second hump or an ALL-CAPS acronym (`iOS`), rejecting `iLl` / `tEh` / `hElLo`.
+        if first_len == 1 {
+            let (s1, e1) = humps[1];
+            let second_all_caps = letters[s1..e1].iter().all(|&c| is_upper_latin(c));
+            if (e1 - s1) < 3 && !second_all_caps {
+                return false;
+            }
+        }
+        !(humps.len() >= 3 && max_hump <= 2)
+    } else {
+        // PascalCase (`TypeScript`, `GitHub`, `SebType`, `LeBron`, `DeShawn`, `WeChat`, `ChatGPT`):
+        // reject short alternating patterns like `HeLo` or `AbCdEf`.
+        letters.len() >= 5 && max_hump >= 3
+    }
+}
+
+/// Whether `lower` is a known dot-abbreviation starter (e.g. `dr`, `mr`, `etc`, `vs`, `ph`).
+#[inline]
+pub(super) fn is_dot_abbrev_word(lower: &str) -> bool {
+    lower == "ph" || ABBREVIATIONS.binary_search(&lower).is_ok()
+}
+
+/// Whether `b` (immediately before a composing word) is a digit or technical/code delimiter that
+/// should suppress autocorrect and unpicked history learning on the following token.
+#[inline]
+pub(super) fn is_tech_restraint_before(b: u8) -> bool {
+    b.is_ascii_digit()
+        || matches!(
+            b,
+            b'.' | b'/'
+                | b':'
+                | b'_'
+                | b'-'
+                | b'\\'
+                | b'='
+                | b'+'
+                | b'@'
+                | b'$'
+                | b'<'
+                | b'>'
+                | b'~'
+                | b'`'
+                | b'#'
+                | b'|'
+                | b'&'
+                | b'%'
+        )
 }
 
 pub(super) fn with_case(word: &str, typed: &[u32]) -> String {

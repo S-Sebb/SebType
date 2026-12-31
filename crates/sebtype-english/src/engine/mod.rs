@@ -25,9 +25,9 @@ use crate::unicode::{utf8_encode, utf8_encode_cp};
 use self::async_lm::{log_err, worker_loop, SharedState};
 use self::commit::Correction;
 use self::text::{
-    ascii_apostrophe, inside_quote_or_after_digit, inside_single_quote, is_letter, is_separator,
-    joins_after_joined_punct, joins_word, keeps_phantom_space, key_char, lower_case,
-    space_before_after_revert,
+    ascii_apostrophe, inside_quote_or_after_digit, inside_single_quote, is_dot_abbrev_word,
+    is_letter, is_separator, joins_after_joined_punct, joins_word, keeps_phantom_space, key_char,
+    lower_case, lower_case_word, space_before_after_revert,
 };
 
 pub use self::text::default_layout;
@@ -337,6 +337,17 @@ impl EnglishEngine {
             || (self.typed_ends_with_apostrophe()
                 && !cand.ends_with('\'')
                 && !cand.ends_with('\u{2019}'))
+    }
+
+    fn is_dot_abbrev_stem(&self) -> bool {
+        if self.typed.is_empty() {
+            return false;
+        }
+        if self.typed.len() == 1 && is_letter(self.typed[0]) {
+            return true;
+        }
+        let lower = lower_case_word(&utf8_encode(&self.typed));
+        is_dot_abbrev_word(&lower)
     }
 
     fn qwerty_decision(&mut self) -> String {
@@ -651,7 +662,11 @@ impl Engine for EnglishEngine {
                 let typed_copy = self.typed.clone();
                 let xs_copy = self.xs.clone();
                 let ys_copy = self.ys.clone();
-                let committed = self.qwerty_decision();
+                let committed = if c == b'.' as u32 && self.is_dot_abbrev_stem() {
+                    utf8_encode(&self.typed)
+                } else {
+                    self.qwerty_decision()
+                };
                 let undo = self.commit_word(&committed, false);
                 if committed != utf8_encode(&typed_copy) {
                     self.last_correction = Some(Correction {
@@ -886,15 +901,25 @@ impl Engine for EnglishEngine {
         }
         self.pending_echo = None;
         if self.domains {
-            if !self.composing_now() {
-                let suffix = self.after_at().to_owned();
-                self.edit.delete_before = suffix.chars().count() as i32;
-                let new_len = self.context.len().saturating_sub(suffix.len());
-                self.context.truncate(new_len);
-            }
+            let suffix = self.after_at().to_owned();
+            let commit_text = if self.composing_now()
+                && !suffix.is_empty()
+                && w.len() >= suffix.len()
+                && w.is_char_boundary(suffix.len())
+                && lower_case_word(&w[..suffix.len()]) == lower_case_word(&suffix)
+            {
+                w[suffix.len()..].to_owned()
+            } else {
+                if !suffix.is_empty() {
+                    self.edit.delete_before = suffix.chars().count() as i32;
+                    let new_len = self.context.len().saturating_sub(suffix.len());
+                    self.context.truncate(new_len);
+                }
+                w
+            };
             self.reset_word();
-            self.commit.push_str(&w);
-            self.context.push_str(&w);
+            self.commit.push_str(&commit_text);
+            self.context.push_str(&commit_text);
             self.changed();
             return;
         }

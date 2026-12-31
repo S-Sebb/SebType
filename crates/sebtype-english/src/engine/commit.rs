@@ -10,8 +10,8 @@ use crate::unicode::{has_internal_upper_latin, utf8_decode, utf8_encode};
 
 use super::text::{
     ascii_apostrophe, ascii_apostrophes_str, in_capitals, is_camel_case,
-    is_leading_apostrophe_contraction, is_letter, is_non_sentence_period, lower_case,
-    lower_case_word, ngram_context,
+    is_leading_apostrophe_contraction, is_letter, is_non_sentence_period, is_tech_restraint_before,
+    lower_case, lower_case_word, ngram_context,
 };
 use super::EnglishEngine;
 
@@ -116,6 +116,16 @@ impl EnglishEngine {
         if word.starts_with('\'') && !is_leading_apostrophe_contraction(&word) {
             return None;
         }
+        if !picked
+            && self
+                .context
+                .as_bytes()
+                .last()
+                .copied()
+                .is_some_and(is_tech_restraint_before)
+        {
+            return None;
+        }
         let lower_word = lower_case_word(&word);
         if self.main.offensive(&word) || self.main.offensive(&lower_word) {
             return None;
@@ -139,8 +149,11 @@ impl EnglishEngine {
         let all_upper = in_capitals(&word_cps);
         let camel = is_camel_case(&word_cps);
         let internal_mixed = has_internal_upper_latin(&word_cps) && !all_upper;
-        let keep_mixed = camel || (internal_mixed && (picked || !self.main.has(&lower_word)));
         let known = self.main.has(&word) || self.history.has(&word) || self.personal.has(&word);
+        if internal_mixed && !camel && !picked && !known {
+            return None;
+        }
+        let keep_mixed = camel || (internal_mixed && picked);
         if sentence_start && !keep_mixed && (self.main.has(&lower_word) || (!known && !all_upper)) {
             learned = lower_word.clone();
         }

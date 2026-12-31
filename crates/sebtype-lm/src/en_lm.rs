@@ -21,6 +21,18 @@ const MIN_DECODER_SCORE: f32 = 1e-3;
 const MAX_DECODER_SCORE: f32 = 10.0;
 const MARGIN_WORD: f32 = 4.0;
 const MARGIN_NON_WORD: f32 = 10.0;
+const NON_WORD_LOW_DECODER: f32 = 0.025;
+const MARGIN_NON_WORD_LOW_DECODER: f32 = 14.0;
+const NON_WORD_STRONG_DECODER: f32 = 0.22;
+const MARGIN_NON_WORD_STRONG_DECODER: f32 = 5.5;
+const NON_WORD_MED_DECODER: f32 = 0.175;
+const MARGIN_NON_WORD_MED_DECODER: f32 = 8.0;
+const STRONG_DECODER_MIN_CAND_LP: f32 = -6.5;
+const STRONG_DECODER_TYPED_KEEP_LP: f32 = -0.75;
+/// Weight for pooling pure-context candidate log-probabilities `P(w | context)` with the
+/// hint-conditioned `P(w | context, <T> letters <S>)` distribution on non-word typos with context,
+/// countering synthetic training-noise bias on short confusable typos (e.g. `A cup ot` -> `of`).
+const CONTEXT_PRIOR_BLEND: f32 = 0.50;
 const SP_SPACE: &str = "\u{2581}";
 const ALPHABET: &str = "abcdefghijklmnopqrstuvwxyz'";
 
@@ -1134,6 +1146,32 @@ impl EnglishLm {
         typed_end: Option<&mut f32>,
         piece_scores: Option<&mut PieceScores>,
     ) -> Result<Vec<f32>, String> {
+        self.score_inner(
+            context,
+            typed,
+            words,
+            typed_is_word,
+            as_typed,
+            typed_kept,
+            typed_end,
+            piece_scores,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn score_inner(
+        &mut self,
+        context: &str,
+        typed: &str,
+        words: &[String],
+        typed_is_word: bool,
+        as_typed: Option<&mut Vec<f32>>,
+        typed_kept: bool,
+        typed_end: Option<&mut f32>,
+        piece_scores: Option<&mut PieceScores>,
+        ctx_candidate_log_probs: Option<&mut Vec<f32>>,
+    ) -> Result<Vec<f32>, String> {
         let typed_text = fold(typed);
         let folded = fold(context);
         let shouted = capitals(&typed_text);
@@ -1243,7 +1281,7 @@ impl EnglishLm {
             }
         }
 
-        let in_text = |w: &str,
+        let in_text = |w_full: &str,
                        followers: &mut Vec<Vec<i32>>,
                        from: &mut Vec<usize>,
                        terms: &mut Vec<Vec<Term>>,
@@ -1251,16 +1289,29 @@ impl EnglishLm {
          -> usize {
             let mut f = vec![prefix[hint_start - 2]];
             let mut t_vec = Vec::new();
-            let toks = self.tokenize(&shown(&fold(w), true), false);
-            for t in toks {
-                let after = (f.len() as i32) - 1;
-                t_vec.push(Term { after, token: t });
-                f.push(t);
+            let mut pos = 0usize;
+            let mut valid = true;
+            while pos <= w_full.len() {
+                let space = w_full[pos..]
+                    .find(' ')
+                    .map(|rel| pos + rel)
+                    .unwrap_or(w_full.len());
+                let toks = self.tokenize(&shown(&fold(&w_full[pos..space]), pos == 0), false);
+                if toks.is_empty() {
+                    valid = false;
+                    break;
+                }
+                for t in toks {
+                    let after = (f.len() as i32) - 1;
+                    t_vec.push(Term { after, token: t });
+                    f.push(t);
+                }
+                pos = space + 1;
             }
             let after = (f.len() as i32) - 1;
             t_vec.push(Term { after, token: -1 });
             let start_at = hint_start - 2;
-            if start_at + f.len() > max_ctx {
+            if !valid || start_at + f.len() > max_ctx {
                 followers.push(Vec::new());
                 from.push(start_at);
                 terms.push(Vec::new());
@@ -1328,6 +1379,48 @@ impl EnglishLm {
                     }
                 }
                 shares.push(s);
+            }
+        }
+
+        // For short confusable non-word typos (2-3 letters, e.g. `ot` -> `of`/`or`/`to`/`not`)
+        // with preceding sentence context, also score up to 5 competing candidates in pure context
+        // `P(w | context)` (sharing the already-cached prefix before `<T>`) so `rank()` can pool it
+        // with the hint-conditioned distribution without inflating latency on longer words.
+        let mut ctx_cand_indices: Vec<Option<usize>> = Vec::new();
+        if ctx_candidate_log_probs.is_some()
+            && hint_start >= 3
+            && !typed_is_word
+            && contractions.is_empty()
+            && (2..=3).contains(&letters.len())
+            && words.len() >= 3
+        {
+            const MAX_CTX_BLEND_CANDS: usize = 5;
+            let cand_n = words.len() - 1;
+            let max_len = typed_text.len() + 2;
+            let eligible: Vec<usize> = (0..cand_n.min(MAX_CTX_BLEND_CANDS))
+                .filter(|&i| {
+                    out[i].is_finite()
+                        && !words[i].contains(' ')
+                        && words[i].len() <= max_len
+                        && spelt[i].len() <= 2
+                })
+                .collect();
+            if eligible.len() >= 2 {
+                ctx_cand_indices.resize(cand_n, None);
+                for share in &shares {
+                    for &(i, text_idx) in share.capped.iter().chain(share.raised.iter()) {
+                        if i < cand_n && eligible.contains(&i) {
+                            ctx_cand_indices[i] = Some(text_idx);
+                        }
+                    }
+                }
+                for i in eligible {
+                    if ctx_cand_indices[i].is_none() {
+                        let idx =
+                            in_text(&words[i], &mut followers, &mut from, &mut terms, &mut out);
+                        ctx_cand_indices[i] = Some(idx);
+                    }
+                }
             }
         }
 
@@ -1448,6 +1541,15 @@ impl EnglishLm {
             let lift = (both + rtl - all - rhl).max(0.0);
             for &(t, _) in &share.raised {
                 out[t] = hinted[t] + lift;
+            }
+        }
+        if let Some(ctx_out) = ctx_candidate_log_probs {
+            ctx_out.clear();
+            if !ctx_cand_indices.is_empty() {
+                ctx_out.reserve(ctx_cand_indices.len());
+                for slot in &ctx_cand_indices {
+                    ctx_out.push(slot.map_or(f32::NEG_INFINITY, |idx| out[idx]));
+                }
             }
         }
         out.truncate(words.len());
@@ -1660,7 +1762,22 @@ pub fn decide(
         } else if typed_is_word {
             MARGIN_WORD
         } else {
-            MARGIN_NON_WORD
+            let best_dec = decoder(&words[best]);
+            let best_lp = log_probs[best];
+            let typed_lp = log_probs[last_idx];
+            if best_dec < NON_WORD_LOW_DECODER {
+                MARGIN_NON_WORD_LOW_DECODER
+            } else if letters.len() >= 3
+                && best_dec >= NON_WORD_STRONG_DECODER
+                && best_lp >= STRONG_DECODER_MIN_CAND_LP
+                && !(typed_lp > STRONG_DECODER_TYPED_KEEP_LP && best_lp < typed_lp)
+            {
+                MARGIN_NON_WORD_STRONG_DECODER
+            } else if letters.len() >= 3 && best_dec >= NON_WORD_MED_DECODER && best_lp > typed_lp {
+                MARGIN_NON_WORD_MED_DECODER
+            } else {
+                MARGIN_NON_WORD
+            }
         };
         if !typed_is_learned
             && (!one_letter || same_word)
@@ -1681,10 +1798,11 @@ pub fn rank(
     typed_is_learned: bool,
 ) -> Result<Ranked, String> {
     let mut as_typed = Vec::new();
+    let mut ctx_lps = Vec::new();
     let mut typed_end = 0.0f32;
     let limit = scored_limit(context);
     let words = ranked_words(typed, candidates, limit);
-    let log_probs = model.score(
+    let mut log_probs = model.score_inner(
         context,
         typed,
         &words,
@@ -1693,7 +1811,43 @@ pub fn rank(
         typed_is_learned,
         Some(&mut typed_end),
         None,
+        Some(&mut ctx_lps),
     )?;
+    if ctx_lps.len() + 1 == log_probs.len() && ctx_lps.len() >= 2 {
+        let log_sum = |vals: &[f32]| -> f32 {
+            let top = vals.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            if !top.is_finite() {
+                return f32::NEG_INFINITY;
+            }
+            let sum: f32 = vals
+                .iter()
+                .filter(|x| x.is_finite())
+                .map(|&x| (x - top).exp())
+                .sum();
+            top + sum.ln()
+        };
+        let mut h_vals = Vec::with_capacity(ctx_lps.len());
+        let mut c_vals = Vec::with_capacity(ctx_lps.len());
+        for i in 0..ctx_lps.len() {
+            if log_probs[i].is_finite() && ctx_lps[i].is_finite() {
+                h_vals.push(log_probs[i]);
+                c_vals.push(ctx_lps[i]);
+            }
+        }
+        if h_vals.len() >= 2 {
+            let z_hint = log_sum(&h_vals);
+            let z_ctx = log_sum(&c_vals);
+            if z_hint.is_finite() && z_ctx.is_finite() {
+                for (i, &c_lp) in ctx_lps.iter().enumerate() {
+                    if log_probs[i].is_finite() && c_lp.is_finite() {
+                        let ctx_norm = c_lp - z_ctx + z_hint;
+                        log_probs[i] = (1.0 - CONTEXT_PRIOR_BLEND) * log_probs[i]
+                            + CONTEXT_PRIOR_BLEND * ctx_norm;
+                    }
+                }
+            }
+        }
+    }
     Ok(decide(
         typed,
         candidates,
@@ -1704,4 +1858,56 @@ pub fn rank(
         typed_end,
         limit,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decide_non_word_calibration_protects_low_decoder_oov_and_fixes_strong_typos() {
+        // Distant low-decoder candidate (`constexpr` -> `context`, dec=0.0139) requires
+        // MARGIN_NON_WORD_LOW_DECODER (14.0) so it does not hijack OOV technical keywords.
+        let constexpr_cands = vec![Candidate::new("context", 0.0139)];
+        let constexpr_res = decide(
+            "constexpr",
+            &constexpr_cands,
+            false,
+            &[-3.27, -11.56],
+            false,
+            &[],
+            -0.06,
+            SCORED_CANDIDATES,
+        );
+        assert_eq!(constexpr_res.committed, "constexpr");
+
+        // Strong spatial typo (`teh` -> `the`, dec=0.2509) commits under strong-decoder margin.
+        let teh_cands = vec![Candidate::new("the", 0.2509)];
+        let teh_res = decide(
+            "teh",
+            &teh_cands,
+            false,
+            &[-2.34, -4.45],
+            false,
+            &[],
+            -1.09,
+            SCORED_CANDIDATES,
+        );
+        assert_eq!(teh_res.committed, "the");
+
+        // Valid OOV spelling strongly preferred by the LM (`licence` lp=-0.65 vs `license` lp=-1.16)
+        // is preserved despite strong decoder proximity.
+        let licence_cands = vec![Candidate::new("license", 0.2313)];
+        let licence_res = decide(
+            "licence",
+            &licence_cands,
+            false,
+            &[-1.16, -0.65],
+            false,
+            &[],
+            0.0,
+            SCORED_CANDIDATES,
+        );
+        assert_eq!(licence_res.committed, "licence");
+    }
 }

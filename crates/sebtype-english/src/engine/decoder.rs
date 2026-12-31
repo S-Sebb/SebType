@@ -13,19 +13,22 @@ use crate::decoder::{
 };
 use crate::dict::{EnDict, MAX_WORD_LENGTH};
 use crate::store::{EnHistoryStore, EnPersonalStore, NgramContext};
-use crate::unicode::{utf8_decode, utf8_encode};
+use crate::unicode::{has_internal_upper_latin, utf8_decode, utf8_encode};
 
 use super::async_lm::{RankJob, RankKind};
 use super::text::{
     add_result, ascii_apostrophes_str, ascii_apostrophes_vec, curly_apostrophes, in_capitals,
-    is_camel_case, is_letter, lower_case, lower_case_word, ngram_context, upper_case, with_case,
-    EMAIL_DOMAINS,
+    is_camel_case, is_letter, is_tech_restraint_before, lower_case, lower_case_word, ngram_context,
+    upper_case, with_case, EMAIL_DOMAINS,
 };
 use super::{EnglishEngine, AUTOCORRECT_THRESHOLD};
 
 impl EnglishEngine {
     pub(super) fn after_at(&self) -> &str {
-        let start = self.context.rfind([' ', '\t', '\n']).map_or(0, |i| i + 1);
+        let start = self
+            .context
+            .rfind([' ', '\t', '\n', '\r'])
+            .map_or(0, |i| i + 1);
         let word = &self.context[start..];
         match word.rfind('@') {
             Some(at) => &word[at + 1..],
@@ -34,8 +37,16 @@ impl EnglishEngine {
     }
 
     pub(super) fn at_email(&self) -> bool {
-        let start = self.context.rfind([' ', '\t', '\n']).map_or(0, |i| i + 1);
-        self.context[start..].contains('@')
+        let start = self
+            .context
+            .rfind([' ', '\t', '\n', '\r'])
+            .map_or(0, |i| i + 1);
+        let word = &self.context[start..];
+        if self.field == Field::Plain {
+            word.contains('@')
+        } else {
+            word.find('@').is_some_and(|at| at > 0)
+        }
     }
 
     pub(super) fn domains_for(&self, typed: &str) -> Vec<String> {
@@ -172,10 +183,12 @@ impl EnglishEngine {
         self.model_strip = false;
         self.strip.clear();
 
-        // Right after "@": domains, never a correction.
-        self.domains = self.context.ends_with('@');
+        // Inside an email domain after "@": domain completions, never a correction.
+        self.domains = self.at_email();
         if self.domains {
-            self.strip = self.domains_for(&typed);
+            let mut query = self.after_at().to_owned();
+            query.push_str(&typed);
+            self.strip = self.domains_for(&query);
             return;
         }
         if !self.main.valid() {
@@ -234,6 +247,7 @@ impl EnglishEngine {
         let typed_lower_text = lower_case_word(&typed);
         let typed_camel = is_camel_case(&letters);
         let main_has_lower = self.main.has(&typed_lower_text);
+        let exact_main_acronym = in_capitals(&letters) && self.main.has(&typed);
 
         // 1-commit same-app SessionCache entity supply and autocorrect shield.
         let mut session_words: Vec<String> = Vec::new();
@@ -256,6 +270,17 @@ impl EnglishEngine {
                         continue;
                     }
                     if !wcps.iter().all(|&c| is_letter(c) || c == b'\'' as u32) {
+                        continue;
+                    }
+                    // Never allow one-shot arbitrary mixed-case typos (`TeH`, `HeLo`, `WrOlD`) to
+                    // poison the session cache or hijack later spellings.
+                    let w_all_upper = in_capitals(&wcps);
+                    let w_internal_mixed = has_internal_upper_latin(&wcps) && !w_all_upper;
+                    if w_internal_mixed
+                        && !is_camel_case(&wcps)
+                        && !self.main.has(&w)
+                        && !self.personal.has(&w)
+                    {
                         continue;
                     }
                     if self.main.offensive(&w) || self.main.offensive(&lower_case_word(&w)) {
@@ -283,8 +308,10 @@ impl EnglishEngine {
             if w.word == typed {
                 typed_found = true;
             } else {
+                if exact_main_acronym && w.kind == CandidateKind::Whitelist {
+                    continue;
+                }
                 if typed_camel
-                    && !main_has_lower
                     && lower_case_word(&w.word) == typed_lower_text
                     && !is_camel_case(&utf8_decode(&w.word))
                 {
@@ -326,11 +353,12 @@ impl EnglishEngine {
             }
         }
         if let (Some(first), Some(strip_first)) = (results.first(), strip.first()) {
-            let whitelisted = first.kind == CandidateKind::Whitelist;
+            let whitelisted = first.kind == CandidateKind::Whitelist && !exact_main_acronym;
             let first_is_main_camel =
                 self.main.has(&first.word) && is_camel_case(&utf8_decode(&first.word));
-            let preserve_mixed = typed_camel && !main_has_lower && !first_is_main_camel;
-            let allowed = whitelisted || (letters.len() > 1 && !typed_found && !preserve_mixed);
+            let preserve_mixed = typed_camel && !first_is_main_camel;
+            let allowed = whitelisted
+                || (letters.len() > 1 && !typed_found && !preserve_mixed && !exact_main_acronym);
             let strong = whitelisted
                 || (first.appropriate_for_autocorrect
                     && normalized_score(&letters, &first.word, first.score)
@@ -472,12 +500,7 @@ impl EnglishEngine {
         let stray = letters.len() > 1 && letters[1..].iter().any(|&c| c != lower_case(c));
         let mut main_camel_exact = String::new();
         let mut has_main_camel_cand = false;
-        if stray
-            && learned.is_empty()
-            && !self.main.has(&typed)
-            && !main_has_lower
-            && !all_caps(&typed)
-        {
+        if stray && learned.is_empty() && !self.main.has(&typed) && !all_caps(&typed) {
             for (i, r) in ranked.iter().enumerate() {
                 if !is_camel_case(&utf8_decode(&r.word)) || !self.main.has(&r.word) {
                     continue;
@@ -500,6 +523,7 @@ impl EnglishEngine {
         let read_small = learned.is_empty()
             && !self.main.has(&typed)
             && stray
+            && !typed_camel
             && !all_caps(&typed)
             && main_has_lower;
         let read_main_camel = learned.is_empty() && stray && !main_camel_exact.is_empty();
@@ -515,7 +539,7 @@ impl EnglishEngine {
         let has_in_ranked = |w: &str| ranked.iter().any(|r| r.word == w);
 
         let preserve_typed =
-            !learned.is_empty() || (typed_camel && !main_has_lower && !has_main_camel_cand);
+            !learned.is_empty() || exact_main_acronym || (typed_camel && !has_main_camel_cand);
         let mut lm_candidates: Vec<sebtype_lm::Candidate> = Vec::new();
         let mut typed_is_word = false;
 
@@ -525,12 +549,14 @@ impl EnglishEngine {
             if self.shortcuts.contains(&w.word) {
                 continue;
             }
+            if exact_main_acronym && w.kind == CandidateKind::Whitelist {
+                continue;
+            }
             let small = lower_case_word(&w.word);
             if !same
                 && small == typed_lower_text
-                && !self.main.has(&w.word)
                 && !is_camel_case(&utf8_decode(&w.word))
-                && (typed_camel || word_camel)
+                && (typed_camel || (word_camel && !self.main.has(&w.word)))
             {
                 continue;
             }
@@ -659,13 +685,7 @@ impl EnglishEngine {
         let typed = utf8_encode(&self.typed);
         let letters = ascii_apostrophes_str(&typed);
         let before = self.context.as_bytes().last().copied().unwrap_or(b' ');
-        if !self.autocorrect
-            || self.resumed
-            || before == b'.'
-            || before == b'/'
-            || before == b':'
-            || before.is_ascii_digit()
-        {
+        if !self.autocorrect || self.resumed || is_tech_restraint_before(before) {
             if committed != letters
                 && lower_case_word(&committed) == lower_case_word(&letters)
                 && is_camel_case(&utf8_decode(&committed))
