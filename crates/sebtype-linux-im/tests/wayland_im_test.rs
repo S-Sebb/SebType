@@ -2969,6 +2969,58 @@ fn optimistic_commit_enables_delete_before_without_repush_and_reset_invalidates_
     session.on_surrounding_text("你好", 0, 0);
     session.on_commit_state(7);
     assert_eq!(session.context_push_count(), after_intra_sel + 1);
+
+    // Equal mid-UTF-8 offsets (1, 1) in "你好" mean no selection: optimistic commit must insert at
+    // floor_char_boundary (0) without erasing "你", leaving "A你好" (not "A好").
+    session.on_surrounding_text("你好", 1, 1);
+    session.apply_update(&PanelUpdate {
+        commit: "A".to_string(),
+        ..PanelUpdate::default()
+    });
+    session.on_commit_state(8);
+    let after_mid_insert = session.context_push_count();
+    // Confirm optimistic cache equals ("A", "你好", false) via deduplication against real event.
+    session.on_surrounding_text("A你好", 1, 1);
+    session.on_commit_state(9);
+    assert_eq!(session.context_push_count(), after_mid_insert);
+
+    // Follow-up delete_before = 1 removes only "A" (1 byte).
+    sink.st.borrow_mut().deletes.clear();
+    session.apply_update(&PanelUpdate {
+        delete_before: 1,
+        ..PanelUpdate::default()
+    });
+    assert_eq!(
+        sink.st.borrow().deletes,
+        vec![DeleteSurroundingEvent {
+            index: -1,
+            length: 1,
+        }]
+    );
+
+    // Equal mid-UTF-8 offsets (4, 4) inside "好" in "你好": commit "B" inserts at byte 3 -> "你B好".
+    session.on_surrounding_text("你好", 4, 4);
+    session.apply_update(&PanelUpdate {
+        commit: "B".to_string(),
+        ..PanelUpdate::default()
+    });
+    session.on_commit_state(10);
+    let after_second_mid_insert = session.context_push_count();
+    session.on_surrounding_text("你B好", 4, 4);
+    session.on_commit_state(11);
+    assert_eq!(session.context_push_count(), after_second_mid_insert);
+    sink.st.borrow_mut().deletes.clear();
+    session.apply_update(&PanelUpdate {
+        delete_before: 2,
+        ..PanelUpdate::default()
+    });
+    assert_eq!(
+        sink.st.borrow().deletes,
+        vec![DeleteSurroundingEvent {
+            index: -4,
+            length: 4,
+        }]
+    );
 }
 
 #[test]

@@ -96,11 +96,17 @@ impl SessionState {
         let len = self.surrounding_text.len();
         let c = (self.surrounding_cursor as usize).min(len);
         let a = (self.surrounding_anchor as usize).min(len);
-        let start = wayland::floor_char_boundary(&self.surrounding_text, c.min(a));
-        let mut end = c.max(a);
-        while end < len && !self.surrounding_text.is_char_boundary(end) {
-            end += 1;
-        }
+        let (start, end) = if c == a {
+            let pos = wayland::floor_char_boundary(&self.surrounding_text, c);
+            (pos, pos)
+        } else {
+            let start = wayland::floor_char_boundary(&self.surrounding_text, c.min(a));
+            let mut end = c.max(a);
+            while end < len && !self.surrounding_text.is_char_boundary(end) {
+                end += 1;
+            }
+            (start, end)
+        };
         self.surrounding_text.replace_range(start..end, commit);
         let mut new_pos = start + commit.len();
         if new_pos > MAX_OPTIMISTIC_SURROUNDING_BEFORE {
