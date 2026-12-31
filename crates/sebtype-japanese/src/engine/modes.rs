@@ -637,6 +637,7 @@ impl JapaneseEngine {
                     || k.sym == ks::KP_HOME
                     || is_ctrl_char(k, b'a')
                     || is_ctrl_char(k, b'e')
+                    || (ctrl && (k.sym == ks::UP || k.sym == ks::KP_UP))
                 {
                     self.state = State::Composition;
                     self.romaji.move_cursor_home();
@@ -648,6 +649,7 @@ impl JapaneseEngine {
                     || is_ctrl_char(k, b'f')
                     || is_ctrl_char(k, b'n')
                     || is_ctrl_char(k, b'x')
+                    || (ctrl && (k.sym == ks::DOWN || k.sym == ks::KP_DOWN))
                 {
                     self.state = State::Composition;
                     self.romaji.move_cursor_end();

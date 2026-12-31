@@ -3981,6 +3981,19 @@ fn wave2_prediction_editing_and_cursor_keys_return_to_composition() {
     assert!(eng.key(&Key::press(0xff57, 0))); // End
     assert_eq!(eng.preedit().text(), "にほん");
     assert_eq!(eng.preedit().cursor as usize, "にほん".len());
+
+    // Ctrl+Up / Ctrl+Down in Prediction act as Home / End (matching Composition).
+    eng.key(&Key::press(K_TAB, 0));
+    assert!(eng.key(&Key::press(K_UP, modifier::CTRL)));
+    assert_eq!(eng.preedit().text(), "にほん");
+    assert_eq!(eng.preedit().cursor, 0);
+    assert_eq!(eng.aux(), "nihon");
+
+    eng.key(&Key::press(K_TAB, 0));
+    assert!(eng.key(&Key::press(K_DOWN, modifier::CTRL)));
+    assert_eq!(eng.preedit().text(), "にほん");
+    assert_eq!(eng.preedit().cursor as usize, "にほん".len());
+    assert_eq!(eng.aux(), "nihon");
 }
 
 #[test]

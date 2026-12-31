@@ -2127,4 +2127,68 @@ fn right_hand_after_context_disambiguates_hashi_and_respects_privacy() {
             "touch: expected 橋 before 箸 for '|を渡る', got {t_cross:?}"
         );
     }
+
+    // Multi-segment diff-span conversion with both common prefix (`私は`) and common suffix
+    // (`で` + `ご飯`) plus right-hand `after` context (`を食べる`): continuation scoring must use
+    // `score_ctx + score_span` (`私は箸で` + `ご飯を食べる`) without duplicating prefix or suffix.
+    {
+        let mut b = MiniJaDictBuilder::new_model_fixture();
+        b.add_entry("わたし", "私", 1, 1, 2200);
+        b.add_entry("は", "は", 2, 2, 800);
+        b.add_entry("はし", "橋", 1, 1, 2800);
+        b.add_entry("はし", "箸", 1, 1, 3200);
+        b.add_entry("で", "で", 2, 2, 800);
+        b.add_entry("を", "を", 2, 2, 800);
+        b.add_entry("ごはん", "ご飯", 1, 1, 2400);
+        b.add_entry("みち", "道", 1, 1, 2400);
+        let diff_dict_path = td.path.join("diff_after.dict");
+        fs::write(&diff_dict_path, b.build()).unwrap();
+
+        let jp = JapanesePaths {
+            dict_file: diff_dict_path.to_string_lossy().into_owned(),
+            user_dir: td.path.join("diff_pc").to_string_lossy().into_owned(),
+            touch: false,
+            ..Default::default()
+        };
+        let mp = JapaneseModelPaths {
+            model: ja_model_path(),
+            threads: 2,
+            synchronous: true,
+            next_words: false,
+            field_text: true,
+            ..Default::default()
+        };
+        let mut eng = with_japanese_model(make_japanese(&jp), mp, None);
+        assert!(eng.available());
+        eng.apply_settings(&Settings::default(), false);
+
+        eng.set_context("", "を食べる", false);
+        type_ascii(eng.as_mut(), "watashihahashidegohan");
+        eng.key(&Key::press(K_SPACE, 0));
+        let p = eng.preedit();
+        assert_eq!(
+            p.segments.len(),
+            3,
+            "expected 3 bunsetsu segments, got {:?}",
+            p.segments
+        );
+        assert_eq!(
+            p.text(),
+            "私は箸でご飯",
+            "expected diff-span after-context to pick 私は箸でご飯, got {:?}",
+            p.text()
+        );
+        eng.clear();
+
+        eng.set_context("", "をわたる", false);
+        type_ascii(eng.as_mut(), "watashihahashiwomichi");
+        eng.key(&Key::press(K_SPACE, 0));
+        let p2 = eng.preedit();
+        assert_eq!(
+            p2.text(),
+            "私は橋を道",
+            "expected diff-span after-context to keep 私は橋を道, got {:?}",
+            p2.text()
+        );
+    }
 }

@@ -353,6 +353,7 @@ pub(super) fn rank_conversion(
     struct Scored {
         conv_idx: Option<usize>,
         text: String,
+        score_span: String,
         score: f32,
     }
     let mut pool: Vec<Scored> =
@@ -370,6 +371,7 @@ pub(super) fn rank_conversion(
         pool.push(Scored {
             conv_idx: Some(idx),
             text: c_text.clone(),
+            score_span: score_cands[k].clone(),
             score: lp - prior + boost,
         });
     }
@@ -379,9 +381,11 @@ pub(super) fn rank_conversion(
             .copied()
             .filter(|v| v.is_finite())
             .unwrap_or(-1e6);
+        let score_span = text.clone();
         pool.push(Scored {
             conv_idx: None,
             text,
+            score_span,
             score: lp + SESSION_BOOST * w,
         });
     }
@@ -401,6 +405,7 @@ pub(super) fn rank_conversion(
                 pool.push(Scored {
                     conv_idx: None,
                     text: g.text.clone(),
+                    score_span: g.text.clone(),
                     score: g.log_prob - o_pen,
                 });
             }
@@ -417,7 +422,7 @@ pub(super) fn rank_conversion(
             if rev_now.load(AtomicOrd::Relaxed) != job.rev {
                 return Ok(out);
             }
-            let full_ctx = format!("{}{}", score_ctx, pool[idx].text);
+            let full_ctx = format!("{}{}", score_ctx, pool[idx].score_span);
             let vals = model.plain(&full_ctx, &after_slice)?;
             if let Some(&val) = vals.first().filter(|v| v.is_finite()) {
                 pool[idx].score += val;
@@ -711,6 +716,7 @@ pub(super) fn rank_list(
 
     struct Scored {
         item: Item,
+        score_span: String,
         score: f32,
     }
     let mut pool: Vec<Scored> =
@@ -744,6 +750,7 @@ pub(super) fn rank_list(
                 reading: job.reading.clone(),
                 learnable: false,
             },
+            score_span: score_cands[k].clone(),
             score: lp - prior + boost,
         });
     }
@@ -753,6 +760,7 @@ pub(super) fn rank_list(
             .copied()
             .filter(|v| v.is_finite())
             .unwrap_or(-1e6);
+        let score_span = text.clone();
         pool.push(Scored {
             item: Item {
                 candidate: Candidate::new(text),
@@ -760,6 +768,7 @@ pub(super) fn rank_list(
                 reading: job.reading.clone(),
                 learnable: false,
             },
+            score_span,
             score: lp + SESSION_BOOST * w,
         });
     }
@@ -813,6 +822,7 @@ pub(super) fn rank_list(
                         reading: job.reading.clone(),
                         learnable: !job.pending_non_n && !allow_prefix && !job.reading.is_empty(),
                     },
+                    score_span: g.text.clone(),
                     score: g.log_prob - pen,
                 });
             }
@@ -829,7 +839,7 @@ pub(super) fn rank_list(
             if rev_now.load(AtomicOrd::Relaxed) != job.rev {
                 return Ok(Vec::new());
             }
-            let full_ctx = format!("{}{}", score_ctx, pool[idx].item.candidate.text);
+            let full_ctx = format!("{}{}", score_ctx, pool[idx].score_span);
             let vals = model.plain(&full_ctx, &after_slice)?;
             if let Some(&val) = vals.first().filter(|v| v.is_finite()) {
                 pool[idx].score += val;
