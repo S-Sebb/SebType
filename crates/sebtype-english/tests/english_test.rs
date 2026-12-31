@@ -3155,6 +3155,13 @@ fn host_surrounding_echoes_preserve_revert_focus_out_switch_and_t9_toggle() {
         assert!(!core.preedit().text().contains("hello"));
         assert!(core.preedit().text().is_empty());
         assert!(core.take_edit().is_empty());
+
+        // An unrelated word in a newly focused field still reopens cleanly.
+        core.set_context("world", "", false);
+        let edit = core.take_edit();
+        assert!(edit.recompose);
+        assert_eq!(edit.compose_before, 5);
+        assert_eq!(core.preedit().text(), "world");
     }
 
     // (c) Switching zh/wubi/ja -> en with commit_on_switch=true + echo must NOT pull raw codes into preedit.
@@ -3698,7 +3705,8 @@ fn round1_review_bos_reload_echo_edge_cases_quotes_and_plain_email() {
         assert!(f.en().take_edit().is_empty());
     }
 
-    // 3. Duplicate identical host echoes preserve BackSpace undo AND NoReopen.
+    // 3. Duplicate identical host echoes preserve BackSpace undo AND NoReopen, while bounded
+    //    suppression still allows a subsequent tap at a word end to reopen it.
     {
         let mut f = EnglishFixture::new("echo_duplicate", false);
         f.en().set_context("", "", false);
@@ -3706,16 +3714,55 @@ fn round1_review_bos_reload_echo_edge_cases_quotes_and_plain_email() {
         assert_eq!(f.en().take_commit(), "the ");
         f.en().set_context("the ", "", false);
         f.en().set_context("the ", "", false); // 2nd identical echo
+        f.en().set_context("the ", "", false); // 3rd identical echo (no word adjacent to cursor)
         assert!(f.en().key(&Key::press(keysym::BACK_SPACE, 0)));
         assert_eq!(f.en().take_edit().delete_before, 4);
         assert_eq!(f.en().preedit().text(), "teh");
 
-        // NoReopen survives a 2nd identical echo after sync_context.
+        // NoReopen survives a 2nd identical echo after sync_context, then disarms for a later tap.
         f.en().sync_context("像wq", "", false);
         f.en().set_context("像wq", "", false);
         f.en().set_context("像wq", "", false);
         assert!(!f.en().composing());
         assert!(f.en().take_edit().is_empty());
+        // 3rd set_context is a genuine user tap at the end of "wq": reopens it.
+        f.en().set_context("像wq", "", false);
+        let edit = f.en().take_edit();
+        assert!(edit.recompose);
+        assert_eq!(edit.compose_before, 2);
+        assert_eq!(f.en().preedit().text(), "wq");
+
+        // Flush on "hello" (NoReopen without take_commit): 2 echoes suppressed, 3rd tap reopens.
+        f.en().set_context("", "", false);
+        f.type_str("hello");
+        f.en().flush();
+        f.en().set_context("hello", "", false);
+        f.en().set_context("hello", "", false);
+        assert!(!f.en().composing());
+        assert!(f.en().take_edit().is_empty());
+        f.en().set_context("hello", "", false);
+        let edit = f.en().take_edit();
+        assert!(edit.recompose);
+        assert_eq!(edit.compose_before, 5);
+        assert_eq!(f.en().preedit().text(), "hello");
+        let _ = f.en().take_commit();
+        f.en().clear();
+
+        // Flush + take_commit (Mutation with word adjacent to cursor, no trailing space):
+        // 2 echoes suppressed, 3rd tap reopens "hello".
+        f.en().set_context("", "", false);
+        f.type_str("hello");
+        f.en().flush();
+        assert_eq!(f.en().take_commit(), "hello");
+        f.en().set_context("hello", "", false);
+        f.en().set_context("hello", "", false);
+        assert!(!f.en().composing());
+        assert!(f.en().take_edit().is_empty());
+        f.en().set_context("hello", "", false);
+        let edit = f.en().take_edit();
+        assert!(edit.recompose);
+        assert_eq!(edit.compose_before, 5);
+        assert_eq!(f.en().preedit().text(), "hello");
     }
 
     // 4. Passthrough symbol/digit after composing word (`hello(`): intermediate echo `hello`

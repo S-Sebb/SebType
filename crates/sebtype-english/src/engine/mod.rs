@@ -68,6 +68,11 @@ pub struct EnglishPaths {
     pub threads: usize,
 }
 
+/// Maximum number of host surrounding-text echoes suppressed per mutation/boundary when a word is
+/// adjacent to the cursor (initial echo + at most 1 duplicate callback such as `commitText` +
+/// `finishComposingText`).
+const MAX_BOUNDED_ECHOES: u8 = 2;
+
 /// Expected host surrounding-text echo state used to distinguish our own post-commit/post-edit
 /// and post-sync/post-clear echoes from genuine user cursor moves.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,6 +83,7 @@ enum PendingEcho {
         after: String,
         selection: bool,
         allow_prefix: bool,
+        remaining: u8,
     },
     NoReopen {
         before: String,
@@ -85,6 +91,7 @@ enum PendingEcho {
         after: String,
         selection: bool,
         allow_prefix: bool,
+        remaining: u8,
     },
 }
 
@@ -279,7 +286,23 @@ impl EnglishEngine {
             after: self.after.clone(),
             selection: self.selection,
             allow_prefix: !self.context_synced,
+            remaining: MAX_BOUNDED_ECHOES,
         });
+    }
+
+    fn has_word_at_cursor(&self) -> bool {
+        if self.selection {
+            return false;
+        }
+        self.context
+            .chars()
+            .next_back()
+            .is_some_and(|ch| is_letter(ch as u32) || ascii_apostrophe(ch as u32) == b'\'' as u32)
+            || self
+                .after
+                .chars()
+                .next()
+                .is_some_and(|ch| is_letter(ch as u32))
     }
 
     fn apply_sync_context(&mut self, before: &str, after: &str, selection: bool) {
@@ -773,6 +796,7 @@ impl Engine for EnglishEngine {
                 after: self.after.clone(),
                 selection: self.selection,
                 allow_prefix: !self.context_synced,
+                remaining: MAX_BOUNDED_ECHOES,
             });
         }
     }
@@ -796,6 +820,7 @@ impl Engine for EnglishEngine {
                 after,
                 selection,
                 allow_prefix,
+                remaining: MAX_BOUNDED_ECHOES,
             });
         } else {
             self.pending_echo = None;
@@ -998,6 +1023,7 @@ impl Engine for EnglishEngine {
                     after: exp_after,
                     selection: exp_sel,
                     allow_prefix,
+                    remaining,
                 } => {
                     if after == exp_after && selection == exp_sel {
                         if echo_before_matches(&tail_before, &exp_before, allow_prefix) {
@@ -1007,15 +1033,30 @@ impl Engine for EnglishEngine {
                             self.after = after.to_owned();
                             self.selection = selection;
                             self.context_synced = true;
-                            // Keep armed for duplicate identical echoes (while composing or
-                            // immediately after commit/pick) until another key/cursor move.
-                            self.pending_echo = Some(PendingEcho::Mutation {
-                                before: RecentContext::utf8_tail(&self.context, CONTEXT_CHARS),
-                                alt_before: None,
-                                after: self.after.clone(),
-                                selection: self.selection,
-                                allow_prefix: false,
-                            });
+                            // Keep armed while composing or when no word is adjacent to the cursor
+                            // (preserving BackSpace undo/pick state across duplicate echoes). When
+                            // idle at a word boundary, bound suppression so a later tap can reopen.
+                            if self.composing_now() || !self.has_word_at_cursor() {
+                                self.pending_echo = Some(PendingEcho::Mutation {
+                                    before: RecentContext::utf8_tail(&self.context, CONTEXT_CHARS),
+                                    alt_before: None,
+                                    after: self.after.clone(),
+                                    selection: self.selection,
+                                    allow_prefix: false,
+                                    remaining,
+                                });
+                            } else if remaining > 1 {
+                                self.pending_echo = Some(PendingEcho::Mutation {
+                                    before: RecentContext::utf8_tail(&self.context, CONTEXT_CHARS),
+                                    alt_before: None,
+                                    after: self.after.clone(),
+                                    selection: self.selection,
+                                    allow_prefix: false,
+                                    remaining: remaining - 1,
+                                });
+                            } else {
+                                self.pending_echo = None;
+                            }
                             return;
                         }
                         if let Some(ref alt) = alt_before {
@@ -1031,6 +1072,7 @@ impl Engine for EnglishEngine {
                     after: exp_after,
                     selection: exp_sel,
                     allow_prefix,
+                    remaining,
                 } => {
                     if after == exp_after && selection == exp_sel {
                         let matched_before =
@@ -1052,13 +1094,18 @@ impl Engine for EnglishEngine {
                                     tail_before
                                 };
                             self.apply_sync_context(&synced_before, after, selection);
-                            self.pending_echo = Some(PendingEcho::NoReopen {
-                                before: self.context.clone(),
-                                before_with_preedit: None,
-                                after: self.after.clone(),
-                                selection: self.selection,
-                                allow_prefix: false,
-                            });
+                            if remaining > 1 {
+                                self.pending_echo = Some(PendingEcho::NoReopen {
+                                    before: self.context.clone(),
+                                    before_with_preedit: None,
+                                    after: self.after.clone(),
+                                    selection: self.selection,
+                                    allow_prefix: false,
+                                    remaining: remaining - 1,
+                                });
+                            } else {
+                                self.pending_echo = None;
+                            }
                             return;
                         }
                     }
@@ -1073,14 +1120,37 @@ impl Engine for EnglishEngine {
     }
 
     fn sync_context(&mut self, before: &str, after: &str, selection: bool) {
+        let prev_no_reopen = if before.is_empty() && after.is_empty() && !selection {
+            match self.pending_echo.take() {
+                Some(PendingEcho::NoReopen {
+                    before: prev_before,
+                    before_with_preedit,
+                    after: prev_after,
+                    selection: prev_sel,
+                    allow_prefix,
+                    remaining,
+                }) if prev_after.is_empty() && !prev_sel => Some((
+                    before_with_preedit
+                        .or_else(|| (!prev_before.is_empty()).then_some(prev_before)),
+                    allow_prefix,
+                    remaining,
+                )),
+                _ => None,
+            }
+        } else {
+            None
+        };
         self.apply_sync_context(before, after, selection);
         if self.field == Field::Text {
+            let (before_with_preedit, allow_prefix, remaining) =
+                prev_no_reopen.unwrap_or((None, false, MAX_BOUNDED_ECHOES));
             self.pending_echo = Some(PendingEcho::NoReopen {
                 before: self.context.clone(),
-                before_with_preedit: None,
+                before_with_preedit,
                 after: self.after.clone(),
                 selection: self.selection,
-                allow_prefix: false,
+                allow_prefix,
+                remaining,
             });
         } else {
             self.pending_echo = None;
