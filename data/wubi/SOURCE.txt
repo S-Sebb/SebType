@@ -93,21 +93,21 @@ Zero-GPL, zero-CC-BY-SA open data sources (all pinned and SHA-256 verified):
 - SebType curated modern 2015-2026 mainland Chinese phrases
   License: Apache-2.0
   Path:    data/wubi/modern_phrases.tsv
-  SHA-256: 9cf188881fa151d62aabd68fa88b1f65e0171bbb4553a37b3d3ce6c1137dc177
+  SHA-256: 33c0769062ab3ac904240e176dfcb49d3c74326b4432aa43128f42e4b8822aec
 
 Build summary:
-  file_bytes: 13158120
-  file_mb: 12.55 MB
-  sha256: 62c9f06d879fe6a652eca8abe5e824810fbcea9cfd6be56baba275698d800f12
-  entries: 327407
-  unique_texts: 315882
+  file_bytes: 13146128
+  file_mb: 12.54 MB
+  sha256: 8e91bf5809aae5fa68dda7489c8d334245f776bcc2ea8e644d3445c98d0beb67
+  entries: 327082
+  unique_texts: 315557
   single_chars: 20989
-  phrases_2: 118466
-  phrases_3: 79092
-  phrases_4: 87334
-  phrases_5_plus: 9713
+  phrases_2: 118425
+  phrases_3: 78817
+  phrases_4: 87337
+  phrases_5_plus: 9701
   symbols: 288
-  string_pool_bytes: 2700734
+  string_pool_bytes: 2697842
   s2t_chars: 3882
   s2t_phrases: 49096
   t2s_chars: 4105

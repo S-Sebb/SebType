@@ -424,7 +424,8 @@ pub fn load_reading_overrides_phrases(
 }
 
 /// Loads curated modern Chinese phrases (`phrase<TAB>tier`, tier `1..=3`) from
-/// `data/wubi/modern_phrases.tsv`.
+/// `data/wubi/modern_phrases.tsv`. Fails fast on malformed, non-Han, out-of-range,
+/// Traditional-only, or duplicate entries.
 pub fn load_modern_phrases(
     path: &Path,
     trad_only: &HashSet<char>,
@@ -437,9 +438,9 @@ pub fn load_modern_phrases(
             continue;
         }
         let mut cols = line.split('\t');
-        let (Some(w), Some(tier_s)) = (cols.next(), cols.next()) else {
+        let (Some(w), Some(tier_s), None) = (cols.next(), cols.next(), cols.next()) else {
             return Err(format!(
-                "{}:{}: expected phrase<TAB>tier",
+                "{}:{}: expected exactly phrase<TAB>tier",
                 path.display(),
                 idx + 1
             ));
@@ -457,14 +458,26 @@ pub fn load_modern_phrases(
             ));
         }
         let char_len = w.chars().count();
-        if all_han(w) && (2..=8).contains(&char_len) && !contains_trad_only(w, trad_only) {
-            out.entry(w.to_string())
-                .and_modify(|cur| {
-                    if tier < *cur {
-                        *cur = tier;
-                    }
-                })
-                .or_insert(tier);
+        if !all_han(w) || !(2..=8).contains(&char_len) {
+            return Err(format!(
+                "{}:{}: phrase must be 2..=8 Han chars, got {w:?}",
+                path.display(),
+                idx + 1
+            ));
+        }
+        if contains_trad_only(w, trad_only) {
+            return Err(format!(
+                "{}:{}: phrase contains Traditional-only char: {w:?}",
+                path.display(),
+                idx + 1
+            ));
+        }
+        if out.insert(w.to_string(), tier).is_some() {
+            return Err(format!(
+                "{}:{}: duplicate phrase {w:?}",
+                path.display(),
+                idx + 1
+            ));
         }
     }
     Ok(out)
@@ -548,26 +561,51 @@ pub struct ExpansionInputs<'a> {
     pub trad_only: &'a HashSet<char>,
 }
 
-fn combined_word_score(word: &str, max_log_j: f64, inputs: &ExpansionInputs<'_>) -> f64 {
-    let jf = inputs.jieba_freq.get(word).copied().unwrap_or(0);
-    let j_norm = if jf > 0 {
+fn is_jieba_zg_single(word: &str, inputs: &ExpansionInputs<'_>) -> bool {
+    word.chars().count() == 1 && inputs.jieba_pos.get(word).map(String::as_str) == Some("zg")
+}
+
+fn effective_jieba_freq(word: &str, inputs: &ExpansionInputs<'_>) -> i64 {
+    if is_jieba_zg_single(word, inputs) {
+        return 0;
+    }
+    inputs.jieba_freq.get(word).copied().unwrap_or(0)
+}
+
+fn combined_word_score(
+    word: &str,
+    from_wbx: bool,
+    max_log_j: f64,
+    inputs: &ExpansionInputs<'_>,
+) -> f64 {
+    let jf = effective_jieba_freq(word, inputs);
+    let raw_j_norm = if jf > 0 {
         (jf as f64).ln_1p() / max_log_j
     } else {
         0.0
     };
+    let pos = inputs.jieba_pos.get(word).map(String::as_str).unwrap_or("");
+    let is_unverified_name = !from_wbx
+        && matches!(pos, "nr" | "nrfg" | "nrt")
+        && !inputs.modern_tiers.contains_key(word);
+    let j_norm = if is_unverified_name {
+        raw_j_norm * 0.65
+    } else {
+        raw_j_norm
+    };
     let t_norm = inputs.thuocl_norm.get(word).copied().unwrap_or(0.0);
     let m_norm = match inputs.modern_tiers.get(word).copied() {
-        Some(1) => 0.78,
-        Some(2) => 0.56,
-        Some(3) => 0.46,
+        Some(1) => 0.62,
+        Some(2) => 0.46,
+        Some(3) => 0.36,
         _ => 0.0,
     };
     let ro_norm = if inputs.reading_overrides.contains(word) {
-        0.54
+        0.28
     } else {
         0.0
     };
-    let base = j_norm.max(t_norm * 0.68).max(m_norm).max(ro_norm);
+    let base = j_norm.max(t_norm * 0.45).max(m_norm).max(ro_norm);
     let multi_bonus = if j_norm > 0.0 && t_norm > 0.0 {
         0.04
     } else {
@@ -587,7 +625,7 @@ fn jieba_phrase_eligible(word: &str, cnt: i64, pos: &str, trad_only: &HashSet<ch
     if char_len > 4 && cnt < 10 {
         return false;
     }
-    if matches!(pos, "nr" | "nrt") && cnt < 20 {
+    if matches!(pos, "nr" | "nrfg" | "nrt") && cnt < 20 {
         return false;
     }
     if pos == "m" && cnt < 20 {
@@ -609,17 +647,30 @@ struct CandidateEntry {
     combined: f64,
 }
 
+/// Ranked entry ready for `SBWB v1` packing, carrying both post-rerank `rank` (for `ENTR` exact
+/// lookup order) and canonical `rev_rank` (original `wbx.txt` rank so `REVX` `short_code` and
+/// `full_code` remain 100% canonical).
+#[derive(Clone, Debug)]
+pub struct RankedEntry {
+    pub code: String,
+    pub word: String,
+    pub rank: u32,
+    pub rev_rank: u32,
+    pub score_norm: f64,
+}
+
 /// Expands `wbx.txt` base entries with deterministically encoded MIT/Apache-2.0 phrases,
-/// protects 1–3 key short-code priority order, and ranks 4-key collisions by modern frequency.
-/// Returns `(code, word, new_rank, combined_score)` tuples.
+/// protects all 1–3 key short codes, Wubi 86 "让码" rules, symbol buckets, and established
+/// incumbents, and ranks 4-key collisions by modern frequency.
 pub fn expand_and_rank_entries(
     base_entries: &[(String, String, u32)],
     inputs: &ExpansionInputs<'_>,
-) -> Vec<(String, String, u32, f64)> {
+) -> Vec<RankedEntry> {
     let max_log_j = inputs
         .jieba_freq
-        .values()
-        .map(|&v| (v as f64).ln_1p())
+        .iter()
+        .filter(|(w, _)| !is_jieba_zg_single(w, inputs))
+        .map(|(_, &v)| (v as f64).ln_1p())
         .fold(0.0f64, f64::max)
         .max(1.0);
 
@@ -630,7 +681,7 @@ pub fn expand_and_rank_entries(
 
     for (code, word, rank) in base_entries {
         base_pairs.insert((code.clone(), word.clone()));
-        let combined = combined_word_score(word, max_log_j, inputs);
+        let combined = combined_word_score(word, true, max_log_j, inputs);
         let curated =
             inputs.modern_tiers.contains_key(word) || inputs.reading_overrides.contains(word);
         by_code
@@ -675,7 +726,7 @@ pub fn expand_and_rank_entries(
         if base_pairs.contains(&(code.clone(), word.clone())) {
             continue;
         }
-        let combined = combined_word_score(&word, max_log_j, inputs);
+        let combined = combined_word_score(&word, false, max_log_j, inputs);
         added_by_code
             .entry(code.clone())
             .or_default()
@@ -712,54 +763,87 @@ pub fn expand_and_rank_entries(
         }
     }
 
+    let raw_4key_score = |c: &CandidateEntry| -> f64 {
+        let char_len = c.word.chars().count();
+        let is_han_word = all_han(&c.word);
+        let is_single = char_len == 1 && is_han_word;
+        let is_phrase = char_len > 1 && is_han_word;
+        let is_trad = contains_trad_only(&c.word, inputs.trad_only);
+        let is_zg = is_jieba_zg_single(&c.word, inputs);
+
+        let mut score = c.combined;
+        if score == 0.0 && c.from_wbx && is_phrase {
+            score = 0.08;
+        }
+        if is_trad {
+            score -= 0.35;
+        }
+        if c.from_wbx && c.wbx_rank == 0 && !is_trad && !is_zg {
+            let jf = effective_jieba_freq(&c.word, inputs);
+            if jf >= 100 || inputs.modern_tiers.get(&c.word) == Some(&1) {
+                score += 0.08;
+            }
+            if is_single && jf >= 1000 {
+                score += 0.05;
+            }
+        }
+        score
+    };
+
     let mut out = Vec::with_capacity(base_entries.len() * 3);
     for (code, mut bucket) in by_code {
-        if code.len() <= 2 {
-            // Strictly preserve 1-key (一级简码) and 2-key (二级简码) wbx.txt order.
+        if code.len() <= 3 {
+            // Strictly preserve all 1-key, 2-key, and 3-key wbx.txt short-code priority order.
             bucket.sort_by_key(|c| c.wbx_rank);
-        } else if code.len() == 3 {
-            // Preserve 3-key wbx.txt order, only fixing inverted Traditional-only rank-0 entries
-            // when a Simplified single character with higher jieba frequency sits behind it.
-            bucket.sort_by_key(|c| c.wbx_rank);
-            if bucket.len() > 1 {
-                let first_is_trad_single = bucket[0].word.chars().count() == 1
-                    && contains_trad_only(&bucket[0].word, inputs.trad_only);
-                if first_is_trad_single {
-                    let first_jf = inputs.jieba_freq.get(&bucket[0].word).copied().unwrap_or(0);
-                    let has_better_simp = bucket[1..].iter().any(|c| {
-                        c.word.chars().count() == 1
-                            && all_han(&c.word)
-                            && !contains_trad_only(&c.word, inputs.trad_only)
-                            && inputs.jieba_freq.get(&c.word).copied().unwrap_or(0) > first_jf
-                    });
-                    if has_better_simp {
-                        bucket.sort_by_key(|c| {
-                            let is_trad = c.word.chars().count() == 1
-                                && contains_trad_only(&c.word, inputs.trad_only);
-                            (is_trad, c.wbx_rank)
-                        });
-                    }
-                }
-            }
         } else {
-            // 4-key exact codes: modern frequency-aware collision ranking.
-            bucket.sort_by(|a, b| {
-                let rank_key = |c: &CandidateEntry| -> i64 {
-                    let char_len = c.word.chars().count();
-                    let is_han_word = all_han(&c.word);
-                    let is_single = char_len == 1 && is_han_word;
-                    let is_phrase = char_len > 1 && is_han_word;
-                    let is_trad = contains_trad_only(&c.word, inputs.trad_only);
+            // 4-key exact codes:
+            // 1. Preserve Wubi symbol codes (where wbx_rank == 0 is a non-Han symbol) ahead of any
+            //    newly added Han phrases.
+            // 2. Preserve Wubi 86 "让码" (short-code yielding): never let a `wbx_rank > 0` single
+            //    character overtake a valid Simplified `wbx_rank == 0` incumbent.
+            // 3. Rank remaining candidates by modern frequency-aware score with incumbent protection.
+            let symbol_bucket = bucket
+                .iter()
+                .any(|c| c.from_wbx && c.wbx_rank == 0 && !all_han(&c.word));
 
-                    let mut score = c.combined;
-                    if score == 0.0 && c.from_wbx && is_phrase {
-                        score = 0.08;
+            let simp_incumbent_score = bucket
+                .iter()
+                .find(|c| {
+                    c.from_wbx
+                        && c.wbx_rank == 0
+                        && all_han(&c.word)
+                        && !contains_trad_only(&c.word, inputs.trad_only)
+                        && !is_jieba_zg_single(&c.word, inputs)
+                })
+                .map(&raw_4key_score);
+
+            bucket.sort_by(|a, b| {
+                let sym_group = |c: &CandidateEntry| -> u8 {
+                    if symbol_bucket && c.from_wbx && !all_han(&c.word) {
+                        0
+                    } else {
+                        1
                     }
-                    if is_single && is_trad {
-                        score -= 0.25;
-                    }
-                    if c.from_wbx && c.wbx_rank == 0 && !is_trad && score >= 0.25 {
-                        score += 0.02;
+                };
+                let ga = sym_group(a);
+                let gb = sym_group(b);
+                if ga != gb {
+                    return ga.cmp(&gb);
+                }
+                if ga == 0 {
+                    return a.wbx_rank.cmp(&b.wbx_rank);
+                }
+
+                let rank_key = |c: &CandidateEntry| -> i64 {
+                    let mut score = raw_4key_score(c);
+                    let is_yielded_single = c.from_wbx
+                        && c.wbx_rank > 0
+                        && c.word.chars().count() == 1
+                        && all_han(&c.word);
+                    if is_yielded_single {
+                        if let Some(inc_score) = simp_incumbent_score {
+                            score = score.min(inc_score - 0.001);
+                        }
                     }
                     (score * 1_000_000.0).round() as i64
                 };
@@ -773,7 +857,25 @@ pub fn expand_and_rank_entries(
         }
 
         for (new_rank, c) in bucket.into_iter().enumerate() {
-            out.push((c.code, c.word, new_rank as u32, c.combined));
+            // Apply Traditional-only penalty to stored `freq` as well (and `"zg"` single chars
+            // already have `c.combined == 0.0`) so prefix/wildcard lookups never promote rare
+            // Traditional glyphs or GBK mojibake ahead of everyday Simplified entries.
+            let mut stored_score = c.combined;
+            if contains_trad_only(&c.word, inputs.trad_only) {
+                stored_score = (stored_score - 0.35).max(0.0);
+            }
+            let rev_rank = if c.from_wbx {
+                c.wbx_rank
+            } else {
+                0x8000_0000u32.saturating_add(new_rank as u32)
+            };
+            out.push(RankedEntry {
+                code: c.code,
+                word: c.word,
+                rank: new_rank as u32,
+                rev_rank,
+                score_norm: stored_score.clamp(0.0, 1.0),
+            });
         }
     }
     out
@@ -812,7 +914,7 @@ pub fn pack_wb86_dict(
         .fold(0.0f64, f64::max)
         .max(1.0);
 
-    let scored: Vec<(String, String, u32, f64)> = entries
+    let scored: Vec<RankedEntry> = entries
         .iter()
         .map(|(code, word, rank)| {
             let jf = jieba_freq.get(word.as_str()).copied().unwrap_or(0);
@@ -821,7 +923,13 @@ pub fn pack_wb86_dict(
             } else {
                 0.0
             };
-            (code.clone(), word.clone(), *rank, norm)
+            RankedEntry {
+                code: code.clone(),
+                word: word.clone(),
+                rank: *rank,
+                rev_rank: *rank,
+                score_norm: norm,
+            }
         })
         .collect();
 
@@ -843,7 +951,7 @@ pub fn expand_and_pack_wb86_dict(
 }
 
 fn pack_scored_entries(
-    entries: &[(String, String, u32, f64)],
+    entries: &[RankedEntry],
     s2t_chars: &[(u32, u32)],
     t2s_chars: &[(u32, u32)],
     s2t_phrases: &[(String, String)],
@@ -852,6 +960,7 @@ fn pack_scored_entries(
     struct Prepared<'a> {
         key: u32,
         rank: u32,
+        rev_rank: u32,
         code_len: usize,
         word: &'a str,
         freq: u16,
@@ -859,7 +968,9 @@ fn pack_scored_entries(
     }
 
     let mut prepared: Vec<Prepared<'_>> = Vec::with_capacity(entries.len());
-    for (code, word, rank, score_norm) in entries {
+    for entry in entries {
+        let code = &entry.code;
+        let word = &entry.word;
         let key = pack_wubi_code(code)?;
         let han = all_han(word);
         let char_len = word.chars().count();
@@ -871,9 +982,9 @@ fn pack_scored_entries(
             FLAG_SYMBOL
         };
 
-        let score_part = (score_norm.clamp(0.0, 1.0) * 56000.0).round_ties_even() as i64;
+        let score_part = (entry.score_norm.clamp(0.0, 1.0) * 56000.0).round_ties_even() as i64;
         let han_bonus: i64 = if han { 4000 } else { 0 };
-        let rank_bonus: i64 = (1500 - (*rank as i64) * 150).max(0);
+        let rank_bonus: i64 = (1500 - (entry.rank as i64) * 150).max(0);
         let short_bonus: i64 = if han {
             (4 - code.len() as i64) * 600
         } else {
@@ -882,7 +993,8 @@ fn pack_scored_entries(
         let freq = (score_part + han_bonus + rank_bonus + short_bonus).clamp(1, 65535) as u16;
         prepared.push(Prepared {
             key,
-            rank: *rank,
+            rank: entry.rank,
+            rev_rank: entry.rev_rank,
             code_len: code.len(),
             word: word.as_str(),
             freq,
@@ -894,7 +1006,7 @@ fn pack_scored_entries(
 
     let mut str_pool: Vec<u8> = Vec::new();
     let mut str_intern: HashMap<&[u8], (u32, u8)> = HashMap::new();
-    // (short_len, short_rank, short_key, full_len, full_rank, full_key)
+    // (short_len, short_rev_rank, short_key, full_len, full_rev_rank, full_key)
     type RevRecord = (usize, u32, u32, usize, u32, u32);
     let mut rev_map: BTreeMap<&[u8], RevRecord> = BTreeMap::new();
 
@@ -919,17 +1031,17 @@ fn pack_scored_entries(
         let clen = r.code_len;
         match rev_map.get_mut(wb) {
             None => {
-                rev_map.insert(wb, (clen, r.rank, r.key, clen, r.rank, r.key));
+                rev_map.insert(wb, (clen, r.rev_rank, r.key, clen, r.rev_rank, r.key));
             }
             Some(rec) => {
-                if (clen, r.rank, r.key) < (rec.0, rec.1, rec.2) {
+                if (clen, r.rev_rank, r.key) < (rec.0, rec.1, rec.2) {
                     rec.0 = clen;
-                    rec.1 = r.rank;
+                    rec.1 = r.rev_rank;
                     rec.2 = r.key;
                 }
-                if (-(clen as i32), r.rank, r.key) < (-(rec.3 as i32), rec.4, rec.5) {
+                if (-(clen as i32), r.rev_rank, r.key) < (-(rec.3 as i32), rec.4, rec.5) {
                     rec.3 = clen;
-                    rec.4 = r.rank;
+                    rec.4 = r.rev_rank;
                     rec.5 = r.key;
                 }
             }
@@ -1351,7 +1463,7 @@ mod tests {
     }
 
     #[test]
-    fn expand_protects_short_codes_and_ranks_4key_by_modern_freq() {
+    fn expand_protects_short_codes_rangma_symbols_and_filters_zg_mojibake() {
         let base = vec![
             ("g".to_string(), "一".to_string(), 0),
             ("tmgt".to_string(), "微".to_string(), 0),
@@ -1362,17 +1474,49 @@ mod tests {
             ("gii".to_string(), "不".to_string(), 0),
             ("jghu".to_string(), "是".to_string(), 0),
             ("gijg".to_string(), "还是".to_string(), 0),
+            // 让码: `人` has 1-key `w`, sits at wbx_rank=1 on `wwww` behind `众人`
+            ("w".to_string(), "人".to_string(), 0),
+            ("wwww".to_string(), "众人".to_string(), 0),
+            ("wwww".to_string(), "人".to_string(), 1),
+            // Canonical REVX full_code check: `肉` is rank 0 at `mwwi`, rank 1 at `jsmw` behind `果肉`
+            ("mwwi".to_string(), "肉".to_string(), 0),
+            ("jsmw".to_string(), "果肉".to_string(), 0),
+            ("jsmw".to_string(), "肉".to_string(), 1),
+            ("rhk".to_string(), "牛".to_string(), 0),
+            ("dmjd".to_string(), "面".to_string(), 0),
+            // GBK mojibake `鏄` tagged "zg" must never overtake `鲁`
+            ("qgjf".to_string(), "鲁".to_string(), 0),
+            ("qgjf".to_string(), "鏄".to_string(), 1),
+            // Wubi symbol bucket must remain ahead of added Han phrases
+            ("yttu".to_string(), "←".to_string(), 0),
+            ("yttu".to_string(), "↑".to_string(), 1),
+            ("yk".to_string(), "文".to_string(), 0),
+            ("tt".to_string(), "竹".to_string(), 0),
+            ("uk".to_string(), "立".to_string(), 0),
         ];
         let jieba_freq = HashMap::from([
             ("一".to_string(), 100_000),
+            ("人".to_string(), 313_209),
+            ("众人".to_string(), 9_329),
+            ("肉".to_string(), 6_683),
+            ("果肉".to_string(), 67),
+            ("牛肉面".to_string(), 200),
+            ("鲁".to_string(), 1_594),
+            ("鏄".to_string(), 4_025),
             ("笍".to_string(), 9),
             ("忉".to_string(), 20),
             ("还是".to_string(), 9_922),
             ("不是".to_string(), 46_856),
+            ("文竹立".to_string(), 5_000),
         ]);
         let jieba_pos = HashMap::from([
             ("还是".to_string(), "c".to_string()),
             ("不是".to_string(), "c".to_string()),
+            ("鏄".to_string(), "zg".to_string()),
+            ("笍".to_string(), "zg".to_string()),
+            ("肉".to_string(), "n".to_string()),
+            ("鲁".to_string(), "nr".to_string()),
+            ("文竹立".to_string(), "n".to_string()),
         ]);
         let thuocl_norm = HashMap::new();
         let reading_overrides = HashSet::new();
@@ -1392,20 +1536,108 @@ mod tests {
         let at = |code: &str| -> Vec<String> {
             let mut rows: Vec<(u32, String)> = expanded
                 .iter()
-                .filter(|(c, _, _, _)| c == code)
-                .map(|(_, w, r, _)| (*r, w.clone()))
+                .filter(|r| r.code == code)
+                .map(|r| (r.rank, r.word.clone()))
                 .collect();
             rows.sort_by_key(|(r, _)| *r);
             rows.into_iter().map(|(_, w)| w).collect()
         };
 
-        // 1-key short code untouched
+        // 1-key and 3-key short codes 100% untouched
         assert_eq!(at("g"), vec!["一"]);
-        // 3-key Traditional-only rank-0 anomaly fixed (忉 promoted ahead of 惱)
-        assert_eq!(at("nvt"), vec!["忉", "惱"]);
-        // 4-key modern phrases ranked ahead of archaic 2002 collisions
+        assert_eq!(at("nvt"), vec!["惱", "忉"]);
+        // 4-key modern phrases beat archaic/mojibake incumbents
         assert_eq!(at("tmwy"), vec!["微信", "笍"]);
         assert_eq!(at("gijg"), vec!["不是", "还是"]);
+        // 让码 preserved: yielded single chars do not overtake wbx_rank=0 phrases
+        assert_eq!(at("wwww"), vec!["众人", "人"]);
+        assert_eq!(at("jsmw"), vec!["果肉", "肉"]);
+        // "zg" mojibake single char does not hijack `鲁` and gets 0 score_norm
+        assert_eq!(at("qgjf"), vec!["鲁", "鏄"]);
+        let mojibake_entry = expanded.iter().find(|r| r.word == "鏄").unwrap();
+        assert_eq!(mojibake_entry.score_norm, 0.0);
+        // Symbol bucket preserved ahead of newly added Han phrase
+        let yttu = at("yttu");
+        assert_eq!(&yttu[..2], &["←", "↑"]);
+
+        // Pack into SBWB v1 and verify canonical REVX full_code + encode_phrase consistency!
+        let (blob, _) = expand_and_pack_wb86_dict(&base, &inputs, &[], &[], &[], &[]).unwrap();
+        let mut dict = sebtype_wubi::WubiDict::new();
+        assert!(dict.open_buffer(blob));
+        assert_eq!(dict.lookup_reverse("肉").unwrap().full_code, "mwwi");
+        let nrm_code = dict.encode_phrase("牛肉面");
+        assert_eq!(nrm_code, "rmdm");
+        assert!(dict
+            .lookup_exact(&nrm_code, 8)
+            .iter()
+            .any(|m| m.text == "牛肉面"));
+    }
+
+    #[test]
+    fn load_modern_phrases_fails_fast_on_invalid_or_duplicate_rows() {
+        let dir =
+            std::env::temp_dir().join(format!("sebtype-wubi-modern-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let trad_only = HashSet::from(['國']);
+
+        let bad_dup = dir.join("dup.tsv");
+        fs::write(&bad_dup, "微信\t1\n微信\t2\n").unwrap();
+        assert!(load_modern_phrases(&bad_dup, &trad_only)
+            .unwrap_err()
+            .contains("duplicate"));
+
+        let bad_cols = dir.join("cols.tsv");
+        fs::write(&bad_cols, "微信\t1\textra\n").unwrap();
+        assert!(load_modern_phrases(&bad_cols, &trad_only).is_err());
+
+        let bad_trad = dir.join("trad.tsv");
+        fs::write(&bad_trad, "中國\t1\n").unwrap();
+        assert!(load_modern_phrases(&bad_trad, &trad_only)
+            .unwrap_err()
+            .contains("Traditional-only"));
+
+        let bad_non_han = dir.join("nonhan.tsv");
+        fs::write(&bad_non_han, "AI模型\t1\n").unwrap();
+        assert!(load_modern_phrases(&bad_non_han, &trad_only).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checked_in_wb86_dict_preserves_canonical_revx_and_phrase_encoding() {
+        let dict_path = repo_root().join("data/wubi/wb86.dict");
+        let mut dict = sebtype_wubi::WubiDict::new();
+        assert!(dict.open_file(&dict_path, 0, 0));
+        assert!(dict.verify_checksum());
+
+        // Canonical wbx.txt REVX full_code entries (must never drift across 4-key reranking)
+        assert_eq!(dict.lookup_reverse("肉").unwrap().full_code, "mwwi");
+        assert_eq!(dict.lookup_reverse("重").unwrap().full_code, "tgjf");
+        assert_eq!(dict.lookup_reverse("凹").unwrap().full_code, "mmgd");
+        assert_eq!(dict.lookup_reverse("傲").unwrap().full_code, "wgqt");
+
+        // Newly added phrases must agree with runtime WubiDict::encode_phrase
+        for phrase in [
+            "牛肉面",
+            "鱼香肉丝",
+            "回锅肉",
+            "东坡肉",
+            "蒜泥白肉",
+            "微信",
+            "支付宝",
+            "人工智能",
+            "大模型",
+        ] {
+            let code = dict.encode_phrase(phrase);
+            assert_eq!(code.len(), 4, "bad encoded code for {phrase}: {code:?}");
+            assert!(
+                dict.lookup_exact(&code, 32)
+                    .iter()
+                    .any(|m| m.text == phrase),
+                "runtime encode_phrase({phrase:?}) -> {code:?} not found in lookup_exact"
+            );
+        }
     }
 
     #[test]
