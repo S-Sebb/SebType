@@ -118,7 +118,58 @@ pub(super) fn is_separator(c: u32) -> bool {
 /// Punctuation that joins the preceding word when typed right after picking a candidate.
 #[inline]
 pub(super) fn joins_word(c: u32) -> bool {
-    matches!(c, 0x2e | 0x2c | 0x3b | 0x3a | 0x21 | 0x3f)
+    matches!(
+        c,
+        0x2e | 0x2c | 0x3b | 0x3a | 0x21 | 0x3f | 0x29 | 0x5d | 0x7d | 0x22
+    )
+}
+
+/// Whether `next` should also delete the auto-space emitted after `select` + `joins_word(prev)`
+/// (e.g. `select` + `...` forming `hello... `, `!!`, `?!`, or `hello). `), while preserving space
+/// before an opening quote after comma/period (`He said, "hello"`).
+#[inline]
+pub(super) fn joins_after_joined_punct(prev: u32, next: u32) -> bool {
+    let prev = ascii_apostrophe(prev);
+    let next = ascii_apostrophe(next);
+    if prev == b'.' as u32 && next == b'.' as u32 {
+        return true;
+    }
+    if matches!(prev, 0x21 | 0x3f) && matches!(next, 0x21 | 0x3f) {
+        return true;
+    }
+    matches!(prev, 0x29 | 0x5d | 0x7d | 0x22 | 0x27)
+        && matches!(
+            next,
+            0x2e | 0x2c | 0x3b | 0x3a | 0x21 | 0x3f | 0x29 | 0x5d | 0x7d
+        )
+}
+
+/// Common leading-apostrophe English contractions (lowercase ASCII form, without leading `'`).
+const LEADING_APOSTROPHE_CONTRACTIONS: &[&str] = &[
+    "bout", "cause", "em", "n", "round", "scuse", "til", "tis", "twas", "twere", "twill", "twould",
+];
+
+/// Whether `word` (after ASCII apostrophe normalization) is a recognized leading-apostrophe
+/// English contraction (`'em`, `'tis`, `'twas`, `'cause`, `'bout`, `'til`, `'90s`, etc.).
+pub(crate) fn is_leading_apostrophe_contraction(word: &str) -> bool {
+    let Some(rest) = word.strip_prefix('\'') else {
+        return false;
+    };
+    if rest.is_empty() {
+        return false;
+    }
+    let bytes = rest.as_bytes();
+    if bytes.len() == 3
+        && bytes[0].is_ascii_digit()
+        && bytes[1].is_ascii_digit()
+        && matches!(bytes[2], b's' | b'S')
+    {
+        return true;
+    }
+    let lower = lower_case_word(rest);
+    LEADING_APOSTROPHE_CONTRACTIONS
+        .binary_search(&lower.as_str())
+        .is_ok()
 }
 
 /// Whether the phantom space taken by an autocorrect revert should be restored before `c`.
@@ -231,6 +282,71 @@ pub(super) fn inside_quote_or_after_digit(text: &str) -> bool {
         prev = c;
     }
     quotes % 2 == 1
+}
+
+/// Whether `text` (on its current line before the cursor) has an unmatched opening single quote
+/// (e.g. `'hello`, `He said 'hello world`, not `I don't`, `tell 'em`, or unquoted `tell`).
+pub(super) fn inside_single_quote(text: &str) -> bool {
+    let line = match text.rfind('\n') {
+        Some(nl) => &text[nl + 1..],
+        None => text,
+    };
+    let cps = utf8_decode(line);
+    let is_space = |c: u32| {
+        (0x09..=0x0d).contains(&c)
+            || (0x1c..=0x20).contains(&c)
+            || c == 0x1680
+            || (0x2000..=0x2006).contains(&c)
+            || (0x2008..=0x200a).contains(&c)
+            || c == 0x2028
+            || c == 0x2029
+            || c == 0x205f
+            || c == 0x3000
+    };
+    let is_word_ch = |c: u32| is_unicode_letter(c) || (b'0' as u32..=b'9' as u32).contains(&c);
+    let mut in_quote = false;
+    for i in 0..cps.len() {
+        let raw = cps[i];
+        let is_open_curly = raw == 0x2018;
+        if !is_open_curly && ascii_apostrophe(raw) != b'\'' as u32 {
+            continue;
+        }
+        let prev = if i > 0 { Some(cps[i - 1]) } else { None };
+        let next = cps.get(i + 1).copied();
+        let prev_boundary = prev.is_none_or(|p| {
+            is_space(p) || matches!(p, 0x28 | 0x5b | 0x7b | 0x22 | 0x201c | 0x2d | 0x2014)
+        });
+        let next_word = next.is_some_and(is_word_ch);
+        let prev_word = prev.is_some_and(|p| {
+            is_word_ch(p) || matches!(p, 0x2e | 0x2c | 0x21 | 0x3f | 0x29 | 0x5d | 0x7d)
+        });
+        let next_boundary = next.is_none_or(|n| {
+            is_space(n)
+                || matches!(
+                    n,
+                    0x2e | 0x2c | 0x3b | 0x3a | 0x21 | 0x3f | 0x29 | 0x5d | 0x7d | 0x22 | 0x201d
+                )
+        });
+        if !in_quote && prev_boundary && next_word {
+            if is_open_curly {
+                in_quote = true;
+                continue;
+            }
+            let mut end = i + 1;
+            while end < cps.len() && is_word_ch(cps[end]) {
+                end += 1;
+            }
+            let mut tok = Vec::with_capacity(end - i);
+            tok.push(b'\'' as u32);
+            tok.extend_from_slice(&cps[i + 1..end]);
+            if !is_leading_apostrophe_contraction(&utf8_encode(&tok)) {
+                in_quote = true;
+            }
+        } else if in_quote && !is_open_curly && prev_word && next_boundary {
+            in_quote = false;
+        }
+    }
+    in_quote
 }
 
 /// Whether `cps` (two or more codepoints) are all capitals (`DONT`, `I'LL`; not `I`, `42`, or lowercase).
@@ -363,6 +479,10 @@ pub(super) fn ngram_context(context: &str) -> NgramContext {
     };
     let words: Vec<&str> = line.split([' ', '\t']).filter(|w| !w.is_empty()).collect();
     let mut ctx = NgramContext::default();
+    let is_token_char = |ch: char| {
+        let cp = ch as u32;
+        is_letter(cp) || ch.is_ascii_digit() || ascii_apostrophe(cp) == b'\'' as u32
+    };
     for i in 0..2 {
         let Some(at) = words.len().checked_sub(1 + i) else {
             if i == 0 {
@@ -379,14 +499,42 @@ pub(super) fn ngram_context(context: &str) -> NgramContext {
             }
             break;
         }
-        if !last.is_ascii_alphanumeric() && last != b'\'' {
+        // Extract trailing Latin/digit/apostrophe run, breaking on non-ASCII script boundaries
+        // (e.g. `像像wq侧式hello` -> `hello`), while rejecting ASCII symbol-joined tokens like
+        // URLs, emails, or hyphenated numbers.
+        let mut run_start = w.len();
+        let mut char_count = 0usize;
+        let mut has_letter = false;
+        for (idx, ch) in w.char_indices().rev() {
+            if !is_token_char(ch) {
+                break;
+            }
+            run_start = idx;
+            char_count += 1;
+            if is_letter(ch as u32) {
+                has_letter = true;
+            }
+        }
+        if run_start == w.len() || !has_letter || char_count > MAX_WORD_LENGTH {
             break;
         }
-        if w.chars().count() > MAX_WORD_LENGTH {
+        let crossed_script_boundary = run_start > 0;
+        if crossed_script_boundary {
+            let prev_ch = w[..run_start].chars().next_back().unwrap();
+            if prev_ch.is_ascii() || is_letter(prev_ch as u32) {
+                break;
+            }
+        }
+        let tok = &w[run_start..];
+        let tok_ascii = ascii_apostrophes_str(tok);
+        if tok_ascii.starts_with('\'') && !is_leading_apostrophe_contraction(&tok_ascii) {
             break;
         }
-        ctx.prev[i] = w.to_owned();
+        ctx.prev[i] = tok.to_owned();
         ctx.count = i + 1;
+        if crossed_script_boundary {
+            break;
+        }
     }
     ctx
 }

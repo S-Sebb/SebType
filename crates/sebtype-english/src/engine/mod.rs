@@ -5,7 +5,7 @@ mod async_lm;
 mod commit;
 mod decoder;
 mod t9;
-mod text;
+pub(crate) mod text;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -25,8 +25,9 @@ use crate::unicode::{utf8_encode, utf8_encode_cp};
 use self::async_lm::{log_err, worker_loop, SharedState};
 use self::commit::Correction;
 use self::text::{
-    ascii_apostrophe, inside_quote_or_after_digit, is_letter, is_separator, joins_word,
-    keeps_phantom_space, key_char, lower_case, space_before_after_revert,
+    ascii_apostrophe, inside_quote_or_after_digit, inside_single_quote, is_letter, is_separator,
+    joins_after_joined_punct, joins_word, keeps_phantom_space, key_char, lower_case,
+    space_before_after_revert,
 };
 
 pub use self::text::default_layout;
@@ -67,6 +68,63 @@ pub struct EnglishPaths {
     pub threads: usize,
 }
 
+/// Maximum number of host surrounding-text echoes suppressed per mutation/boundary when a word is
+/// adjacent to the cursor (initial echo + at most 1 duplicate callback such as `commitText` +
+/// `finishComposingText`).
+const MAX_BOUNDED_ECHOES: u8 = 2;
+
+/// Expected host surrounding-text echo state used to distinguish our own post-commit/post-edit
+/// and post-sync/post-clear echoes from genuine user cursor moves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PendingEcho {
+    Mutation {
+        before: String,
+        alt_before: Option<String>,
+        after: String,
+        selection: bool,
+        allow_prefix: bool,
+        remaining: u8,
+    },
+    NoReopen {
+        before: String,
+        before_with_preedit: Option<String>,
+        after: String,
+        selection: bool,
+        allow_prefix: bool,
+        remaining: u8,
+    },
+}
+
+/// Minimum byte length for matching a host-truncated surrounding-text tail (e.g. Windows TSF
+/// 256 UTF-16 cap or Wayland/GTK 64–128 B window) against our longer tracked context.
+const MIN_TRUNCATED_ECHO_BYTES: usize = 32;
+
+fn echo_before_matches(tail_before: &str, expected: &str, allow_prefix: bool) -> bool {
+    tail_before == expected
+        || (allow_prefix && !expected.is_empty() && tail_before.ends_with(expected))
+        || (tail_before.len() >= MIN_TRUNCATED_ECHO_BYTES
+            && tail_before.len() < expected.len()
+            && expected.ends_with(tail_before))
+}
+
+fn is_truncated_echo(tail_before: &str, expected: &str) -> bool {
+    tail_before.len() >= MIN_TRUNCATED_ECHO_BYTES
+        && tail_before.len() < expected.len()
+        && expected.ends_with(tail_before)
+}
+
+/// Extracts only the isolated `@...` suffix of the trailing non-whitespace token in `Field::Plain`
+/// so email-domain suggestions survive host surrounding-text refreshes without storing arbitrary
+/// plain-field tokens.
+fn plain_email_domain_tail(before: &str) -> String {
+    let start = before.rfind([' ', '\t', '\n', '\r']).map_or(0, |i| i + 1);
+    let token = &before[start..];
+    match token.rfind('@') {
+        Some(at) => RecentContext::utf8_tail(&token[at..], CONTEXT_CHARS),
+        None => String::new(),
+    }
+}
+
 /// Pure-Rust English input engine implementing [`sebtype_core::Engine`].
 pub struct EnglishEngine {
     paths: EnglishPaths,
@@ -103,12 +161,17 @@ pub struct EnglishEngine {
     model_strip: bool,
     domains: bool,
     after_pick: bool,
+    after_join_punct: Option<u32>,
     last_correction: Option<Correction>,
+    last_double_space_period: bool,
     phantom_space: bool,
     resumed: bool,
     tail: usize,
     after: String,
     selection: bool,
+    context_synced: bool,
+    pending_echo: Option<PendingEcho>,
+    pending_passthrough_before: Option<String>,
     decode_pending: bool,
     shown: Vec<String>,
     shown_correction: bool,
@@ -190,12 +253,17 @@ impl EnglishEngine {
             model_strip: false,
             domains: false,
             after_pick: false,
+            after_join_punct: None,
             last_correction: None,
+            last_double_space_period: false,
             phantom_space: false,
             resumed: false,
             tail: 0,
             after: String::new(),
             selection: false,
+            context_synced: false,
+            pending_echo: None,
+            pending_passthrough_before: None,
             decode_pending: false,
             shown: Vec::new(),
             shown_correction: false,
@@ -209,6 +277,96 @@ impl EnglishEngine {
         };
         engine.set_layout(&default_layout());
         engine
+    }
+
+    fn arm_mutation_echo(&mut self, alt_before: Option<String>) {
+        self.pending_echo = Some(PendingEcho::Mutation {
+            before: RecentContext::utf8_tail(&self.context, CONTEXT_CHARS),
+            alt_before,
+            after: self.after.clone(),
+            selection: self.selection,
+            allow_prefix: !self.context_synced,
+            remaining: MAX_BOUNDED_ECHOES,
+        });
+    }
+
+    fn has_word_at_cursor(&self) -> bool {
+        if self.selection {
+            return false;
+        }
+        self.context
+            .chars()
+            .next_back()
+            .is_some_and(|ch| is_letter(ch as u32) || ascii_apostrophe(ch as u32) == b'\'' as u32)
+            || self
+                .after
+                .chars()
+                .next()
+                .is_some_and(|ch| is_letter(ch as u32))
+    }
+
+    fn apply_sync_context(&mut self, before: &str, after: &str, selection: bool) {
+        self.reset_word();
+        if self.field == Field::Plain {
+            self.context = if selection {
+                String::new()
+            } else {
+                plain_email_domain_tail(before)
+            };
+            self.after.clear();
+            self.selection = false;
+            self.context_synced = false;
+        } else if self.field != Field::Text {
+            self.context.clear();
+            self.after.clear();
+            self.selection = false;
+            self.context_synced = false;
+        } else {
+            self.context = RecentContext::utf8_tail(before, CONTEXT_CHARS);
+            self.after = after.to_owned();
+            self.selection = selection;
+            self.context_synced = true;
+        }
+        self.changed();
+    }
+
+    fn strips_edge_apostrophe(&self, cand: &str) -> bool {
+        (self.typed_starts_with_apostrophe()
+            && !cand.starts_with('\'')
+            && !cand.starts_with('\u{2019}'))
+            || (self.typed_ends_with_apostrophe()
+                && !cand.ends_with('\'')
+                && !cand.ends_with('\u{2019}'))
+    }
+
+    fn qwerty_decision(&mut self) -> String {
+        let dec = self.decision();
+        if self.strips_edge_apostrophe(&dec) {
+            return utf8_encode(&self.typed);
+        }
+        dec
+    }
+
+    fn guarded_list(&mut self) -> Vec<String> {
+        let mut out = self.list();
+        if !self.t9_composing()
+            && self.shown_correction
+            && self
+                .shown
+                .first()
+                .is_some_and(|w| self.strips_edge_apostrophe(w))
+        {
+            self.shown_correction = false;
+            let typed = utf8_encode(&self.typed);
+            if let Some(pos) = self.shown.iter().position(|w| w == &typed) {
+                let w = self.shown.remove(pos);
+                self.shown.insert(0, w);
+            } else {
+                self.shown.insert(0, typed);
+            }
+            out = self.shown.clone();
+        }
+        out
     }
 }
 
@@ -233,23 +391,36 @@ impl Engine for EnglishEngine {
         }
         let c = key_char(k.sym);
         let correction = self.last_correction.take();
+        let double_space_revert = std::mem::take(&mut self.last_double_space_period);
         let phantom = std::mem::take(&mut self.phantom_space);
+        let prev_space = self.last_space.take();
+        self.pending_passthrough_before = None;
+        if matches!(self.pending_echo, Some(PendingEcho::NoReopen { .. })) {
+            self.pending_echo = None;
+        }
 
         if (k.mods & (modifier::CTRL | modifier::ALT | modifier::SUPER)) != 0 {
             self.commit_typed();
             return false;
         }
         if self.field != Field::Text {
-            if k.sym == keysym::BACK_SPACE {
-                self.drop_last_char();
-            } else if c != 0 {
-                self.context.push_str(&utf8_encode_cp(c));
+            if self.field == Field::Plain {
+                if k.sym == keysym::BACK_SPACE {
+                    self.drop_last_char();
+                } else if matches!(k.sym, keysym::RETURN | keysym::KP_ENTER | keysym::TAB)
+                    || matches!(c, 0x20 | 0x09 | 0x0a | 0x0d)
+                {
+                    self.context.clear();
+                } else if c != 0 {
+                    self.context.push_str(&utf8_encode_cp(c));
+                }
             }
             self.changed();
             return false;
         }
 
         let after_pick = std::mem::take(&mut self.after_pick);
+        let join_punct = self.after_join_punct.take();
         self.leave_tail();
         let t9 = self.t9_active();
 
@@ -257,10 +428,19 @@ impl Engine for EnglishEngine {
             if let Some(corr) = correction {
                 return self.revert(corr);
             }
+            if double_space_revert && self.context.ends_with(". ") {
+                self.context.truncate(self.context.len() - 2);
+                self.context.push(' ');
+                self.edit.delete_before = 2;
+                self.commit.push(' ');
+                self.changed();
+                return true;
+            }
             if self.t9_composing() {
                 self.t9_steps.pop();
                 if self.t9_steps.is_empty() {
                     self.reset_word();
+                    self.pending_echo = None;
                     self.changed();
                 } else {
                     self.t9_decode_now();
@@ -272,13 +452,35 @@ impl Engine for EnglishEngine {
                     return true;
                 }
                 self.drop_last_char();
+                self.pending_echo = None;
                 self.changed();
                 return false;
             }
             self.typed.pop();
             self.xs.pop();
             self.ys.pop();
+            if self.typed.is_empty() {
+                self.pending_echo = None;
+            }
             self.typed_changed();
+            return true;
+        }
+
+        if after_pick
+            && !self.composing_now()
+            && ascii_apostrophe(c) == b'\'' as u32
+            && self.context.ends_with(' ')
+            && inside_single_quote(&self.context[..self.context.len() - 1])
+        {
+            let sep_str = utf8_encode_cp(c);
+            self.context.pop();
+            self.edit.delete_before = 1;
+            self.commit.push_str(&sep_str);
+            self.context.push_str(&sep_str);
+            self.commit.push(' ');
+            self.context.push(' ');
+            self.after_join_punct = Some(ascii_apostrophe(c));
+            self.changed();
             return true;
         }
 
@@ -326,11 +528,18 @@ impl Engine for EnglishEngine {
             return true;
         }
 
-        if is_letter(c) || (ascii_apostrophe(c) == b'\'' as u32 && !self.typed.is_empty()) {
+        let is_apos = ascii_apostrophe(c) == b'\'' as u32;
+        let lead_apos_digit = !t9
+            && (b'0' as u32..=b'9' as u32).contains(&c)
+            && self.typed_starts_with_apostrophe()
+            && self.typed[1..]
+                .iter()
+                .all(|&cp| (b'0' as u32..=b'9' as u32).contains(&cp));
+        if is_letter(c) || (is_apos && (!self.typed.is_empty() || !t9)) || lead_apos_digit {
             if self.t9_composing() {
                 self.commit_t9_decision();
             }
-            if phantom && ascii_apostrophe(c) != b'\'' as u32 {
+            if phantom && !is_apos {
                 if !self.typed.is_empty() {
                     let word = utf8_encode(&self.typed);
                     let _ = self.commit_word(&word, false);
@@ -354,27 +563,55 @@ impl Engine for EnglishEngine {
         }
 
         if k.sym == keysym::RETURN || k.sym == keysym::KP_ENTER || k.sym == keysym::TAB {
+            let sep = if k.sym == keysym::TAB { "\t" } else { "\n" };
+            let mut committed_any = false;
             if self.t9_composing() {
                 self.commit_t9_decision();
+                committed_any = true;
             } else if !self.typed.is_empty() {
-                let dec = self.decision();
-                let _ = self.commit_word(&dec, false);
+                let typed_copy = self.typed.clone();
+                let xs_copy = self.xs.clone();
+                let ys_copy = self.ys.clone();
+                let committed = self.qwerty_decision();
+                let undo = self.commit_word(&committed, false);
+                committed_any = true;
+                if committed != utf8_encode(&typed_copy) {
+                    self.last_correction = Some(Correction {
+                        typed: typed_copy,
+                        xs: xs_copy,
+                        ys: ys_copy,
+                        committed,
+                        undo,
+                        separator: sep.to_owned(),
+                    });
+                }
             }
-            self.context
-                .push(if k.sym == keysym::TAB { '\t' } else { '\n' });
+            if committed_any {
+                self.pending_passthrough_before =
+                    Some(RecentContext::utf8_tail(&self.context, CONTEXT_CHARS));
+            } else {
+                self.pending_echo = None;
+            }
+            self.context.push_str(sep);
             self.changed();
             return false;
         }
 
         if c != 0 && is_separator(c) {
             let now = Instant::now();
-            let last_space = std::mem::replace(
-                &mut self.last_space,
-                if c == b' ' as u32 { Some(now) } else { None },
-            );
+            // Collapse an extra Space right after `select` + `joins_word` punctuation
+            // (e.g. `hello, ` + Space -> `hello, `, `Dr. ` + Space -> `Dr. `).
+            if c == b' ' as u32
+                && join_punct.is_some()
+                && !self.composing_now()
+                && self.context.ends_with(' ')
+            {
+                self.changed();
+                return true;
+            }
             // Two spaces after a word (or a space after a picked one): ". ", double-space period.
             let rapid_double_space =
-                last_space.is_some_and(|prev| now.saturating_duration_since(prev) < DOUBLE_SPACE);
+                prev_space.is_some_and(|prev| now.saturating_duration_since(prev) < DOUBLE_SPACE);
             if c == b' ' as u32
                 && self.double_space_period
                 && !self.composing_now()
@@ -385,7 +622,7 @@ impl Engine for EnglishEngine {
                 self.edit.delete_before = 1;
                 self.commit.push_str(". ");
                 self.context.push_str(". ");
-                self.last_space = None;
+                self.last_double_space_period = true;
                 self.changed();
                 return true;
             }
@@ -397,7 +634,15 @@ impl Engine for EnglishEngine {
                     self.current_preedit_text()
                 ));
             let sep_str = utf8_encode_cp(c);
-            if after_pick && joins_word(c) && self.context.ends_with(' ') {
+            let joins_after_pick = after_pick
+                && joins_word(c)
+                && (c != b'"' as u32
+                    || inside_quote_or_after_digit(&self.context[..self.context.len() - 1]));
+            let joined = !self.composing_now()
+                && self.context.ends_with(' ')
+                && (joins_after_pick
+                    || join_punct.is_some_and(|prev_p| joins_after_joined_punct(prev_p, c)));
+            if joined {
                 self.context.pop();
                 self.edit.delete_before = 1;
             } else if self.t9_composing() {
@@ -406,7 +651,7 @@ impl Engine for EnglishEngine {
                 let typed_copy = self.typed.clone();
                 let xs_copy = self.xs.clone();
                 let ys_copy = self.ys.clone();
-                let committed = self.decision();
+                let committed = self.qwerty_decision();
                 let undo = self.commit_word(&committed, false);
                 if committed != utf8_encode(&typed_copy) {
                     self.last_correction = Some(Correction {
@@ -425,9 +670,13 @@ impl Engine for EnglishEngine {
             }
             self.commit.push_str(&sep_str);
             self.context.push_str(&sep_str);
-            if self.edit.delete_before != 0 {
+            if joined {
                 self.commit.push(' ');
                 self.context.push(' ');
+                self.after_join_punct = Some(c);
+            }
+            if c == b' ' as u32 {
+                self.last_space = Some(now);
             }
             self.phantom_space =
                 phantom && (keeps_phantom_space(c) || (c == b'"' as u32 && !quote_space));
@@ -436,6 +685,7 @@ impl Engine for EnglishEngine {
         }
 
         // Digits, symbols, and cursor keys: keep word as typed; restore phantom space before digit/symbol.
+        let was_composing = self.composing_now();
         if self.t9_composing() {
             self.commit_t9_decision();
         } else {
@@ -446,6 +696,12 @@ impl Engine for EnglishEngine {
             self.context.push(' ');
         }
         if c != 0 {
+            if !self.commit.is_empty() {
+                self.pending_passthrough_before =
+                    Some(RecentContext::utf8_tail(&self.context, CONTEXT_CHARS));
+            } else if !was_composing {
+                self.pending_echo = None;
+            }
             self.context.push_str(&utf8_encode_cp(c));
         }
         self.changed();
@@ -480,11 +736,24 @@ impl Engine for EnglishEngine {
     }
 
     fn take_commit(&mut self) -> String {
-        std::mem::take(&mut self.commit)
+        let out = std::mem::take(&mut self.commit);
+        let alt_before = self.pending_passthrough_before.take();
+        if !out.is_empty() && self.field == Field::Text {
+            self.arm_mutation_echo(alt_before);
+        }
+        out
     }
 
     fn take_edit(&mut self) -> Edit {
-        std::mem::take(&mut self.edit)
+        let out = std::mem::take(&mut self.edit);
+        if !out.is_empty() && self.field == Field::Text {
+            let alt_before = match &self.pending_echo {
+                Some(PendingEcho::Mutation { alt_before, .. }) => alt_before.clone(),
+                _ => None,
+            };
+            self.arm_mutation_echo(alt_before);
+        }
+        out
     }
 
     fn preedit(&mut self) -> Preedit {
@@ -520,17 +789,49 @@ impl Engine for EnglishEngine {
         } else {
             self.commit_typed();
         }
+        if self.field == Field::Text && !self.context.is_empty() {
+            self.pending_echo = Some(PendingEcho::NoReopen {
+                before: RecentContext::utf8_tail(&self.context, CONTEXT_CHARS),
+                before_with_preedit: None,
+                after: self.after.clone(),
+                selection: self.selection,
+                allow_prefix: !self.context_synced,
+                remaining: MAX_BOUNDED_ECHOES,
+            });
+        }
     }
 
     fn clear(&mut self) {
+        let preedit = self.current_preedit_text();
+        let before = RecentContext::utf8_tail(&self.context, CONTEXT_CHARS);
+        let before_with_preedit = (!preedit.is_empty()).then(|| {
+            let mut combined = self.context.clone();
+            combined.push_str(&preedit);
+            RecentContext::utf8_tail(&combined, CONTEXT_CHARS)
+        });
+        let after = self.after.clone();
+        let selection = self.selection;
+        let allow_prefix = !self.context_synced;
         self.reset_word();
+        if self.field == Field::Text && (!before.is_empty() || before_with_preedit.is_some()) {
+            self.pending_echo = Some(PendingEcho::NoReopen {
+                before,
+                before_with_preedit,
+                after,
+                selection,
+                allow_prefix,
+                remaining: MAX_BOUNDED_ECHOES,
+            });
+        } else {
+            self.pending_echo = None;
+        }
     }
 
     fn candidates(&mut self, max: i32) -> Vec<Candidate> {
         if max <= 0 {
             return Vec::new();
         }
-        self.list()
+        self.guarded_list()
             .into_iter()
             .take(max as usize)
             .map(Candidate::new)
@@ -541,10 +842,22 @@ impl Engine for EnglishEngine {
         if index < 0 {
             return None;
         }
-        self.list().get(index as usize).cloned().map(Candidate::new)
+        self.guarded_list()
+            .get(index as usize)
+            .cloned()
+            .map(Candidate::new)
     }
 
     fn highlighted(&mut self) -> i32 {
+        if !self.t9_composing()
+            && self.shown_correction
+            && self
+                .shown
+                .first()
+                .is_some_and(|w| self.strips_edge_apostrophe(w))
+        {
+            return -1;
+        }
         if self.shown_correction {
             0
         } else {
@@ -571,6 +884,7 @@ impl Engine for EnglishEngine {
         if self.t9_composing() && self.shown_gen != cur_gen {
             return;
         }
+        self.pending_echo = None;
         if self.domains {
             if !self.composing_now() {
                 let suffix = self.after_at().to_owned();
@@ -609,12 +923,15 @@ impl Engine for EnglishEngine {
     fn set_alternate(&mut self, _on: bool) {}
 
     fn set_field(&mut self, field: Field) {
+        let prev_field = self.field;
         self.field = field;
         self.reset_word();
-        if field == Field::Password {
+        self.pending_echo = None;
+        if field != Field::Text || prev_field != Field::Text {
             self.context.clear();
             self.after.clear();
             self.selection = false;
+            self.context_synced = false;
         }
         self.changed();
     }
@@ -651,6 +968,7 @@ impl Engine for EnglishEngine {
             !self.recent_scope.is_empty() && !scope.is_empty() && self.recent_scope != scope;
         self.recent = recent;
         self.recent_scope = scope.to_owned();
+        self.last_space = None;
 
         self.strip.clear();
         self.shown.clear();
@@ -678,33 +996,165 @@ impl Engine for EnglishEngine {
                 self.context.clear();
                 self.after.clear();
                 self.selection = false;
+                self.context_synced = false;
+                self.pending_echo = None;
                 self.last_correction = None;
+                self.last_double_space_period = false;
                 self.phantom_space = false;
                 self.after_pick = false;
+                self.after_join_punct = None;
             }
             self.changed();
         }
     }
 
     fn set_context(&mut self, before: &str, after: &str, selection: bool) {
-        self.sync_context(before, after, selection);
+        if self.field != Field::Text {
+            self.pending_echo = None;
+            self.apply_sync_context(before, after, selection);
+            return;
+        }
+        let tail_before = RecentContext::utf8_tail(before, CONTEXT_CHARS);
+        if let Some(echo) = self.pending_echo.clone() {
+            match echo {
+                PendingEcho::Mutation {
+                    before: exp_before,
+                    alt_before,
+                    after: exp_after,
+                    selection: exp_sel,
+                    allow_prefix,
+                    remaining,
+                } => {
+                    if after == exp_after && selection == exp_sel {
+                        if echo_before_matches(&tail_before, &exp_before, allow_prefix) {
+                            if !is_truncated_echo(&tail_before, &exp_before) {
+                                self.context = tail_before;
+                            }
+                            self.after = after.to_owned();
+                            self.selection = selection;
+                            self.context_synced = true;
+                            // Keep armed while composing or when no word is adjacent to the cursor
+                            // (preserving BackSpace undo/pick state across duplicate echoes). When
+                            // idle at a word boundary, bound suppression so a later tap can reopen.
+                            if self.composing_now() || !self.has_word_at_cursor() {
+                                self.pending_echo = Some(PendingEcho::Mutation {
+                                    before: RecentContext::utf8_tail(&self.context, CONTEXT_CHARS),
+                                    alt_before: None,
+                                    after: self.after.clone(),
+                                    selection: self.selection,
+                                    allow_prefix: false,
+                                    remaining,
+                                });
+                            } else if remaining > 1 {
+                                self.pending_echo = Some(PendingEcho::Mutation {
+                                    before: RecentContext::utf8_tail(&self.context, CONTEXT_CHARS),
+                                    alt_before: None,
+                                    after: self.after.clone(),
+                                    selection: self.selection,
+                                    allow_prefix: false,
+                                    remaining: remaining - 1,
+                                });
+                            } else {
+                                self.pending_echo = None;
+                            }
+                            return;
+                        }
+                        if let Some(ref alt) = alt_before {
+                            if echo_before_matches(&tail_before, alt, allow_prefix) {
+                                return;
+                            }
+                        }
+                    }
+                }
+                PendingEcho::NoReopen {
+                    before: exp_before,
+                    before_with_preedit,
+                    after: exp_after,
+                    selection: exp_sel,
+                    allow_prefix,
+                    remaining,
+                } => {
+                    if after == exp_after && selection == exp_sel {
+                        let matched_before =
+                            echo_before_matches(&tail_before, &exp_before, allow_prefix);
+                        let matched_bwp = before_with_preedit.as_deref().is_some_and(|bwp| {
+                            echo_before_matches(&tail_before, bwp, allow_prefix)
+                        });
+                        if matched_before || matched_bwp {
+                            let synced_before =
+                                if matched_before && is_truncated_echo(&tail_before, &exp_before) {
+                                    exp_before
+                                } else if matched_bwp
+                                    && before_with_preedit
+                                        .as_deref()
+                                        .is_some_and(|bwp| is_truncated_echo(&tail_before, bwp))
+                                {
+                                    before_with_preedit.unwrap()
+                                } else {
+                                    tail_before
+                                };
+                            self.apply_sync_context(&synced_before, after, selection);
+                            if remaining > 1 {
+                                self.pending_echo = Some(PendingEcho::NoReopen {
+                                    before: self.context.clone(),
+                                    before_with_preedit: None,
+                                    after: self.after.clone(),
+                                    selection: self.selection,
+                                    allow_prefix: false,
+                                    remaining: remaining - 1,
+                                });
+                            } else {
+                                self.pending_echo = None;
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        self.pending_echo = None;
+        self.apply_sync_context(before, after, selection);
         if !self.selection && self.reopen(0) {
             self.decode_typed();
         }
     }
 
     fn sync_context(&mut self, before: &str, after: &str, selection: bool) {
-        self.reset_word();
-        if self.field == Field::Password {
-            self.context.clear();
-            self.after.clear();
-            self.selection = false;
+        let prev_no_reopen = if before.is_empty() && after.is_empty() && !selection {
+            match self.pending_echo.take() {
+                Some(PendingEcho::NoReopen {
+                    before: prev_before,
+                    before_with_preedit,
+                    after: prev_after,
+                    selection: prev_sel,
+                    allow_prefix,
+                    remaining,
+                }) if prev_after.is_empty() && !prev_sel => Some((
+                    before_with_preedit
+                        .or_else(|| (!prev_before.is_empty()).then_some(prev_before)),
+                    allow_prefix,
+                    remaining,
+                )),
+                _ => None,
+            }
         } else {
-            self.context = RecentContext::utf8_tail(before, CONTEXT_CHARS);
-            self.after = after.to_owned();
-            self.selection = selection;
+            None
+        };
+        self.apply_sync_context(before, after, selection);
+        if self.field == Field::Text {
+            let (before_with_preedit, allow_prefix, remaining) =
+                prev_no_reopen.unwrap_or((None, false, MAX_BOUNDED_ECHOES));
+            self.pending_echo = Some(PendingEcho::NoReopen {
+                before: self.context.clone(),
+                before_with_preedit,
+                after: self.after.clone(),
+                selection: self.selection,
+                allow_prefix,
+                remaining,
+            });
+        } else {
+            self.pending_echo = None;
         }
-        self.changed();
     }
 
     fn save(&mut self) {
@@ -728,6 +1178,8 @@ impl Engine for EnglishEngine {
         self.context.clear();
         self.after.clear();
         self.selection = false;
+        self.context_synced = false;
+        self.pending_echo = None;
         self.reset_word();
         self.changed();
     }
