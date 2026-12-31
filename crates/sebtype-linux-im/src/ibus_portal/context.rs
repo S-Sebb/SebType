@@ -6,7 +6,7 @@ use std::rc::{Rc, Weak};
 #[cfg(has_system_libs)]
 use std::ptr;
 
-use sebtype_core::{is_chinese, Field, Lang};
+use sebtype_core::{is_chinese, is_modifier, keysym, modifier, types_text, Field, Lang};
 
 use crate::app::{FrontendSink, PanelUpdate, SurroundingContext};
 #[cfg(has_system_libs)]
@@ -38,6 +38,8 @@ pub(crate) struct IbusContextState {
     pub(crate) surrounding_anchor: u32,
     pub(crate) has_surrounding: bool,
     pub(crate) surrounding_requested: bool,
+    pub(crate) surrounding_supported_in_focus: bool,
+    pub(crate) surrounding_request_count: u64,
     pub(crate) has_pushed_context: bool,
     pub(crate) last_context_lang: Lang,
     pub(crate) last_context: SurroundingContext,
@@ -116,6 +118,8 @@ impl IbusContext {
                 surrounding_anchor: 0,
                 has_surrounding: false,
                 surrounding_requested: false,
+                surrounding_supported_in_focus: false,
+                surrounding_request_count: 0,
                 has_pushed_context: false,
                 last_context_lang: Lang::English,
                 last_context: SurroundingContext::default(),
@@ -156,6 +160,10 @@ impl IbusContext {
         self.state.borrow().context_push_count
     }
 
+    pub fn surrounding_request_count(&self) -> u64 {
+        self.state.borrow().surrounding_request_count
+    }
+
     fn has_trusted_scope(&self) -> bool {
         !self.auth_scope.is_empty()
     }
@@ -180,17 +188,22 @@ impl IbusContext {
         if !self.is_focused_in(&portal) {
             return;
         }
-        let (has_surr, policy, text, cursor, anchor) = {
+        let (has_surr, caps, policy, text, cursor, anchor) = {
             let st = self.state.borrow();
             (
                 st.has_surrounding,
+                st.capabilities,
                 st.policy,
                 st.surrounding_text.clone(),
                 st.surrounding_cursor,
                 st.surrounding_anchor,
             )
         };
-        if !has_surr || policy.bypass_ime || policy.field == Field::Password {
+        if !has_surr
+            || (caps & ibus::CAP_SURROUNDING_TEXT) == 0
+            || policy.bypass_ime
+            || policy.field == Field::Password
+        {
             return;
         }
         let app = portal.app();
@@ -225,24 +238,31 @@ impl IbusContext {
         let Some(portal) = self.portal.upgrade() else {
             return;
         };
+        let policy = {
+            let mut st = self.state.borrow_mut();
+            st.clear_surrounding(true);
+            st.surrounding_supported_in_focus = false;
+            st.policy
+        };
         let app = portal.app();
         let sink: Rc<dyn FrontendSink> = Rc::clone(self) as Rc<dyn FrontendSink>;
         app.set_active_frontend(&sink);
         app.focus_app(&self.app_id, false);
-        let policy = self.state.borrow().policy;
         let trusted = self.has_trusted_scope();
         app.with_core_mut(|c| {
             c.set_scope(&self.auth_scope, trusted);
             c.set_field(policy.field, policy.learning);
         });
-        self.invalidate_pushed_context();
         app.update_status();
         self.maybe_request_surrounding_text();
-        self.forward_surrounding_context(false);
     }
 
     pub fn on_focus_out(self: &Rc<Self>) {
-        self.state.borrow_mut().clear_surrounding(true);
+        {
+            let mut st = self.state.borrow_mut();
+            st.clear_surrounding(true);
+            st.surrounding_supported_in_focus = false;
+        }
         let Some(portal) = self.portal.upgrade() else {
             return;
         };
@@ -276,7 +296,7 @@ impl IbusContext {
         if !self.is_focused_in(&portal) {
             return;
         }
-        self.invalidate_pushed_context();
+        self.state.borrow_mut().clear_surrounding(true);
         let app = portal.app();
         let (lang, pinyin_row) = app.with_core(|c| (c.language(), c.settings().pinyin_row));
         let in_panel = self.wants_preedit_in_panel(lang, pinyin_row);
@@ -296,6 +316,19 @@ impl IbusContext {
         if let Some(popup) = app.popup_controller() {
             popup.hide(true);
         }
+        self.maybe_request_surrounding_text();
+    }
+
+    pub fn set_capabilities(&self, caps: u32) {
+        {
+            let mut st = self.state.borrow_mut();
+            st.capabilities = caps;
+            if (caps & ibus::CAP_SURROUNDING_TEXT) == 0 {
+                st.clear_surrounding(true);
+                st.surrounding_supported_in_focus = false;
+            }
+        }
+        self.maybe_request_surrounding_text();
     }
 
     pub fn on_content_type(&self, purpose: u32, hints: u32) {
@@ -307,6 +340,7 @@ impl IbusContext {
             st.policy = policy;
             if policy.bypass_ime || policy.field == Field::Password {
                 st.clear_surrounding(true);
+                st.surrounding_supported_in_focus = false;
             }
         }
         let Some(portal) = self.portal.upgrade() else {
@@ -332,22 +366,117 @@ impl IbusContext {
     }
 
     pub fn on_surrounding_text(&self, text: String, cursor_pos: u32, anchor_pos: u32) {
+        let Some(portal) = self.portal.upgrade() else {
+            return;
+        };
+        if !self.is_focused_in(&portal) {
+            return;
+        }
         {
             let mut st = self.state.borrow_mut();
+            if (st.capabilities & ibus::CAP_SURROUNDING_TEXT) == 0 {
+                st.clear_surrounding(true);
+                st.surrounding_supported_in_focus = false;
+                return;
+            }
             if st.policy.bypass_ime || st.policy.field == Field::Password {
                 st.clear_surrounding(false);
+                st.surrounding_supported_in_focus = false;
                 return;
+            }
+            if text.is_empty() && !st.surrounding_supported_in_focus {
+                return;
+            }
+            if !text.is_empty() {
+                st.surrounding_supported_in_focus = true;
             }
             st.surrounding_text = text;
             st.surrounding_cursor = cursor_pos;
             st.surrounding_anchor = anchor_pos;
             st.has_surrounding = true;
         }
-        if let Some(portal) = self.portal.upgrade() {
-            if self.is_focused_in(&portal) {
-                self.forward_surrounding_context(false);
-            }
+        self.forward_surrounding_context(false);
+    }
+
+    pub fn process_key_event(self: &Rc<Self>, keyval: u32, state: u32) -> bool {
+        let (taken, need_request) = self.process_key_event_inner(keyval, state);
+        if need_request {
+            self.maybe_request_surrounding_text();
         }
+        taken
+    }
+
+    pub(crate) fn process_key_event_inner(
+        self: &Rc<Self>,
+        keyval: u32,
+        state: u32,
+    ) -> (bool, bool) {
+        let policy = self.state.borrow().policy;
+        if policy.bypass_ime {
+            return (false, false);
+        }
+        let Some(portal) = self.portal.upgrade() else {
+            return (false, false);
+        };
+        if !self.is_focused_in(&portal) {
+            portal.focus_context(self);
+        }
+
+        let app = portal.app();
+        app.with_core_mut(|c| {
+            if c.field() != policy.field || c.field_learning() != policy.learning {
+                c.set_field(policy.field, policy.learning);
+            }
+        });
+
+        let k = ibus::key_from_ibus(keyval, state);
+        let lang_before = app.with_core(|c| c.language());
+        let (has_surr, caps, has_pushed, surr_text, surr_cur, surr_anch) = {
+            let st = self.state.borrow();
+            (
+                st.has_surrounding,
+                st.capabilities,
+                st.has_pushed_context,
+                st.surrounding_text.clone(),
+                st.surrounding_cursor,
+                st.surrounding_anchor,
+            )
+        };
+        if k.sym == keysym::BACK_SPACE
+            && (k.mods & modifier::CTRL) != 0
+            && !k.release
+            && has_surr
+            && !surr_text.is_empty()
+            && (caps & ibus::CAP_SURROUNDING_TEXT) != 0
+            && !policy.bypass_ime
+            && policy.field != Field::Password
+        {
+            let next = ibus::extract_surrounding_context(&surr_text, surr_cur, surr_anch);
+            self.invalidate_pushed_context();
+            app.with_core_mut(|c| {
+                if c.field() != Field::Password {
+                    c.set_context(&next.before, &next.after, next.selection);
+                }
+            });
+        } else if !k.release && types_text(&k) && has_surr && !has_pushed {
+            self.forward_surrounding_context(true);
+        }
+        if !k.release && !is_modifier(k.sym) {
+            self.invalidate_pushed_context();
+        }
+
+        let sink: Rc<dyn FrontendSink> = Rc::clone(self) as Rc<dyn FrontendSink>;
+        let taken = app.process_key(&k, Some(&sink));
+        let lang_after = app.with_core(|c| c.language());
+        let mut need_request = false;
+        if lang_after != lang_before {
+            self.invalidate_pushed_context();
+            self.forward_surrounding_context(false);
+        } else if !k.release && !is_modifier(k.sym) && k.sym != keysym::CAPS_LOCK && !taken {
+            self.state.borrow_mut().clear_surrounding(true);
+            need_request = true;
+        }
+        (taken, need_request)
     }
 
     pub(crate) fn maybe_request_surrounding_text(&self) {
@@ -359,12 +488,14 @@ impl IbusContext {
             let mut st = self.state.borrow_mut();
             if !focused
                 || st.policy.bypass_ime
+                || st.policy.field == Field::Password
                 || (st.capabilities & ibus::CAP_SURROUNDING_TEXT) == 0
             {
                 st.surrounding_requested = false;
                 false
             } else if !st.surrounding_requested {
                 st.surrounding_requested = true;
+                st.surrounding_request_count += 1;
                 true
             } else {
                 false
@@ -405,23 +536,34 @@ impl FrontendSink for IbusContext {
     }
 
     fn apply_update(&self, u: &PanelUpdate) {
-        #[cfg(not(has_system_libs))]
-        let _ = u;
-        #[cfg(has_system_libs)]
-        {
-            if self.state.borrow().bus.is_null() {
-                return;
-            }
-            if u.delete_before > 0 {
+        let mut invalidated_surrounding = false;
+        if u.delete_before > 0 {
+            #[cfg(has_system_libs)]
+            if !self.state.borrow().bus.is_null() {
                 self.emit_delete_surrounding_text(-u.delete_before, u.delete_before as u32);
-                self.state.borrow_mut().clear_surrounding(false);
             }
-            if !u.commit.is_empty() {
+            self.state.borrow_mut().clear_surrounding(true);
+            invalidated_surrounding = true;
+        }
+        if !u.commit.is_empty() {
+            #[cfg(has_system_libs)]
+            if !self.state.borrow().bus.is_null() {
                 if self.state.borrow().preedit_visible {
                     self.hide_client_preedit();
                 }
                 self.emit_commit_text(&u.commit);
-                self.state.borrow_mut().clear_surrounding(false);
+            }
+            self.state.borrow_mut().clear_surrounding(true);
+            invalidated_surrounding = true;
+        }
+        if invalidated_surrounding {
+            self.maybe_request_surrounding_text();
+        }
+
+        #[cfg(has_system_libs)]
+        {
+            if self.state.borrow().bus.is_null() {
+                return;
             }
 
             let caps = self.state.borrow().capabilities;

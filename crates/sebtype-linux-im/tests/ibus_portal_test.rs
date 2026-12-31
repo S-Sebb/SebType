@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use sebtype_core::{modifier, Field, Lang, Preedit, Segment};
-use sebtype_linux_im::app::{AppOptions, SebTypeApp};
+use sebtype_core::{keysym, modifier, Field, Lang, Preedit, Segment};
+use sebtype_linux_im::app::{AppOptions, FrontendSink, PanelUpdate, SebTypeApp};
 use sebtype_linux_im::ibus_portal::{ibus, IbusContext, IbusPortal};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -289,6 +289,8 @@ fn trusted_scope_and_hybrid_surrounding_text() {
         String::new(),
     );
 
+    wechat.set_capabilities(ibus::CAP_PREEDIT_TEXT | ibus::CAP_FOCUS | ibus::CAP_SURROUNDING_TEXT);
+
     // Surrounding text must NOT cold-start a stopped engine.
     portal.focus_context(&wechat);
     app.select_language(Lang::Chinese);
@@ -302,16 +304,20 @@ fn trusted_scope_and_hybrid_surrounding_text() {
     assert!(app.with_core_mut(|c| c.running(Lang::Chinese).is_none()));
     assert_eq!(wechat.context_push_count(), 0);
 
-    // Once the engine is running, cached surrounding text is forwarded when FocusIn runs.
+    // Unfocused SetSurroundingText updates are ignored and never leak onto the next FocusIn.
     assert!(app.with_core_mut(|c| c.engine(Lang::Chinese).is_some()));
     portal.unfocus_context(&wechat);
-    wechat.on_surrounding_text("你好世界".to_string(), 2, 2);
-    assert_eq!(wechat.context_push_count(), 0); // not focused yet
+    wechat.on_surrounding_text("未聚焦时的陈旧文本".to_string(), 9, 9);
+    assert_eq!(wechat.context_push_count(), 0);
     portal.focus_context(&wechat);
     assert_eq!(
         app.with_core(|c| c.active_scope().to_string()),
         "ibus-pid:1001"
     );
+    assert_eq!(wechat.context_push_count(), 0);
+
+    // Once focused and running, surrounding text forwards once.
+    wechat.on_surrounding_text("你好世界".to_string(), 2, 2);
     assert_eq!(wechat.context_push_count(), 1);
 
     // Duplicate surrounding text while idle is deduplicated.
@@ -355,4 +361,227 @@ fn trusted_scope_and_hybrid_surrounding_text() {
     portal.focus_context(&unauthenticated_ctx);
     assert!(app.with_core(|c| c.active_scope().is_empty()));
     portal.unfocus_context(&unauthenticated_ctx);
+}
+
+fn make_ibus_test_app(tmp: &ScopedTempDir) -> std::rc::Rc<SebTypeApp> {
+    let data_dir = tmp.path().join("data");
+    fs::create_dir_all(&data_dir).unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    link_or_copy(
+        &root.join("../../data/chinese/zh.dict"),
+        &data_dir.join("zh.dict"),
+    );
+    link_or_copy(
+        &root.join("../../data/japanese/ja.dict"),
+        &data_dir.join("ja.dict"),
+    );
+    SebTypeApp::new(
+        ptr::null_mut(),
+        AppOptions {
+            headless: true,
+            config_dir: tmp.path().join("cfg").to_string_lossy().into_owned(),
+            data_dir: data_dir.to_string_lossy().into_owned(),
+            allow_legacy_migration: false,
+            ..AppOptions::default()
+        },
+    )
+}
+
+#[test]
+fn require_surrounding_text_reemits_after_commit_delete_and_nontaken_key() {
+    let tmp = ScopedTempDir::new("ibus-req");
+    let app = make_ibus_test_app(&tmp);
+    let portal = IbusPortal::new(app.clone(), ptr::null_mut(), ptr::null_mut());
+    let ctx = IbusContext::new(
+        &portal,
+        1,
+        "/org/freedesktop/IBus/InputContext_1".to_string(),
+        ":1.20".to_string(),
+        "firefox".to_string(),
+        true,
+        ibus::scope_from_authenticated_pid(3001),
+    );
+    ctx.set_capabilities(ibus::CAP_PREEDIT_TEXT | ibus::CAP_FOCUS | ibus::CAP_SURROUNDING_TEXT);
+
+    portal.focus_context(&ctx);
+    assert_eq!(ctx.surrounding_request_count(), 1);
+
+    app.select_language(Lang::Chinese);
+    assert!(app.with_core_mut(|c| c.engine(Lang::Chinese).is_some()));
+    ctx.on_surrounding_text("你好".to_string(), 2, 2);
+    assert_eq!(ctx.context_push_count(), 1);
+
+    // Commit resets surrounding_requested and re-emits RequireSurroundingText.
+    ctx.apply_update(&PanelUpdate {
+        commit: "世界".to_string(),
+        ..PanelUpdate::default()
+    });
+    assert_eq!(ctx.surrounding_request_count(), 2);
+
+    // Delete resets surrounding_requested and re-emits RequireSurroundingText.
+    ctx.apply_update(&PanelUpdate {
+        delete_before: 1,
+        ..PanelUpdate::default()
+    });
+    assert_eq!(ctx.surrounding_request_count(), 3);
+
+    // Non-taken key resets surrounding_requested and re-emits RequireSurroundingText.
+    ctx.on_surrounding_text("你好世界".to_string(), 4, 4);
+    assert!(!ctx.process_key_event(keysym::BACK_SPACE, 0));
+    assert_eq!(ctx.surrounding_request_count(), 4);
+}
+
+#[test]
+fn surrounding_text_capability_revocation_and_spurious_empty_guard() {
+    let tmp = ScopedTempDir::new("ibus-cap");
+    let app = make_ibus_test_app(&tmp);
+    let portal = IbusPortal::new(app.clone(), ptr::null_mut(), ptr::null_mut());
+    let ctx = IbusContext::new(
+        &portal,
+        1,
+        "/org/freedesktop/IBus/InputContext_1".to_string(),
+        ":1.21".to_string(),
+        "stub-app".to_string(),
+        true,
+        ibus::scope_from_authenticated_pid(3002),
+    );
+
+    // Default capabilities do NOT include CAP_SURROUNDING_TEXT.
+    portal.focus_context(&ctx);
+    assert_eq!(ctx.surrounding_request_count(), 0);
+    app.select_language(Lang::Chinese);
+    assert!(app.with_core_mut(|c| c.engine(Lang::Chinese).is_some()));
+    ctx.on_surrounding_text("无能力时的文本".to_string(), 7, 7);
+    assert_eq!(ctx.context_push_count(), 0);
+
+    // Grant CAP_SURROUNDING_TEXT -> requests surrounding text once.
+    ctx.set_capabilities(ibus::CAP_PREEDIT_TEXT | ibus::CAP_FOCUS | ibus::CAP_SURROUNDING_TEXT);
+    assert_eq!(ctx.surrounding_request_count(), 1);
+
+    // Commit "你好" into pending_turn without flushing.
+    for sym in *b"nihao " {
+        assert!(ctx.process_key_event(sym as u32, 0));
+        ctx.process_key_event(sym as u32, ibus::RELEASE_MASK);
+    }
+    assert!(app
+        .with_core(|c| c.recent_context().recent_text("ibus-pid:3002", 1024))
+        .is_empty());
+
+    // Spurious empty SetSurroundingText("", 0, 0) from a host that has never provided non-empty
+    // surrounding text in this focus session must NOT push context or flush pending_turn.
+    ctx.on_surrounding_text(String::new(), 0, 0);
+    assert_eq!(ctx.context_push_count(), 0);
+    assert!(app
+        .with_core(|c| c.recent_context().recent_text("ibus-pid:3002", 1024))
+        .is_empty());
+
+    // Once the host proves support with non-empty text, a subsequent empty update legitimately flushes.
+    ctx.on_surrounding_text("你好".to_string(), 2, 2);
+    assert_eq!(ctx.context_push_count(), 1);
+    assert!(app
+        .with_core(|c| c.recent_context().recent_text("ibus-pid:3002", 1024))
+        .is_empty());
+    ctx.on_surrounding_text(String::new(), 0, 0);
+    assert_eq!(ctx.context_push_count(), 2);
+    assert!(!app
+        .with_core(|c| c.recent_context().recent_text("ibus-pid:3002", 1024))
+        .is_empty());
+
+    // Revoking CAP_SURROUNDING_TEXT clears cached surrounding text and blocks further updates.
+    ctx.set_capabilities(ibus::CAP_PREEDIT_TEXT | ibus::CAP_FOCUS);
+    ctx.on_surrounding_text("撤销后文本".to_string(), 5, 5);
+    assert_eq!(ctx.context_push_count(), 2);
+}
+
+#[test]
+fn on_reset_clears_stale_surrounding_text_and_rerequests() {
+    let tmp = ScopedTempDir::new("ibus-reset");
+    let app = make_ibus_test_app(&tmp);
+    let portal = IbusPortal::new(app.clone(), ptr::null_mut(), ptr::null_mut());
+    let ctx = IbusContext::new(
+        &portal,
+        1,
+        "/org/freedesktop/IBus/InputContext_1".to_string(),
+        ":1.22".to_string(),
+        "editor".to_string(),
+        true,
+        ibus::scope_from_authenticated_pid(3003),
+    );
+    ctx.set_capabilities(ibus::CAP_PREEDIT_TEXT | ibus::CAP_FOCUS | ibus::CAP_SURROUNDING_TEXT);
+
+    portal.focus_context(&ctx);
+    assert_eq!(ctx.surrounding_request_count(), 1);
+    app.select_language(Lang::Chinese);
+    assert!(app.with_core_mut(|c| c.engine(Lang::Chinese).is_some()));
+
+    ctx.on_surrounding_text("重置前文本".to_string(), 5, 5);
+    assert_eq!(ctx.context_push_count(), 1);
+
+    // on_reset must clear cached surrounding text and re-request fresh surrounding text.
+    ctx.on_reset();
+    assert_eq!(ctx.surrounding_request_count(), 2);
+
+    // Next typing key must NOT re-push stale pre-reset surrounding text.
+    assert!(ctx.process_key_event(b'n' as u32, 0));
+    assert_eq!(ctx.context_push_count(), 1);
+}
+
+#[test]
+fn ctrl_backspace_respects_selection_slicing_and_password_guard() {
+    let tmp = ScopedTempDir::new("ibus-ctrlbs");
+    let app = make_ibus_test_app(&tmp);
+    let portal = IbusPortal::new(app.clone(), ptr::null_mut(), ptr::null_mut());
+    let ctx = IbusContext::new(
+        &portal,
+        1,
+        "/org/freedesktop/IBus/InputContext_1".to_string(),
+        ":1.23".to_string(),
+        "notes".to_string(),
+        true,
+        ibus::scope_from_authenticated_pid(3004),
+    );
+    ctx.set_capabilities(ibus::CAP_PREEDIT_TEXT | ibus::CAP_FOCUS | ibus::CAP_SURROUNDING_TEXT);
+    portal.focus_context(&ctx);
+    app.select_language(Lang::Japanese);
+
+    // Type "nihon" + Space + Return to commit a Japanese phrase and arm undo_snapshot.
+    let commit_japanese = || {
+        for sym in [
+            b'n' as u32,
+            b'i' as u32,
+            b'h' as u32,
+            b'o' as u32,
+            b'n' as u32,
+            keysym::SPACE,
+            keysym::RETURN,
+        ] {
+            ctx.process_key_event(sym, 0);
+            ctx.process_key_event(sym, ibus::RELEASE_MASK);
+        }
+        // Recover committed phrase from Japanese engine's recent turn after flushing, or use known text.
+    };
+    commit_japanese();
+    // "nihon" converts to "日本" (2 code points).
+    let committed = "日本";
+    let surrounding = format!("あ{committed}え");
+
+    // Selection over "日本" (anchor=1, cursor=3): before is "あ", so Ctrl+BackSpace must NOT undo.
+    ctx.on_surrounding_text(surrounding.clone(), 3, 1);
+    assert!(!ctx.process_key_event(keysym::BACK_SPACE, ibus::CONTROL_MASK));
+    assert!(!app.with_core_mut(|c| c.running(Lang::Japanese).unwrap().composing()));
+
+    // No selection (anchor=3, cursor=3): before is "あ日本", so Ctrl+BackSpace DOES undo.
+    ctx.on_surrounding_text(surrounding.clone(), 3, 3);
+    assert!(ctx.process_key_event(keysym::BACK_SPACE, ibus::CONTROL_MASK));
+    assert!(app.with_core_mut(|c| c.running(Lang::Japanese).unwrap().composing()));
+
+    // Password content type blocks Ctrl+BackSpace undo and surrounding text forwarding.
+    ctx.process_key_event(keysym::ESCAPE, 0);
+    commit_japanese();
+    ctx.on_content_type(ibus::PURPOSE_PASSWORD, 0);
+    let pushes_before = ctx.context_push_count();
+    ctx.on_surrounding_text(surrounding, 3, 3);
+    assert!(!ctx.process_key_event(keysym::BACK_SPACE, ibus::CONTROL_MASK));
+    assert_eq!(ctx.context_push_count(), pushes_before);
+    assert!(!app.with_core_mut(|c| c.running(Lang::Japanese).unwrap().composing()));
 }

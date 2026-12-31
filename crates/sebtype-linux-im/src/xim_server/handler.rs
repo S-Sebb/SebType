@@ -817,7 +817,7 @@ impl XimProtocol {
                     }
                 })
                 .unwrap_or_default();
-            let (old_forget, prog_named) = {
+            let (old_forget, prog_update) = {
                 let mut st = self.state.borrow_mut();
                 if let Some(ic) = st
                     .clients
@@ -825,6 +825,8 @@ impl XimProtocol {
                     .and_then(|c| c.ims.get_mut(&imid))
                     .and_then(|im| im.ics.get_mut(&icid))
                 {
+                    let prev_prog = ic.program.clone();
+                    let prev_named = ic.named_app;
                     let old = if !resolved.is_empty() {
                         let o = if !ic.named_app && !ic.program.is_empty() {
                             Some(std::mem::take(&mut ic.program))
@@ -835,9 +837,21 @@ impl XimProtocol {
                         ic.named_app = true;
                         o
                     } else {
+                        ic.program = format!("xim-ic-{client_id}-{imid}-{icid}");
+                        ic.named_app = false;
                         None
                     };
-                    (old, Some((ic.program.clone(), ic.named_app)))
+                    let prog_changed = ic.program != prev_prog;
+                    let named_changed = ic.named_app != prev_named;
+                    (
+                        old,
+                        Some((
+                            ic.program.clone(),
+                            ic.named_app,
+                            prog_changed,
+                            named_changed,
+                        )),
+                    )
                 } else {
                     (None, None)
                 }
@@ -846,10 +860,14 @@ impl XimProtocol {
                 self.app.forget_app(&old);
             }
             if is_focused {
-                if let Some((prog, named)) = prog_named {
-                    self.app.focus_app(&prog, false);
-                    self.app
-                        .with_core_mut(|c| c.set_scope(&prog, named && !prog.is_empty()));
+                if let Some((prog, named, prog_changed, named_changed)) = prog_update {
+                    if prog_changed {
+                        self.app.focus_app(&prog, false);
+                    }
+                    if prog_changed || named_changed {
+                        self.app
+                            .with_core_mut(|c| c.set_scope(&prog, named && !prog.is_empty()));
+                    }
                 }
             }
         }

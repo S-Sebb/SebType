@@ -11,17 +11,33 @@ use crate::wayland_im::state::WaylandImSession;
 use crate::wayland_im::wayland;
 
 impl WaylandImSession {
+    pub fn on_surrounding_text_bytes(
+        &self,
+        text: Option<&[u8]>,
+        cursor_bytes: u32,
+        anchor_bytes: u32,
+    ) {
+        let Some(bytes) = text else {
+            self.state.borrow_mut().clear_surrounding(true);
+            return;
+        };
+        let Ok(s) = std::str::from_utf8(bytes) else {
+            self.state.borrow_mut().clear_surrounding(true);
+            return;
+        };
+        self.on_surrounding_text(s, cursor_bytes, anchor_bytes);
+    }
+
     pub fn on_surrounding_text(&self, text: &str, cursor_bytes: u32, anchor_bytes: u32) {
         let mut st = self.state.borrow_mut();
         if st.policy.bypass_ime || st.policy.field == Field::Password {
             st.clear_surrounding(true);
             return;
         }
-        let cursor = wayland::floor_char_boundary(text, cursor_bytes as usize) as u32;
-        let anchor = wayland::floor_char_boundary(text, anchor_bytes as usize) as u32;
+        let max_len = text.len().min(u32::MAX as usize) as u32;
         st.surrounding_text = text.to_string();
-        st.surrounding_cursor = cursor;
-        st.surrounding_anchor = anchor;
+        st.surrounding_cursor = cursor_bytes.min(max_len);
+        st.surrounding_anchor = anchor_bytes.min(max_len);
         st.has_surrounding = true;
     }
 
@@ -142,6 +158,7 @@ impl FrontendSink for WaylandImSession {
             };
             if del_bytes > 0 {
                 sink.send_delete_surrounding_text(-(del_bytes as i32), del_bytes);
+                self.invalidate_pushed_context();
             }
         }
 
@@ -150,7 +167,15 @@ impl FrontendSink for WaylandImSession {
                 self.clear_client_preedit();
             }
             sink.send_commit_string(serial, &u.commit);
-            self.state.borrow_mut().clear_surrounding(true);
+            {
+                let mut st = self.state.borrow_mut();
+                if st.has_surrounding {
+                    st.apply_optimistic_commit(&u.commit);
+                } else {
+                    st.clear_surrounding(true);
+                }
+            }
+            self.invalidate_pushed_context();
         }
 
         if u.preedit_in_panel {

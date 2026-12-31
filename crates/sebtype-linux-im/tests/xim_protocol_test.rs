@@ -1308,3 +1308,108 @@ fn reset_ic_and_per_app_language_memory_and_malformed_packets() {
     assert_eq!(sink.st.borrow().sent.len(), 1);
     assert_eq!(sink.st.borrow().sent[0].opcode(), xim::OP_SYNC_REPLY);
 }
+
+fn make_set_ic_windows(
+    order: xim::ByteOrder,
+    imid: u16,
+    icid: u16,
+    client_win: u32,
+    focus_win: u32,
+) -> Vec<u8> {
+    let mut attrs = xim::WireWriter::new(order);
+    {
+        let mut v = xim::WireWriter::new(order);
+        v.write_u32(client_win);
+        write_test_attr(&mut attrs, xim::IC_ATTR_CLIENT_WINDOW, v.bytes());
+    }
+    {
+        let mut v = xim::WireWriter::new(order);
+        v.write_u32(focus_win);
+        write_test_attr(&mut attrs, xim::IC_ATTR_FOCUS_WINDOW, v.bytes());
+    }
+    let mut w = xim::WireWriter::new(order);
+    w.write_u16(imid);
+    w.write_u16(icid);
+    w.write_u16(attrs.size() as u16);
+    w.write_u16(0);
+    w.write_bytes(attrs.bytes());
+    w.finish_packet(xim::OP_SET_IC_VALUES, 0)
+}
+
+#[test]
+fn set_ic_values_preserves_pending_turn_when_program_unchanged_and_clears_stale_program() {
+    let tmp = ScopedTempDir::new();
+    let app = SebTypeApp::new(ptr::null_mut(), test_app_opts(tmp.path()));
+    let sink = MockXimSink::new();
+    sink.seed_default_keymap();
+    {
+        let mut st = sink.st.borrow_mut();
+        st.app_by_window.insert(0x5001, "ChatApp".to_string());
+        st.app_by_window.insert(0x5002, "ChatApp".to_string());
+    }
+    let proto = XimProtocol::new(
+        app.clone(),
+        Rc::downgrade(&(sink.clone() as Rc<dyn XimTransportSink>)),
+    );
+
+    let order = xim::ByteOrder::Little;
+    let cid = 1;
+    proto.add_client(cid);
+    proto.handle_packet(cid, &make_connect(order));
+    proto.handle_packet(cid, &make_open(order, "en_US.UTF-8"));
+    proto.handle_packet(cid, &make_encoding_neg(order, 1, &["UTF8_STRING"]));
+    proto.handle_packet(cid, &make_create_ic(order, 1, 0x5001, 0x5001, false, 0, 0));
+    proto.handle_packet(
+        cid,
+        &make_simple_ic_packet(order, xim::OP_SET_IC_FOCUS, 1, 1),
+    );
+    assert_eq!(app.active_app_id(), "ChatApp");
+    assert_eq!(app.with_core(|c| c.active_scope()), "ChatApp");
+
+    app.select_language(Lang::Chinese);
+    let type_str = |s: &str| {
+        for c in s.chars() {
+            let kc = MockXimSink::code_for_char(c);
+            proto.handle_packet(
+                cid,
+                &make_forward_key(order, 1, 1, kc, 0, false, xim::FORWARD_FLAG_SYNCHRONOUS, 1),
+            );
+            proto.handle_packet(
+                cid,
+                &make_forward_key(order, 1, 1, kc, 0, true, xim::FORWARD_FLAG_SYNCHRONOUS, 1),
+            );
+        }
+    };
+
+    // Commit first phrase into ChatApp's pending_turn.
+    type_str("nihao ");
+    assert!(app
+        .with_core(|c| c.recent_context().recent_text("ChatApp", 1024))
+        .is_empty());
+
+    // Switch focus_window to another window belonging to the SAME "ChatApp":
+    // must NOT spuriously call focus_app or flush pending_turn.
+    proto.handle_packet(cid, &make_set_ic_windows(order, 1, 1, 0x5001, 0x5002));
+    assert_eq!(app.active_app_id(), "ChatApp");
+    assert_eq!(app.with_core(|c| c.active_scope()), "ChatApp");
+    assert!(app
+        .with_core(|c| c.recent_context().recent_text("ChatApp", 1024))
+        .is_empty());
+
+    // Commit a second phrase; it stays in the same unbroken pending_turn.
+    type_str("shijie ");
+    assert!(app
+        .with_core(|c| c.recent_context().recent_text("ChatApp", 1024))
+        .is_empty());
+
+    // Switch both windows to an unresolved window (0x5999 -> ""):
+    // must clear stale "ChatApp" program & scope and flush the combined turn cleanly.
+    proto.handle_packet(cid, &make_set_ic_windows(order, 1, 1, 0x5999, 0x5999));
+    assert_ne!(app.active_app_id(), "ChatApp");
+    assert!(app.with_core(|c| c.active_scope()).is_empty());
+    let flushed = app.with_core(|c| c.recent_context().recent_text("ChatApp", 1024));
+    assert!(
+        !flushed.is_empty() && !flushed.contains('\n'),
+        "expected a single unbroken flushed turn for ChatApp, got {flushed:?}"
+    );
+}
