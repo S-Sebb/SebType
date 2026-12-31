@@ -125,8 +125,18 @@ class Editor(private val ime: InputMethodService?, private val target: InputConn
         if (model?.edit() == false) model = null
     }
 
-    /** The field's text around the cursor (English's context) as it is now, and whether a word may be reopened in it */
-    class Around(val before: String, val after: String, val reopen: Boolean)
+    /**
+     * The field's text around the cursor (English's context) as it is now, whether a word may be reopened in it,
+     * whether the field was unreadable ([blind]) so empty strings mean "unknown" rather than empty, and whether
+     * the field currently has a non-empty text selection ([hasSelection]).
+     */
+    class Around(
+        val before: String,
+        val after: String,
+        val reopen: Boolean,
+        val blind: Boolean = false,
+        val hasSelection: Boolean = false,
+    )
 
     /**
      * Reads the field's text around the cursor: where the field says its cursor is, read with the text, becomes
@@ -136,30 +146,31 @@ class Editor(private val ime: InputMethodService?, private val target: InputConn
      */
     fun around(needPosition: Boolean = true): Around {
         blind = false
+        val fallbackSelection = selStart >= 0 && selEnd >= 0 && selStart != selEnd
         if (!needPosition) {
             val s = surroundingText(AROUND_BEFORE, 0)
-            if (s != null) return Around(s.before, "", false)
+            if (s != null) return Around(s.before, "", false, blind = false, hasSelection = s.start != s.end)
             val before = ic?.getTextBeforeCursor(AROUND_BEFORE, 0)?.toString()
             if (before == null) {
                 blind = true
                 model = null
-                return Around("", "", false)
+                return Around("", "", false, blind = true)
             }
-            return Around(before, "", false)
+            return Around(before, "", false, blind = false, hasSelection = fallbackSelection)
         }
         val s = read(AROUND_BEFORE, 64)
-        if (s != null) return Around(s.before, s.after, s.start == s.end)
+        if (s != null) return Around(s.before, s.after, s.start == s.end, blind = false, hasSelection = s.start != s.end)
         val ic = ic
         val before = ic?.getTextBeforeCursor(AROUND_BEFORE, 0)?.toString()
         val after = ic?.getTextAfterCursor(64, 0)?.toString()
-        val selected = if (selEnd > selStart) ic?.getSelectedText(0)?.toString() else ""
+        val selected = if (fallbackSelection) ic?.getSelectedText(0)?.toString() else ""
         if (before == null || after == null || selected == null) {
             blind = true
             model = null
-            return Around("", "", false)
+            return Around("", "", false, blind = true)
         }
         model = Model(before + selected + after, before.length, before.length + selected.length, -1, before.length < AROUND_BEFORE)
-        return Around(before, after, false)
+        return Around(before, after, false, blind = false, hasSelection = fallbackSelection)
     }
 
     /** The field's text around the selection and where the selection is in the field, read at once */
