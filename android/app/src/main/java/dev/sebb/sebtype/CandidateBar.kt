@@ -184,14 +184,15 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
         }
 
         // Prefix extension path: native delivered the remaining candidates (e.g. 32 -> 128) for the same list.
-        val nextReserve = next.hasAny(candidates.size)
-        val isPrefixExtension = !same && sameDetails && nextReserve == reserveHintBand && sameMeta && !expanded && header == null && notice == null &&
+        val isPrefixExtension = !same && sameDetails && sameMeta && !expanded && header == null && notice == null &&
             style != Style.SLOTS && candidates.size > this.candidates.size &&
             this.candidates.isNotEmpty() && isPrefixMatch(this.candidates, candidates)
         if (isPrefixExtension) {
+            val nextReserve = next.hasAny(candidates.size)
             val activePager = pager
-            if (activePager != null && activePager.packedCount < this.candidates.size) {
-                // Fast in-place continuation: already-packed pages did not touch the 32-candidate boundary.
+            if (nextReserve == reserveHintBand && activePager != null && activePager.packedCount < this.candidates.size) {
+                // Fast in-place continuation: already-packed pages did not touch the 32-candidate boundary
+                // and hint-band reservation did not change.
                 this.candidates = candidates
                 this.hasMore = hasMore
                 val extendedDrawn = arrayOfNulls<DrawnCandidate>(candidates.size)
@@ -202,8 +203,8 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                 invalidate()
                 return
             }
-            // User already packed up to the 32-candidate boundary before the 128-candidate extension arrived:
-            // repack the provisional final page cleanly while preserving the current scroll position.
+            // User already packed up to the 32-candidate boundary, or the extension introduced the first
+            // hint/learned dot: rebuild uniformly while preserving the current scroll position.
             this.candidates = candidates
             this.hasMore = hasMore
             rebuild(keepScroll = true)
