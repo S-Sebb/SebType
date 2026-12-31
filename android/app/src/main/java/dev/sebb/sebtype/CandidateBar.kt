@@ -90,7 +90,11 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
     /** The header's title and button, their text shrunk to fit a narrow keyboard (floating, resized, #283) */
     private val fitted = Paint(title)
     /** The header title's room, between ← and the header's button */
-    private var titleRoom = 0f
+    private var titleSize = 0f
+    private var buttonSize = 0f
+    private var buttonTextWidth = 0f
+    private val hints = CandidateHints(text, dp)
+    private var details = CandidateDetails(emptyList(), BooleanArray(0))
     private val kana = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 17 * dp; textAlign = Paint.Align.CENTER }
 
     private var candidates = emptyList<String>()
@@ -134,6 +138,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
         val textSize: Float,
         val textWidth: Float,
         val naturalWidth: Float,
+        val hint: CandidateHint?,
     )
 
     private object Role {
@@ -161,19 +166,23 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
      */
     fun show(candidates: List<String>, typing: Boolean, style: Style, corrected: Boolean, barOpen: Boolean, chip: String?,
              notice: String?, header: Header?, expanded: Boolean, clip: Clipboard.Quick?,
-             hasMore: Boolean = false, listGen: Int = 0) {
+             hasMore: Boolean = false, listGen: Int = 0,
+             comments: List<String> = emptyList(), learned: BooleanArray = BooleanArray(0)) {
+        val next = CandidateDetails(comments, learned)
+        val sameDetails = candidates.size >= this.candidates.size && details.matchesPrefix(next, this.candidates.size)
+        details = next
         val same = candidates == this.candidates
         val sameMeta = typing == this.typing && style == this.style && corrected == this.corrected && barOpen == this.barOpen &&
             chip == this.chip && notice == this.notice && header == this.header &&
             expanded == this.expanded && clip == this.clip
         val genChanged = expansion.onList(listGen)
-        if (same && sameMeta && hasMore == this.hasMore) {
+        if (same && sameDetails && sameMeta && hasMore == this.hasMore) {
             if (genChanged) maybeRequestMore()
             return
         }
 
         // Prefix extension path: native delivered the remaining candidates (e.g. 32 -> 128) for the same list.
-        val isPrefixExtension = !same && sameMeta && !expanded && header == null && notice == null &&
+        val isPrefixExtension = !same && sameDetails && sameMeta && !expanded && header == null && notice == null &&
             style != Style.SLOTS && candidates.size > this.candidates.size &&
             this.candidates.isNotEmpty() && isPrefixMatch(this.candidates, candidates)
         if (isPrefixExtension) {
@@ -244,6 +253,8 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
             header.button?.let {
                 val w = minOf(title.measureText(it) + 32 * dp, width - button - 8 * dp)
                 out += Item(RectF(width - w - 8 * dp, 0f, width.toFloat(), h), it, Role.BUTTON, fixed = true, tag = Kind.HEADER_BUTTON)
+                buttonSize = fit(it, w - 24 * dp)
+                buttonTextWidth = fitted.measureText(it)
                 end = width - w - 8 * dp
             }
             header.search?.let {
@@ -251,7 +262,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                 out += Item(RectF(width - w - 4 * dp, 0f, width - 4 * dp, h), it, Role.BUTTON, fixed = true, tag = Kind.SEARCH)
                 end = minOf(end, width - w - 4 * dp)
             }
-            titleRoom = end - button - 6 * dp - 8 * dp
+            titleSize = fit(header.title, end - button - 6 * dp - 8 * dp)
             showExpand = false
             slotsPaged = false
             drawn = emptyArray()
@@ -363,7 +374,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                     val room = maxOf(1f, cellW - pad)
                     val baseW = measured[cell.index]
                     val naturalW = if (layout.paged) maxOf(cellWidth, baseW + cellPad) else baseW + slotPad
-                    precomputed[cell.index] = precomputeCandidate(label, baseW, naturalW, room, cell.scale)
+                    precomputed[cell.index] = precomputeCandidate(label, baseW, naturalW, room, cell.scale, hints.layout(details, cell.index, cellW))
                     out += Item(RectF(cell.left, 0f, cell.right, h), label, Role.CANDIDATE, tag = cell.index)
                 }
             } else {
@@ -438,7 +449,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
             val baseW = inc.measuredWidth(cell.index)
             val minW = if (cell.index == 0 && style == Style.WIDE_FIRST) wideWidth else cellWidth
             val naturalW = maxOf(minW, baseW + cellPad)
-            precomputed[cell.index] = precomputeCandidate(c, baseW, naturalW, room, cell.scale)
+            precomputed[cell.index] = precomputeCandidate(c, baseW, naturalW, room, cell.scale, hints.layout(details, cell.index, cellW))
             out += Item(RectF(cell.left, 0f, cell.right, h), c, Role.CANDIDATE, tag = cell.index)
         }
     }
@@ -516,14 +527,17 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                     val slotInset = minOf(5 * dp, maxOf(2 * dp, r.width() / 2 - (w / 2 + 3 * dp)))
                     minOf(maxOf(0f, r.width() / 2 - slotInset), maxOf(24 * dp, w / 2 + (SLOT_PAD_DP - 5) * dp))
                 } else candidateChipHalfWidth(r.width(), d.naturalWidth, w, dp)
-                if (tag == 0) PixelFrame.CHIP.draw(canvas, r.centerX() - half, r.top + 7 * dp, r.centerX() + half, r.bottom - 7 * dp, px)
+                val offset = d.hint?.labelOffset ?: 0f
+                if (tag == 0) PixelFrame.CHIP.draw(canvas, r.centerX() - half, r.top + 7 * dp + offset,
+                    r.centerX() + half, r.bottom - 7 * dp + offset, px)
                 // A thin line between candidates; English's slots have one before the middle and the right one,
                 // and paged modes omit a leading line on the first candidate of each page.
                 val page = pageWidth()
                 val atPageStart = page > 0f && abs(r.left - (r.left / page).roundToInt() * page) < 0.5f
                 val line = if (slots) r.left > 0.5f else tag != 0 && !atPageStart
                 if (line) fill.apply { color = Picnic.OUTLINE }.let { canvas.drawRect(r.left, cy - 12.5f * dp, r.left + dp, cy + 12.5f * dp, it) }
-                canvas.drawText(d.label, r.centerX() - w / 2, cy + d.textSize * 0.35f, slotText)
+                canvas.drawText(d.label, r.centerX() - w / 2, cy + offset + d.textSize * 0.35f, slotText)
+                d.hint?.let { hints.draw(canvas, it, r.centerX(), cy) }
             }
             Kind.NOTICE -> canvas.drawText(item.label, r.left + 8 * dp, cy + small.textSize * 0.35f, small)
             // Over a panel: ← and its title, as today's action panel
@@ -531,7 +545,8 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                 Icons.draw(canvas, Icon.PREVIOUS, r.centerX(), cy, 22 * dp, Picnic.INK)
                 // Too small to read beside the button, the title goes: ← and the button say enough.
                 val name = header?.title.orEmpty()
-                if (fit(name, titleRoom) >= MIN_TITLE_DP * dp) canvas.drawText(name, r.right + 6 * dp, cy + fitted.textSize * 0.35f, fitted)
+                fitted.textSize = titleSize
+                if (titleSize >= MIN_TITLE_DP * dp) canvas.drawText(name, r.right + 6 * dp, cy + fitted.textSize * 0.35f, fitted)
             } else {
                 val cx = r.centerX()
                 val radius = minOf(PIG_RADIUS_DP * dp, r.width() * 0.45f)
@@ -545,8 +560,8 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                 val half = 16 * dp
                 stroke.color = Picnic.OUTLINE
                 canvas.drawRoundRect(r.left, cy - half, r.right - 8 * dp, cy + half, half, half, stroke)
-                fit(item.label, r.width() - 8 * dp - 24 * dp)
-                canvas.drawText(item.label, (r.left + r.right - 8 * dp) / 2 - fitted.measureText(item.label) / 2, cy + fitted.textSize * 0.35f, fitted)
+                fitted.textSize = buttonSize
+                canvas.drawText(item.label, (r.left + r.right - 8 * dp) / 2 - buttonTextWidth / 2, cy + fitted.textSize * 0.35f, fitted)
             }
             Kind.CLIP -> {
                 val half = 14 * dp
@@ -595,7 +610,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
         truncateClipLabel(text, maxWidth, { small.measureText(it) }, { s, max -> small.breakText(s, true, max, null) })
 
     /** Precomputes a candidate's non-ellipsized text size and width inside [room], guarding against hinting overrun. */
-    private fun precomputeCandidate(label: String, baseW: Float, naturalW: Float, room: Float, scale: Float): DrawnCandidate {
+    private fun precomputeCandidate(label: String, baseW: Float, naturalW: Float, room: Float, scale: Float, hint: CandidateHint?): DrawnCandidate {
         var size = maxOf(1f, text.textSize * scale)
         var fittedW = baseW
         if (size < text.textSize || baseW > room) {
@@ -608,7 +623,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                 fittedW = slotText.measureText(label)
             }
         }
-        return DrawnCandidate(label, size, fittedW, naturalW)
+        return DrawnCandidate(label, size, fittedW, naturalW, hint)
     }
 
     /** [fitted] at the title's size, or smaller so [s] fits [room]; its text size */

@@ -176,7 +176,8 @@ object NativeCore {
     /** [state] while 日本語 is the language and its engine runs, else null: it never starts a stopped engine. */
     @JvmStatic external fun japaneseState(): NativeState?
     /** Full candidate list (up to 128) for [lang] when still active and running, else null. */
-    @JvmStatic external fun moreCandidates(lang: Int): Array<String>?
+    @JvmStatic external fun moreCandidatesWithMeta(lang: Int): NativeCandidatePage?
+    @JvmStatic fun moreCandidates(lang: Int): Array<String>? = moreCandidatesWithMeta(lang)?.candidates
     /** 简 ⇄ 繁, あ ⇄ ア */
     @JvmStatic external fun setAlternate(on: Boolean)
 
@@ -232,6 +233,12 @@ object NativeCore {
     const val XK_Delete = 0xffff
 }
 
+class NativeCandidatePage(
+    @JvmField val candidates: Array<String>,
+    @JvmField val comments: Array<String>,
+    @JvmField val learned: BooleanArray,
+)
+
 /** What is typed after a call (crates/sebtype-jni's build_state()). Positions are in UTF-16 units, as Android's. */
 class NativeState(
     @JvmField val taken: Boolean,
@@ -260,6 +267,8 @@ class NativeState(
     @JvmField val syllablePrefixes: Array<String> = emptyArray(),
     /** Whether more candidates exist beyond [candidates] (fetched lazily on scroll or grid expand). */
     @JvmField val hasMoreCandidates: Boolean = false,
+    @JvmField val candidateComments: Array<String> = emptyArray(),
+    @JvmField val candidateLearned: BooleanArray = BooleanArray(0),
 ) {
     /** When to ask again for the list ([listHeldMs]), from when the state was read, not shown (#711) */
     val heldUntil = if (listHeldMs > 0) android.os.SystemClock.uptimeMillis() + listHeldMs else 0L

@@ -44,6 +44,7 @@ import dev.sebb.sebtype.core.NativeCore.CHINESE
 import dev.sebb.sebtype.core.NativeCore.ENGLISH
 import dev.sebb.sebtype.core.NativeCore.JAPANESE
 import dev.sebb.sebtype.core.NativeCore.WUBI
+import dev.sebb.sebtype.core.NativeCandidatePage
 import dev.sebb.sebtype.core.NativeState
 import dev.sebb.sebtype.Layout.Code
 import kotlin.math.abs
@@ -130,7 +131,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     private var stateGen = 0
     /** Full 128-candidate list fetched lazily on scroll or grid expand for [extraCandidatesGen]. */
     private var extraCandidatesGen = -1
-    private var extraCandidates: List<String>? = null
+    private var extraCandidates: NativeCandidatePage? = null
     private var loadingMoreGen = -1
     /** Pending debounced CJK context sync after non-composing Backspace repeat. */
     private var pendingDeleteCjkSync = false
@@ -1582,7 +1583,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         val prevExtra = if (extraCandidatesGen == stateGen) extraCandidates else null
         val retainExpanded = prevState != null && prevExtra != null &&
             shouldRetainExpandedCandidates(
-                prevExpanded = prevExtra,
+                prevExpanded = prevExtra.candidates.asList(),
                 nextPrefix = st.candidates,
                 prevPreedit = prevState.preedit,
                 nextPreedit = st.preedit,
@@ -1592,7 +1593,8 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         stateGen++
         if (retainExpanded) {
             extraCandidatesGen = stateGen
-            extraCandidates = prevExtra
+            // The labels still match, but learning or reverse hints may have changed before the refetch.
+            extraCandidates = prevExtra?.withUpdatedPrefix(st)
             loadingMoreGen = -1
         } else {
             extraCandidatesGen = -1
@@ -1703,7 +1705,8 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         }
         // English's word may name an emoji: it takes the bar's third place. It goes with the list it was named
         // with, which core/ keeps showing after a key until the list for its letters comes (#450).
-        val rawCandidates = if (st != null && extraCandidatesGen == stateGen && extraCandidates != null) extraCandidates!! else st?.candidates?.asList().orEmpty()
+        val page = if (st != null && extraCandidatesGen == stateGen) extraCandidates else null
+        val rawCandidates = (page?.candidates ?: st?.candidates)?.asList().orEmpty()
         val hasMore = st != null && st.hasMoreCandidates && extraCandidatesGen != stateGen
         val words = st?.candidates?.asList()
         if (words != emojiFor) {
@@ -1724,6 +1727,10 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
                 add(emojiAt, named)
             }
         }
+        val details = CandidateDetails(
+            (page?.comments ?: st?.candidateComments)?.asList().orEmpty(),
+            page?.learned ?: st?.candidateLearned ?: BooleanArray(0),
+        ).withEmoji(emojiAt, candidates.size)
         val notice = if (kind.pad != null) null else when (lang) {
             CHINESE -> when (Engines.chinese) {
                 Engines.Chinese.PREPARING -> getString(R.string.chinese_preparing)
@@ -1759,7 +1766,8 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         }
         val corrected = lang == ENGLISH && composing && st?.selected == 0
         bar.show(candidates, composing, style, corrected, barOpen, chip, notice,
-            header, expanded, clip, hasMore = hasMore, listGen = stateGen)
+            header, expanded, clip, hasMore = hasMore, listGen = stateGen,
+            comments = details.comments, learned = details.learned)
         val on = if (incognito) INCOGNITO_SET else emptySet()
         val traditional = if (isChinese()) Engines.setting("Chinese", "Traditional") == true else null
         // The action bar: open, over the bar; never over a panel's title
@@ -1772,7 +1780,9 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         bar.visibility = if (autofilling) View.INVISIBLE else View.VISIBLE
         if (expanded) {
             val gridCandidates = if (style == CandidateBar.Style.SLOTS) candidates.take(MAX_ENGLISH_SLOTS) else candidates
-            ensureGrid().show(gridCandidates, bar.shownCount(), quoted = if (style == CandidateBar.Style.SLOTS && corrected) 1 else -1)
+            ensureGrid().show(gridCandidates, bar.shownCount(),
+                quoted = if (style == CandidateBar.Style.SLOTS && corrected) 1 else -1,
+                comments = details.comments, learned = details.learned)
             if (hasMore) requestMoreCandidates()
         }
         val over = if (expanded || searching != null) null else shown
@@ -2345,11 +2355,11 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         loadingMoreGen = gen
         val curLang = lang
         val session = inputSession
-        post({ moreCandidates(curLang) }) { full ->
+        post({ moreCandidatesWithMeta(curLang) }) { full ->
             if (loadingMoreGen == gen) loadingMoreGen = -1
             if (full != null && inputShown && session == inputSession && views && lang == curLang && stateGen == gen) {
                 extraCandidatesGen = gen
-                extraCandidates = full.asList()
+                extraCandidates = full
                 refresh()
             } else if (full == null && inputShown && session == inputSession && views && lang == curLang && stateGen == gen) {
                 bar.resetMoreRequest(gen)
@@ -2381,6 +2391,16 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         }
         refresh()
     }
+}
+
+internal fun NativeCandidatePage.withUpdatedPrefix(state: NativeState): NativeCandidatePage {
+    val prefix = CandidateDetails(state.candidateComments.asList(), state.candidateLearned)
+    if (prefix.matchesPrefix(CandidateDetails(comments.asList(), learned), state.candidates.size)) return this
+    return NativeCandidatePage(
+        candidates,
+        Array(candidates.size) { if (it < state.candidates.size) prefix.comment(it) else comments[it] },
+        BooleanArray(candidates.size) { if (it < state.candidates.size) prefix.learned(it) else learned[it] },
+    )
 }
 
 /**

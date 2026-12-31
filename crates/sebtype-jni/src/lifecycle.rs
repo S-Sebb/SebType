@@ -30,8 +30,8 @@ use crate::jni_sys::{
     Jstring, JNI_ERR, JNI_FALSE, JNI_OK, JNI_TRUE, JNI_VERSION_1_6,
 };
 use crate::marshal::{
-    build_state, decode_field, decode_keys, decode_lang, extract_layout, from_jstring,
-    jni_has_exception, jstring_matches, to_jstring, to_jstring_array, to_jstring_array_with_class,
+    build_candidate_page, build_state, decode_field, decode_keys, decode_lang, extract_layout,
+    from_jstring, jni_has_exception, jstring_matches, to_jstring, to_jstring_array,
 };
 use crate::state::{lock_state, make_engine, MAX_CANDIDATES};
 
@@ -562,11 +562,11 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeCore_state(
 /// # Safety
 /// Standard JNI entrypoint called by the JVM with a valid `env`.
 #[no_mangle]
-pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeCore_moreCandidates(
+pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeCore_moreCandidatesWithMeta(
     env: *mut JniEnv,
     _cls: Jclass,
     l: Jint,
-) -> JobjectArray {
+) -> Jobject {
     let all = {
         let mut st = lock_state();
         let Some(core) = st.core.as_mut() else {
@@ -582,14 +582,7 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeCore_moreCandidates(
         return ptr::null_mut();
     };
     // SAFETY: `env` is a valid `JNIEnv*` from the JVM and `handles` was initialized by `JNI_OnLoad`.
-    unsafe {
-        to_jstring_array_with_class(
-            env,
-            all.len(),
-            all.iter().map(|c| c.text.as_str()),
-            handles.string_class,
-        )
-    }
+    unsafe { build_candidate_page(env, &all, handles) }
 }
 
 /// Toggles alternate input mode (e.g. Katakana / fullwidth) on the active [`Core`].
@@ -795,7 +788,7 @@ const fn native_method(
     }
 }
 
-/// Resolves and caches `java.lang.String` and `NativeState` class refs and constructor ID
+/// Caches the String class and the NativeState and NativeCandidatePage classes and constructors
 /// during `JNI_OnLoad`. Deliberately avoids looking up `NativeCore` or `NativeIme` so `JNI_OnLoad`
 /// never triggers their `<clinit>` (preventing multi-threaded startup deadlocks).
 /// Any failure releases every acquired local and global ref cleanly.
@@ -837,14 +830,37 @@ pub(crate) unsafe fn init_base_vm_handles(
             env,
             state_cls.as_raw(),
             c"<init>".as_ptr(),
-            c"(ZLjava/lang/String;IIIZII[Ljava/lang/String;[ZI[Ljava/lang/String;II[Ljava/lang/String;Z)V"
+            c"(ZLjava/lang/String;IIIZII[Ljava/lang/String;[ZI[Ljava/lang/String;II[Ljava/lang/String;Z[Ljava/lang/String;[Z)V"
                 .as_ptr(),
         );
         if native_state_init.is_null() || jni_has_exception(env) {
             return None;
         }
 
+        let page = LocalRef::from_raw(
+            env,
+            (fns.find_class)(env, c"dev/sebb/sebtype/core/NativeCandidatePage".as_ptr()),
+        )?;
+        if jni_has_exception(env) {
+            return None;
+        }
+        let page_class = GlobalRef::from_raw(env, (fns.new_global_ref)(env, page.as_raw()))?;
+        if jni_has_exception(env) {
+            return None;
+        }
+        let page_init = (fns.get_method_id)(
+            env,
+            page.as_raw(),
+            c"<init>".as_ptr(),
+            c"([Ljava/lang/String;[Ljava/lang/String;[Z)V".as_ptr(),
+        );
+        if page_init.is_null() || jni_has_exception(env) {
+            return None;
+        }
+
         Some(BaseVmHandles {
+            page_class: page_class.into_raw(),
+            page_init,
             vm: java_vm,
             string_class: string_class.into_raw(),
             native_state_class: native_state_class.into_raw(),
@@ -1078,9 +1094,9 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeCore_initNativeCore(
             Java_dev_sebb_sebtype_core_NativeCore_japaneseState as *const c_void,
         ),
         native_method(
-            c"moreCandidates",
-            c"(I)[Ljava/lang/String;",
-            Java_dev_sebb_sebtype_core_NativeCore_moreCandidates as *const c_void,
+            c"moreCandidatesWithMeta",
+            c"(I)Ldev/sebb/sebtype/core/NativeCandidatePage;",
+            Java_dev_sebb_sebtype_core_NativeCore_moreCandidatesWithMeta as *const c_void,
         ),
         native_method(
             c"settle",
@@ -1148,7 +1164,7 @@ pub unsafe extern "C" fn Java_dev_sebb_sebtype_core_NativeCore_initNativeCore(
 }
 
 /// JVM library load hook: redirects Android `stderr` to logcat and caches `java.lang.String`
-/// and `NativeState` handles without touching `NativeCore` or `NativeIme` (each registers its
+/// and both result classes without touching `NativeCore` or `NativeIme` (each registers its
 /// own natives from its own `<clinit>`).
 ///
 /// # Safety
