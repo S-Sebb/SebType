@@ -12,10 +12,11 @@ use sebtype_win_server::protocol::{
     decode_reply, decode_request, encode_reply, encode_request, Composer, Op, Reply, Request,
 };
 use sebtype_win_server::server_context::{
-    apply_client_scope, apply_request_context, clear_client_scope_on_focus_out,
-    clear_stale_context_on_switch, follow_language, handle_latin_request, handle_menu_request,
-    handle_state_request, is_shell_host_exe, is_taskbar_window_class, resolve_legacy_wubi_lang,
-    resolve_other_composer, should_clear_on_take_over,
+    apply_client_scope, apply_request_context, apply_request_field,
+    clear_client_scope_on_focus_out, clear_stale_context_on_switch, follow_language,
+    handle_latin_request, handle_menu_request, handle_state_request, is_shell_host_exe,
+    is_taskbar_window_class, resolve_legacy_wubi_lang, resolve_other_composer,
+    should_clear_on_take_over,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +31,8 @@ struct MockState {
     context_calls: Vec<ContextCall>,
     recent_scope: String,
     live_context: String,
+    field: Option<Field>,
+    learning: Option<bool>,
     clear_count: i32,
     commit: String,
     preedit_text: String,
@@ -144,6 +147,14 @@ impl Engine for MockEngine {
 
     fn set_recent_context(&mut self, _recent: Option<Arc<RecentContext>>, scope: &str) {
         self.st.lock().unwrap().recent_scope = scope.to_owned();
+    }
+
+    fn set_field(&mut self, field: Field) {
+        self.st.lock().unwrap().field = Some(field);
+    }
+
+    fn apply_settings(&mut self, _settings: &Settings, learning: bool) {
+        self.st.lock().unwrap().learning = Some(learning);
     }
 }
 
@@ -324,41 +335,52 @@ fn hybrid_set_context_and_password_gating() {
 
 #[test]
 fn focus_in_does_not_cold_start_stopped_engine() {
-    let factory_calls = Arc::new(Mutex::new(0usize));
-    let fc_cb = Arc::clone(&factory_calls);
-    let s = Settings {
-        languages: vec![Lang::Chinese, Lang::English],
-        ..Settings::default()
-    };
-    let mut core = Core::with_default_clock(
-        Box::new(move |l| {
-            if l == Lang::Chinese {
-                *fc_cb.lock().unwrap() += 1;
-                Some(Box::new(MockEngine::new().0))
-            } else {
-                None
-            }
-        }),
-        s,
-    );
-    apply_client_scope(&mut core, 7001);
-    assert!(core.running(Lang::Chinese).is_none());
+    for target_lang in [Lang::Chinese, Lang::Wubi, Lang::Japanese] {
+        let factory_calls = Arc::new(Mutex::new(0usize));
+        let fc_cb = Arc::clone(&factory_calls);
+        let s = Settings {
+            languages: vec![Lang::Chinese, Lang::Wubi, Lang::Japanese, Lang::English],
+            ..Settings::default()
+        };
+        let mut core = Core::with_default_clock(
+            Box::new(move |l| {
+                if l == target_lang {
+                    *fc_cb.lock().unwrap() += 1;
+                    Some(Box::new(MockEngine::new().0))
+                } else {
+                    None
+                }
+            }),
+            s,
+        );
+        core.select_language(target_lang);
+        apply_client_scope(&mut core, 7001);
+        assert!(core.running(target_lang).is_none());
 
-    let mut focus_in = Request::new(Op::FocusIn);
-    focus_in.lang = Lang::Chinese;
-    focus_in.before = "冷启动不应发生".to_owned();
-    focus_in.has_before = true;
-    apply_request_context(&mut core, &focus_in);
-    assert_eq!(*factory_calls.lock().unwrap(), 0);
-    assert!(core.running(Lang::Chinese).is_none());
+        let mut focus_in = Request::new(Op::FocusIn);
+        focus_in.lang = target_lang;
+        focus_in.before = "冷启动不应发生".to_owned();
+        focus_in.has_before = true;
+        assert!(!apply_request_context(&mut core, &focus_in));
+        assert_eq!(*factory_calls.lock().unwrap(), 0);
+        assert!(core.running(target_lang).is_none());
 
-    let mut key_req = Request::new(Op::Key);
-    key_req.lang = Lang::Chinese;
-    key_req.before = "首次按键上下文".to_owned();
-    key_req.has_before = true;
-    apply_request_context(&mut core, &key_req);
-    assert_eq!(*factory_calls.lock().unwrap(), 1);
-    assert!(core.running(Lang::Chinese).is_some());
+        let mut lang_req = Request::new(Op::Language);
+        lang_req.lang = target_lang;
+        lang_req.before = "切换语言也不应冷启动".to_owned();
+        lang_req.has_before = true;
+        assert!(!apply_request_context(&mut core, &lang_req));
+        assert_eq!(*factory_calls.lock().unwrap(), 0);
+        assert!(core.running(target_lang).is_none());
+
+        let mut key_req = Request::new(Op::Key);
+        key_req.lang = target_lang;
+        key_req.before = "首次按键上下文".to_owned();
+        key_req.has_before = true;
+        assert!(apply_request_context(&mut core, &key_req));
+        assert_eq!(*factory_calls.lock().unwrap(), 1);
+        assert!(core.running(target_lang).is_some());
+    }
 }
 
 #[test]
@@ -748,4 +770,299 @@ fn resolve_legacy_wubi_lang_remaps_only_wubi_only_configs() {
 
     let defaults = Settings::default();
     assert_eq!(resolve(&defaults, Lang::Chinese), Lang::Chinese);
+}
+
+#[test]
+fn clear_stale_context_handles_auth_pid_zero_and_multilang_switches() {
+    let zh_slot: Arc<Mutex<Option<Arc<Mutex<MockState>>>>> = Arc::new(Mutex::new(None));
+    let wb_slot: Arc<Mutex<Option<Arc<Mutex<MockState>>>>> = Arc::new(Mutex::new(None));
+    let ja_slot: Arc<Mutex<Option<Arc<Mutex<MockState>>>>> = Arc::new(Mutex::new(None));
+    let zh_cb = Arc::clone(&zh_slot);
+    let wb_cb = Arc::clone(&wb_slot);
+    let ja_cb = Arc::clone(&ja_slot);
+
+    let s = Settings {
+        languages: vec![Lang::Chinese, Lang::Wubi, Lang::Japanese, Lang::English],
+        ..Settings::default()
+    };
+    let mut core = Core::with_default_clock(
+        Box::new(move |l| match l {
+            Lang::Chinese => {
+                let (e, st) = MockEngine::new();
+                *zh_cb.lock().unwrap() = Some(st);
+                Some(Box::new(e))
+            }
+            Lang::Wubi => {
+                let (e, st) = MockEngine::new();
+                *wb_cb.lock().unwrap() = Some(st);
+                Some(Box::new(e))
+            }
+            Lang::Japanese => {
+                let (e, st) = MockEngine::new();
+                *ja_cb.lock().unwrap() = Some(st);
+                Some(Box::new(e))
+            }
+            Lang::English => None,
+        }),
+        s,
+    );
+    let _ = core.engine(Lang::Chinese);
+    let _ = core.engine(Lang::Wubi);
+    let _ = core.engine(Lang::Japanese);
+    let zh = zh_slot.lock().unwrap().clone().unwrap();
+    let wb = wb_slot.lock().unwrap().clone().unwrap();
+    let ja = ja_slot.lock().unwrap().clone().unwrap();
+
+    let mut owner = 0u32;
+
+    // 1. Sequence A (100) -> unknown (0, sets context) -> B (200, no surrounding text):
+    //    `auth_pid == 0` must NEVER zero out `owner` and disable switch-clearing for B.
+    let mut a_focus = Request::new(Op::FocusIn);
+    a_focus.lang = Lang::Chinese;
+    a_focus.before = "App A secret".to_owned();
+    a_focus.has_before = true;
+    clear_stale_context_on_switch(&mut core, 100, &mut owner, true);
+    assert!(apply_request_context(&mut core, &a_focus));
+    assert_eq!(zh.lock().unwrap().live_context, "App A secret");
+    assert_eq!(owner, 100);
+
+    let mut unknown_focus = Request::new(Op::FocusIn);
+    unknown_focus.lang = Lang::Chinese;
+    unknown_focus.before = "Unknown client draft".to_owned();
+    unknown_focus.has_before = true;
+    clear_stale_context_on_switch(&mut core, 0, &mut owner, true);
+    assert_ne!(owner, 0, "auth_pid == 0 must not reset owner to 0");
+    assert!(apply_request_context(&mut core, &unknown_focus));
+    assert_eq!(zh.lock().unwrap().live_context, "Unknown client draft");
+
+    clear_stale_context_on_switch(&mut core, 200, &mut owner, false);
+    assert!(zh.lock().unwrap().live_context.is_empty());
+    assert_eq!(owner, 200);
+
+    // 2. Sequence A (100) -> unknown (0, will_set=false then sets context) -> A (100, will_set=false):
+    //    Switching away to `0` clears A's context immediately, and returning to A clears anything `0`
+    //    left behind so `0`'s context never leaks back into A.
+    clear_stale_context_on_switch(&mut core, 100, &mut owner, true);
+    assert!(apply_request_context(&mut core, &a_focus));
+    assert_eq!(zh.lock().unwrap().live_context, "App A secret");
+
+    clear_stale_context_on_switch(&mut core, 0, &mut owner, false);
+    assert!(zh.lock().unwrap().live_context.is_empty());
+    assert_ne!(owner, 0);
+
+    // Simulate client 0 acquiring live context (e.g. from its own commit/key).
+    zh.lock().unwrap().live_context = "Client 0 commit".to_owned();
+    clear_stale_context_on_switch(&mut core, 100, &mut owner, false);
+    assert!(zh.lock().unwrap().live_context.is_empty());
+    assert_eq!(owner, 100);
+
+    // 3. Multi-language switch clearing: A populates zh, wb, and ja; B arrives with zh surrounding
+    //    text -> wb and ja must ALSO be cleared so switching B to wb/ja never sees A's context.
+    zh.lock().unwrap().live_context = "A zh".to_owned();
+    wb.lock().unwrap().live_context = "A wb".to_owned();
+    ja.lock().unwrap().live_context = "A ja".to_owned();
+    clear_stale_context_on_switch(&mut core, 200, &mut owner, true);
+    assert_eq!(zh.lock().unwrap().live_context, "A zh"); // overwritten by caller's apply_request_context
+    assert!(wb.lock().unwrap().live_context.is_empty());
+    assert!(ja.lock().unwrap().live_context.is_empty());
+}
+
+#[test]
+fn op_reset_cross_thread_isolation() {
+    let mut composer = Composer::default();
+    let mut key = Request::new(Op::Key);
+    key.client = 500;
+    key.thread = 42;
+    composer.resets(&key);
+
+    // Another thread in the SAME PID must NOT reset the active composition.
+    let mut sibling_reset = Request::new(Op::Reset);
+    sibling_reset.client = 500;
+    sibling_reset.thread = 99;
+    assert!(!composer.resets(&sibling_reset));
+
+    // Same PID + same thread resets cleanly.
+    let mut own_reset = Request::new(Op::Reset);
+    own_reset.client = 500;
+    own_reset.thread = 42;
+    assert!(composer.resets(&own_reset));
+
+    // Process-level timeout recovery probe (`thread == 0`) for same PID still resets.
+    let mut probe_reset = Request::new(Op::Reset);
+    probe_reset.client = 500;
+    probe_reset.thread = 0;
+    assert!(composer.resets(&probe_reset));
+
+    // Different PID never resets, even with `thread == 0`.
+    let mut other_pid_reset = Request::new(Op::Reset);
+    other_pid_reset.client = 600;
+    other_pid_reset.thread = 0;
+    assert!(!composer.resets(&other_pid_reset));
+
+    // Legacy composer without thread id (`self.thread == 0`) still accepts same-PID Reset.
+    let mut legacy_key = Request::new(Op::Key);
+    legacy_key.client = 700;
+    legacy_key.thread = 0;
+    composer.resets(&legacy_key);
+    let mut modern_reset = Request::new(Op::Reset);
+    modern_reset.client = 700;
+    modern_reset.thread = 88;
+    assert!(composer.resets(&modern_reset));
+}
+
+#[test]
+fn op_language_context_consistency_across_zh_wb_ja() {
+    let zh_slot: Arc<Mutex<Option<Arc<Mutex<MockState>>>>> = Arc::new(Mutex::new(None));
+    let wb_slot: Arc<Mutex<Option<Arc<Mutex<MockState>>>>> = Arc::new(Mutex::new(None));
+    let ja_slot: Arc<Mutex<Option<Arc<Mutex<MockState>>>>> = Arc::new(Mutex::new(None));
+    let zh_cb = Arc::clone(&zh_slot);
+    let wb_cb = Arc::clone(&wb_slot);
+    let ja_cb = Arc::clone(&ja_slot);
+
+    let s = Settings {
+        languages: vec![Lang::Chinese, Lang::Wubi, Lang::Japanese, Lang::English],
+        ..Settings::default()
+    };
+    let mut core = Core::with_default_clock(
+        Box::new(move |l| match l {
+            Lang::Chinese => {
+                let (e, st) = MockEngine::new();
+                *zh_cb.lock().unwrap() = Some(st);
+                Some(Box::new(e))
+            }
+            Lang::Wubi => {
+                let (e, st) = MockEngine::new();
+                *wb_cb.lock().unwrap() = Some(st);
+                Some(Box::new(e))
+            }
+            Lang::Japanese => {
+                let (e, st) = MockEngine::new();
+                *ja_cb.lock().unwrap() = Some(st);
+                Some(Box::new(e))
+            }
+            Lang::English => None,
+        }),
+        s,
+    );
+    let _ = core.engine(Lang::Chinese);
+    let _ = core.engine(Lang::Wubi);
+    let _ = core.engine(Lang::Japanese);
+    let zh = zh_slot.lock().unwrap().clone().unwrap();
+    let wb = wb_slot.lock().unwrap().clone().unwrap();
+    let ja = ja_slot.lock().unwrap().clone().unwrap();
+
+    let mut owner = 0u32;
+
+    // App A populates Chinese and Japanese context.
+    apply_client_scope(&mut core, 100);
+    core.select_language(Lang::Japanese);
+    let mut a_ja = Request::new(Op::Language);
+    a_ja.lang = Lang::Japanese;
+    a_ja.before = "東京".to_owned();
+    a_ja.has_before = true;
+    clear_stale_context_on_switch(&mut core, 100, &mut owner, true);
+    assert!(apply_request_context(&mut core, &a_ja));
+    assert_eq!(ja.lock().unwrap().live_context, "東京");
+
+    // App B switches to Wubi via Op::Language with no surrounding text -> App A's ja context is
+    // cleared and owner updates to 200.
+    apply_client_scope(&mut core, 200);
+    core.select_language(Lang::Wubi);
+    let mut b_wb = Request::new(Op::Language);
+    b_wb.lang = Lang::Wubi;
+    clear_stale_context_on_switch(&mut core, 200, &mut owner, false);
+    assert!(!apply_request_context(&mut core, &b_wb));
+    assert!(ja.lock().unwrap().live_context.is_empty());
+    assert!(wb.lock().unwrap().live_context.is_empty());
+    assert_eq!(owner, 200);
+
+    // App B switches to Chinese via Op::Language with fresh surrounding text.
+    core.select_language(Lang::Chinese);
+    let mut b_zh = Request::new(Op::Language);
+    b_zh.lang = Lang::Chinese;
+    b_zh.before = "五笔切拼音".to_owned();
+    b_zh.has_before = true;
+    clear_stale_context_on_switch(&mut core, 200, &mut owner, true);
+    assert!(apply_request_context(&mut core, &b_zh));
+    assert_eq!(zh.lock().unwrap().live_context, "五笔切拼音");
+}
+
+#[test]
+fn password_field_gating_and_protocol_defense_in_depth() {
+    let zh_slot: Arc<Mutex<Option<Arc<Mutex<MockState>>>>> = Arc::new(Mutex::new(None));
+    let zh_cb = Arc::clone(&zh_slot);
+    let s = Settings {
+        languages: vec![Lang::Chinese, Lang::English],
+        ..Settings::default()
+    };
+    let mut core = Core::with_default_clock(
+        Box::new(move |l| {
+            if l == Lang::Chinese {
+                let (e, st) = MockEngine::new();
+                *zh_cb.lock().unwrap() = Some(st);
+                Some(Box::new(e))
+            } else {
+                None
+            }
+        }),
+        s,
+    );
+    let _ = core.engine(Lang::Chinese);
+    let zh = zh_slot.lock().unwrap().clone().unwrap();
+    apply_client_scope(&mut core, 4321);
+
+    // Commit a normal turn so `pending_turn` is populated.
+    assert!(core.key(&Key::new(b'a' as u32, 0, false)));
+    assert_eq!(core.take_commit(), "你");
+    assert_eq!(zh.lock().unwrap().recent_scope, "win-pid:4321");
+
+    // Wire round-trip a password FocusIn request and feed it into `apply_request_field`.
+    let mut pwd_req = Request::new(Op::FocusIn);
+    pwd_req.lang = Lang::Chinese;
+    pwd_req.learning = true; // Even if a buggy client leaves learning=true, password forces false!
+    pwd_req.password = true;
+    pwd_req.before = "hunter2".to_owned();
+    pwd_req.has_before = true;
+    let decoded = decode_request(&encode_request(&pwd_req)).expect("password FocusIn decodes");
+    assert!(decoded.password);
+
+    assert!(apply_request_field(
+        &mut core,
+        decoded.password,
+        decoded.learning
+    ));
+    assert_eq!(core.field(), Field::Password);
+    assert!(!core.field_learning());
+    assert_eq!(zh.lock().unwrap().field, Some(Field::Password));
+    assert_eq!(zh.lock().unwrap().learning, Some(false));
+    assert!(zh.lock().unwrap().recent_scope.is_empty());
+
+    // Redundant call with same password state is a no-op.
+    assert!(!apply_request_field(&mut core, true, false));
+
+    // Surrounding text on FocusIn, Language, and Key is blocked in Field::Password.
+    assert!(!apply_request_context(&mut core, &decoded));
+    let mut pwd_key = Request::new(Op::Key);
+    pwd_key.before = "hunter2".to_owned();
+    pwd_key.has_before = true;
+    assert!(!apply_request_context(&mut core, &pwd_key));
+    let mut pwd_lang = Request::new(Op::Language);
+    pwd_lang.before = "hunter2".to_owned();
+    pwd_lang.has_before = true;
+    assert!(!apply_request_context(&mut core, &pwd_lang));
+    assert!(zh.lock().unwrap().context_calls.is_empty());
+
+    // Returning to a normal text field restores Field::Text, learning, scope, and surrounding text.
+    assert!(apply_request_field(&mut core, false, true));
+    assert_eq!(core.field(), Field::Text);
+    assert!(core.field_learning());
+    assert_eq!(zh.lock().unwrap().field, Some(Field::Text));
+    assert_eq!(zh.lock().unwrap().learning, Some(true));
+    assert_eq!(zh.lock().unwrap().recent_scope, "win-pid:4321");
+
+    let mut text_focus = Request::new(Op::FocusIn);
+    text_focus.before = "普通输入框".to_owned();
+    text_focus.has_before = true;
+    assert!(apply_request_context(&mut core, &text_focus));
+    assert_eq!(zh.lock().unwrap().live_context, "普通输入框");
 }

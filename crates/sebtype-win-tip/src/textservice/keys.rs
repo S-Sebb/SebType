@@ -712,6 +712,9 @@ impl TextService {
         }
         let f = self.query_field(context, None);
         if f == InputField::Password {
+            if !self.composition.get().is_null() || self.reply_is_composing() {
+                self.drop_composition();
+            }
             return;
         }
         self.follow_layout();

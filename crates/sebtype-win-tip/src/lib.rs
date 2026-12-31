@@ -7,6 +7,7 @@
 pub mod candidate_layout;
 pub mod res_writer;
 pub mod resource;
+pub mod surrounding;
 pub mod tray_util;
 pub mod ui_element;
 

@@ -53,8 +53,32 @@ pub fn should_clear_on_take_over(core: &mut Core, composer: &Composer, q: &Reque
     core.running(lang).is_some_and(|e| e.composing())
 }
 
-/// Clears stale live field context on a running, non-composing engine whenever a different client
-/// takes focus or sends a key (even if the previous client never started a composition).
+/// Sentinel `context_owner_client` marking context last touched by an unauthenticated client
+/// (`incoming_client == 0`, e.g. when `GetNamedPipeClientProcessId` fails). Never equals `0`
+/// ("no owner yet") or any valid Windows PID (multiples of 4), so the next real client always
+/// observes a switch and clears stale live context unless it supplies fresh surrounding text.
+const UNKNOWN_CONTEXT_OWNER: u32 = u32::MAX;
+
+/// Applies the incoming request's field classification (`Field::Password` vs `Field::Text`) and
+/// learning flag to `core`. Password fields always disable learning regardless of `learning`.
+/// Returns `true` when `core`'s field or learning state changed.
+pub fn apply_request_field(core: &mut Core, password: bool, learning: bool) -> bool {
+    let field = if password {
+        Field::Password
+    } else {
+        Field::Text
+    };
+    let effective_learning = !password && learning;
+    if core.field() == field && core.field_learning() == effective_learning {
+        return false;
+    }
+    core.set_field(field, effective_learning);
+    true
+}
+
+/// Clears stale live field context on running, non-composing engines whenever a different client
+/// takes focus or sends a key or language switch (even if the previous client never started a
+/// composition).
 /// Must be called AFTER `resolve_other_composer()` and `apply_client_scope()` so no `pending_turn`
 /// leaks across scopes.
 pub fn clear_stale_context_on_switch(
@@ -63,22 +87,35 @@ pub fn clear_stale_context_on_switch(
     context_owner_client: &mut u32,
     will_set_context: bool,
 ) {
-    let switched = *context_owner_client != 0 && incoming_client != *context_owner_client;
-    if switched && !will_set_context {
-        let lang = core.language();
-        if core.running(lang).is_some_and(|e| !e.composing()) {
+    let incoming_owner = if incoming_client != 0 {
+        incoming_client
+    } else {
+        UNKNOWN_CONTEXT_OWNER
+    };
+    let switched = *context_owner_client != 0 && incoming_owner != *context_owner_client;
+    if switched {
+        let cur_lang = core.language();
+        if !will_set_context && core.running(cur_lang).is_some_and(|e| !e.composing()) {
             core.set_context("", "", false);
         }
+        for lang in [Lang::Chinese, Lang::Wubi, Lang::Japanese] {
+            if lang != cur_lang {
+                if let Some(e) = core.running(lang) {
+                    if !e.composing() {
+                        e.reset_digit_separator();
+                        e.set_context("", "", false);
+                    }
+                }
+            }
+        }
     }
-    if switched || will_set_context {
-        *context_owner_client = incoming_client;
-    }
+    *context_owner_client = incoming_owner;
 }
 
-/// Applies hybrid surrounding text from a FocusIn or Key request (never in password fields, and
-/// never mid-composition on `Op::Key`).
-/// On FocusIn, only applies when `q.has_before` is true AND the language's engine is already
-/// running (never cold-starting a stopped engine on FocusIn under the server lock).
+/// Applies hybrid surrounding text from a FocusIn, Language, or Key request (never in password
+/// fields, and never mid-composition on `Op::Key`).
+/// On FocusIn and Language, only applies when `q.has_before` is true AND the language's engine is
+/// already running (never cold-starting a stopped engine under the server lock).
 /// On Key, applies when `q.has_before` is true OR (for older TIPs doing Ctrl+BackSpace) when
 /// `!q.before.is_empty()`.
 pub fn apply_request_context(core: &mut Core, q: &Request) -> bool {
@@ -86,7 +123,7 @@ pub fn apply_request_context(core: &mut Core, q: &Request) -> bool {
         return false;
     }
     let lang = core.language();
-    if q.op == Op::FocusIn {
+    if matches!(q.op, Op::FocusIn | Op::Language) {
         let composing = match core.running(lang) {
             Some(e) => e.composing(),
             None => return false,

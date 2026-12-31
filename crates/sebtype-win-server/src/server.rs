@@ -28,10 +28,11 @@ use crate::pipe::{self, PipeHandle};
 use crate::protocol::{encode_reply, Composer, Op, Reply, Request};
 use crate::rime_migrate;
 use crate::server_context::{
-    apply_client_scope, apply_request_context, clear_client_scope_on_focus_out,
-    clear_stale_context_on_switch, follow_language, handle_latin_request, handle_menu_request,
-    handle_state_request, is_shell_host_exe, is_taskbar_window_class, resolve_legacy_wubi_lang,
-    resolve_other_composer, should_clear_on_take_over,
+    apply_client_scope, apply_request_context, apply_request_field,
+    clear_client_scope_on_focus_out, clear_stale_context_on_switch, follow_language,
+    handle_latin_request, handle_menu_request, handle_state_request, is_shell_host_exe,
+    is_taskbar_window_class, resolve_legacy_wubi_lang, resolve_other_composer,
+    should_clear_on_take_over,
 };
 use crate::win32::*;
 
@@ -641,12 +642,13 @@ impl ServerState {
         }
     }
 
-    fn follow_field(&mut self, learning: bool) {
-        if self.core.field_learning() == learning {
+    fn follow_field(&mut self, password: bool, learning: bool) {
+        if !apply_request_field(&mut self.core, password, learning) {
             return;
         }
-        self.core.set_field(Field::Text, learning);
-        note(if learning {
+        note(if password {
+            "field: password, learns nothing"
+        } else if learning {
             "field: learns"
         } else {
             "field: private, learns nothing"
@@ -838,7 +840,7 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
     match req.op {
         Op::Key => {
             st.follow(req.lang);
-            st.follow_field(req.learning);
+            st.follow_field(req.password, req.learning);
             if pid != 0 {
                 if st.focused_client != 0 && pid != st.focused_client {
                     st.core.end_latin(req.lang);
@@ -856,7 +858,9 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
             clear_stale_context_on_switch(&mut st.core, auth_pid, &mut owner, will_set);
             st.context_owner_pid = owner;
             apply_request_context(&mut st.core, &req);
-            taken = st.core.key(&req.key);
+            if st.core.field() != Field::Password {
+                taken = st.core.key(&req.key);
+            }
         }
         Op::Select => st.core.select(req.index),
         Op::Page => st.core.change_page(req.next),
@@ -917,7 +921,7 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
             }
             st.reload_settings(false);
             req.lang = resolve_legacy_wubi_lang(st.core.settings(), raw_lang);
-            st.follow_field(req.learning);
+            st.follow_field(req.password, req.learning);
             st.core.cancel_shift();
             if st.follow(req.lang) {
                 st.composer.drop_owner();
@@ -963,6 +967,14 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
             }
             st.core.set_caps_lock((req.key.mods & modifier::LOCK) != 0);
             st.core.end_latin(req.lang);
+            let lang = st.core.language();
+            let will_set = st.core.field() != Field::Password
+                && req.has_before
+                && st.core.running(lang).is_some_and(|e| !e.composing());
+            let mut owner = st.context_owner_pid;
+            clear_stale_context_on_switch(&mut st.core, auth_pid, &mut owner, will_set);
+            st.context_owner_pid = owner;
+            apply_request_context(&mut st.core, &req);
             st.core.take_notice(true);
         }
         Op::Menu => {
