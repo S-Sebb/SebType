@@ -1281,7 +1281,7 @@ impl EnglishLm {
             }
         }
 
-        let in_text = |w_full: &str,
+        let in_text = |w: &str,
                        followers: &mut Vec<Vec<i32>>,
                        from: &mut Vec<usize>,
                        terms: &mut Vec<Vec<Term>>,
@@ -1289,29 +1289,16 @@ impl EnglishLm {
          -> usize {
             let mut f = vec![prefix[hint_start - 2]];
             let mut t_vec = Vec::new();
-            let mut pos = 0usize;
-            let mut valid = true;
-            while pos <= w_full.len() {
-                let space = w_full[pos..]
-                    .find(' ')
-                    .map(|rel| pos + rel)
-                    .unwrap_or(w_full.len());
-                let toks = self.tokenize(&shown(&fold(&w_full[pos..space]), pos == 0), false);
-                if toks.is_empty() {
-                    valid = false;
-                    break;
-                }
-                for t in toks {
-                    let after = (f.len() as i32) - 1;
-                    t_vec.push(Term { after, token: t });
-                    f.push(t);
-                }
-                pos = space + 1;
+            let toks = self.tokenize(&shown(&fold(w), true), false);
+            for t in toks {
+                let after = (f.len() as i32) - 1;
+                t_vec.push(Term { after, token: t });
+                f.push(t);
             }
             let after = (f.len() as i32) - 1;
             t_vec.push(Term { after, token: -1 });
             let start_at = hint_start - 2;
-            if !valid || start_at + f.len() > max_ctx {
+            if f.len() == 1 || start_at + f.len() > max_ctx {
                 followers.push(Vec::new());
                 from.push(start_at);
                 terms.push(Vec::new());

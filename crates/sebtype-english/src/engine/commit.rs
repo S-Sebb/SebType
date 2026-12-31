@@ -2,16 +2,17 @@
 //! `EnglishEngine`. Apache-2.0, SebType.
 
 use sebtype_core::storage::now_unix_sec;
-use sebtype_core::{Field, RecentContext};
+use sebtype_core::{Field, Lang, RecentContext};
 
 use crate::dict::MAX_WORD_LENGTH;
 use crate::store::LearnUndo;
 use crate::unicode::{has_internal_upper_latin, utf8_decode, utf8_encode};
 
 use super::text::{
-    ascii_apostrophe, ascii_apostrophes_str, in_capitals, is_camel_case,
-    is_leading_apostrophe_contraction, is_letter, is_non_sentence_period, is_tech_restraint_before,
-    lower_case, lower_case_word, ngram_context,
+    ascii_apostrophe, ascii_apostrophes_str, in_capitals, is_intentional_mixed_case,
+    is_leading_apostrophe_contraction, is_letter, is_non_sentence_period,
+    is_single_lower_title_shape, is_tech_restraint_before, lower_case, lower_case_word,
+    ngram_context,
 };
 use super::EnglishEngine;
 
@@ -73,7 +74,38 @@ impl EnglishEngine {
         }
     }
 
+    pub(super) fn note_session_commit(&mut self, word: &str, suppressed: bool) {
+        if self.field != Field::Text || !self.learning || self.recent_scope.is_empty() {
+            return;
+        }
+        let ascii = ascii_apostrophes_str(word);
+        let trimmed = ascii.trim_matches('\'');
+        if trimmed.len() < 2 {
+            return;
+        }
+        let lower = lower_case_word(trimmed);
+        if !suppressed && !self.session_suppressed.contains_key(&lower) {
+            return;
+        }
+        if self.session_suppressed.contains_key(&lower) {
+            let live = self.recent.as_ref().is_some_and(|r| {
+                r.session_weights(&self.recent_scope, Some(Lang::English))
+                    .contains_key(&lower)
+            });
+            if !live {
+                self.session_suppressed.remove(&lower);
+            }
+        }
+        if suppressed {
+            *self.session_suppressed.entry(lower).or_insert(0) += 1;
+        }
+    }
+
     pub(super) fn commit_typed(&mut self) {
+        self.commit_typed_with_next(0);
+    }
+
+    pub(super) fn commit_typed_with_next(&mut self, next_c: u32) {
         self.leave_tail();
         if self.t9_composing() {
             let text = self.t9_preedit.clone();
@@ -86,12 +118,28 @@ impl EnglishEngine {
             return;
         }
         let typed = utf8_encode(&self.typed);
+        let tech_before = self
+            .context
+            .as_bytes()
+            .last()
+            .copied()
+            .is_some_and(is_tech_restraint_before);
+        let tech_after = next_c != 0 && next_c <= 0x7f && is_tech_restraint_before(next_c as u8);
+        self.note_session_commit(&typed, tech_before || tech_after);
         self.reset_word();
         self.commit.push_str(&typed);
         self.context.push_str(&typed);
     }
 
     pub(super) fn commit_word(&mut self, word: &str, picked: bool) -> Option<LearnUndo> {
+        let tech_before = !picked
+            && self
+                .context
+                .as_bytes()
+                .last()
+                .copied()
+                .is_some_and(is_tech_restraint_before);
+        self.note_session_commit(word, tech_before);
         let undo = self.learn_word(word, picked);
         self.reset_word();
         self.commit.push_str(word);
@@ -147,13 +195,15 @@ impl EnglishEngine {
             }
         };
         let all_upper = in_capitals(&word_cps);
-        let camel = is_camel_case(&word_cps);
+        let intentional_mixed = is_intentional_mixed_case(&word_cps);
+        let single_lower_title = is_single_lower_title_shape(&word_cps);
         let internal_mixed = has_internal_upper_latin(&word_cps) && !all_upper;
         let known = self.main.has(&word) || self.history.has(&word) || self.personal.has(&word);
-        if internal_mixed && !camel && !picked && !known {
+        if internal_mixed && (!intentional_mixed || single_lower_title) && !picked && !known {
             return None;
         }
-        let keep_mixed = camel || (internal_mixed && picked);
+        let keep_mixed = (intentional_mixed && (!single_lower_title || known || picked))
+            || (internal_mixed && picked);
         if sentence_start && !keep_mixed && (self.main.has(&lower_word) || (!known && !all_upper)) {
             learned = lower_word.clone();
         }

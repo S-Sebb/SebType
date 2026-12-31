@@ -356,14 +356,25 @@ pub(super) fn in_capitals(cps: &[u32]) -> bool {
         && cps.iter().any(|&c| c != lower_case(c))
 }
 
+#[inline]
+fn matches_ascii(cps: &[u32], s: &[u8]) -> bool {
+    cps.len() == s.len() && cps.iter().zip(s).all(|(&c, &b)| c == b as u32)
+}
+
 /// Whether `cps` looks like intentional camelCase or PascalCase (e.g. `TypeScript`, `JavaScript`,
-/// `GitHub`, `macOS`, `iPhone`, `iOS`, `eBay`, `SebType`, `camelCase`, `userId`) rather than
-/// arbitrary/alternating mixed-case typos (`TeH`, `HeLo`, `WrOlD`, `iLl`, `IlL`).
+/// `GitHub`, `macOS`, `iPhone`, `iOS`, `eBay`, `SebType`, `camelCase`, `userId`, `LaTeX`) rather
+/// than arbitrary/alternating mixed-case typos (`TeH`, `HeLo`, `WrOlD`, `iLl`, `IlL`).
 pub(super) fn is_camel_case(cps: &[u32]) -> bool {
     let letters: &[u32] = match cps.iter().position(|&c| !is_letter(c)) {
         Some(pos) => &cps[..pos],
         None => cps,
     };
+    if matches_ascii(letters, b"LaTeX")
+        || matches_ascii(letters, b"TeX")
+        || matches_ascii(letters, b"BibTeX")
+    {
+        return true;
+    }
     if letters.len() < 3 || !has_camel_transition(letters) {
         return false;
     }
@@ -401,6 +412,93 @@ pub(super) fn is_camel_case(cps: &[u32]) -> bool {
         // reject short alternating patterns like `HeLo` or `AbCdEf`.
         letters.len() >= 5 && max_hump >= 3
     }
+}
+
+/// Whether `cps` has the ambiguous `[a-z][A-Z][a-z]+` single-lowercase-prefix TitleCase shape
+/// (e.g. `wRold`, `hEllp`, `tHier`, `iPhone`, `eBay`). Unlike ALL-CAPS second humps (`iOS`, `gRPC`)
+/// or multi-letter first humps (`TypeScript`, `macOS`), unknown words of this shape should not be
+/// auto-preserved or auto-learned from a single unpicked occurrence.
+pub(super) fn is_single_lower_title_shape(cps: &[u32]) -> bool {
+    let letters: &[u32] = match cps.iter().position(|&c| !is_letter(c)) {
+        Some(pos) => &cps[..pos],
+        None => cps,
+    };
+    letters.len() >= 3
+        && is_lower_latin(letters[0])
+        && is_upper_latin(letters[1])
+        && letters[2..].iter().all(|&c| is_lower_latin(c))
+}
+
+/// Whether `cps` is an apostrophe-prefixed proper noun (`O'Kowalski`, `D'Angelo`, `L'Oreal`,
+/// `d'Artagnan`, `De'Aaron`): a 1–2 letter prefix before `'` followed by a TitleCase `[A-Z][a-z]{2,}`
+/// or non-ambiguous `is_camel_case` stem. Rejects typo contractions (`don'T`, `can'T`, `i'M`, `o'BaC`).
+pub(super) fn is_apostrophe_proper_name(cps: &[u32]) -> bool {
+    let Some(apos) = cps.iter().position(|&c| !is_letter(c)) else {
+        return false;
+    };
+    if ascii_apostrophe(cps[apos]) != b'\'' as u32 {
+        return false;
+    }
+    let prefix = &cps[..apos];
+    let stem = &cps[apos + 1..];
+    if !(1..=2).contains(&prefix.len()) || stem.len() < 3 {
+        return false;
+    }
+    if !prefix.iter().all(|&c| is_latin_letter(c)) || !stem.iter().all(|&c| is_latin_letter(c)) {
+        return false;
+    }
+    if prefix.len() == 2 && !is_lower_latin(prefix[1]) {
+        return false;
+    }
+    let stem_title = is_upper_latin(stem[0]) && stem[1..].iter().all(|&c| is_lower_latin(c));
+    stem_title || (is_camel_case(stem) && !is_single_lower_title_shape(stem))
+}
+
+/// Whether `cps` is an intentional mixed-case identifier or proper noun (`is_camel_case` or
+/// `is_apostrophe_proper_name`).
+#[inline]
+pub(super) fn is_intentional_mixed_case(cps: &[u32]) -> bool {
+    is_camel_case(cps) || is_apostrophe_proper_name(cps)
+}
+
+/// Whether `lower_word` appears in `live_ctx` / `recent_text` exclusively inside technical/code
+/// tokens (tokens containing a tech delimiter or digit, e.g. `foo_teh`, `foo-teh`, `@teh`) and
+/// never as a standalone prose word. Returns `false` if the word does not appear in either text
+/// buffer (e.g. direct `SessionCache` injection).
+pub(super) fn word_only_in_tech_tokens(
+    lower_word: &str,
+    live_ctx: &str,
+    recent_text: &str,
+) -> bool {
+    const PROSE_EDGE: &[char] = &[
+        '(', ')', '[', ']', '{', '}', '"', ',', ';', '!', '?', '.', '\'', '\u{2018}', '\u{2019}',
+        '\u{201c}', '\u{201d}',
+    ];
+    let mut saw_tech = false;
+    for text in [live_ctx, recent_text] {
+        for raw_tok in text.split_whitespace() {
+            let tok = raw_tok.trim_matches(PROSE_EDGE);
+            if tok.is_empty() {
+                continue;
+            }
+            let has_tech = tok.as_bytes().iter().copied().any(is_tech_restraint_before);
+            if !has_tech {
+                if lower_case_word(&ascii_apostrophes_str(tok)) == lower_word {
+                    return false;
+                }
+                continue;
+            }
+            for seg in tok
+                .split(|c: char| !(c.is_alphabetic() || ascii_apostrophe(c as u32) == b'\'' as u32))
+            {
+                let seg = seg.trim_matches(['\'', '\u{2019}']);
+                if !seg.is_empty() && lower_case_word(&ascii_apostrophes_str(seg)) == lower_word {
+                    saw_tech = true;
+                }
+            }
+        }
+    }
+    saw_tech
 }
 
 /// Whether `lower` is a known dot-abbreviation starter (e.g. `dr`, `mr`, `etc`, `vs`, `ph`).
