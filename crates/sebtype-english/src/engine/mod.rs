@@ -7,7 +7,7 @@ mod decoder;
 mod t9;
 pub(crate) mod text;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -25,9 +25,9 @@ use crate::unicode::{utf8_encode, utf8_encode_cp};
 use self::async_lm::{log_err, worker_loop, SharedState};
 use self::commit::Correction;
 use self::text::{
-    ascii_apostrophe, inside_quote_or_after_digit, inside_single_quote, is_letter, is_separator,
-    joins_after_joined_punct, joins_word, keeps_phantom_space, key_char, lower_case,
-    space_before_after_revert,
+    ascii_apostrophe, inside_quote_or_after_digit, inside_single_quote, is_dot_abbrev_word,
+    is_letter, is_separator, joins_after_joined_punct, joins_word, keeps_phantom_space, key_char,
+    lower_case, lower_case_word, space_before_after_revert,
 };
 
 pub use self::text::default_layout;
@@ -141,6 +141,7 @@ pub struct EnglishEngine {
     double_space_period: bool,
     recent: Option<Arc<RecentContext>>,
     recent_scope: String,
+    session_suppressed: HashMap<String, u32>,
     last_space: Option<Instant>,
 
     typed: Vec<u32>,
@@ -233,6 +234,7 @@ impl EnglishEngine {
             double_space_period: false,
             recent: None,
             recent_scope: String::new(),
+            session_suppressed: HashMap::new(),
             last_space: None,
 
             typed: Vec::new(),
@@ -337,6 +339,31 @@ impl EnglishEngine {
             || (self.typed_ends_with_apostrophe()
                 && !cand.ends_with('\'')
                 && !cand.ends_with('\u{2019}'))
+    }
+
+    fn dot_abbrev_decision(&mut self) -> String {
+        let typed_str = utf8_encode(&self.typed);
+        if self.typed.is_empty() {
+            return typed_str;
+        }
+        if self.typed.len() == 1 && is_letter(self.typed[0]) {
+            return typed_str;
+        }
+        let lower = lower_case_word(&typed_str);
+        if !is_dot_abbrev_word(&lower) {
+            return self.qwerty_decision();
+        }
+        // Known multi-letter dot-abbreviation stem (`mr.`, `dr.`, `mrs.`, `Ph.`, `ie.`, `eg.`):
+        // allow simple capitalization (`mr.` -> `Mr.`), but reject spelling rewrites (`ie.` -> `is.`)
+        // or casing rewrites of an already-capitalized stem (`Ph.` -> `pH.`).
+        let dec = self.qwerty_decision();
+        if lower_case_word(&dec) != lower
+            || (self.typed[0] != lower_case(self.typed[0]) && dec != typed_str)
+        {
+            typed_str
+        } else {
+            dec
+        }
     }
 
     fn qwerty_decision(&mut self) -> String {
@@ -651,7 +678,11 @@ impl Engine for EnglishEngine {
                 let typed_copy = self.typed.clone();
                 let xs_copy = self.xs.clone();
                 let ys_copy = self.ys.clone();
-                let committed = self.qwerty_decision();
+                let committed = if c == b'.' as u32 {
+                    self.dot_abbrev_decision()
+                } else {
+                    self.qwerty_decision()
+                };
                 let undo = self.commit_word(&committed, false);
                 if committed != utf8_encode(&typed_copy) {
                     self.last_correction = Some(Correction {
@@ -689,7 +720,7 @@ impl Engine for EnglishEngine {
         if self.t9_composing() {
             self.commit_t9_decision();
         } else {
-            self.commit_typed();
+            self.commit_typed_with_next(c);
         }
         if phantom && c != 0 && space_before_after_revert(c) {
             self.commit.push(' ');
@@ -886,15 +917,25 @@ impl Engine for EnglishEngine {
         }
         self.pending_echo = None;
         if self.domains {
-            if !self.composing_now() {
-                let suffix = self.after_at().to_owned();
-                self.edit.delete_before = suffix.chars().count() as i32;
-                let new_len = self.context.len().saturating_sub(suffix.len());
-                self.context.truncate(new_len);
-            }
+            let suffix = self.after_at().to_owned();
+            let commit_text = if self.composing_now()
+                && !suffix.is_empty()
+                && w.len() >= suffix.len()
+                && w.is_char_boundary(suffix.len())
+                && lower_case_word(&w[..suffix.len()]) == lower_case_word(&suffix)
+            {
+                w[suffix.len()..].to_owned()
+            } else {
+                if !suffix.is_empty() {
+                    self.edit.delete_before = suffix.chars().count() as i32;
+                    let new_len = self.context.len().saturating_sub(suffix.len());
+                    self.context.truncate(new_len);
+                }
+                w
+            };
             self.reset_word();
-            self.commit.push_str(&w);
-            self.context.push_str(&w);
+            self.commit.push_str(&commit_text);
+            self.context.push_str(&commit_text);
             self.changed();
             return;
         }
@@ -968,6 +1009,7 @@ impl Engine for EnglishEngine {
             !self.recent_scope.is_empty() && !scope.is_empty() && self.recent_scope != scope;
         self.recent = recent;
         self.recent_scope = scope.to_owned();
+        self.session_suppressed.clear();
         self.last_space = None;
 
         self.strip.clear();
@@ -1180,6 +1222,7 @@ impl Engine for EnglishEngine {
         self.selection = false;
         self.context_synced = false;
         self.pending_echo = None;
+        self.session_suppressed.clear();
         self.reset_word();
         self.changed();
     }

@@ -9,8 +9,8 @@ use crate::decoder::DecoderWord;
 use crate::dict::MAX_WORD_LENGTH;
 use crate::store::NgramContext;
 use crate::unicode::{
-    has_camel_transition, is_latin_letter, is_unicode_letter, is_unicode_mark, is_unicode_number,
-    to_lower_latin, to_upper_latin, utf8_decode, utf8_encode,
+    has_camel_transition, is_latin_letter, is_lower_latin, is_unicode_letter, is_unicode_mark,
+    is_unicode_number, is_upper_latin, to_lower_latin, to_upper_latin, utf8_decode, utf8_encode,
 };
 
 /// Common mail domains suggested after `"@"`, ordered by frequency.
@@ -357,8 +357,182 @@ pub(super) fn in_capitals(cps: &[u32]) -> bool {
 }
 
 #[inline]
+fn matches_ascii(cps: &[u32], s: &[u8]) -> bool {
+    cps.len() == s.len() && cps.iter().zip(s).all(|(&c, &b)| c == b as u32)
+}
+
+/// Whether `cps` looks like intentional camelCase or PascalCase (e.g. `TypeScript`, `JavaScript`,
+/// `GitHub`, `macOS`, `iPhone`, `iOS`, `eBay`, `SebType`, `camelCase`, `userId`, `LaTeX`) rather
+/// than arbitrary/alternating mixed-case typos (`TeH`, `HeLo`, `WrOlD`, `iLl`, `IlL`).
 pub(super) fn is_camel_case(cps: &[u32]) -> bool {
-    has_camel_transition(cps)
+    let letters: &[u32] = match cps.iter().position(|&c| !is_letter(c)) {
+        Some(pos) => &cps[..pos],
+        None => cps,
+    };
+    if matches_ascii(letters, b"LaTeX")
+        || matches_ascii(letters, b"TeX")
+        || matches_ascii(letters, b"BibTeX")
+    {
+        return true;
+    }
+    if letters.len() < 3 || !has_camel_transition(letters) {
+        return false;
+    }
+    let mut humps: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0usize;
+    for i in 1..letters.len() {
+        if is_lower_latin(letters[i - 1]) && is_upper_latin(letters[i]) {
+            humps.push((start, i));
+            start = i;
+        }
+    }
+    humps.push((start, letters.len()));
+
+    // Reject trailing single uppercase letter after lowercase (`TeH`, `IlL`, `WrOlD`) and any
+    // 1-char uppercase hump after the first segment.
+    if humps[1..].iter().any(|&(s, e)| e - s < 2) {
+        return false;
+    }
+
+    let first_len = humps[0].1 - humps[0].0;
+    let max_hump = humps.iter().map(|&(s, e)| e - s).max().unwrap_or(0);
+    if is_lower_latin(letters[0]) {
+        // Single-letter lowercase prefix (`iPhone`, `eBay`, `iOS`, `eSIM`, `gRPC`): require a
+        // 3+ letter second hump or an ALL-CAPS acronym (`iOS`), rejecting `iLl` / `tEh` / `hElLo`.
+        if first_len == 1 {
+            let (s1, e1) = humps[1];
+            let second_all_caps = letters[s1..e1].iter().all(|&c| is_upper_latin(c));
+            if (e1 - s1) < 3 && !second_all_caps {
+                return false;
+            }
+        }
+        !(humps.len() >= 3 && max_hump <= 2)
+    } else {
+        // PascalCase (`TypeScript`, `GitHub`, `SebType`, `LeBron`, `DeShawn`, `WeChat`, `ChatGPT`):
+        // reject short alternating patterns like `HeLo` or `AbCdEf`.
+        letters.len() >= 5 && max_hump >= 3
+    }
+}
+
+/// Whether `cps` has the ambiguous `[a-z][A-Z][a-z]+` single-lowercase-prefix TitleCase shape
+/// (e.g. `wRold`, `hEllp`, `tHier`, `iPhone`, `eBay`). Unlike ALL-CAPS second humps (`iOS`, `gRPC`)
+/// or multi-letter first humps (`TypeScript`, `macOS`), unknown words of this shape should not be
+/// auto-preserved or auto-learned from a single unpicked occurrence.
+pub(super) fn is_single_lower_title_shape(cps: &[u32]) -> bool {
+    let letters: &[u32] = match cps.iter().position(|&c| !is_letter(c)) {
+        Some(pos) => &cps[..pos],
+        None => cps,
+    };
+    letters.len() >= 3
+        && is_lower_latin(letters[0])
+        && is_upper_latin(letters[1])
+        && letters[2..].iter().all(|&c| is_lower_latin(c))
+}
+
+/// Whether `cps` is an apostrophe-prefixed proper noun (`O'Kowalski`, `D'Angelo`, `L'Oreal`,
+/// `d'Artagnan`, `De'Aaron`): a 1–2 letter prefix before `'` followed by a TitleCase `[A-Z][a-z]{2,}`
+/// or non-ambiguous `is_camel_case` stem. Rejects typo contractions (`don'T`, `can'T`, `i'M`, `o'BaC`).
+pub(super) fn is_apostrophe_proper_name(cps: &[u32]) -> bool {
+    let Some(apos) = cps.iter().position(|&c| !is_letter(c)) else {
+        return false;
+    };
+    if ascii_apostrophe(cps[apos]) != b'\'' as u32 {
+        return false;
+    }
+    let prefix = &cps[..apos];
+    let stem = &cps[apos + 1..];
+    if !(1..=2).contains(&prefix.len()) || stem.len() < 3 {
+        return false;
+    }
+    if !prefix.iter().all(|&c| is_latin_letter(c)) || !stem.iter().all(|&c| is_latin_letter(c)) {
+        return false;
+    }
+    if prefix.len() == 2 && !is_lower_latin(prefix[1]) {
+        return false;
+    }
+    let stem_title = is_upper_latin(stem[0]) && stem[1..].iter().all(|&c| is_lower_latin(c));
+    stem_title || (is_camel_case(stem) && !is_single_lower_title_shape(stem))
+}
+
+/// Whether `cps` is an intentional mixed-case identifier or proper noun (`is_camel_case` or
+/// `is_apostrophe_proper_name`).
+#[inline]
+pub(super) fn is_intentional_mixed_case(cps: &[u32]) -> bool {
+    is_camel_case(cps) || is_apostrophe_proper_name(cps)
+}
+
+/// Whether `exact_word` (case-sensitive, matching `RecentContext::matching_entries`'s `m.text`)
+/// appears in `live_ctx` / `recent_text` exclusively inside technical/code tokens (tokens
+/// containing a tech delimiter or digit, e.g. `foo_teh`, `foo-teh`, `@teh`) and never as a
+/// standalone prose word. Returns `false` if the word does not appear in either text buffer
+/// (e.g. direct `SessionCache` injection or a genuinely committed standalone case variant).
+pub(super) fn word_only_in_tech_tokens(
+    exact_word: &str,
+    live_ctx: &str,
+    recent_text: &str,
+) -> bool {
+    const PROSE_EDGE: &[char] = &[
+        '(', ')', '[', ']', '{', '}', '"', ',', ';', '!', '?', '.', '\'', '\u{2018}', '\u{2019}',
+        '\u{201c}', '\u{201d}',
+    ];
+    let mut saw_tech = false;
+    for text in [live_ctx, recent_text] {
+        for raw_tok in text.split_whitespace() {
+            let tok = raw_tok.trim_matches(PROSE_EDGE);
+            if tok.is_empty() {
+                continue;
+            }
+            let has_tech = tok.as_bytes().iter().copied().any(is_tech_restraint_before);
+            if !has_tech {
+                if ascii_apostrophes_str(tok) == exact_word {
+                    return false;
+                }
+                continue;
+            }
+            for seg in tok
+                .split(|c: char| !(c.is_alphabetic() || ascii_apostrophe(c as u32) == b'\'' as u32))
+            {
+                let seg = seg.trim_matches(['\'', '\u{2019}']);
+                if !seg.is_empty() && ascii_apostrophes_str(seg) == exact_word {
+                    saw_tech = true;
+                }
+            }
+        }
+    }
+    saw_tech
+}
+
+/// Whether `lower` is a known dot-abbreviation starter (e.g. `dr`, `mr`, `etc`, `vs`, `ph`).
+#[inline]
+pub(super) fn is_dot_abbrev_word(lower: &str) -> bool {
+    lower == "ph" || ABBREVIATIONS.binary_search(&lower).is_ok()
+}
+
+/// Whether `b` (immediately before a composing word) is a digit or technical/code delimiter that
+/// should suppress autocorrect and unpicked history learning on the following token.
+#[inline]
+pub(super) fn is_tech_restraint_before(b: u8) -> bool {
+    b.is_ascii_digit()
+        || matches!(
+            b,
+            b'.' | b'/'
+                | b':'
+                | b'_'
+                | b'-'
+                | b'\\'
+                | b'='
+                | b'+'
+                | b'@'
+                | b'$'
+                | b'<'
+                | b'>'
+                | b'~'
+                | b'`'
+                | b'#'
+                | b'|'
+                | b'&'
+                | b'%'
+        )
 }
 
 pub(super) fn with_case(word: &str, typed: &[u32]) -> String {

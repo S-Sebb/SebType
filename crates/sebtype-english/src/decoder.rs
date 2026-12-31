@@ -912,6 +912,13 @@ fn run_suggest<T: Lexicon>(
             if (st.word_len as usize) + 2 >= MAX_WORD_LENGTH {
                 return None;
             }
+            if st.word_len == 1
+                && st.word[0] != b'a' as u32
+                && st.word[0] != b'A' as u32
+                && st.word[0] != b'I' as u32
+            {
+                return None;
+            }
             if st.spatial_cost > max_penalty * 0.55 {
                 return None;
             }
@@ -1175,7 +1182,34 @@ fn run_suggest<T: Lexicon>(
             continue;
         }
         let word_str = utf8_encode(&st.word[..st.word_len as usize]);
-        let eff_freq = eval_freq(&word_str, st.freq);
+        let eff_freq = if st.word_count > 1 {
+            let word2 = st.word[..st.word_len as usize]
+                .iter()
+                .rposition(|&c| c == b' ' as u32)
+                .map(|sp| &st.word[sp + 1..st.word_len as usize])
+                .unwrap_or(&[]);
+            if word2.is_empty() {
+                continue;
+            }
+            if word2.len() == 1 && word2[0] != b'a' as u32 && word2[0] != b'I' as u32 {
+                continue;
+            }
+            let w2_freq = if freq_cb.is_some() {
+                eval_freq(&utf8_encode(word2), st.freq)
+            } else {
+                st.freq
+            };
+            if w2_freq < MIN_SPLIT_FREQ {
+                continue;
+            }
+            let w2_short_capped = word2.len() < 4 && word2[0] != to_lower_latin(word2[0]);
+            if w2_short_capped && w2_freq < MIN_SPLIT_FREQ * 2 {
+                continue;
+            }
+            w2_freq
+        } else {
+            eval_freq(&word_str, st.freq)
+        };
         let boost = if st.word_count == 1 {
             context_boost.map_or(0.0, |cb| cb(&word_str))
         } else {

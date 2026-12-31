@@ -418,7 +418,7 @@ fn a_contraction_typed_without_its_apostrophe_in_context() {
         ("", "proffession", "profession "),
         ("Why ", "wer", "we're "),
         ("", "yeras", "years "),
-        ("anabolic ", "steriods", "steriods "),
+        ("anabolic ", "steriods", "steroids "),
         ("", "ID", "ID "),
         ("", "ILL", "ILL "),
     ];
@@ -3902,5 +3902,697 @@ fn round1_review_bos_reload_echo_edge_cases_quotes_and_plain_email() {
         assert!(!tsv.contains("secret_plain_token"), "{tsv}");
         assert!(!tsv.contains("user@ou"), "{tsv}");
         assert!(!tsv.contains("@ou"), "{tsv}");
+    }
+}
+
+#[test]
+fn tech_punctuation_restraint_dot_abbreviations_and_email_continuation() {
+    let _g = lock_lm();
+    for with_model in [false, true] {
+        let mut f = EnglishFixture::new(&format!("tech_restraint_{with_model}"), with_model);
+        if with_model {
+            f.load_model();
+        }
+
+        // 1. Technical/code delimiters before a word suppress autocorrect (`foo_teh` -> `foo_teh`).
+        for (ctx, expects_lm) in [
+            ("foo.", true),
+            ("foo/", true),
+            ("foo:", true),
+            ("foo1", true),
+            ("foo_", true),
+            ("foo-", true),
+            ("foo\\", true),
+            ("foo=", true),
+            ("foo+", true),
+            ("foo@", false), // email domain mode skips LM ranking
+            ("@", true),     // @mention / decorator uses LM with tech restraint
+            ("foo$", true),
+            ("foo<", true),
+            ("foo>", true),
+            ("foo~", true),
+            ("foo`", true),
+            ("foo#", true),
+            ("foo|", true),
+            ("foo&", true),
+            ("foo%", true),
+        ] {
+            f.en().set_context(ctx, "", false);
+            f.type_keys_no_settle("teh");
+            let ranked = f.ready_count();
+            f.en().settle();
+            if with_model && expects_lm {
+                assert!(f.ready(ranked), "ctx={ctx:?}");
+            }
+            assert_eq!(
+                f.en().highlighted(),
+                -1,
+                "with_model={with_model} ctx={ctx:?} list={:?}",
+                f.list()
+            );
+            f.type_str(" ");
+            assert_eq!(
+                f.en().take_commit(),
+                "teh ",
+                "with_model={with_model} ctx={ctx:?}"
+            );
+        }
+
+        // Prose parentheses and sentence-ending period on typos still autocorrect.
+        f.en().set_context("(", "", false);
+        f.type_keys_no_settle("teh");
+        let ranked = f.ready_count();
+        f.en().settle();
+        if with_model {
+            assert!(f.ready(ranked));
+        }
+        f.type_str(")");
+        assert_eq!(
+            f.en().take_commit(),
+            "the)",
+            "with_model={with_model} (teh) -> (the)"
+        );
+
+        f.en().set_context("", "", false);
+        f.type_keys_no_settle("teh");
+        let ranked = f.ready_count();
+        f.en().settle();
+        if with_model {
+            assert!(f.ready(ranked));
+        }
+        f.type_str(".");
+        assert_eq!(
+            f.en().take_commit(),
+            "the.",
+            "with_model={with_model} teh. -> the."
+        );
+
+        // 2. Dot-abbreviations (`i.e.`, `e.g.`, `Ph.D.`) stay intact.
+        for (ctx, abbrev) in [
+            ("use ", "i.e."),
+            ("", "e.g."),
+            ("use ", "e.g."),
+            ("earned a ", "Ph.D."),
+            ("", "Ph.D."),
+        ] {
+            f.en().set_context(ctx, "", false);
+            let mut out = String::new();
+            for ch in abbrev.chars() {
+                if ch == '.' {
+                    f.type_str(".");
+                } else {
+                    f.type_keys_no_settle(&ch.to_string());
+                    let ranked = f.ready_count();
+                    f.en().settle();
+                    if with_model {
+                        let _ = f.ready(ranked);
+                    }
+                }
+                out.push_str(&f.en().take_commit());
+            }
+            assert_eq!(
+                out, abbrev,
+                "with_model={with_model} ctx={ctx:?} abbrev={abbrev:?}"
+            );
+        }
+
+        // 3. Email domain continuation after `.` (`dev@gmail.c`): never autocorrects, offers
+        //    `gmail.com`, and selecting completes only the remaining suffix `"com"`.
+        f.en().set_context("", "", false);
+        let mut buf = String::new();
+        for ch in "dev@gmail.c".chars() {
+            let taken = f.en().key(&Key::press(char_sym(ch), 0));
+            f.en().settle();
+            let c = f.en().take_commit();
+            buf.push_str(&c);
+            if !taken {
+                buf.push(ch);
+            }
+        }
+        assert_eq!(buf, "dev@gmail.");
+        assert_eq!(f.en().preedit().text(), "c");
+        assert_eq!(f.list(), vec!["gmail.com"]);
+        assert_eq!(f.en().highlighted(), -1);
+        f.en().select_at(0);
+        assert_eq!(f.en().take_edit().delete_before, 0);
+        let completion = f.en().take_commit();
+        buf.push_str(&completion);
+        assert_eq!(buf, "dev@gmail.com", "with_model={with_model}");
+
+        // Pressing Space on `dev@gmail.c` commits `"c "` without autocorrection.
+        f.en().set_context("dev@gmail.", "", false);
+        f.type_str("c");
+        assert_eq!(f.list(), vec!["gmail.com"]);
+        assert_eq!(f.en().highlighted(), -1);
+        f.type_str(" ");
+        assert_eq!(f.en().take_commit(), "c ", "with_model={with_model}");
+
+        // 4. Punctuation-prefixed `@mention`s in Field::Text (`(@g`, `"@g`, `[@g`) do NOT enter
+        //    email-domain mode, while `(dev@gmail.c` still offers email domains.
+        for mention_ctx in ["(@", "\"@", "[@"] {
+            f.en().set_context(mention_ctx, "", false);
+            f.type_keys_no_settle("g");
+            let ranked = f.ready_count();
+            f.en().settle();
+            if with_model {
+                assert!(f.ready(ranked), "mention_ctx={mention_ctx:?}");
+            }
+            assert!(
+                !f.list().iter().any(|w| w == "gmail.com"),
+                "with_model={with_model} mention_ctx={mention_ctx:?} unexpectedly entered email mode: {:?}",
+                f.list()
+            );
+            assert_eq!(f.en().highlighted(), -1);
+            f.type_str(" ");
+            assert_eq!(f.en().take_commit(), "g ");
+        }
+        f.en().set_context("(dev@gmail.", "", false);
+        f.type_str("c");
+        assert_eq!(f.list(), vec!["gmail.com"]);
+    }
+}
+
+#[test]
+fn round1_review_tech_session_single_lower_honorifics_apostrophe_mentions_and_latex() {
+    let _g = lock_lm();
+
+    // 1. Technical tokens (`foo_teh`, `foo-teh`, `@teh`) committed via Core / RecentContext must
+    //    NOT poison SessionCache so subsequent standalone prose `teh` still corrects to `the`.
+    {
+        let dir = TempDir::new("round1_tech_session");
+        let user_dir = dir.path().to_string_lossy().into_owned();
+        let dict = en_dict_path();
+        let settings = Settings {
+            languages: vec![Lang::English],
+            ..Settings::default()
+        };
+        let mut core = Core::new(
+            Box::new(move |l| {
+                if l != Lang::English {
+                    return None;
+                }
+                Some(make_english(
+                    EnglishPaths {
+                        dictionary: dict.clone(),
+                        user_dir: user_dir.clone(),
+                        ..EnglishPaths::default()
+                    },
+                    None,
+                ))
+            }),
+            settings,
+            default_clock(),
+        );
+        core.focus_app("app.code", false);
+        core.set_scope("app.code", true);
+        assert_eq!(core.active_scope(), "app.code");
+        let type_through_core = |core: &mut Core, s: &str| -> String {
+            let mut out = String::new();
+            for ch in s.chars() {
+                let taken = core.key(&Key::press(char_sym(ch), 0));
+                core.settle();
+                out.push_str(&core.take_commit());
+                if !taken {
+                    out.push(ch);
+                }
+            }
+            out
+        };
+        assert_eq!(type_through_core(&mut core, "foo_teh "), "foo_teh ");
+        assert_eq!(type_through_core(&mut core, "foo-teh "), "foo-teh ");
+        assert_eq!(type_through_core(&mut core, "@teh "), "@teh ");
+        // Confirm Core actually recorded `"teh"` into RecentContext (proving the engine guard
+        // is what prevents SessionCache shielding, not an inactive scope).
+        assert!(
+            core.recent_context()
+                .matching_entries("app.code", "teh", 8, Some(Lang::English))
+                .iter()
+                .any(|m| m.text == "teh"),
+            "expected Core to record technical `teh` into RecentContext"
+        );
+
+        // Same turn: standalone `teh ` still autocorrects to `the `.
+        assert_eq!(type_through_core(&mut core, "teh "), "the ");
+
+        // New turn in the same app scope (flushed into RecentContext turns): still corrects.
+        let _ = core.key(&Key::press(keysym::RETURN, 0));
+        let _ = core.take_commit();
+        core.set_context("", "", false);
+        assert_eq!(type_through_core(&mut core, "foo_teh "), "foo_teh ");
+        let _ = core.key(&Key::press(keysym::RETURN, 0));
+        let _ = core.take_commit();
+        core.set_context("", "", false);
+        assert_eq!(type_through_core(&mut core, "teh "), "the ");
+
+        // Case-sensitive suppression: committing technical lowercase `foo_qxz ` must NOT suppress
+        // a genuinely committed standalone case variant `Qxz ` from SessionCache prefix recall.
+        let _ = core.key(&Key::press(keysym::RETURN, 0));
+        let _ = core.take_commit();
+        core.set_context("", "", false);
+        assert_eq!(type_through_core(&mut core, "foo_qxz "), "foo_qxz ");
+        assert_eq!(type_through_core(&mut core, "Qxz "), "Qxz ");
+        // New turn: typing prefix `qx` still recalls `Qxz` from SessionCache despite `foo_qxz`.
+        let _ = core.key(&Key::press(keysym::RETURN, 0));
+        let _ = core.take_commit();
+        core.set_context("", "", false);
+        for ch in "qx".chars() {
+            let _ = core.key(&Key::press(char_sym(ch), 0));
+            core.settle();
+        }
+        let cands = core.candidates(30);
+        assert!(
+            cands.iter().any(|c| c.text == "Qxz"),
+            "standalone Qxz wrongly suppressed by technical foo_qxz: {cands:?}"
+        );
+        core.clear();
+
+        // Likewise, after technical `foo_teh `, a genuinely committed standalone `Teh` still
+        // shields `Teh` in SessionCache (stays `Teh `, not `The `), while `foo_teh` alone never
+        // shielded lowercase `teh ` above.
+        core.recent_context()
+            .record_commit("app.code", "Teh", "teh", Lang::English);
+        core.set_context("", "", false);
+        assert_eq!(type_through_core(&mut core, "Teh "), "Teh ");
+    }
+
+    let mut f = EnglishFixture::new("round1_review_fixes", true);
+    f.load_model();
+    let commit_ranked = |f: &mut EnglishFixture, ctx: &str, typed: &str| -> String {
+        f.en().set_context(ctx, "", false);
+        f.type_keys_no_settle(typed);
+        let ranked = f.ready_count();
+        f.en().settle();
+        assert!(f.ready(ranked), "ranking timed out for {ctx:?} + {typed:?}");
+        f.type_str(" ");
+        f.en().take_commit()
+    };
+
+    // 2. Single-letter-prefix arbitrary mixed-case typos (`wRold`, `hEllp`, `tHier`) must NOT
+    //    hijack later spellings (`wrold` -> `world`, `hellp` -> `help`, `thier` -> `their`),
+    //    while known dictionary camelCase and multi-char first-hump camelCase stay preserved.
+    for word in [
+        "iPhone",
+        "iOS",
+        "iPad",
+        "eBay",
+        "gRPC",
+        "TypeScript",
+        "JavaScript",
+        "GitHub",
+        "macOS",
+        "PyTorch",
+    ] {
+        assert_eq!(
+            commit_ranked(&mut f, "using ", word),
+            format!("{word} "),
+            "camelCase word={word:?}"
+        );
+    }
+
+    let rc = Arc::new(RecentContext::new(Arc::new(|| {
+        TimePoint::from_secs(20_000)
+    })));
+    for poison in ["wRold", "hEllp", "tHier"] {
+        rc.record_commit(
+            "app.chat",
+            poison,
+            &poison.to_ascii_lowercase(),
+            Lang::English,
+        );
+    }
+    f.en().set_recent_context(Some(Arc::clone(&rc)), "app.chat");
+    assert_eq!(commit_ranked(&mut f, "", "wrold"), "world ");
+    assert_eq!(commit_ranked(&mut f, "", "hellp"), "hello ");
+    assert_eq!(commit_ranked(&mut f, "", "thier"), "their ");
+
+    let mut s = Settings {
+        autocorrect: false,
+        ..Settings::default()
+    };
+    f.en().apply_settings(&s, true);
+    for _ in 0..3 {
+        let _ = commit_ranked(&mut f, "", "wRold");
+        let _ = commit_ranked(&mut f, "", "hEllp");
+        let _ = commit_ranked(&mut f, "", "tHier");
+    }
+    s.autocorrect = true;
+    f.en().apply_settings(&s, true);
+    f.en().save();
+    let tsv = fs::read_to_string(f.dir.path().join("en_history.tsv")).unwrap_or_default();
+    for poison in ["wRold", "hEllp", "tHier"] {
+        assert!(
+            !tsv.contains(poison),
+            "single-lower OOV typo {poison:?} poisoned en_history.tsv:\n{tsv}"
+        );
+    }
+    assert_eq!(commit_ranked(&mut f, "", "wrold"), "world ");
+    assert_eq!(commit_ranked(&mut f, "", "hellp"), "hello ");
+    assert_eq!(commit_ranked(&mut f, "", "thier"), "their ");
+
+    // 3. Honorific auto-capitalization (`mr.` -> `Mr.`, `dr.` -> `Dr.`, `mrs.` -> `Mrs.`) is
+    //    preserved while `Ph.D.`, `i.e.`, `e.g.`, `U.S.` stay intact.
+    for (ctx, typed, expected) in [
+        ("I met ", "mr", "Mr."),
+        ("I met ", "dr", "Dr."),
+        ("I met ", "mrs", "Mrs."),
+    ] {
+        f.en().set_context(ctx, "", false);
+        f.type_keys_no_settle(typed);
+        let ranked = f.ready_count();
+        f.en().settle();
+        assert!(f.ready(ranked), "honorific {typed:?}");
+        f.type_str(".");
+        assert_eq!(
+            f.en().take_commit(),
+            expected,
+            "ctx={ctx:?} typed={typed:?}."
+        );
+    }
+    for (ctx, abbrev) in [
+        ("earned a ", "Ph.D."),
+        ("use ", "i.e."),
+        ("use ", "e.g."),
+        ("in the ", "U.S."),
+    ] {
+        f.en().set_context(ctx, "", false);
+        let mut out = String::new();
+        for ch in abbrev.chars() {
+            if ch == '.' {
+                f.type_str(".");
+            } else {
+                f.type_keys_no_settle(&ch.to_string());
+                let ranked = f.ready_count();
+                f.en().settle();
+                let _ = f.ready(ranked);
+            }
+            out.push_str(&f.en().take_commit());
+        }
+        assert_eq!(out, abbrev, "ctx={ctx:?} abbrev={abbrev:?}");
+    }
+
+    // 4. OOV apostrophe-capitalized names (`O'Kowalski`, `D'Angelo`, `L'Oreal`, `d'Artagnan`)
+    //    are preserved, cached in SessionCache, and learned in EnHistoryStore, while typo
+    //    contractions (`don'T`, `can'T`, `i'M`, `o'BaC`) remain blocked.
+    for name in ["O'Kowalski", "D'Angelo", "L'Oreal", "d'Artagnan"] {
+        assert_eq!(
+            commit_ranked(&mut f, "", name),
+            format!("{name} "),
+            "sentence-start apostrophe name={name:?}"
+        );
+        rc.record_commit("app.chat", name, &name.to_ascii_lowercase(), Lang::English);
+        assert_eq!(
+            commit_ranked(&mut f, "met ", &name.to_ascii_lowercase()),
+            format!("{name} "),
+            "SessionCache recall for {name:?}"
+        );
+        for _ in 0..2 {
+            assert_eq!(commit_ranked(&mut f, "met ", name), format!("{name} "));
+        }
+    }
+    for bad in ["don'T", "can'T", "i'M", "o'BaC"] {
+        rc.record_commit("app.chat", bad, &bad.to_ascii_lowercase(), Lang::English);
+    }
+    let mut s2 = Settings {
+        autocorrect: false,
+        ..Settings::default()
+    };
+    f.en().apply_settings(&s2, true);
+    for bad in ["don'T", "can'T", "i'M", "o'BaC"] {
+        for _ in 0..3 {
+            let _ = commit_ranked(&mut f, "I ", bad);
+        }
+    }
+    s2.autocorrect = true;
+    f.en().apply_settings(&s2, true);
+    f.en().save();
+    let tsv2 = fs::read_to_string(f.dir.path().join("en_history.tsv")).unwrap_or_default();
+    for name in ["O'Kowalski", "D'Angelo", "L'Oreal", "d'Artagnan"] {
+        assert!(
+            tsv2.contains(name),
+            "apostrophe name {name:?} missing from en_history.tsv:\n{tsv2}"
+        );
+    }
+    for bad in ["don'T", "can'T", "i'M", "o'BaC"] {
+        assert!(
+            !tsv2.contains(bad),
+            "typo contraction {bad:?} poisoned en_history.tsv:\n{tsv2}"
+        );
+    }
+    assert_eq!(commit_ranked(&mut f, "I ", "don'T"), "don't ");
+    assert_eq!(commit_ranked(&mut f, "I ", "can'T"), "can't ");
+
+    // 6. `LaTeX`, `TeX`, `BibTeX` stay preserved at sentence start and mid-sentence.
+    for tex in ["LaTeX", "TeX", "BibTeX"] {
+        for ctx in ["", "using "] {
+            assert_eq!(
+                commit_ranked(&mut f, ctx, tex),
+                format!("{tex} "),
+                "ctx={ctx:?} tex={tex:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn casing_preservation_acronyms_oov_and_mixed_case_session_poisoning_guard() {
+    let _g = lock_lm();
+    let mut f = EnglishFixture::new("casing_and_acronyms", true);
+    f.load_model();
+
+    let commit_ranked = |f: &mut EnglishFixture, ctx: &str, typed: &str| -> String {
+        f.en().set_context(ctx, "", false);
+        f.type_keys_no_settle(typed);
+        let ranked = f.ready_count();
+        f.en().settle();
+        assert!(f.ready(ranked), "ranking timed out for {ctx:?} + {typed:?}");
+        f.type_str(" ");
+        f.en().take_commit()
+    };
+
+    // 1. Intentional camelCase/PascalCase preserved even when lowercase exists in en_US.dict.
+    for word in ["TypeScript", "JavaScript", "GitHub", "macOS", "iPhone"] {
+        for ctx in ["", "using "] {
+            assert_eq!(
+                commit_ranked(&mut f, ctx, word),
+                format!("{word} "),
+                "camelCase ctx={ctx:?} word={word:?}"
+            );
+        }
+    }
+
+    // 2. ALL-CAPS acronyms preserved standalone and in prose (not corrupted to IS/CUP/PRO/YOU).
+    for acronym in [
+        "OS", "PTO", "GPU", "CPU", "LLM", "SQL", "API", "SDK", "CLI", "GUI",
+    ] {
+        for ctx in ["", "the ", "using "] {
+            assert_eq!(
+                commit_ranked(&mut f, ctx, acronym),
+                format!("{acronym} "),
+                "acronym ctx={ctx:?} acronym={acronym:?}"
+            );
+        }
+    }
+
+    // 3. Technical / modern OOV words preserved without false autocorrection.
+    for oov in ["fomo", "yeet", "constexpr", "typedef", "Anthropic", "LLMs"] {
+        assert_eq!(
+            commit_ranked(&mut f, "", oov),
+            format!("{oov} "),
+            "oov={oov:?}"
+        );
+    }
+
+    // 4. Arbitrary mixed-case typos (`TeH`, `HeLo`, `WrOlD`) autocorrect and NEVER poison
+    //    RecentContext or EnHistoryStore even if forced/reverted into session memory.
+    for (typo, expected) in [("TeH", "The "), ("HeLo", "Hello "), ("WrOlD", "World ")] {
+        assert_eq!(
+            commit_ranked(&mut f, "", typo),
+            expected,
+            "mixed-case typo={typo:?}"
+        );
+    }
+
+    let rc = Arc::new(RecentContext::new(Arc::new(|| {
+        TimePoint::from_secs(10_000)
+    })));
+    for poison in ["TeH", "HeLo", "WrOlD"] {
+        rc.record_commit(
+            "app.chat",
+            poison,
+            &poison.to_ascii_lowercase(),
+            Lang::English,
+        );
+    }
+    f.en().set_recent_context(Some(Arc::clone(&rc)), "app.chat");
+    assert_eq!(commit_ranked(&mut f, "", "Teh"), "The ");
+    assert_eq!(commit_ranked(&mut f, "", "Helo"), "Hello ");
+    assert_eq!(commit_ranked(&mut f, "", "Wrold"), "World ");
+
+    // Even if committed with autocorrect disabled, arbitrary mixed-case words must not be learned
+    // into persistent EnHistoryStore.
+    let mut s = Settings {
+        autocorrect: false,
+        ..Settings::default()
+    };
+    f.en().apply_settings(&s, true);
+    for _ in 0..3 {
+        let _ = commit_ranked(&mut f, "", "TeH");
+        let _ = commit_ranked(&mut f, "", "HeLo");
+        let _ = commit_ranked(&mut f, "", "WrOlD");
+    }
+    s.autocorrect = true;
+    f.en().apply_settings(&s, true);
+    f.en().save();
+    let tsv = fs::read_to_string(f.dir.path().join("en_history.tsv")).unwrap_or_default();
+    for poison in ["TeH", "HeLo", "WrOlD"] {
+        assert!(
+            !tsv.contains(poison),
+            "arbitrary mixed-case {poison:?} poisoned en_history.tsv:\n{tsv}"
+        );
+    }
+    assert_eq!(commit_ranked(&mut f, "", "Teh"), "The ");
+    assert_eq!(commit_ranked(&mut f, "", "Helo"), "Hello ");
+}
+
+#[test]
+fn space_split_word2_filters_rare_short_capped_and_stray_single_letters() {
+    let mut prox = ProximityMap::new();
+    prox.set_layout(&sebtype_english::default_layout());
+
+    // 1. Exact boundary checks on MemoryTrie for Word 2's MIN_SPLIT_FREQ (64),
+    //    short-capped (< 4 chars, capitalized -> requires >= 128), and single-letter rules.
+    let mut trie = sebtype_english::MemoryTrie::new();
+    let put = |trie: &mut sebtype_english::MemoryTrie, word: &str, freq: u8| {
+        let cps = sebtype_english::utf8_decode(word);
+        trie.put(&cps, freq, false, Vec::new(), true);
+    };
+    put(&mut trie, "type", 200);
+    put(&mut trie, "rare", 63); // below MIN_SPLIT_FREQ (64)
+    put(&mut trie, "good", 64); // at MIN_SPLIT_FREQ (64)
+    put(&mut trie, "Ab", 127); // short-capped below 2 * MIN_SPLIT_FREQ (128)
+    put(&mut trie, "Ok", 128); // short-capped at 2 * MIN_SPLIT_FREQ (128)
+    put(&mut trie, "x", 220); // stray single letter (not `a` or `I`)
+    put(&mut trie, "a", 220); // valid single-letter word
+
+    let query_trie = |s: &str| -> Vec<String> {
+        let cps = sebtype_english::utf8_decode(s);
+        let xs = vec![-1; cps.len()];
+        let ys = vec![-1; cps.len()];
+        sebtype_english::suggest_memory_trie(&trie, &prox, &cps, &xs, &ys, None, 18)
+            .into_iter()
+            .map(|d| d.word)
+            .collect()
+    };
+
+    assert!(
+        !query_trie("typerare").iter().any(|w| w == "type rare"),
+        "word-2 freq=63 must be filtered"
+    );
+    assert!(
+        query_trie("typegood").iter().any(|w| w == "type good"),
+        "word-2 freq=64 must be allowed"
+    );
+    assert!(
+        !query_trie("typeAb").iter().any(|w| w == "type Ab"),
+        "short-capped word-2 freq=127 must be filtered"
+    );
+    assert!(
+        query_trie("typeOk").iter().any(|w| w == "type Ok"),
+        "short-capped word-2 freq=128 must be allowed"
+    );
+    assert!(
+        !query_trie("typex").iter().any(|w| w == "type x"),
+        "stray single-letter word-2 'x' must be filtered"
+    );
+    assert!(
+        query_trie("typea").iter().any(|w| w == "type a"),
+        "valid single-letter word-2 'a' must be allowed"
+    );
+
+    // 2. End-to-end checks on the real en_US.dict lexicon.
+    let mut dict = EnDict::new();
+    assert!(dict.open_file(en_dict_path(), 0, 0));
+    let query_dict = |s: &str| -> Vec<String> {
+        let cps = sebtype_english::utf8_decode(s);
+        let xs = vec![-1; cps.len()];
+        let ys = vec![-1; cps.len()];
+        suggest_en_dict(&dict, &prox, &cps, &xs, &ys, 18, None)
+            .into_iter()
+            .map(|d| d.word)
+            .collect()
+    };
+
+    let hx = query_dict("hellox");
+    assert!(
+        !hx.iter().any(|w| w == "hello x"),
+        "single-letter word-2 space split should be filtered: {hx:?}"
+    );
+    let ofthe = query_dict("ofthe");
+    assert!(
+        ofthe.iter().any(|w| w == "of the"),
+        "expected valid space split 'of the' in {ofthe:?}"
+    );
+    let ina = query_dict("ina");
+    assert!(
+        ina.iter().any(|w| w == "in a"),
+        "expected valid space split 'in a' in {ina:?}"
+    );
+}
+
+#[test]
+fn warm_lm_standalone_typos_and_ot_context_disambiguation() {
+    let _g = lock_lm();
+    let mut f = EnglishFixture::new("warm_lm_calibration", true);
+    f.load_model();
+
+    let commit_ranked = |f: &mut EnglishFixture, ctx: &str, typed: &str| -> String {
+        f.en().set_context(ctx, "", false);
+        f.type_keys_no_settle(typed);
+        let ranked = f.ready_count();
+        f.en().settle();
+        assert!(f.ready(ranked), "ranking timed out for {ctx:?} + {typed:?}");
+        f.type_str(" ");
+        f.en().take_commit()
+    };
+
+    // en-04: `ot` context disambiguation using pure-context + hint pooling.
+    for (ctx, expected) in [
+        ("A cup ", "of "),
+        ("A lot ", "of "),
+        ("I want ", "to "),
+        ("The book is ", "not "),
+    ] {
+        assert_eq!(
+            commit_ranked(&mut f, ctx, "ot"),
+            expected,
+            "context={ctx:?} typed=\"ot\""
+        );
+    }
+
+    // en-01: common standalone typos fixed with warm english.sblm (each evaluated independently).
+    for (typo, expected) in [
+        ("teh", "the "),
+        ("waht", "what "),
+        ("recieve", "receive "),
+        ("seperate", "separate "),
+        ("occured", "occurred "),
+        ("acheive", "achieve "),
+        ("definately", "definitely "),
+        ("mispell", "misspell "),
+        ("grammer", "grammar "),
+        ("noticable", "noticeable "),
+        ("definate", "definite "),
+        ("foriegn", "foreign "),
+        ("liason", "liaison "),
+        ("catagory", "category "),
+        ("changable", "changeable "),
+        ("relavant", "relevant "),
+    ] {
+        f.en().forget();
+        assert_eq!(
+            commit_ranked(&mut f, "", typo),
+            expected,
+            "standalone typo={typo:?}"
+        );
     }
 }

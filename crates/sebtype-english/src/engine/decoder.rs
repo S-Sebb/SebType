@@ -13,19 +13,23 @@ use crate::decoder::{
 };
 use crate::dict::{EnDict, MAX_WORD_LENGTH};
 use crate::store::{EnHistoryStore, EnPersonalStore, NgramContext};
-use crate::unicode::{utf8_decode, utf8_encode};
+use crate::unicode::{has_internal_upper_latin, utf8_decode, utf8_encode};
 
 use super::async_lm::{RankJob, RankKind};
 use super::text::{
     add_result, ascii_apostrophes_str, ascii_apostrophes_vec, curly_apostrophes, in_capitals,
-    is_camel_case, is_letter, lower_case, lower_case_word, ngram_context, upper_case, with_case,
+    is_intentional_mixed_case, is_letter, is_single_lower_title_shape, is_tech_restraint_before,
+    lower_case, lower_case_word, ngram_context, upper_case, with_case, word_only_in_tech_tokens,
     EMAIL_DOMAINS,
 };
-use super::{EnglishEngine, AUTOCORRECT_THRESHOLD};
+use super::{EnglishEngine, AUTOCORRECT_THRESHOLD, CONTEXT_CHARS};
 
 impl EnglishEngine {
     pub(super) fn after_at(&self) -> &str {
-        let start = self.context.rfind([' ', '\t', '\n']).map_or(0, |i| i + 1);
+        let start = self
+            .context
+            .rfind([' ', '\t', '\n', '\r'])
+            .map_or(0, |i| i + 1);
         let word = &self.context[start..];
         match word.rfind('@') {
             Some(at) => &word[at + 1..],
@@ -34,8 +38,22 @@ impl EnglishEngine {
     }
 
     pub(super) fn at_email(&self) -> bool {
-        let start = self.context.rfind([' ', '\t', '\n']).map_or(0, |i| i + 1);
-        self.context[start..].contains('@')
+        let start = self
+            .context
+            .rfind([' ', '\t', '\n', '\r'])
+            .map_or(0, |i| i + 1);
+        let word = &self.context[start..];
+        if self.field == Field::Plain {
+            return word.contains('@');
+        }
+        let Some(at) = word.rfind('@') else {
+            return false;
+        };
+        if at == 0 || word[..at].contains('@') {
+            return false;
+        }
+        let prev = word.as_bytes()[at - 1];
+        prev.is_ascii_alphanumeric() || matches!(prev, b'.' | b'_' | b'-' | b'+')
     }
 
     pub(super) fn domains_for(&self, typed: &str) -> Vec<String> {
@@ -172,10 +190,12 @@ impl EnglishEngine {
         self.model_strip = false;
         self.strip.clear();
 
-        // Right after "@": domains, never a correction.
-        self.domains = self.context.ends_with('@');
+        // Inside an email domain after "@": domain completions, never a correction.
+        self.domains = self.at_email();
         if self.domains {
-            self.strip = self.domains_for(&typed);
+            let mut query = self.after_at().to_owned();
+            query.push_str(&typed);
+            self.strip = self.domains_for(&query);
             return;
         }
         if !self.main.valid() {
@@ -185,7 +205,7 @@ impl EnglishEngine {
         let context = ngram_context(&ascii_apostrophes_str(&self.context));
         let now = now_unix_sec();
         let has_hist_ctx = self.history.has_context(&context);
-        let session_boosts: HashMap<String, f32> =
+        let mut session_boosts: HashMap<String, f32> =
             if self.field == Field::Text && self.learning && !self.recent_scope.is_empty() {
                 self.recent
                     .as_ref()
@@ -194,6 +214,36 @@ impl EnglishEngine {
             } else {
                 HashMap::new()
             };
+        if session_boosts.is_empty() {
+            self.session_suppressed.clear();
+        } else {
+            self.session_suppressed
+                .retain(|k, _| session_boosts.contains_key(&lower_case_word(k)));
+            if !self.session_suppressed.is_empty() {
+                if let Some(ref recent) = self.recent {
+                    let mut checked_lower: Vec<String> = Vec::new();
+                    for k in self.session_suppressed.keys() {
+                        let wl = lower_case_word(k);
+                        if !session_boosts.contains_key(&wl) || checked_lower.contains(&wl) {
+                            continue;
+                        }
+                        checked_lower.push(wl.clone());
+                        let any_unsuppressed = recent
+                            .matching_entries(&self.recent_scope, &wl, 8, Some(Lang::English))
+                            .into_iter()
+                            .filter(|e| lower_case_word(&ascii_apostrophes_str(&e.text)) == wl)
+                            .any(|e| {
+                                let exact = ascii_apostrophes_str(&e.text);
+                                let sup = self.session_suppressed.get(&exact).copied().unwrap_or(0);
+                                e.count > sup
+                            });
+                        if !any_unsuppressed {
+                            session_boosts.remove(&wl);
+                        }
+                    }
+                }
+            }
+        }
 
         let mut personal_hits: Vec<DecoderWord> = Vec::new();
         let mut history_hits: Vec<DecoderWord> = Vec::new();
@@ -232,8 +282,12 @@ impl EnglishEngine {
         }
 
         let typed_lower_text = lower_case_word(&typed);
-        let typed_camel = is_camel_case(&letters);
+        let typed_known =
+            self.main.has(&typed) || self.personal.has(&typed) || self.history.has(&typed);
+        let typed_camel = is_intentional_mixed_case(&letters)
+            && (!is_single_lower_title_shape(&letters) || typed_known);
         let main_has_lower = self.main.has(&typed_lower_text);
+        let exact_main_acronym = in_capitals(&letters) && self.main.has(&typed);
 
         // 1-commit same-app SessionCache entity supply and autocorrect shield.
         let mut session_words: Vec<String> = Vec::new();
@@ -244,6 +298,7 @@ impl EnglishEngine {
             && !typed_lower_text.is_empty()
         {
             if let Some(ref recent) = self.recent {
+                let mut recent_text_cache: Option<String> = None;
                 for m in recent.matching_entries(
                     &self.recent_scope,
                     &typed_lower_text,
@@ -258,11 +313,38 @@ impl EnglishEngine {
                     if !wcps.iter().all(|&c| is_letter(c) || c == b'\'' as u32) {
                         continue;
                     }
-                    if self.main.offensive(&w) || self.main.offensive(&lower_case_word(&w)) {
-                        continue;
-                    }
                     let wl = lower_case_word(&w);
                     if !wl.starts_with(&typed_lower_text) {
+                        continue;
+                    }
+                    // Skip words that only entered SessionCache via technical/code delimiter tokens
+                    // (`foo_teh`, `foo-teh`, `@teh`) so they never shield later prose typos.
+                    // Keyed case-sensitively to match `RecentContext::matching_entries`'s `m.text`
+                    // so technical `foo_teh` does not suppress a genuine standalone `Teh`.
+                    let sup = self.session_suppressed.get(&w).copied().unwrap_or(0);
+                    if m.count <= sup {
+                        continue;
+                    }
+                    let recent_text = recent_text_cache.get_or_insert_with(|| {
+                        recent.recent_text(&self.recent_scope, CONTEXT_CHARS)
+                    });
+                    if word_only_in_tech_tokens(&w, &self.context, recent_text) {
+                        continue;
+                    }
+                    // Never allow one-shot arbitrary mixed-case typos (`TeH`, `HeLo`, `WrOlD`) or
+                    // unknown single-letter-prefix TitleCase typos (`wRold`, `hEllp`, `tHier`) to
+                    // poison the session cache or hijack later spellings.
+                    let w_all_upper = in_capitals(&wcps);
+                    let w_internal_mixed = has_internal_upper_latin(&wcps) && !w_all_upper;
+                    let w_known =
+                        self.main.has(&w) || self.personal.has(&w) || self.history.has(&w);
+                    if w_internal_mixed
+                        && !w_known
+                        && (!is_intentional_mixed_case(&wcps) || is_single_lower_title_shape(&wcps))
+                    {
+                        continue;
+                    }
+                    if self.main.offensive(&w) || self.main.offensive(&wl) {
                         continue;
                     }
                     if wl == typed_lower_text {
@@ -283,10 +365,12 @@ impl EnglishEngine {
             if w.word == typed {
                 typed_found = true;
             } else {
+                if exact_main_acronym && w.kind == CandidateKind::Whitelist {
+                    continue;
+                }
                 if typed_camel
-                    && !main_has_lower
                     && lower_case_word(&w.word) == typed_lower_text
-                    && !is_camel_case(&utf8_decode(&w.word))
+                    && !is_intentional_mixed_case(&utf8_decode(&w.word))
                 {
                     continue;
                 }
@@ -302,7 +386,7 @@ impl EnglishEngine {
                     if added_user >= 2 {
                         break;
                     }
-                    if !is_camel_case(&utf8_decode(&w.word)) {
+                    if !is_intentional_mixed_case(&utf8_decode(&w.word)) {
                         continue;
                     }
                     let wl = lower_case_word(&w.word);
@@ -326,11 +410,12 @@ impl EnglishEngine {
             }
         }
         if let (Some(first), Some(strip_first)) = (results.first(), strip.first()) {
-            let whitelisted = first.kind == CandidateKind::Whitelist;
+            let whitelisted = first.kind == CandidateKind::Whitelist && !exact_main_acronym;
             let first_is_main_camel =
-                self.main.has(&first.word) && is_camel_case(&utf8_decode(&first.word));
-            let preserve_mixed = typed_camel && !main_has_lower && !first_is_main_camel;
-            let allowed = whitelisted || (letters.len() > 1 && !typed_found && !preserve_mixed);
+                self.main.has(&first.word) && is_intentional_mixed_case(&utf8_decode(&first.word));
+            let preserve_mixed = typed_camel && !first_is_main_camel;
+            let allowed = whitelisted
+                || (letters.len() > 1 && !typed_found && !preserve_mixed && !exact_main_acronym);
             let strong = whitelisted
                 || (first.appropriate_for_autocorrect
                     && normalized_score(&letters, &first.word, first.score)
@@ -378,7 +463,7 @@ impl EnglishEngine {
                 if lower_case_word(w) != typed_lower_text || all_caps(w) || !has_fn(w) {
                     continue;
                 }
-                if is_camel_case(&utf8_decode(w)) {
+                if is_intentional_mixed_case(&utf8_decode(w)) {
                     if mixed_match.is_empty() {
                         mixed_match = w.clone();
                     }
@@ -410,7 +495,7 @@ impl EnglishEngine {
                 if !typed_camel && !main_has_lower {
                     for dw in &history_hits {
                         if lower_case_word(&dw.word) == typed_lower_text
-                            && is_camel_case(&utf8_decode(&dw.word))
+                            && is_intentional_mixed_case(&utf8_decode(&dw.word))
                             && self.history.has(&dw.word)
                         {
                             learned = with_case(&dw.word, &letters);
@@ -438,7 +523,7 @@ impl EnglishEngine {
                         if all_caps(w) {
                             continue;
                         }
-                        if is_camel_case(&utf8_decode(w)) {
+                        if is_intentional_mixed_case(&utf8_decode(w)) {
                             if mixed_session.is_empty() {
                                 mixed_session = w.clone();
                             }
@@ -472,14 +557,9 @@ impl EnglishEngine {
         let stray = letters.len() > 1 && letters[1..].iter().any(|&c| c != lower_case(c));
         let mut main_camel_exact = String::new();
         let mut has_main_camel_cand = false;
-        if stray
-            && learned.is_empty()
-            && !self.main.has(&typed)
-            && !main_has_lower
-            && !all_caps(&typed)
-        {
+        if stray && learned.is_empty() && !self.main.has(&typed) && !all_caps(&typed) {
             for (i, r) in ranked.iter().enumerate() {
-                if !is_camel_case(&utf8_decode(&r.word)) || !self.main.has(&r.word) {
+                if !is_intentional_mixed_case(&utf8_decode(&r.word)) || !self.main.has(&r.word) {
                     continue;
                 }
                 if lower_case_word(&r.word) == typed_lower_text {
@@ -500,6 +580,7 @@ impl EnglishEngine {
         let read_small = learned.is_empty()
             && !self.main.has(&typed)
             && stray
+            && !typed_camel
             && !all_caps(&typed)
             && main_has_lower;
         let read_main_camel = learned.is_empty() && stray && !main_camel_exact.is_empty();
@@ -511,11 +592,11 @@ impl EnglishEngine {
         } else {
             utf8_encode(cased)
         };
-        let word_camel = is_camel_case(&utf8_decode(&word));
+        let word_camel = is_intentional_mixed_case(&utf8_decode(&word));
         let has_in_ranked = |w: &str| ranked.iter().any(|r| r.word == w);
 
         let preserve_typed =
-            !learned.is_empty() || (typed_camel && !main_has_lower && !has_main_camel_cand);
+            !learned.is_empty() || exact_main_acronym || (typed_camel && !has_main_camel_cand);
         let mut lm_candidates: Vec<sebtype_lm::Candidate> = Vec::new();
         let mut typed_is_word = false;
 
@@ -525,12 +606,14 @@ impl EnglishEngine {
             if self.shortcuts.contains(&w.word) {
                 continue;
             }
+            if exact_main_acronym && w.kind == CandidateKind::Whitelist {
+                continue;
+            }
             let small = lower_case_word(&w.word);
             if !same
                 && small == typed_lower_text
-                && !self.main.has(&w.word)
-                && !is_camel_case(&utf8_decode(&w.word))
-                && (typed_camel || word_camel)
+                && !is_intentional_mixed_case(&utf8_decode(&w.word))
+                && (typed_camel || (word_camel && !self.main.has(&w.word)))
             {
                 continue;
             }
@@ -560,7 +643,7 @@ impl EnglishEngine {
                 if user_promoted >= 2 {
                     return;
                 }
-                if !is_camel_case(&utf8_decode(&dw.word)) {
+                if !is_intentional_mixed_case(&utf8_decode(&dw.word)) {
                     return;
                 }
                 let wl = lower_case_word(&dw.word);
@@ -659,16 +742,10 @@ impl EnglishEngine {
         let typed = utf8_encode(&self.typed);
         let letters = ascii_apostrophes_str(&typed);
         let before = self.context.as_bytes().last().copied().unwrap_or(b' ');
-        if !self.autocorrect
-            || self.resumed
-            || before == b'.'
-            || before == b'/'
-            || before == b':'
-            || before.is_ascii_digit()
-        {
+        if !self.autocorrect || self.resumed || is_tech_restraint_before(before) {
             if committed != letters
                 && lower_case_word(&committed) == lower_case_word(&letters)
-                && is_camel_case(&utf8_decode(&committed))
+                && is_intentional_mixed_case(&utf8_decode(&committed))
                 && !strip.contains(&committed)
             {
                 strip.insert(0, committed);
@@ -764,7 +841,7 @@ fn suggest_all_lexicons(
     if !personal.empty() {
         for w in suggest_memory_trie(personal.trie(), prox, input, xs, ys, None, MAX_RESULTS) {
             record_decoder_hit(p_hits, &w);
-            if is_camel_case(&utf8_decode(&w.word)) {
+            if is_intentional_mixed_case(&utf8_decode(&w.word)) {
                 personal_mixed_by_lower
                     .entry(lower_case_word(&w.word))
                     .or_insert_with(|| w.word.clone());
@@ -782,7 +859,7 @@ fn suggest_all_lexicons(
             Some(hist_freq_cb),
             MAX_RESULTS,
         ) {
-            if !main.has(&w.word) && !is_camel_case(&utf8_decode(&w.word)) {
+            if !main.has(&w.word) && !is_intentional_mixed_case(&utf8_decode(&w.word)) {
                 if let Some(mixed) = personal_mixed_by_lower.get(&lower_case_word(&w.word)) {
                     w.word = mixed.clone();
                 }
