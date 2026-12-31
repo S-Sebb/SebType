@@ -2301,3 +2301,57 @@ fn traditional_teach_picks_first_longest_duplicate_and_next_words_highlight_zero
     assert!(!h.zh().composing());
     assert_eq!(h.zh().highlighted(), 0);
 }
+
+#[test]
+fn sync_base_context_composes_recent_and_short_live_only_in_text_field() {
+    let now = Arc::new(Mutex::new(sebtype_core::TimePoint::from_secs(4000)));
+    let clk = now.clone();
+    let rc = Arc::new(RecentContext::new(Arc::new(move || *clk.lock().unwrap())));
+    rc.record_turn(
+        "app.chat",
+        "明天去北京出差参加重要会议讨论下季度项目进度与预算计划",
+    );
+
+    let state = Arc::new(Mutex::new(FakeRimeState::default()));
+    state.lock().unwrap().record_ctx = true;
+    let p = ChineseModelPaths {
+        model: zh_model(),
+        threads: 2,
+        synchronous: true,
+        ..Default::default()
+    };
+    let mut eng = with_chinese_model(Box::new(FakeRime(state.clone())), p, None);
+    eng.set_field(Field::Text);
+    eng.set_recent_context(Some(rc.clone()), "app.chat");
+
+    // Field::Text with short live context composes RecentContext + live text, capped to 64 bytes.
+    eng.set_context("我", "", false);
+    let rec = rc.recent_text("app.chat", 64);
+    let expected = RecentContext::utf8_tail(&RecentContext::compose_context(&rec, "我", 64), 64);
+    assert!(!expected.is_empty());
+    assert!(expected.len() <= 64);
+    assert!(
+        expected.contains('\n') && expected.ends_with("我"),
+        "expected composed context ending with live text, got {expected:?}"
+    );
+    assert_eq!(state.lock().unwrap().base_ctx, expected);
+
+    // Non-Text, non-Password fields (e.g. Field::Number) keep only live context and do not leak RecentContext.
+    eng.set_field(Field::Number);
+    eng.set_context("我", "", false);
+    assert_eq!(state.lock().unwrap().base_ctx, "我");
+
+    // Field::Plain clears base context in FakeRime and does not leak RecentContext.
+    eng.set_field(Field::Plain);
+    eng.set_context("我", "", false);
+    assert!(state.lock().unwrap().base_ctx.is_empty());
+
+    // Returning to Field::Text from Field::Plain restores the composed RecentContext + live context.
+    eng.set_field(Field::Text);
+    assert_eq!(state.lock().unwrap().base_ctx, expected);
+
+    // Field::Password clears live context and leaks neither RecentContext nor live context.
+    eng.set_field(Field::Password);
+    eng.set_context("我", "", false);
+    assert!(state.lock().unwrap().base_ctx.is_empty());
+}
