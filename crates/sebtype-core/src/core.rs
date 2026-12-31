@@ -398,6 +398,21 @@ impl Core {
         }
     }
 
+    fn apply_cached_context_backspace(&mut self) {
+        if self.field == Field::Password || self.context_gen == 0 {
+            return;
+        }
+        if self.context_selection {
+            self.context_selection = false;
+            self.context_gen = self.context_gen.wrapping_add(1).max(1);
+            if self.engines.contains_key(&self.lang) {
+                self.engine_context_gen.insert(self.lang, self.context_gen);
+            }
+        } else {
+            self.trim_cached_context_before(1);
+        }
+    }
+
     fn append_cached_context(&mut self, text: &str) {
         if self.field == Field::Password || self.context_gen == 0 || text.is_empty() {
             return;
@@ -1389,6 +1404,16 @@ impl Core {
         }
 
         if !has_engine || is_modifier(k.sym) {
+            if !has_engine && !k.release && !is_modifier(k.sym) {
+                let plain = (k.mods & (modifier::CTRL | modifier::ALT | modifier::SUPER)) == 0;
+                if plain && k.sym == keysym::BACK_SPACE {
+                    self.apply_cached_context_backspace();
+                } else if plain && (0x20..0x7f).contains(&k.sym) {
+                    let ch = k.sym as u8 as char;
+                    let mut buf = [0u8; 4];
+                    self.append_cached_context(ch.encode_utf8(&mut buf));
+                }
+            }
             return false;
         }
 
@@ -1425,7 +1450,7 @@ impl Core {
             } else if !was_composing {
                 if plain && k.sym == keysym::BACK_SPACE {
                     RecentContext::pop_last_utf8_char(&mut self.pending_turn);
-                    self.trim_cached_context_before(1);
+                    self.apply_cached_context_backspace();
                 } else if plain && (0x20..0x7f).contains(&k.sym) {
                     let ch = k.sym as u8 as char;
                     let mut buf = [0u8; 4];

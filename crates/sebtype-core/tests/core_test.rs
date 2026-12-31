@@ -2882,3 +2882,89 @@ fn switch_round_trip_restores_context_after_clear_and_never_emits_reopen_edit() 
     assert!(edit.recompose);
     assert_eq!(edit.compose_before, 5);
 }
+
+#[test]
+fn engineless_passthrough_typing_updates_cached_context_for_switch_back() {
+    let spies: Arc<Mutex<BTreeMap<Lang, Arc<Mutex<ContextSpyState>>>>> =
+        Arc::new(Mutex::new(BTreeMap::new()));
+    let spies_clone = Arc::clone(&spies);
+    let settings = Settings {
+        languages: vec![Lang::Chinese, Lang::English],
+        ..Settings::default()
+    };
+    let mut core = Core::new(
+        Box::new(move |l| {
+            if l == Lang::English {
+                return None;
+            }
+            let st = Arc::new(Mutex::new(ContextSpyState::default()));
+            spies_clone.lock().unwrap().insert(l, Arc::clone(&st));
+            Some(Box::new(ContextSpyEngine { state: st }))
+        }),
+        settings,
+        Arc::new(|| TimePoint::from_secs(7000)),
+    );
+
+    core.set_context("前文 ", "", false);
+    let zh = Arc::clone(&spies.lock().unwrap()[&Lang::Chinese]);
+    assert_eq!(zh.lock().unwrap().before, "前文 ");
+
+    // Switch to engine-less English, type ASCII + BackSpace, and switch back to Chinese.
+    core.select_language(Lang::English);
+    assert!(core.running(Lang::English).is_none());
+    assert!(!core.key(&Key::press(b'a' as u32, 0)));
+    assert!(!core.key(&Key::press(b'b' as u32, 0)));
+    assert!(!core.key(&Key::press(keysym::BACK_SPACE, 0)));
+    assert!(!core.key(&Key::press(b'c' as u32, 0)));
+    assert!(core.running(Lang::English).is_none());
+
+    core.select_language(Lang::Chinese);
+    assert_eq!(zh.lock().unwrap().before, "前文 ac");
+    assert!(!zh.lock().unwrap().selection);
+
+    // Password fields must never record pass-through ASCII into cached context.
+    core.set_field(Field::Password, false);
+    core.select_language(Lang::English);
+    assert!(!core.key(&Key::press(b'x' as u32, 0)));
+    core.select_language(Lang::Chinese);
+    assert!(zh.lock().unwrap().before.is_empty());
+}
+
+#[test]
+fn unconsumed_backspace_with_selection_clears_selection_without_popping_context_before() {
+    let spies: Arc<Mutex<BTreeMap<Lang, Arc<Mutex<ContextSpyState>>>>> =
+        Arc::new(Mutex::new(BTreeMap::new()));
+    let spies_clone = Arc::clone(&spies);
+    let settings = Settings {
+        languages: vec![Lang::Chinese, Lang::Japanese],
+        ..Settings::default()
+    };
+    let mut core = Core::new(
+        Box::new(move |l| {
+            let st = Arc::new(Mutex::new(ContextSpyState::default()));
+            spies_clone.lock().unwrap().insert(l, Arc::clone(&st));
+            Some(Box::new(ContextSpyEngine { state: st }))
+        }),
+        settings,
+        Arc::new(|| TimePoint::from_secs(7500)),
+    );
+
+    core.set_context("prefix", "after", true);
+    // Unconsumed plain BackSpace deletes the active selection, preserving "prefix".
+    assert!(!core.key(&Key::press(keysym::BACK_SPACE, 0)));
+
+    core.select_language(Lang::Japanese);
+    let _ = core.candidates(1);
+    let ja = Arc::clone(&spies.lock().unwrap()[&Lang::Japanese]);
+    assert_eq!(ja.lock().unwrap().before, "prefix");
+    assert_eq!(ja.lock().unwrap().after, "after");
+    assert!(!ja.lock().unwrap().selection);
+
+    // A second BackSpace (now with selection == false) trims one char from "prefix".
+    assert!(!core.key(&Key::press(keysym::BACK_SPACE, 0)));
+    core.select_language(Lang::Chinese);
+    let zh = Arc::clone(&spies.lock().unwrap()[&Lang::Chinese]);
+    assert_eq!(zh.lock().unwrap().before, "prefi");
+    assert_eq!(zh.lock().unwrap().after, "after");
+    assert!(!zh.lock().unwrap().selection);
+}
